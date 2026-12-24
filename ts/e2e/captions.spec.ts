@@ -161,3 +161,40 @@ test('a header takes no caption, and the menu says so', async ({ page }) => {
     await expect(item).toHaveAttribute('title', /body of the document/);
     await expect(page.getByRole('menuitem', { name: 'Bookmark…' })).toBeEnabled();
 });
+
+test('submitted twice before the dialog knows its label, one caption goes in', async ({ page }) => {
+    await boot(page);
+    await openText(page, 'text');
+    await caret(page, 0, 4);
+    await page.getByRole('button', { name: 'References', exact: true }).click();
+    /* In one task: no answer of the engine can come between. */
+    await page.evaluate(() => {
+        const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+        items.find((i) => i.textContent?.trim() === 'Caption…')?.click();
+        const form = document.querySelector<HTMLFormElement>('.nge-dialog form');
+        if (!form) throw new Error('the dialog did not open');
+        form.requestSubmit();
+        form.requestSubmit();
+    });
+    await expect(page.getByRole('dialog', { name: 'Caption', exact: true })).toBeHidden();
+    await settle(page);
+    expect(await documentText(page)).toBe('text\nFigure 1');
+});
+
+test('a choice made before the engine answers is kept', async ({ page }) => {
+    await boot(page);
+    await openText(page, 'text');
+    await caret(page, 0, 4);
+    await page.getByRole('button', { name: 'References', exact: true }).click();
+    await page.evaluate(() => {
+        const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+        items.find((i) => i.textContent?.trim() === 'Caption…')?.click();
+        const select = document.querySelector<HTMLSelectElement>('.nge-dialog form select');
+        if (!select) throw new Error('the dialog did not open');
+        select.value = 'Table';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await settle(page);
+    await expect(preview(page)).toHaveText('Table 1');
+    await page.keyboard.press('Escape');
+});

@@ -66,7 +66,7 @@ fn a_caption_is_one_undo_step_with_the_renumbering_of_the_others() {
         (
             CaptionSubject::Text,
             false,
-            vec![("Figure".into(), "1 a A i I, 1".into())]
+            vec![("Figure".into(), "1 a A i I أ أ, 1".into())]
         )
     );
     let steps = e.undo.depth();
@@ -81,7 +81,7 @@ fn a_caption_is_one_undo_step_with_the_renumbering_of_the_others() {
         })
     );
     assert_eq!(e.undo.depth(), steps + 1);
-    assert_eq!(context(&mut e).2[0].1, "1 a A i I, 2");
+    assert_eq!(context(&mut e).2[0].1, "1 a A i I أ أ, 2");
     apply(&mut e, Command::Undo);
     assert_eq!(texts(&e), ["a", "b", "Figure 1 second"]);
 }

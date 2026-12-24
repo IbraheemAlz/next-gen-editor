@@ -25,6 +25,7 @@ import { NUMBERS, numbered, offeredLabels, suggested } from './captionModel';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { oneAtATime } from './oneAtATime';
 import { protectionGate } from './protectionGate';
 import './References.css';
 
@@ -50,9 +51,9 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
     const id = createUniqueId();
     const gate = protectionGate(state, 'insertCaption');
     const [used, setUsed] = createSignal<CaptionLabel[]>([]);
-    const [offered, setOffered] = createSignal<string[]>([]);
+    const [offered, setOffered] = createSignal<string[]>(offeredLabels([], false));
     const [subject, setSubject] = createSignal<CaptionSubject>('Text');
-    const [choice, setChoice] = createSignal(NEW_LABEL);
+    const [choice, setChoice] = createSignal(offered()[0] ?? NEW_LABEL);
     const [ownLabel, setOwnLabel] = createSignal('');
     const [text, setText] = createSignal('');
     const [number, setNumber] = createSignal<CaptionNumber>('Arabic');
@@ -60,6 +61,10 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
     const [withoutLabel, setWithoutLabel] = createSignal(false);
     const [message, setMessage] = createSignal('');
     let last: string | undefined;
+    /** What a caption would caption is known: Enter can come before it. */
+    let ready: Promise<void> = Promise.resolve();
+    /** What was chosen before it was: a suggestion does not undo a choice. */
+    let chosen = { label: false, place: false };
 
     const label = () => (choice() === NEW_LABEL ? ownLabel() : choice()).trim();
 
@@ -74,8 +79,8 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
         setUsed(evt.labels);
         setSubject(evt.subject);
         setOffered(labels);
-        setChoice(start.label);
-        setAbove(start.above);
+        if (!chosen.label) setChoice(start.label);
+        if (!chosen.place) setAbove(start.above);
     };
     createEffect(
         on(
@@ -85,7 +90,8 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                 setText('');
                 setOwnLabel('');
                 setMessage('');
-                void read();
+                chosen = { label: false, place: false };
+                ready = read();
             },
         ),
     );
@@ -95,9 +101,13 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
         focusEditorInput();
     };
 
-    const insert = async () => {
+    const insert = oneAtATime(async () => {
+        await ready;
         if (gate.locked()) return;
-        if (label() === '') return setMessage('Enter a label.');
+        if (label() === '') {
+            setMessage('Enter a label.');
+            return;
+        }
         const evt = await cmd.insertCaption({
             label: label(),
             text: text(),
@@ -106,10 +116,13 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
             withoutLabel: withoutLabel(),
             picture: props.picture?.start,
         });
-        if (evt.type === 'ERROR') return setMessage(refusalText(evt));
+        if (evt.type === 'ERROR') {
+            setMessage(refusalText(evt));
+            return;
+        }
         last = label();
         close();
-    };
+    });
 
     return (
         <Dialog
@@ -175,6 +188,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                         class="nge-form__input"
                         value={choice()}
                         onChange={(e) => {
+                            chosen.label = true;
                             setChoice(e.currentTarget.value);
                             setMessage('');
                         }}
@@ -201,6 +215,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                             autocomplete="off"
                             value={ownLabel()}
                             onInput={(e) => {
+                                chosen.label = true;
                                 setOwnLabel(e.currentTarget.value);
                                 setMessage('');
                             }}
@@ -233,7 +248,10 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                                         type="radio"
                                         name={`${id}-place`}
                                         checked={above() === up}
-                                        onChange={() => setAbove(up)}
+                                        onChange={() => {
+                                            chosen.place = true;
+                                            setAbove(up);
+                                        }}
                                     />
                                     {up ? 'Above' : 'Below'} {BESIDE[subject()]}
                                 </label>

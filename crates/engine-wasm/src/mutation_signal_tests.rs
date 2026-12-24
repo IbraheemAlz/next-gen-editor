@@ -180,6 +180,17 @@ fn mutating_cases() -> Vec<Case> {
             },
         ),
         case(
+            "references: insert",
+            text_doc,
+            vec![],
+            Command::InsertReference {
+                bookmark: None,
+                at: Some(bpos_top(1, 0)),
+                content: bridge::ReferenceContent::Text,
+                link: true,
+            },
+        ),
+        case(
             "captions: table of figures",
             text_doc,
             vec![],
@@ -672,6 +683,12 @@ fn query_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::GetCaptionContext { picture: None },
+        ),
+        case(
+            "references: what to refer to",
+            text_doc,
+            vec![],
+            Command::GetReferenceTargets,
         ),
         case(
             "bookmarks: list",

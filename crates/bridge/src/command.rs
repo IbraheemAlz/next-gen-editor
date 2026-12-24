@@ -1321,6 +1321,51 @@ pub enum Command {
         /// `false` lists the texts alone, without label and number.
         with_number: bool,
     },
+
+    /// Issue #866 — what a cross-reference can name: the numbered items,
+    /// headings, captions and notes of the body, in document order (the
+    /// bookmarks are [`Self::GetBookmarks`]). A pure read; replies
+    /// [`crate::Event::ReferenceTargets`].
+    GetReferenceTargets,
+    /// Issue #866 — Word's Insert Cross-reference over the live selection,
+    /// in any story: a `REF`, `PAGEREF` or `NOTEREF` field that repeats
+    /// `content` of the bookmark `bookmark`, or of the target at `at`
+    /// ([`crate::ReferenceTarget::at`]), which gets a hidden `_Ref…` bookmark
+    /// when it has none. One undo step. `OutOfRange` when the target is not
+    /// there, or has no such content. `UpdateFields` brings it up to date.
+    InsertReference {
+        #[serde(default)]
+        bookmark: Option<String>,
+        #[serde(default)]
+        at: Option<LogicalPos>,
+        content: ReferenceContent,
+        /// A click on it goes to the target, in Word too (`\h`).
+        link: bool,
+    },
+}
+
+/// Issue #866 — what a cross-reference repeats of its target.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ReferenceContent {
+    /// The text of a heading, an item or a bookmark; a whole caption.
+    Text,
+    /// The paragraph's number with the levels above it that the place of
+    /// the reference needs.
+    Number,
+    /// The number as the paragraph shows it.
+    NumberAlone,
+    /// The number with every level above it.
+    FullNumber,
+    Page,
+    /// "above" or "below".
+    Position,
+    /// "Figure 3".
+    LabelAndNumber,
+    CaptionText,
+    NoteNumber,
+    /// A note's number, set like a note mark.
+    NoteMark,
 }
 
 /// Issue #866 — how a caption writes its number: the `\*` switch of its

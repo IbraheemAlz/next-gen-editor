@@ -1003,6 +1003,7 @@ pub(crate) struct StoryField<'a> {
     pub story: &'a StoryRef,
     pub path: &'a BlockPath,
     pub index: usize,
+    pub field: &'a Field,
 }
 
 /// One field visited by [`DocumentTree::restamp_fields`].
@@ -1214,11 +1215,12 @@ impl DocumentTree {
             let mut edits = Vec::new();
             let Some(changed) = restamp_blocks(
                 &blocks,
-                &mut |path, index, _, _| {
+                &mut |path, index, field, _| {
                     value(StoryField {
                         story: &story,
                         path,
                         index,
+                        field,
                     })
                 },
                 &mut edits,

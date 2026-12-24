@@ -422,6 +422,8 @@ action is one undo step; an action that changes nothing leaves none.
 | Bookmark: go to | Selects what it covers, in any story |
 | Caption: subject | The selected picture, else the innermost table of the caret, else the caret's paragraph (an empty one becomes the caption). Suggested above a table, below everything else. Body only |
 | Caption: label | Figure, Table, Equation, the document's own labels; in right-to-left text شكل, جدول, معادلة come first |
+| Dialogs | A choice made before the engine has answered is kept; Enter pressed twice inserts once |
 | Caption: number | Every `SEQ` of the document counts again with the insertion, and with F9 |
+| Cross-reference | Over the selection, in any story: a numbered item, heading, bookmark, note or caption, by its text, number, page or "above" / "below". What is typed behind it is not part of it. F9 brings it up to date; a target that is gone shows Word's error text |
 | Table of figures | At the caret, outside tables; one label, with or without "label and number"; F9 updates it after the numbers |
-| Review mode | Captions and both kinds of table are recorded; a bookmark is no text change and is not |
+| Review mode | Captions, references and both kinds of table are recorded; a bookmark is no text change and is not |

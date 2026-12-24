@@ -360,8 +360,9 @@ fn a_story_keeps_its_own_bookmarks_in_the_one_namespace() {
 }
 
 #[test]
-fn a_fresh_id_meets_none_in_use() {
+fn a_fresh_name_and_a_fresh_id_meet_none_in_use() {
     let doc = mark(&text_doc(&["one"]), "_Ref100000001", at(0, 0), at(0, 1));
+    assert_eq!(doc.fresh_bookmark_name("_Ref"), "_Ref100000002");
     let xml = |doc: &DocumentTree| {
         let p = doc.blocks[0].as_paragraph().unwrap().clone();
         let markers = p.source_markup.unwrap().markers;

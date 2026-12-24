@@ -133,9 +133,10 @@ test('read-only: no control is left enabled that only produces a refusal', async
     const enabled = await enabledControls(page);
     /* What a read-only document still lets the user do: open / save /
        export, look at a header or footer (entering a band is exempt - the
-       edits in it are refused), toggle the field-code VIEW, zoom and the
-       renderer / settings menu. Anything else enabled here would answer a
-       click with a `Protected` toast. */
+       edits in it are refused), toggle the field-code VIEW, zoom, the
+       renderer / settings menu, and go to a bookmark (References, whose
+       other entries are locked: below). Anything else enabled here would
+       answer a click with a `Protected` toast. */
     const allowed = [
         /^File/,
         /^Edit header$/,
@@ -145,9 +146,18 @@ test('read-only: no control is left enabled that only produces a refusal', async
         /zoom/i,
         /Fit page width/,
         /^Settings/,
+        /^References$/,
     ];
     const surprising = enabled.filter((name) => !allowed.some((re) => re.test(name)));
     expect(surprising, `enabled under read-only protection: ${surprising.join(', ')}`).toEqual([]);
+
+    await page.getByRole('button', { name: 'References', exact: true }).click();
+    for (const name of ['Caption…', 'Table of figures…', 'Cross-reference…']) {
+        const item = page.getByRole('menuitem', { name });
+        await expect(item).toBeDisabled();
+        await expect(item).toHaveAttribute('title', REASON_READ_ONLY);
+    }
+    await expect(page.getByRole('menuitem', { name: 'Bookmark…' })).toBeEnabled();
 });
 
 test('comments-only: the comment button stays enabled and takes a comment; the rest is locked', async ({

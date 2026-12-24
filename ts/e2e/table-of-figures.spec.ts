@@ -37,7 +37,6 @@ async function openDialog(page: Page, item: string, name: string): Promise<void>
 async function caption(page: Page, block: number, text: string): Promise<void> {
     await caret(page, block, 0);
     await openDialog(page, 'Caption…', 'Caption');
-    await expect(dialog(page, 'Caption').locator('output')).toHaveText(/\d/);
     await page.keyboard.type(text);
     await page.keyboard.press('Enter');
     await expect(dialog(page, 'Caption')).toBeHidden();

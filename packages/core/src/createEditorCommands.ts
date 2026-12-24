@@ -64,6 +64,7 @@ import type {
     BridgeStyleProperties,
     BridgeColumn,
     CaptionNumber,
+    ReferenceContent,
 } from './types';
 import type { LiveCommand } from './facadeMap';
 
@@ -502,6 +503,16 @@ export interface EditorCommands {
     /** Issue #866 — a table of figures at the caret: the captions of one
      *  label with their pages. `updateFields()` (F9) rebuilds it. */
     insertTableOfFigures(label: string, withNumber?: boolean): Promise<Event>;
+    /** Issue #866 — the headings, numbered items, captions and notes a
+     *  cross-reference can name; the bookmarks are {@link getBookmarks}. */
+    getReferenceTargets(): Promise<Event>;
+    /** Issue #866 — a cross-reference over the selection: `content` of a
+     *  bookmark, or of a target of {@link getReferenceTargets}. */
+    insertReference(
+        to: { bookmark: string } | { at: LogicalPos },
+        content: ReferenceContent,
+        link?: boolean,
+    ): Promise<Event>;
     /** Issue #80 — author a footnote referenced at the caret (body
      *  paragraphs only; the engine rejects table cells and story
      *  carets with `Event::Error`). The engine splices the reference,
@@ -1008,6 +1019,15 @@ function build(
             dispatch({ type: 'GET_CAPTION_CONTEXT', picture }),
         insertTableOfFigures: (label, withNumber = true) =>
             dispatch({ type: 'INSERT_TABLE_OF_FIGURES', label, with_number: withNumber }),
+        getReferenceTargets: () => dispatch({ type: 'GET_REFERENCE_TARGETS' }),
+        insertReference: (to, content, link = true) =>
+            dispatch({
+                type: 'INSERT_REFERENCE',
+                bookmark: 'bookmark' in to ? to.bookmark : undefined,
+                at: 'at' in to ? to.at : undefined,
+                content,
+                link,
+            }),
         insertCaption: (c) =>
             dispatch({
                 type: 'INSERT_CAPTION',

@@ -74,6 +74,7 @@ mod paragraph_decor;
 mod paragraph_gap;
 mod pdf_semantics;
 mod read_report;
+mod references;
 /// Issues #708 / #712 — a crash-recovery journal that replays without
 /// layout (the resolved selection session, the layout audit, the replay
 /// outcome of each tail command).
@@ -11365,6 +11366,13 @@ impl Engine {
             Command::InsertTableOfFigures { label, with_number } => {
                 self.do_insert_table_of_figures(label, with_number)
             }
+            Command::GetReferenceTargets => self.do_get_reference_targets(),
+            Command::InsertReference {
+                bookmark,
+                at,
+                content,
+                link,
+            } => self.do_insert_reference(bookmark, at, content, link),
             Command::GetBookmarks => self.do_get_bookmarks(),
             Command::GetCaptionContext { picture } => self.do_get_caption_context(picture),
             Command::InsertCaption {
@@ -15657,12 +15665,7 @@ impl Engine {
     /// ([`Self::regenerate_tocs_converged`]).
     fn restamped_document(&self, regenerate_tocs: bool) -> (DocumentTree, bool) {
         let (toc_doc, toc_changed) = if regenerate_tocs {
-            /* Issue #866 — the captions first: a table of figures and a
-            reference repeat their numbers. */
-            let current = self.undo.current();
-            let numbered = current.renumber_sequences();
-            let (doc, toc) = self.regenerate_tocs_converged(numbered.as_ref().unwrap_or(current));
-            (doc, toc || numbered.is_some())
+            self.updated_references_and_tocs()
         } else {
             (self.undo.current().clone(), false)
         };
@@ -19863,6 +19866,25 @@ impl Engine {
         }
     }
 
+    /// The page every paragraph of the body starts on, from a full layout of
+    /// `doc`; `None` before there can be one (no fonts yet).
+    pub(crate) fn first_pages(
+        &self,
+        doc: &DocumentTree,
+    ) -> Option<HashMap<EngineBlockPath, String>> {
+        let (pages, _fonts, page_paths, _info) = self
+            .build_pages_of(
+                doc.clone(),
+                self.scale(),
+                false,
+                None,
+                FieldMode::Probe,
+                BandScope::Saved,
+            )
+            .ok()?;
+        Some(field_layout::first_page_labels(doc, &pages, &page_paths))
+    }
+
     /// Issue #81 — every TOC regenerated with live page numbers. The
     /// numbers come from a real pagination ([`FieldMode::Probe`]) of the
     /// regenerated tree, and stamping them can move the headings (a TOC
@@ -19886,17 +19908,7 @@ impl Engine {
             }
         };
         let measure = |d: &DocumentTree| -> Refs {
-            let (pages, _fonts, page_paths, _info) = self
-                .build_pages_of(
-                    d.clone(),
-                    self.scale(),
-                    false,
-                    None,
-                    FieldMode::Probe,
-                    BandScope::Saved,
-                )
-                .ok()?;
-            let labels = field_layout::first_page_labels(d, &pages, &page_paths);
+            let labels = self.first_pages(d)?;
             Some(
                 d.toc_content_paths()
                     .iter()

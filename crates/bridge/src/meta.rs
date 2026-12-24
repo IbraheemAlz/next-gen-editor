@@ -666,6 +666,8 @@ command_meta! {
     GetCaptionContext { .. } => M::QUERY ; (),
     InsertCaption { .. } => M::EDIT.body_only() ; (label: T::Line, text: T::Line),
     InsertTableOfFigures { .. } => M::EDIT.body_only() ; (label: T::Line),
+    GetReferenceTargets => M::QUERY ; (),
+    InsertReference { .. } => M::EDIT ; (bookmark: T::Exempt("compared with the document's bookmarks, never stored")),
     AddBookmark { .. } => M::FORMAT ; (name: T::Line),
     DeleteBookmark { .. } => M::FORMAT ; (name: T::Exempt("compared with the document's bookmarks, never stored")),
     GoToBookmark { .. } => M::SELECT.journal_resolved() ; (name: T::Exempt("compared with the document's bookmarks, never stored")),
@@ -947,7 +949,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 129;
+    const EXPECTED_VARIANT_COUNT: usize = 131;
 
     #[test]
     fn command_meta_is_exhaustive() {

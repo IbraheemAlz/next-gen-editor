@@ -289,6 +289,9 @@ export type {
     BookmarkInfo,
     CaptionLabel,
     CaptionNumber,
+    ReferenceContent,
+    ReferenceKind,
+    ReferenceTarget,
     CaptionSubject,
 } from './types';
 

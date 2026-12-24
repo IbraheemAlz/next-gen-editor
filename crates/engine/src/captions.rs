@@ -264,6 +264,13 @@ pub(crate) fn caption_field<'p>(p: &'p Paragraph, name: &str) -> Option<&'p Fiel
     })
 }
 
+/// The first number a `SEQ` field shows in `p`, with the label it counts.
+pub(crate) fn caption_number(p: &Paragraph) -> Option<(&Field, String)> {
+    let mut shown = p.fields.iter().filter(|f| f.start < f.end);
+    let f = shown.find(|f| f.keyword() == "SEQ")?;
+    Some((f, label_before(p, f)))
+}
+
 impl DocumentTree {
     fn counted_sequences(&self) -> Vec<Counted> {
         let mut out = Vec::new();

@@ -417,6 +417,7 @@ export function selectedPictureRange(): LogicalRange | undefined {
 const LEAVES_PICTURE: ReadonlySet<string> = new Set<Command['type']>([
     'INSERT_CAPTION',
     'INSERT_TABLE_OF_FIGURES',
+    'INSERT_REFERENCE',
     'GO_TO_BOOKMARK',
 ]);
 

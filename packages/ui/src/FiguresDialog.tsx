@@ -8,6 +8,7 @@ import { createEditorCommands, createEditorState } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { oneAtATime } from './oneAtATime';
 import { protectionGate } from './protectionGate';
 import './References.css';
 
@@ -51,12 +52,15 @@ export const FiguresDialog: Component<FiguresDialogProps> = (props) => {
         focusEditorInput();
     };
 
-    const insert = async () => {
+    const insert = oneAtATime(async () => {
         if (gate.locked() || label() === '') return;
         const evt = await cmd.insertTableOfFigures(label(), withNumber());
-        if (evt.type === 'ERROR') return setMessage(refusalText(evt));
+        if (evt.type === 'ERROR') {
+            setMessage(refusalText(evt));
+            return;
+        }
         close();
-    };
+    });
 
     return (
         <Dialog

@@ -698,6 +698,11 @@ pub enum Event {
         labels: Vec<CaptionLabel>,
     },
 
+    /// Issue #866 — reply to [`crate::Command::GetReferenceTargets`].
+    ReferenceTargets {
+        targets: Vec<ReferenceTarget>,
+    },
+
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).
@@ -855,6 +860,32 @@ pub struct BookmarkInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub area: Option<crate::HeaderFooterArea>,
+}
+
+/// Issue #866 — something a cross-reference can name.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct ReferenceTarget {
+    pub kind: ReferenceKind,
+    /// A caption's label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub label: Option<String>,
+    /// The paragraph, or the place of the note's mark in it.
+    pub at: crate::LogicalPos,
+    /// Its number and text, for a list to choose from.
+    pub text: String,
+    /// The level of a heading or a list item, from 1.
+    pub level: u8,
+}
+
+/// Issue #866 — the kind of a [`ReferenceTarget`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceKind {
+    NumberedItem,
+    Heading,
+    Footnote,
+    Endnote,
+    Caption,
 }
 
 /// Issue #866 — what a caption made now stands beside.

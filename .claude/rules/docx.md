@@ -1568,7 +1568,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   the fuzz seeds, written by `fuzz/examples/regen-seeds` and pinned by a
   fuzz-crate test.
 
-## Bookmarks, captions and tables of figures (issue #866)
+## Bookmarks, captions, references and tables of figures (issue #866)
 
 - **Bookmarks have ONE reading, `engine/src/bookmarks.rs`** (`bookmarks`,
   `all_bookmarks`, `bookmark(name)`): the model's own bookmarks and the source
@@ -1589,13 +1589,25 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   table of contents; entries in `table of figures` (`TableofFigures`). Captions
   in table cells are listed with the page of their own row
   (`field_layout::first_page_labels` over `toc_content_paths`), those in text
-  boxes are not. F9 order: `SEQ` first, then the tables.
+  boxes are not.
+- **A cross-reference is a `REF` / `PAGEREF` / `NOTEREF` on a bookmark**
+  (`engine/src/references.rs`). `with_reference_mark` puts a hidden `_Ref…`
+  bookmark over exactly what is repeated (a heading's text, "Figure 3", a
+  note's mark) or uses the one that is there; `with_reference_field` inserts
+  the field. ONE rule says what a reference shows, at the insertion and at F9:
+  `reference_value`. What it cannot tell keeps the cached text (text over
+  several paragraphs, `\d`, `\* Upper`, `PAGEREF \p`, no layout yet); a
+  target that is gone shows Word's error text. A paragraph number in context
+  joins the levels above it unless its `lvlText` spells them (`%1.%2`).
+- F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
+  the tables, then `PAGEREF`. A save updates none of them.
 - Both tables inserted in review mode are recorded, and an update keeps the
   record (`toc_recorded`, `inserted_by`).
 - `caption` and `table of figures` are Word's built-in definitions
   (`builtin_paragraph_style`), minted when first used and in no style menu until
   then (`BUILTIN_PARAGRAPH_STYLES` stays the menu's list).
-- roundtrip steps 235 (bookmarks), 236 (captions), 239 (table of figures).
+- roundtrip steps 235 (bookmarks), 236 (captions), 237 / 238 (references), 239
+  (table of figures).
 
 ## Don't add scope you can't preserve
 - Phase 1 doesn't preserve formatting runs. Adding partial run support without proper preservation will fail the round-trip diff bound on existing fixtures.
