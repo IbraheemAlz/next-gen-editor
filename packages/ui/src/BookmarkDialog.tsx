@@ -10,7 +10,7 @@ import { createEffect, createSignal, createUniqueId, For, on, type Component } f
 import {
     createEditorCommands,
     createEditorState,
-    type BookmarkInfo,
+    type OutlineBookmark,
     type LogicalRange,
 } from '@nge/core';
 import {
@@ -37,7 +37,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const id = createUniqueId();
-    const [all, setAll] = createSignal<BookmarkInfo[]>([]);
+    const [all, setAll] = createSignal<OutlineBookmark[]>([]);
     const [name, setName] = createSignal('');
     const [sort, setSort] = createSignal<BookmarkSort>('name');
     const [hidden, setHidden] = createSignal(false);
@@ -46,8 +46,8 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
     const deleteGate = protectionGate(state, 'deleteBookmark');
 
     const refresh = async () => {
-        const evt = await cmd.getBookmarks();
-        if (evt.type === 'BOOKMARKS') setAll(evt.bookmarks);
+        const evt = await cmd.getDocumentOutline();
+        if (evt.type === 'DOCUMENT_OUTLINE') setAll(evt.bookmarks);
     };
     createEffect(
         on(
@@ -84,7 +84,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
     const goTo = async () => {
         const target = chosen();
         if (!target) return;
-        const evt = await cmd.goToBookmark(target.name);
+        const evt = await cmd.goToPlace({ type: 'BOOKMARK', name: target.name }, true);
         if (evt.type === 'ERROR') setMessage(refusalText(evt));
         else close();
     };

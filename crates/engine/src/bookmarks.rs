@@ -75,7 +75,7 @@ impl std::fmt::Display for BookmarkNameError {
 
 /// Word's rule for the names a user can give: a letter first (of any
 /// script), then letters, digits and underscores, 40 characters at most.
-/// A hidden bookmark's name ([`is_hidden_name`]) is not one of them.
+/// A hidden bookmark's name ([`crate::is_hidden_bookmark`]) is not one of them.
 pub fn check_bookmark_name(name: &str) -> Result<(), BookmarkNameError> {
     let first = name.chars().next().ok_or(BookmarkNameError::Empty)?;
     if !first.is_alphabetic() {
@@ -88,12 +88,6 @@ pub fn check_bookmark_name(name: &str) -> Result<(), BookmarkNameError> {
         return Err(BookmarkNameError::TooLong);
     }
     Ok(())
-}
-
-/// `true` for a bookmark Word keeps out of its list until asked: `_Toc…`,
-/// `_Ref…`, `_GoBack` and every other name with a leading underscore.
-pub fn is_hidden_name(name: &str) -> bool {
-    name.starts_with('_')
 }
 
 /// Names are one namespace over the whole document, whatever their case.
@@ -426,10 +420,28 @@ fn pair(marks: Vec<Mark>) -> Vec<BookmarkRange> {
         .into_iter()
         .filter_map(|(name, start, end)| {
             let end = end?;
-            seen.insert(name.to_lowercase())
+            seen.insert(name.clone())
                 .then_some(BookmarkRange { name, start, end })
         })
         .collect()
+}
+
+impl Paragraph {
+    /// The name of every bookmark that starts in this paragraph, or just
+    /// before it, with the offset it starts at, in order; each name once.
+    pub fn bookmarks_at(&self) -> Vec<(String, u32)> {
+        let mut walk = Walk::default();
+        walk.fragments(self.body_xml.as_deref(), |b| &b.before);
+        walk.paragraph(self, &[]);
+        let mut seen = HashSet::new();
+        let starts = walk.marks.into_iter().filter_map(|m| match m.tag {
+            Tag::Start { name, .. } => Some((name, m.at.offset)),
+            Tag::End { .. } => None,
+        });
+        starts
+            .filter(|(name, _)| seen.insert(name.clone()))
+            .collect()
+    }
 }
 
 impl DocumentTree {
@@ -445,7 +457,7 @@ impl DocumentTree {
         let mut out = Vec::new();
         for (story, blocks) in self.stories() {
             for b in pair(Walk::over(blocks, 0)) {
-                if seen.insert(b.name.to_lowercase()) {
+                if seen.insert(b.name.clone()) {
                     out.push((story.clone(), b));
                 }
             }
@@ -453,11 +465,14 @@ impl DocumentTree {
         out
     }
 
-    /// The bookmark called `name`, and the story it is in.
+    /// The bookmark called `name`, and the story it is in. A name counts in
+    /// any case, as in Word; of two that differ in nothing else, the one
+    /// spelled this way.
     pub fn bookmark(&self, name: &str) -> Option<(StoryRef, BookmarkRange)> {
-        self.all_bookmarks()
-            .into_iter()
-            .find(|(_, b)| same_name(&b.name, name))
+        let mut all = self.all_bookmarks();
+        let exact = all.iter().position(|(_, b)| b.name == name);
+        let found = exact.or_else(|| all.iter().position(|(_, b)| same_name(&b.name, name)))?;
+        Some(all.swap_remove(found))
     }
 
     /// Mark `[start, end]` of `story` as the bookmark `name`. A bookmark of

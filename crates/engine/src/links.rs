@@ -25,18 +25,16 @@
 //! formatting change.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 use crate::fields::FieldInstruction;
 use crate::link_style::link_look_of;
 use crate::outline::is_hidden_bookmark;
-use crate::toc::{entry_text_at, is_toc_bookmark};
+use crate::toc::{entry_text, entry_text_at, is_toc_bookmark};
 use crate::tracked::{subtract, union};
 use crate::{
-    Block, BlockPath, Bookmark, DocumentTree, Field, Hyperlink, InlineKind, LinkStyle, LogicalPos,
-    Paragraph, RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, TextEdit,
-    for_each_paragraph_nested, html, mutate_paragraph_in_top, tracked_format,
-    visit_rendered_paragraphs, xml_unescape,
+    BlockPath, Bookmark, BookmarkRange, DocumentTree, Field, Hyperlink, InlineKind, LinkStyle,
+    LogicalPos, Paragraph, RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, StoryRef,
+    TextEdit, html, mutate_paragraph_in_top, tracked_format, xml_unescape,
 };
 
 /// The anchor Word writes for "Top of the document": no bookmark has this
@@ -795,57 +793,31 @@ impl DocumentTree {
         self.blocks = blocks;
     }
 
-    /// Where the place `name` (a bookmark, or Word's `_top`) is, as a position
-    /// in the body: bookmark names are compared exactly first and then, as in
-    /// Word, without regard to case. A bookmark inside a text box or a note is
-    /// where that box is anchored or that note is referenced.
-    pub fn anchor_place(&self, name: &str) -> Option<LogicalPos> {
-        if name == TOP_OF_DOCUMENT {
-            return Some(LogicalPos::new(self.path_to_first_paragraph_deep()?, 0));
+    /// Where the place `name` is: a bookmark, in whatever story, or Word's
+    /// `_top`, the start of the document.
+    pub fn anchor_place(&self, name: &str) -> Option<(StoryRef, BookmarkRange)> {
+        if name != TOP_OF_DOCUMENT {
+            return self.bookmark(name);
         }
-        let folded = name.to_lowercase();
-        self.find_anchor(&|n| n == name)
-            .or_else(|| self.find_anchor(&|n| n.to_lowercase() == folded))
+        let start = LogicalPos::new(self.path_to_first_paragraph_deep()?, 0);
+        let top = BookmarkRange {
+            name: name.to_owned(),
+            end: start.clone(),
+            start,
+        };
+        Some((StoryRef::body(), top))
     }
 
-    fn find_anchor(&self, is: &dyn Fn(&str) -> bool) -> Option<LogicalPos> {
-        let mut found: Option<LogicalPos> = None;
-        visit_rendered_paragraphs(self.blocks.iter(), &mut Vec::new(), 0, &mut |steps, p| {
-            if found.is_some() {
-                return;
-            }
-            let own = p.bookmarks_at().into_iter().find(|(n, _)| is(n));
-            let at = own.map(|(_, at)| at).or_else(|| {
-                let holder = p.inline_objects.iter().find(|o| {
-                    let story = match &o.kind {
-                        InlineKind::TextBox { story, .. } => Some(&story.body),
-                        InlineKind::FootnoteRef { id, .. } => {
-                            self.footnote_stories.get(&(*id as i32)).map(|n| &n.body)
-                        }
-                        InlineKind::EndnoteRef { id, .. } => {
-                            self.endnote_stories.get(&(*id as i32)).map(|n| &n.body)
-                        }
-                        _ => None,
-                    };
-                    story.is_some_and(|body| holds_bookmark(body, is))
-                });
-                holder.map(|o| o.at)
-            });
-            found = at.map(|at| {
-                let path = BlockPath {
-                    steps: steps.to_vec(),
-                };
-                LogicalPos::new(path, at)
-            });
-        });
-        found
-    }
-
-    /// The text that names the place at `at` to a reader: its paragraph's, on
-    /// one line.
-    pub fn place_title(&self, at: &LogicalPos) -> Option<String> {
-        let p = self.paragraph_at_path(&at.path)?;
-        let text = entry_text_at(self, &at.path, p, &self.hidden_text());
+    /// The text that names the place at `at` of `story` to a reader: its
+    /// paragraph's, on one line.
+    pub fn place_title(&self, story: &StoryRef, at: &LogicalPos) -> Option<String> {
+        let p = self.story_paragraph(story, &at.path)?;
+        let hidden = self.hidden_text();
+        let text = if story.is_body() {
+            entry_text_at(self, &at.path, &p, &hidden)
+        } else {
+            entry_text(&p, &hidden)
+        };
         (!text.is_empty()).then_some(text)
     }
 
@@ -859,10 +831,7 @@ impl DocumentTree {
         if let Some((name, _)) = here.into_iter().find(|(n, _)| reusable(n)) {
             return Some((self.clone(), name));
         }
-        let taken = self.bookmark_names_folded();
-        let name = (100_000_000u32..)
-            .map(|n| format!("_Hlk{n}"))
-            .find(|n| !taken.contains(&n.to_lowercase()))?;
+        let name = self.fresh_bookmark_name("_Hlk");
         let mut out = self.clone();
         out.edit_paragraph(path, |p| {
             p.bookmarks.push(Bookmark {
@@ -872,49 +841,6 @@ impl DocumentTree {
         });
         Some((out, name))
     }
-
-    /// Every bookmark name of the package's stories, lower-cased: Word holds
-    /// two names that differ in case for one.
-    fn bookmark_names_folded(&self) -> HashSet<String> {
-        fn walk<'a>(blocks: impl IntoIterator<Item = &'a Block>, out: &mut HashSet<String>) {
-            for_each_paragraph_nested(blocks, &mut |_, p| {
-                out.extend(p.bookmarks_at().into_iter().map(|(n, _)| n.to_lowercase()));
-                for o in &p.inline_objects {
-                    if let InlineKind::TextBox { story, .. } = &o.kind {
-                        walk(&story.body, out);
-                    }
-                }
-            });
-        }
-        let mut out = HashSet::new();
-        walk(&self.blocks, &mut out);
-        for part in self.headers.values().chain(self.footers.values()) {
-            walk(part, &mut out);
-        }
-        let notes = self.footnote_stories.values();
-        for note in notes.chain(self.endnote_stories.values()) {
-            walk(&note.body, &mut out);
-        }
-        out
-    }
-}
-
-/// `true` when a paragraph of `blocks`, at any table or text-box depth, has a
-/// bookmark `is` accepts.
-fn holds_bookmark<'a>(
-    blocks: impl IntoIterator<Item = &'a Block>,
-    is: &dyn Fn(&str) -> bool,
-) -> bool {
-    let mut found = false;
-    for_each_paragraph_nested(blocks, &mut |_, p| {
-        found = found
-            || p.bookmarks_at().iter().any(|(n, _)| is(n))
-            || p.inline_objects.iter().any(|o| {
-                matches!(&o.kind, InlineKind::TextBox { story, .. }
-                    if holds_bookmark(&story.body, is))
-            });
-    });
-    found
 }
 
 /// The bytes `old` and `new` share at their start and, after that, at their

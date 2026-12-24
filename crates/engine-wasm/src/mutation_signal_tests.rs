@@ -61,6 +61,15 @@ fn text_doc() -> DocumentTree {
 }
 
 /// [`text_doc`] with the bookmark `Mark` over its first word.
+fn go_to_mark() -> Command {
+    Command::GoToPlace {
+        place: bridge::DocumentPlace::Bookmark {
+            name: "Mark".into(),
+        },
+        select: true,
+    }
+}
+
 fn bookmark_doc() -> DocumentTree {
     let at = |offset| engine::LogicalPos::new(EngineBlockPath::top(0), offset);
     text_doc()
@@ -705,6 +714,7 @@ fn query_cases() -> Vec<Case> {
                 place: bridge::DocumentPlace::Bookmark {
                     name: "_top".into(),
                 },
+                select: false,
             },
         ),
         case(
@@ -757,26 +767,11 @@ fn query_cases() -> Vec<Case> {
             vec![],
             Command::GetReferenceTargets,
         ),
-        case(
-            "bookmarks: list",
-            bookmark_doc,
-            vec![],
-            Command::GetBookmarks,
-        ),
-        case(
-            "bookmarks: go to",
-            bookmark_doc,
-            vec![],
-            Command::GoToBookmark {
-                name: "Mark".into(),
-            },
-        ),
+        case("bookmarks: go to", bookmark_doc, vec![], go_to_mark()),
         case(
             "bookmarks: add where it is",
             bookmark_doc,
-            vec![Command::GoToBookmark {
-                name: "Mark".into(),
-            }],
+            vec![go_to_mark()],
             Command::AddBookmark {
                 name: "Mark".into(),
             },

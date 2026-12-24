@@ -425,7 +425,7 @@ const LEAVES_PICTURE: ReadonlySet<string> = new Set<Command['type']>([
     'INSERT_CAPTION',
     'INSERT_TABLE_OF_FIGURES',
     'INSERT_REFERENCE',
-    'GO_TO_BOOKMARK',
+    'GO_TO_PLACE',
     'GO_TO_MATCH',
 ]);
 

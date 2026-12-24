@@ -4,6 +4,8 @@
 
 use super::super::story_tab_tests::{apply, engine_with};
 use super::*;
+use bridge::HeaderFooterArea as Area;
+use engine::StoryRef;
 
 fn ok(e: &mut Engine, cmd: Command) -> Event {
     let label = format!("{cmd:?}");
@@ -31,13 +33,20 @@ fn add(e: &mut Engine, name: &str) -> Event {
     apply(e, Command::AddBookmark { name: name.into() })
 }
 
+fn place(name: &str, select: bool) -> Command {
+    Command::GoToPlace {
+        place: bridge::DocumentPlace::Bookmark { name: name.into() },
+        select,
+    }
+}
+
 fn go_to(e: &mut Engine, name: &str) -> Event {
-    apply(e, Command::GoToBookmark { name: name.into() })
+    apply(e, place(name, true))
 }
 
 /// `name`, with its area when it is not in the body, `(name)` when hidden.
 fn list(e: &mut Engine) -> Vec<String> {
-    let Event::Bookmarks { bookmarks } = ok(e, Command::GetBookmarks) else {
+    let Event::DocumentOutline { bookmarks, .. } = ok(e, Command::GetDocumentOutline) else {
         panic!("a list")
     };
     bookmarks
@@ -102,6 +111,8 @@ fn a_bookmark_is_added_listed_gone_to_and_deleted_each_in_one_step() {
         ((1, 6), (1, 0)),
         "all of it, seen from its start"
     );
+    ok(&mut e, place("Second", false));
+    assert_eq!(selected(&e), ((1, 0), (1, 0)), "a followed link: its start");
     go_to(&mut e, "Place");
     assert_eq!(selected(&e), ((0, 3), (0, 3)));
     assert_eq!(e.undo.depth(), depth + 2, "going there changes nothing");
@@ -136,7 +147,7 @@ fn what_word_does_not_take_is_refused_with_the_reason() {
     let (_, why) = refusal(add(&mut e, "1st"));
     assert!(why.contains("starts with a letter"), "{why}");
     let (kind, _) = refusal(go_to(&mut e, "Nowhere"));
-    assert_eq!(kind, Some(ErrorKind::InvalidArgument));
+    assert_eq!(kind, Some(ErrorKind::NoSuchTarget));
     e.selection = None;
     assert_eq!(refusal(add(&mut e, "Fine")).0, Some(ErrorKind::NoSelection));
     assert_eq!(e.undo.depth(), depth);
@@ -269,19 +280,9 @@ fn go_to_goes_from_a_header_into_a_note() {
             name: "Head".into(),
         },
     );
-    ok(
-        &mut e,
-        Command::GoToBookmark {
-            name: "Note".into(),
-        },
-    );
+    ok(&mut e, place("Note", true));
     assert!(matches!(e.active_story, StoryTarget::Note { .. }));
-    ok(
-        &mut e,
-        Command::GoToBookmark {
-            name: "Head".into(),
-        },
-    );
+    ok(&mut e, place("Head", true));
     assert!(matches!(e.active_story, StoryTarget::Header { .. }));
     ok(&mut e, Command::ExitHeaderFooter);
     assert_eq!(selected(&e), ((0, 7), (0, 7)), "behind the note's mark");
@@ -312,7 +313,7 @@ fn go_to_lays_the_document_out_as_far_as_the_bookmark() {
     };
     let before = laid(&e);
     assert!(!before.1, "the first band is not the whole document");
-    let reply = ok(&mut e, Command::GoToBookmark { name: "Far".into() });
+    let reply = ok(&mut e, place("Far", true));
     assert!(laid(&e).0 > before.0);
     assert!(matches!(reply, Event::SelectionChanged { .. }));
     assert_eq!(selected(&e), ((560, 4), (560, 0)));

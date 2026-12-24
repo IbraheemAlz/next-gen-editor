@@ -60,7 +60,7 @@ fn engine_query(q: bridge::FindQuery) -> engine::find::FindQuery {
 /// Whether the caret can be put into the story `at`: every one but a text
 /// box the layout gives no frame of its own to enter (`text_box_at_point`) —
 /// one in a header, a footer or a note, or in a table inside a table.
-fn can_enter(at: &StoryRef) -> bool {
+pub(crate) fn can_enter(at: &StoryRef) -> bool {
     let framed = |host: &EngineBlockPath| {
         use EnginePathStep::{Block, Cell};
         matches!(
@@ -74,7 +74,7 @@ fn can_enter(at: &StoryRef) -> bool {
             && at.boxes.iter().all(|(host, _)| framed(host)))
 }
 
-fn story_area(at: &StoryRef) -> Option<bridge::HeaderFooterArea> {
+pub(crate) fn story_area(at: &StoryRef) -> Option<bridge::HeaderFooterArea> {
     use bridge::HeaderFooterArea as A;
     if !at.boxes.is_empty() {
         return Some(A::TextBox);
@@ -88,8 +88,8 @@ fn story_area(at: &StoryRef) -> Option<bridge::HeaderFooterArea> {
     }
 }
 
-/// The story of a match, entered as a click enters it, once a page shows it.
-enum StoryEntry {
+/// A story entered as a click enters it, once a page shows it.
+pub(crate) enum StoryEntry {
     Body,
     Band {
         header: bool,
@@ -155,7 +155,7 @@ impl Engine {
         results
     }
 
-    fn live_story(&self) -> StoryRef {
+    pub(crate) fn live_story(&self) -> StoryRef {
         self.active_story.part().unwrap_or_else(StoryRef::body)
     }
 
@@ -376,7 +376,10 @@ impl Engine {
 
     /// How to enter `story`, the layout grown until a page shows it; `None`
     /// when none does (an even page's header in a one-page document).
-    fn story_entry(&mut self, story: &StoryRef) -> Result<Option<StoryEntry>, Box<Event>> {
+    pub(crate) fn story_entry(
+        &mut self,
+        story: &StoryRef,
+    ) -> Result<Option<StoryEntry>, Box<Event>> {
         if let Some((host, at)) = story.boxes.first() {
             let block = top_block(host);
             let page = self.lazy_nav_reach_shown(|s| {
@@ -472,7 +475,7 @@ impl Engine {
         }
     }
 
-    fn enter_story(&mut self, entry: StoryEntry) {
+    pub(crate) fn enter_story(&mut self, entry: StoryEntry) {
         match entry {
             StoryEntry::Body => {
                 self.exit_story_to_body();

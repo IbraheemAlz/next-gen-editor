@@ -726,11 +726,6 @@ pub enum Event {
         paragraph_styles: Vec<StyleGalleryEntry>,
     },
 
-    /// Issue #866 — reply to [`crate::Command::GetBookmarks`].
-    Bookmarks {
-        bookmarks: Vec<BookmarkInfo>,
-    },
-
     /// Issue #866 — reply to [`crate::Command::GetCaptionContext`].
     CaptionContext {
         subject: CaptionSubject,
@@ -750,9 +745,8 @@ pub enum Event {
     DocumentOutline {
         /// Every heading of the body that has text, in document order.
         headings: Vec<OutlineHeading>,
-        /// Every bookmark that starts in the body, in document order. Word's
-        /// hidden ones (a name starting with `_`: `_Toc…`, `_Ref…`,
-        /// `_GoBack`) are left out, as in its own lists.
+        /// Every bookmark of the document: the body's in document order, then
+        /// those of headers, footers, notes and text boxes.
         bookmarks: Vec<OutlineBookmark>,
     },
 
@@ -1001,19 +995,6 @@ macro_rules! error_kinds {
     };
 }
 
-/// Issue #866 — one bookmark of [`Event::Bookmarks`].
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
-pub struct BookmarkInfo {
-    pub name: String,
-    /// Word's own (`_Toc…`, `_Ref…`, `_GoBack`): a list shows it only when
-    /// asked.
-    pub hidden: bool,
-    /// The header, footer, note or text box it is in; absent for the body.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[tsify(optional)]
-    pub area: Option<crate::HeaderFooterArea>,
-}
-
 /// Issue #866 — something a cross-reference can name.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
 pub struct ReferenceTarget {
@@ -1168,8 +1149,16 @@ pub struct OutlineHeading {
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 pub struct OutlineBookmark {
     pub name: String,
-    /// Where the bookmark starts.
+    /// Where the bookmark starts, in its story.
     pub at: LogicalPos,
+    /// Word's own (`_Toc…`, `_Ref…`, `_GoBack`): a list shows it only when
+    /// asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// The header, footer, note or text box it is in; absent for the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub area: Option<crate::HeaderFooterArea>,
 }
 
 /// Issue #845 — one row of the results list ([`Event::FindResults`]): the

@@ -734,7 +734,10 @@ fn link_commands_replay_exactly_without_layout() {
             text: None,
         },
         type_text("s"),
-        Command::GoToPlace { place: heading },
+        Command::GoToPlace {
+            place: heading,
+            select: false,
+        },
         type_text("there "),
         Command::SetLink {
             target: Some(bridge::LinkAddress::Url {

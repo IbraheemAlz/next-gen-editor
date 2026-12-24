@@ -69,7 +69,8 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
         const evt = await cmd.getDocumentOutline();
         if (evt.type !== 'DOCUMENT_OUTLINE') return;
         setHeadings(evt.headings);
-        setBookmarks(evt.bookmarks);
+        /* Word offers the body's, and never its own hidden ones. */
+        setBookmarks(evt.bookmarks.filter((b) => !b.hidden && b.area === undefined));
     };
 
     createEffect(

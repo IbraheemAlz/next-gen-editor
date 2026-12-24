@@ -69,7 +69,7 @@ pub use block_remap::CellMove;
 /// Issue #866 — bookmarks: listed, added, deleted, and kept by an edit.
 mod bookmarks;
 pub use bookmarks::{
-    BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, check_bookmark_name, is_hidden_name,
+    BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, check_bookmark_name,
 };
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
@@ -282,7 +282,7 @@ pub use links::{LinkEdit, LinkScope, ParagraphLink, openable_url};
 mod outline;
 #[cfg(test)]
 mod outline_tests;
-pub use outline::{BookmarkPlace, OutlineHeading, is_hidden_bookmark};
+pub use outline::{OutlineHeading, is_hidden_bookmark};
 mod table_insert;
 pub use table_insert::TableSeed;
 #[cfg(test)]

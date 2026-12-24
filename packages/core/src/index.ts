@@ -321,7 +321,6 @@ export type {
     TableWidth,
     CellVerticalAlignment,
     StylePreview,
-    BookmarkInfo,
     CaptionLabel,
     CaptionNumber,
     ReferenceContent,

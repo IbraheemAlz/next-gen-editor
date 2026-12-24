@@ -3,7 +3,7 @@
  * #866): the types to refer to, what each type offers to repeat, and the
  * document's targets of a type.
  */
-import type { BookmarkInfo, LogicalPos, ReferenceContent, ReferenceTarget } from '@nge/core';
+import type { OutlineBookmark, LogicalPos, ReferenceContent, ReferenceTarget } from '@nge/core';
 import { sameLabel } from './captionModel';
 
 /** A kind of target; a caption's is its label. */
@@ -44,7 +44,7 @@ export function referenceTypes(targets: readonly ReferenceTarget[]): ReferenceTy
 export function choices(
     type: string,
     targets: readonly ReferenceTarget[],
-    bookmarks: readonly BookmarkInfo[],
+    bookmarks: readonly OutlineBookmark[],
 ): Choice[] {
     if (type === 'Bookmark')
         return bookmarks

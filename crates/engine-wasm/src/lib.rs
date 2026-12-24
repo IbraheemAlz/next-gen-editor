@@ -53,7 +53,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
-/// Issue #866 — bookmarks: the list, adding, deleting, going to one.
+/// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
 mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
@@ -11853,7 +11853,7 @@ impl Engine {
             Command::RemoveLink => self.do_remove_link(),
             Command::GetLinkContext => self.do_get_link_context(),
             Command::ResolveLinkAtPoint { page, at } => self.do_resolve_link_at_point(page, at),
-            Command::GoToPlace { place } => self.do_go_to_place(place),
+            Command::GoToPlace { place, select } => self.do_go_to_place(place, select),
             Command::GetTableProperties => self.do_get_table_properties(),
             Command::GetTableStyleGallery { accent } => self.do_get_table_style_gallery(accent),
             Command::ApplyTableStyle {
@@ -11936,7 +11936,6 @@ impl Engine {
                 content,
                 link,
             } => self.do_insert_reference(bookmark, at, content, link),
-            Command::GetBookmarks => self.do_get_bookmarks(),
             Command::GetCaptionContext { picture } => self.do_get_caption_context(picture),
             Command::InsertCaption {
                 label,
@@ -11952,7 +11951,6 @@ impl Engine {
             }
             Command::AddBookmark { name } => self.do_add_bookmark(&name),
             Command::DeleteBookmark { name } => self.do_delete_bookmark(&name),
-            Command::GoToBookmark { name } => self.do_go_to_bookmark(&name),
             Command::GoToPage { page } => self.do_go_to_page(page),
             Command::DeleteTable { path } => self.do_delete_table(path),
             Command::InsertRow {

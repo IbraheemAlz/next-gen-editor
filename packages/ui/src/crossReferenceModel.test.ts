@@ -11,8 +11,8 @@ const targets: ReferenceTarget[] = [
     { kind: 'Caption', label: 'شكل', at: at(3), text: 'شكل 1', level: 1 },
 ];
 const bookmarks = [
-    { name: 'Here', hidden: false },
-    { name: '_Ref1', hidden: true },
+    { name: 'Here', at: at(0) },
+    { name: '_Ref1', at: at(1), hidden: true },
 ];
 
 describe('crossReferenceModel (#866)', () => {

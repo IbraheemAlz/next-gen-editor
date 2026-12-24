@@ -15,7 +15,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
-    type BookmarkInfo,
+    type OutlineBookmark,
     type ReferenceContent,
     type ReferenceTarget,
 } from '@nge/core';
@@ -38,7 +38,7 @@ export const CrossReferenceDialog: Component<CrossReferenceDialogProps> = (props
     const id = createUniqueId();
     const gate = protectionGate(state, 'insertReference');
     const [targets, setTargets] = createSignal<ReferenceTarget[]>([]);
-    const [bookmarks, setBookmarks] = createSignal<BookmarkInfo[]>([]);
+    const [bookmarks, setBookmarks] = createSignal<OutlineBookmark[]>([]);
     /* The type, what to repeat and the link stay as they were chosen last. */
     const [type, setType] = createSignal('Heading');
     const [content, setContent] = createSignal<ReferenceContent>('Text');
@@ -60,9 +60,12 @@ export const CrossReferenceDialog: Component<CrossReferenceDialogProps> = (props
     };
 
     const read = async () => {
-        const [found, marks] = await Promise.all([cmd.getReferenceTargets(), cmd.getBookmarks()]);
+        const [found, places] = await Promise.all([
+            cmd.getReferenceTargets(),
+            cmd.getDocumentOutline(),
+        ]);
         setTargets(found.type === 'REFERENCE_TARGETS' ? found.targets : []);
-        setBookmarks(marks.type === 'BOOKMARKS' ? marks.bookmarks : []);
+        setBookmarks(places.type === 'DOCUMENT_OUTLINE' ? places.bookmarks : []);
         /* A label of another document's captions. */
         if (!referenceTypes(targets()).some((t) => t.id === type())) choose('Heading');
     };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BookmarkInfo } from '@nge/core';
+import type { OutlineBookmark } from '@nge/core';
 import {
     bookmarkLabel,
     bookmarkNamed,
@@ -7,13 +7,14 @@ import {
     shownBookmarks,
 } from './bookmarkModel';
 
-const ALL: BookmarkInfo[] = [
-    { name: 'Total', hidden: false },
-    { name: '_Toc100000001', hidden: true },
-    { name: 'address', hidden: false, area: 'Header' },
-    { name: 'فصل', hidden: false },
+const at = { path: { steps: [{ kind: 'BLOCK' as const, idx: 0 }] }, offset: 0 };
+const ALL: OutlineBookmark[] = [
+    { name: 'Total', at },
+    { name: '_Toc100000001', hidden: true, at },
+    { name: 'address', area: 'Header', at },
+    { name: 'فصل', at },
 ];
-const names = (list: BookmarkInfo[]) => list.map((b) => b.name);
+const names = (list: OutlineBookmark[]) => list.map((b) => b.name);
 
 describe('the bookmark list', () => {
     it('is in document order or by name, hidden ones only when asked for', () => {

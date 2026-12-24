@@ -404,7 +404,8 @@ export interface EditorCommands {
     getImageRects(): Promise<Event>;
 
     /** Issues #850 / #846 — every heading of the document in order (path,
-     *  level, text, number) and every bookmark Word would list. Resolve the
+     *  level, text, number) and every bookmark, wherever it is (`hidden`:
+     *  Word's own, which a list leaves out). Resolve the
      *  `Event` and read `headings` / `bookmarks` when it is a
      *  `DOCUMENT_OUTLINE` reply; `setSelection` to a heading's
      *  `{ path, offset: 0 }` goes to it. A pure read that does not need the
@@ -449,9 +450,10 @@ export interface EditorCommands {
     /** Issue #149 — the link under a page-local device-px point, without
      *  moving the caret (`LINK_TARGET`). */
     resolveLinkAtPoint(page: number, at: Point): Promise<Event>;
-    /** Issues #149 / #850 — put the caret at a bookmark or heading and
-     *  reveal it, also on a page that is not laid out yet. */
-    goToPlace(place: DocumentPlace): Promise<Event>;
+    /** Issues #149 / #850 / #866 — put the caret at a bookmark or heading,
+     *  whatever story it is in, and reveal it, also on a page that is not
+     *  laid out yet. `select` selects what the bookmark covers. */
+    goToPlace(place: DocumentPlace, select?: boolean): Promise<Event>;
 
     /* Tables — every method maps 1:1 onto a `Command` variant in
      * `crates/bridge/src/command.rs`. Issue #175 — `tablePath` addresses a
@@ -617,16 +619,11 @@ export interface EditorCommands {
      *  regenerates them. Unset switches take Word's defaults
      *  (`TOC \o "1-3" \h \z \u`). */
     insertToc(switches?: Partial<TocSwitches>, at?: LogicalPos): Promise<Event>;
-    /** Issue #866 — the document's bookmarks, in document order; replies
-     *  `BOOKMARKS`. */
-    getBookmarks(): Promise<Event>;
     /** Issue #866 — mark the selection (or the place of the caret) as the
      *  bookmark `name`; one of that name moves here. */
     addBookmark(name: string): Promise<Event>;
     /** Issue #866 — delete a bookmark; its text stays. */
     deleteBookmark(name: string): Promise<Event>;
-    /** Issue #866 — select what a bookmark marks, wherever it is. */
-    goToBookmark(name: string): Promise<Event>;
     /** Issue #866 — what a caption made now would stand beside, and the
      *  number each label in use takes there; replies `CAPTION_CONTEXT`.
      *  `picture` is the selected picture's place. */
@@ -638,7 +635,7 @@ export interface EditorCommands {
      *  label with their pages. `updateFields()` (F9) rebuilds it. */
     insertTableOfFigures(label: string, withNumber?: boolean): Promise<Event>;
     /** Issue #866 — the headings, numbered items, captions and notes a
-     *  cross-reference can name; the bookmarks are {@link getBookmarks}. */
+     *  cross-reference can name; the bookmarks are in {@link getDocumentOutline}. */
     getReferenceTargets(): Promise<Event>;
     /** Issue #866 — a cross-reference over the selection: `content` of a
      *  bookmark, or of a target of {@link getReferenceTargets}. */
@@ -1085,7 +1082,7 @@ function build(
         removeLink: () => dispatch({ type: 'REMOVE_LINK' }),
         getLinkContext: () => dispatch({ type: 'GET_LINK_CONTEXT' }),
         resolveLinkAtPoint: (page, at) => dispatch({ type: 'RESOLVE_LINK_AT_POINT', page, at }),
-        goToPlace: (place) => dispatch({ type: 'GO_TO_PLACE', place }),
+        goToPlace: (place, select = false) => dispatch({ type: 'GO_TO_PLACE', place, select }),
 
         getFindSeed: () => dispatch({ type: 'GET_FIND_SEED' }),
         find: (query, first_row, rows) => dispatch({ type: 'FIND', query, first_row, rows }),
@@ -1215,10 +1212,8 @@ function build(
                 at: at ?? currentCaret(),
                 switches: { ...DEFAULT_TOC_SWITCHES, ...switches },
             }),
-        getBookmarks: () => dispatch({ type: 'GET_BOOKMARKS' }),
         addBookmark: (name) => dispatch({ type: 'ADD_BOOKMARK', name }),
         deleteBookmark: (name) => dispatch({ type: 'DELETE_BOOKMARK', name }),
-        goToBookmark: (name) => dispatch({ type: 'GO_TO_BOOKMARK', name }),
         getCaptionContext: (picture) =>
             dispatch({ type: 'GET_CAPTION_CONTEXT', picture }),
         insertTableOfFigures: (label, withNumber = true) =>

@@ -1392,9 +1392,6 @@ pub enum Command {
         op: SelectionFormat,
     },
 
-    /// Issue #866 — the document's bookmarks, in document order. A pure
-    /// read; replies [`crate::Event::Bookmarks`].
-    GetBookmarks,
     /// Issue #866 — mark the live selection as the bookmark `name`; a caret
     /// marks the place it stands at. A bookmark of that name moves here. The
     /// selection stays; one undo step. Refused with `InvalidArgument` for a
@@ -1405,12 +1402,6 @@ pub enum Command {
     },
     /// Issue #866 — delete the bookmark `name`; the text it marks stays.
     DeleteBookmark {
-        name: String,
-    },
-    /// Issue #866 — select what the bookmark `name` marks and reveal it:
-    /// enters the header, note or text box it is in, and lays the document
-    /// out as far as needed.
-    GoToBookmark {
         name: String,
     },
 
@@ -1451,7 +1442,7 @@ pub enum Command {
 
     /// Issue #866 — what a cross-reference can name: the numbered items,
     /// headings, captions and notes of the body, in document order (the
-    /// bookmarks are [`Self::GetBookmarks`]). A pure read; replies
+    /// bookmarks are in [`Self::GetDocumentOutline`]). A pure read; replies
     /// [`crate::Event::ReferenceTargets`].
     GetReferenceTargets,
     /// Issue #866 — Word's Insert Cross-reference over the live selection,
@@ -1578,12 +1569,18 @@ pub enum Command {
         page: u32,
         at: Point,
     },
-    /// Issues #149 / #850 — put the caret at a place of the document and
-    /// reveal it: a followed link, an entry of the navigation pane. Leaves a
-    /// header, note or text box; lays the document out as far as needed. A
-    /// place that is gone is `NoSuchTarget`.
+    /// Issues #149 / #850 / #866 — put the caret at a place of the document,
+    /// in whatever story it is, and reveal it: a followed link, an entry of
+    /// the navigation pane, the Bookmark dialog. Lays the document out as far
+    /// as needed. A place that is gone is `NoSuchTarget`; one no page shows
+    /// (an unused header) or the caret cannot be put in is
+    /// `UnsupportedHere`. Nothing has moved then.
     GoToPlace {
         place: DocumentPlace,
+        /// Select what the bookmark covers, as Word's Go To does; the caret
+        /// is the end it starts at.
+        #[serde(default)]
+        select: bool,
     },
     /// Issue #860 — the colour of every page (`<w:background w:color>` with
     /// `<w:displayBackgroundShape/>`); absent takes it away. One undo step,

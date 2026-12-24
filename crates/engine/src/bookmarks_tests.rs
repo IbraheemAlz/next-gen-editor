@@ -3,7 +3,7 @@
 //! Word's own documentation ("Troubleshoot bookmarks").
 
 use super::*;
-use crate::{Bookmark, MarkerRole, RowDelete, Table, TableCell, TableRow};
+use crate::{Bookmark, MarkerRole, RowDelete, Table, TableCell, TableRow, is_hidden_bookmark};
 
 fn para(text: &str) -> Block {
     Block::Paragraph(Paragraph {
@@ -105,7 +105,7 @@ fn a_name_starts_with_a_letter_and_holds_letters_digits_and_underscores() {
     ] {
         assert_eq!(check_bookmark_name(name), Err(why), "{name}");
     }
-    assert!(is_hidden_name("_GoBack") && !is_hidden_name("Go_Back"));
+    assert!(is_hidden_bookmark("_GoBack") && !is_hidden_bookmark("Go_Back"));
 }
 
 #[test]

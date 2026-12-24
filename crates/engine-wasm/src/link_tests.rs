@@ -35,22 +35,22 @@ fn body(text: &str) -> engine::Block {
 /* ---- the document's outline ---------------------------------------- */
 
 /// Issue #850 — one query lists the headings in document order (path,
-/// level, text) and the bookmarks Word would list; it changes nothing.
+/// level, text) and the bookmarks, Word's own marked as hidden; it changes
+/// nothing.
 #[test]
-fn the_outline_query_lists_headings_and_visible_bookmarks() {
+fn the_outline_query_lists_headings_and_bookmarks() {
     let mut marked = engine::Paragraph {
         text: "Some text".into(),
         ..Default::default()
     };
-    let start = |at, name: &str| {
-        engine::SourceMarker::verbatim(
-            at,
-            format!(r#"<w:bookmarkStart w:id="1" w:name="{name}"/>"#).into_bytes(),
-        )
+    let place = |at, id: u32, name: &str| {
+        let start = format!(r#"<w:bookmarkStart w:id="{id}" w:name="{name}"/>"#);
+        let xml = format!(r#"{start}<w:bookmarkEnd w:id="{id}"/>"#);
+        engine::SourceMarker::verbatim(at, xml.into_bytes())
     };
     marked.source_markup = Some(Box::new(engine::SourceMarkup {
         text_len: 9,
-        markers: vec![start(0, "_GoBack"), start(5, "Budget")],
+        markers: vec![place(0, 1, "_GoBack"), place(5, 2, "Budget")],
         ..Default::default()
     }));
     let mut e = tests::test_engine_with_doc(DocumentTree::from_blocks(vec![
@@ -80,11 +80,14 @@ fn the_outline_query_lists_headings_and_visible_bookmarks() {
     );
     assert_eq!(
         bookmarks,
-        [bridge::OutlineBookmark {
-            name: "Budget".into(),
-            at: bpos_top(1, 5),
-        }],
-        "Word's hidden bookmarks are left out"
+        [("_GoBack", 0, true), ("Budget", 5, false)].map(|(name, at, hidden)| {
+            bridge::OutlineBookmark {
+                name: name.into(),
+                at: bpos_top(1, at),
+                hidden,
+                area: None,
+            }
+        })
     );
     assert_eq!((e.undo.depth(), e.mutation_seq), (depth, seq));
 }
@@ -508,6 +511,7 @@ fn links_work_in_every_story() {
                 place: DocumentPlace::Heading {
                     path: BridgeBlockPath::top(0),
                 },
+                select: false,
             },
         );
         assert_eq!(caret_of(&evt), (bpos_top(0, 0), true), "{area:?}");
@@ -552,6 +556,7 @@ fn a_far_place_is_laid_out_and_reached() {
             place: DocumentPlace::Heading {
                 path: BridgeBlockPath::top(1500),
             },
+            select: false,
         },
     );
     assert!(laid(&e) > before, "{before} -> {}", laid(&e));

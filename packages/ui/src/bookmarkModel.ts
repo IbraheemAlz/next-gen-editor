@@ -3,17 +3,17 @@
  * the list shows and in which order, which one the typed name means, and
  * what is wrong with a name.
  */
-import type { BookmarkInfo } from '@nge/core';
+import type { OutlineBookmark } from '@nge/core';
 
 export type BookmarkSort = 'name' | 'location';
 
 /** `_Toc…` and `_Ref…` are Word's own: shown only when asked for. `all` is
  *  in document order, which is "by location". */
 export function shownBookmarks(
-    all: readonly BookmarkInfo[],
+    all: readonly OutlineBookmark[],
     sort: BookmarkSort,
     withHidden: boolean,
-): BookmarkInfo[] {
+): OutlineBookmark[] {
     const shown = all.filter((b) => withHidden || !b.hidden);
     if (sort === 'location') return shown;
     return shown.sort((a, b) => a.name.localeCompare(b.name));
@@ -21,9 +21,9 @@ export function shownBookmarks(
 
 /** The bookmark `name` means: names are the same whatever their case. */
 export function bookmarkNamed(
-    all: readonly BookmarkInfo[],
+    all: readonly OutlineBookmark[],
     name: string,
-): BookmarkInfo | undefined {
+): OutlineBookmark | undefined {
     const wanted = name.trim().toLowerCase();
     return all.find((b) => b.name.toLowerCase() === wanted);
 }
@@ -47,7 +47,7 @@ export function nameProblem(name: string): string | undefined {
     return undefined;
 }
 
-const AREA_TEXT: Record<NonNullable<BookmarkInfo['area']>, string> = {
+const AREA_TEXT: Record<NonNullable<OutlineBookmark['area']>, string> = {
     Header: 'header',
     Footer: 'footer',
     Footnote: 'footnote',
@@ -56,6 +56,6 @@ const AREA_TEXT: Record<NonNullable<BookmarkInfo['area']>, string> = {
 };
 
 /** The row's text: the name, and where it is when not in the body. */
-export function bookmarkLabel(b: BookmarkInfo): string {
+export function bookmarkLabel(b: OutlineBookmark): string {
     return b.area === undefined ? b.name : `${b.name} (${AREA_TEXT[b.area]})`;
 }

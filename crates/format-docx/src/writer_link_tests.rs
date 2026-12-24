@@ -766,7 +766,10 @@ fn a_link_to_a_heading_is_an_anchor_and_a_bookmark() {
     let link = format!(r#"<w:hyperlink w:history="1" w:anchor="{name}">"#);
     assert!(body.contains(&link), "{body}");
     assert!(body.contains(&format!(r#" w:name="{name}"/>"#)), "{body}");
-    assert_eq!(back.anchor_place(&name), Some(at(1, 0)));
+    assert_eq!(
+        back.anchor_place(&name).map(|(_, b)| b.start),
+        Some(at(1, 0))
+    );
     let (again, same) = back
         .with_place_bookmark(&BlockPath::top(1))
         .expect("a place");

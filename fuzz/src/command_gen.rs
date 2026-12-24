@@ -43,10 +43,10 @@ use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
     Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
     BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties, BridgeTabKind,
-    BridgeTabStop, Command, Direction, FieldKind, HeaderFooterArea, ImageBlob, ImageFit,
-    ImageWrapMode, InsertSide, ListKind, LogicalPos, LogicalRange, MoveDirection, PageOrientation,
-    SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop,
-    UnderlineStyle,
+    BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea, ImageBlob,
+    ImageFit, ImageWrapMode, InsertSide, ListKind, LogicalPos, LogicalRange, MoveDirection,
+    PageOrientation, SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch,
+    TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1800,7 +1800,10 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
             picture: None,
         },
         0 | 1 => Command::AddBookmark { name: name(u)? },
-        2 => Command::GoToBookmark { name: name(u)? },
+        2 => Command::GoToPlace {
+            place: DocumentPlace::Bookmark { name: name(u)? },
+            select: u.arbitrary().ok()?,
+        },
         _ => Command::DeleteBookmark { name: name(u)? },
     })
 }
@@ -2254,7 +2257,6 @@ classify_variants! {
     PasteFormatting => false,
     ChangeCase { .. } => false,
     FormatSelection { .. } => false,
-    GetBookmarks => false,
     GetCaptionContext { .. } => true,
     InsertCaption { .. } => true,
     GetReferenceTargets => false,
@@ -2262,7 +2264,6 @@ classify_variants! {
     InsertTableOfFigures { .. } => true, // gen_reference_command (#866)
     AddBookmark { .. } => true,
     DeleteBookmark { .. } => true,
-    GoToBookmark { .. } => true,
     GoToPage { .. } => true, // gen_selection_command (#850)
     GetDocumentOutline => false,
     GetFindSeed => false,
@@ -2275,7 +2276,7 @@ classify_variants! {
     RemoveLink => false,
     GetLinkContext => false,
     ResolveLinkAtPoint { .. } => false,
-    GoToPlace { .. } => false,
+    GoToPlace { .. } => true, // gen_reference_command (#866)
     SetPageColor { .. } => false,
     SetWatermark { .. } => false,
     InsertHorizontalLine => false,
@@ -3079,7 +3080,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 155;
+        const EXPECTED_VARIANT_COUNT: usize = 153;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
