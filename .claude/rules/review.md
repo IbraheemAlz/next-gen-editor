@@ -64,7 +64,8 @@ paths:
   else** (`ProtectionClass::Recorded`, #814). A command joins the class with its
   row in `recorded_class_tests`, which proves its whole record. A new command
   left out of it closes every control that asks about it together with others
-  (the menu of breaks, #1077).
+  (the menu of breaks, #1077). A command of the class that would change what a
+  style says is refused by its result (`refuse_restyled`, #1419).
 - **A new line behind an old one** ends with the old mark where nothing it could
   join follows or a section ends there: `Paragraph::take_over_mark` (#1216). A
   new paragraph that runs on in an old one takes nothing of its look away:

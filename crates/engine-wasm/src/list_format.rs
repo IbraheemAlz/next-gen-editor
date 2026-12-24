@@ -121,6 +121,10 @@ impl Engine {
         range: BridgeLogicalRange,
         format: bridge::ListFormat,
     ) -> Event {
+        let cmd = Command::SetListFormat {
+            range: Some(range.clone()),
+            format: format.clone(),
+        };
         let format = match read(format) {
             Ok(format) => format,
             Err(why) => {
@@ -140,9 +144,13 @@ impl Engine {
             ListReach::Items
         };
         let paths = self.formatted_paragraphs_in(&doc, &start, &end);
-        let changed = doc
-            .try_set_list_format(&paths, &format, reach)
-            .map(|after| self.with_review(|review| after.settle_list_changes(&doc, review)));
+        let changed = doc.try_set_list_format(&paths, &format, reach);
+        let restyled = changed.as_ref();
+        if let Some(refused) = restyled.and_then(|after| self.refuse_restyled(&cmd, &doc, after)) {
+            return refused;
+        }
+        let changed =
+            changed.map(|after| self.with_review(|review| after.settle_list_changes(&doc, review)));
         let said = match format {
             ListFormat::Marker(ListMarker::Bullet { .. })
             | ListFormat::Scheme(ListScheme::Signs) => "Bullet list",

@@ -6,7 +6,8 @@ use super::review_record_tests::{caret, check, done, open, parts, save, track};
 use super::story_tab_tests::{apply, engine_with};
 use super::*;
 use bridge::{
-    ErrorKind, HeaderFooterArea as Area, HeadingNumbering, HeadingNumbers, ListNumbering,
+    ErrorKind, HeaderFooterArea as Area, HeadingNumbering, HeadingNumbers, ListFormat,
+    ListNumbering, ProtectionMode,
 };
 use format_docx::test_fixtures as fixtures;
 
@@ -371,4 +372,46 @@ fn a_numbered_heading_starts_at_any_number() {
     caret(&mut e, 2, 0);
     tab(&mut e, false);
     assert_eq!(markers(&e), "Chapter 3 3.1 3.2 3.3");
+}
+
+/// Issue #1419 — a format chosen for a list the styles make changes the
+/// styles, for every heading and on no record: a document that takes recorded
+/// changes only keeps them. A list of its own is on the record.
+#[test]
+fn a_document_for_tracked_changes_keeps_the_numbers_of_its_styles() {
+    let mut e = headings("112x");
+    done(number(&mut e, Some(numbers("", false))));
+    done(apply(
+        &mut e,
+        Command::ProtectDocument {
+            mode: ProtectionMode::TrackedChanges,
+            password: None,
+            seal: None,
+            withheld: false,
+        },
+    ));
+    let roman = |e: &mut Engine, block: u32| {
+        caret(e, block, 0);
+        let format = ListFormat::Number {
+            format: "upperRoman".into(),
+            pattern: None,
+            before: String::new(),
+            after: ".".into(),
+        };
+        let range = None;
+        apply(e, Command::SetListFormat { range, format })
+    };
+    let before = parts(&save(&mut e));
+    assert_eq!(markers(&e), "1 2 2.1 |");
+    let evt = roman(&mut e, 0);
+    assert!(refused(&evt, ErrorKind::Protected), "{evt:?}");
+    assert_eq!(markers(&e), "1 2 2.1 |");
+    assert_eq!(before, parts(&save(&mut e)));
+
+    done(roman(&mut e, 3));
+    assert_eq!(markers(&e), "1 2 2.1 I.");
+    let (password, proven) = (None, false);
+    done(apply(&mut e, Command::StopProtection { password, proven }));
+    done(apply(&mut e, Command::RejectAllRevisions));
+    assert_eq!(markers(&e), "1 2 2.1 |");
 }
