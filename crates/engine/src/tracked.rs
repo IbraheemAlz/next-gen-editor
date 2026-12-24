@@ -335,9 +335,10 @@ impl DocumentTree {
                 if let Some((_, like)) = &halves {
                     /* A rejection takes the look of the mark from the text in
                     front of it, or from here: then it is on the record. */
-                    let of_text_in_front = right.text.is_empty() && !new_line;
-                    let mark = if of_text_in_front { like } else { original };
-                    right.mark_style = mark.mark_style.clone();
+                    match right.text.is_empty() && !new_line {
+                        true => right.set_mark_look(like.mark_look()),
+                        false => right.mark_style = original.mark_style.clone(),
+                    }
                 }
                 let settled = right.settle_props_change(original, review);
                 (settled || halves.is_some()).then_some(right)
@@ -358,7 +359,7 @@ impl DocumentTree {
             let _ = mutate_paragraph_in_top(&mut blocks, &path, |p| {
                 p.mark_revisions = new_mark;
                 if let Some((like, _)) = halves.as_ref().filter(|_| new_line) {
-                    p.mark_style = like.mark_style.clone();
+                    p.set_mark_look(like.mark_look());
                 }
                 p.dirty = true;
             });

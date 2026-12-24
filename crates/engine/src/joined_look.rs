@@ -21,7 +21,7 @@ use crate::revisions::{holds_only_new_text, resolve_text_revisions};
 use crate::tracked_format::Look;
 use crate::{
     BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, ReviewStamp, Revision, RevisionKind,
-    SpanStyle, bump_last_block_index, envelope, mutate_paragraph_in_top, recompute_paragraph_props,
+    bump_last_block_index, envelope, mutate_paragraph_in_top, recompute_paragraph_props,
 };
 
 /// The blocks `first..=last` of one list: one paragraph once every change is
@@ -74,16 +74,10 @@ impl Paragraph {
             if !new {
                 self.record_mark_format_change(stamp.author, stamp.date);
             }
-            /* One that says nothing says so: `None` is the mark as its file
-            spells it. */
-            self.mark_style = Some(Box::new(like.mark_look()));
+            self.set_mark_look(like.mark_look());
             self.drop_restored_mark_change(look);
         }
         self.dirty = true;
-    }
-
-    fn mark_look(&self) -> SpanStyle {
-        self.mark_style.as_deref().cloned().unwrap_or_default()
     }
 
     /// `other` is set as this paragraph is.
