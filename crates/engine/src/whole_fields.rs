@@ -283,7 +283,12 @@ pub(crate) fn pieces_inside(
         let (from, to) = *gap.unwrap_or(&(at, at));
         let front = from == 0 && marks.0;
         let back = to as usize == p.text.len() && marks.1;
-        (front || back) && (front || from < at) && (back || at < to)
+        match (front, back) {
+            (true, true) => true,
+            (true, false) => at < to,
+            (false, true) => from < at,
+            (false, false) => false,
+        }
     };
     let inside = pieces(p).into_iter().filter(|piece| goes(piece.at));
     inside.map(|piece| (0, path.clone(), piece.place)).collect()
