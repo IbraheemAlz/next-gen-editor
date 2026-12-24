@@ -1,13 +1,13 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, burst, openTab, ribbonTool, settle } from './helpers/editor';
-import { protectionSettingsXml, readZipEntry, storedDocx } from './helpers/docx';
+import { boot, burst, openTab, ribbonTool } from './helpers/editor';
+import { protectionSettingsXml, storedDocx } from './helpers/docx';
 import { newDocument, saveFile } from './helpers/files';
 import type { Framed } from './helpers/framed-pictures';
-import { clientPoint, textBoxes } from './helpers/images';
 import { open } from './helpers/picture-places';
 import { layoutOptions, undoButton, wrapNow, wrapRow, wrapText } from './helpers/picture-tools';
+import { STAYS, boxes, change, click, handles, on, pull, saved, theBox } from './helpers/text-boxes';
 
 /* Issue #167 — a text box is an object by its border and a text by its inside.
  * Real mouse and keys; evidence is what the engine lists (`GET_IMAGE_RECTS`),
@@ -18,76 +18,6 @@ test.use({ viewport: { width: 1280, height: 1400 } });
 const NESTED = fileURLToPath(
     new URL('../../crates/format-docx/tests/fixtures/text_boxes_nested.docx', import.meta.url),
 );
-
-const handles = (page: Page) => page.locator('.image-handles');
-
-/** The boxes the engine lists, an outer one in front of those in it. */
-async function boxes(page: Page): Promise<Framed[]> {
-    await settle(page);
-    return (await textBoxes(page)) as Framed[];
-}
-
-const theBox = async (page: Page): Promise<Framed> => (await boxes(page))[0]!;
-
-/** Client coordinates of the box's own `(fx, fy)`. A quarter along an edge is
- *  border and no handle. */
-async function on(
-    page: Page,
-    box: Framed,
-    fx: number,
-    fy: number,
-): Promise<{ x: number; y: number }> {
-    return clientPoint(page, box.rect.x + fx * box.rect.w, box.rect.y + fy * box.rect.h);
-}
-
-async function click(page: Page, box: Framed, fx: number, fy: number): Promise<void> {
-    await settle(page);
-    const p = await on(page, box, fx, fy);
-    await page.mouse.click(p.x, p.y);
-    await settle(page);
-}
-
-async function pull(
-    page: Page,
-    from: { x: number; y: number },
-    dx: number,
-    dy: number,
-): Promise<void> {
-    await page.mouse.move(from.x, from.y);
-    await page.mouse.down();
-    await page.mouse.move(from.x + dx / 2, from.y + dy / 2, { steps: 4 });
-    await page.mouse.move(from.x + dx, from.y + dy, { steps: 4 });
-    await page.mouse.up();
-    await settle(page);
-}
-
-/** How far the box went and grew since `was`, CSS px. */
-async function change(page: Page, was: Framed): Promise<Record<'x' | 'y' | 'w' | 'h', number>> {
-    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
-    const { rect } = await theBox(page);
-    /* `|| 0`: no minus zero in a comparison. */
-    const by = (side: 'x' | 'y' | 'w' | 'h') =>
-        Math.round((rect[side] - was.rect[side]) / dpr) || 0;
-    return { x: by('x'), y: by('y'), w: by('w'), h: by('h') };
-}
-
-const STAYS = { x: 0, y: 0, w: 0, h: 0 };
-
-const words = (xml: string): string =>
-    [...xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('');
-
-/** What the document says around its boxes, and in each of them. */
-async function saved(page: Page): Promise<{ body: string; boxes: string[]; xml: string }> {
-    const xml = readZipEntry(await saveFile(page), 'word/document.xml');
-    /* Each box is there twice, the second time for a reader of VML. */
-    const once = xml.replace(/<mc:Fallback>.*?<\/mc:Fallback>/gs, '');
-    const inside = /<w:txbxContent>(.*?)<\/w:txbxContent>/gs;
-    return {
-        body: words(once.replace(inside, '')),
-        boxes: [...once.matchAll(inside)].map((m) => words(m[1]!)),
-        xml,
-    };
-}
 
 /** "around" on an empty page with a text box behind it that says "box". */
 async function withBox(page: Page): Promise<Framed> {

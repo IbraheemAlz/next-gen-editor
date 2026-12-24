@@ -48,7 +48,19 @@ impl InlineKind {
 /// Never past Word's 22 in (#459), whoever calls.
 pub(crate) fn resize(io: &mut InlineObject, width_emu: i64, height_emu: i64) -> bool {
     let extent = (clamp_extent_emu(width_emu), clamp_extent_emu(height_emu));
+    let fits = io.fits_its_text();
     match &mut io.kind {
+        /* Issue #163 - of a box that fits its text only the width is the
+        user's; the height is the text's from now on, so pulling at the bottom
+        of a box that was too high brings it back to its text. */
+        InlineKind::TextBox {
+            width_emu, story, ..
+        } if fits => {
+            let changed = *width_emu != extent.0 || !story.dirty;
+            *width_emu = extent.0;
+            story.dirty = true;
+            changed
+        }
         InlineKind::Image {
             width_emu,
             height_emu,

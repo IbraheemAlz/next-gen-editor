@@ -125,6 +125,7 @@ mod run_marks;
 mod save_report;
 mod section_start;
 mod shape_layout;
+mod text_box_fit;
 mod text_box_object;
 mod text_effects;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
@@ -3663,6 +3664,8 @@ fn build_inline_object_infos(
                 height_emu,
                 story,
             } => {
+                let height_emu =
+                    &text_box_fit::height_emu(obj, fonts, cfg, scale, sctx).unwrap_or(*height_emu);
                 let mut glyph = text_box_glyph(
                     story,
                     *width_emu,
@@ -3873,12 +3876,105 @@ fn story_has_frame_float(blocks: &[engine::Block], boxes: bool) -> bool {
     })
 }
 
+/// The story of a text box set into a content rectangle of `size`, in its own
+/// style context (`ctx.sctx`, [`StyleContext::in_box`]) and with what its shape
+/// gives text that names no `color`: the blocks from the top on, and the
+/// floats anchored in them (nested boxes still without a frame).
+fn flow_box_story(
+    story: &engine::TextBoxStory,
+    size: layout::Size,
+    color: Option<[u8; 4]>,
+    ctx: &TextBoxLayoutCtx<'_>,
+    cache: &mut LayoutCache,
+    comp: Option<&CompositionState>,
+    notes: &mut Vec<layout::LayoutDegradation>,
+) -> (Vec<LayoutBlock>, Vec<layout::FloatBox>) {
+    let defaults = shape_layout::text_defaults(ctx.sctx, color);
+    let sctx = StyleContext {
+        run_defaults: defaults.as_ref().unwrap_or(ctx.sctx.run_defaults),
+        ..ctx.sctx
+    };
+    let lay = |plan: &layout::WrapPlan, cache: &mut LayoutCache| {
+        layout_story_blocks_cut(
+            &story.body,
+            size.width,
+            ctx.fonts,
+            ctx.cfg,
+            ctx.scale,
+            sctx,
+            cache,
+            comp,
+            plan,
+        )
+    };
+    let mut plan = layout::WrapPlan::new();
+    let blocks = lay(&plan, cache);
+    let boxes = sctx.boxes < MAX_TEXT_BOX_LAYOUT_DEPTH;
+    if !story_has_frame_float(&story.body, boxes) {
+        return (blocks, Vec::new());
+    }
+    /* The pseudo page keys its wrap plan by top-level block index; the
+    story's own `source_paragraph_id`s are put back after. */
+    let saved: Vec<Option<u32>> = blocks
+        .iter()
+        .map(|bk| bk.as_paragraph().map(|p| p.source_paragraph_id))
+        .collect();
+    let build = |mut blocks: Vec<LayoutBlock>| {
+        for (i, bk) in blocks.iter_mut().enumerate() {
+            if let LayoutBlock::Paragraph(p) = bk {
+                p.source_paragraph_id = i as u32;
+            }
+        }
+        let mut page = layout::story_frame_page(blocks, size, ctx.page_number);
+        let mut floats = layout::resolve_page_floats(&page);
+        /* Nested text boxes (under the cap) and — issue #197 —
+        floating pictures: both are floats of the box story. A box
+        past the cap keeps its place in the story unresolved. */
+        floats.retain(|nf| boxes || nf.text_box.is_none());
+        page.floats = floats;
+        page
+    };
+    let mut page = build(blocks);
+    if page
+        .floats
+        .iter()
+        .any(|nf| nf.wrap.cuts_text() && !nf.hidden)
+    {
+        let mut conv = layout::WrapConvergence::new(ctx.cfg.line_height * ctx.scale);
+        loop {
+            match conv.observe(std::slice::from_mut(&mut page), &plan) {
+                layout::WrapVerdict::Converged | layout::WrapVerdict::Capped => break,
+                layout::WrapVerdict::Continue(next) => {
+                    plan = next;
+                    page = build(lay(&plan, cache));
+                }
+            }
+        }
+        notes.extend(conv.take_notes());
+    }
+    let mut blocks = page.blocks;
+    for (bk, id) in blocks.iter_mut().zip(saved) {
+        if let (LayoutBlock::Paragraph(p), Some(id)) = (bk, id) {
+            p.source_paragraph_id = id;
+        }
+    }
+    (blocks, page.floats)
+}
+
+/// How far down stacked `blocks` reach.
+fn flow_height(blocks: &[LayoutBlock]) -> f32 {
+    blocks
+        .iter()
+        .map(|bk| bk.origin().y + bk.size().height)
+        .fold(0.0_f32, f32::max)
+}
+
 /// Issue #83 / #165 — lay the story of the text-box float `f` into its
-/// [`layout::TextBoxFrame`] at `depth` (1 = a page float).
+/// [`layout::TextBoxFrame`]; `ctx` is the context the box is anchored in.
 ///
 /// The story's blocks stack at the content-rect width through the
-/// cached paragraph / table pipeline. When the story carries a nested
-/// box (and `depth` is under [`MAX_TEXT_BOX_LAYOUT_DEPTH`]) the content
+/// cached paragraph / table pipeline ([`flow_box_story`]). When the story
+/// carries a nested box (up to [`MAX_TEXT_BOX_LAYOUT_DEPTH`]) the content
 /// rect becomes a margin-less pseudo page (`layout::story_frame_page`):
 /// `resolve_page_floats` places the nested box against the parent (a
 /// nested box IS a float of its parent's story), and the body's own
@@ -3897,7 +3993,6 @@ fn lay_text_box_frame(
     cache: &mut LayoutCache,
     comp: Option<&CompositionState>,
     nested_comp: Option<(&EngineBlockPath, u32, &CompositionState)>,
-    depth: u32,
     notes: &mut Vec<layout::LayoutDegradation>,
 ) {
     let (width, height) = (f.size.width, f.size.height);
@@ -3908,96 +4003,36 @@ fn lay_text_box_frame(
     let inner_w = (width - l - r).max(1.0);
     let inner_h = (height - t - b).max(0.0);
     let story = Arc::clone(&tb.source.story);
-    let defaults = shape_layout::text_defaults(ctx.sctx, tb.source.text_color);
-    let sctx = StyleContext {
-        run_defaults: defaults.as_ref().unwrap_or(ctx.sctx.run_defaults),
-        ..ctx.sctx.on(tb.source.ground)
+    let inside = TextBoxLayoutCtx {
+        sctx: ctx.sctx.in_box(tb.source.ground),
+        ..*ctx
     };
-    let lay = |plan: &layout::WrapPlan, cache: &mut LayoutCache| {
-        layout_story_blocks_cut(
-            &story.body,
-            inner_w,
-            ctx.fonts,
-            ctx.cfg,
-            ctx.scale,
-            sctx,
-            cache,
-            comp,
-            plan,
-        )
+    let size = layout::Size {
+        width: inner_w,
+        height: inner_h,
     };
-    let mut plan = layout::WrapPlan::new();
-    let mut blocks = lay(&plan, cache);
-    let mut nested: Vec<layout::FloatBox> = Vec::new();
-    let boxes = depth < MAX_TEXT_BOX_LAYOUT_DEPTH;
-    if story_has_frame_float(&story.body, boxes) {
-        let size = layout::Size {
-            width: inner_w,
-            height: inner_h,
-        };
-        /* The pseudo page keys its wrap plan by top-level block index;
-        the story's own `source_paragraph_id`s are put back after. */
-        let saved: Vec<Option<u32>> = blocks
-            .iter()
-            .map(|bk| bk.as_paragraph().map(|p| p.source_paragraph_id))
-            .collect();
-        let build = |mut blocks: Vec<LayoutBlock>| {
-            for (i, bk) in blocks.iter_mut().enumerate() {
-                if let LayoutBlock::Paragraph(p) = bk {
-                    p.source_paragraph_id = i as u32;
-                }
-            }
-            let mut page = layout::story_frame_page(blocks, size, ctx.page_number);
-            let mut floats = layout::resolve_page_floats(&page);
-            /* Nested text boxes (under the cap) and — issue #197 —
-            floating pictures: both are floats of the box story. A box
-            past the cap keeps its place in the story unresolved. */
-            floats.retain(|nf| boxes || nf.text_box.is_none());
-            page.floats = floats;
-            page
-        };
-        let mut page = build(blocks);
-        if page
-            .floats
-            .iter()
-            .any(|nf| nf.wrap.cuts_text() && !nf.hidden)
-        {
-            let mut conv = layout::WrapConvergence::new(ctx.cfg.line_height * ctx.scale);
-            loop {
-                match conv.observe(std::slice::from_mut(&mut page), &plan) {
-                    layout::WrapVerdict::Converged | layout::WrapVerdict::Capped => break,
-                    layout::WrapVerdict::Continue(next) => {
-                        plan = next;
-                        page = build(lay(&plan, cache));
-                    }
-                }
-            }
-            notes.extend(conv.take_notes());
-        }
-        blocks = page.blocks;
-        nested = page.floats;
-        for (bk, id) in blocks.iter_mut().zip(saved) {
-            if let (LayoutBlock::Paragraph(p), Some(id)) = (bk, id) {
-                p.source_paragraph_id = id;
-            }
-        }
-        let story_paths: Vec<EngineBlockPath> =
-            (0..blocks.len() as u32).map(EngineBlockPath::top).collect();
-        let inside = TextBoxLayoutCtx {
-            sctx: ctx.sctx.on(tb.source.ground),
-            ..*ctx
-        };
-        for nf in nested.iter_mut().filter(|nf| nf.text_box.is_some()) {
-            let inner_comp = nested_comp.and_then(|(h, a, c)| {
-                (nf.at == a && float_host_path(&story_paths, nf).as_ref() == Some(h)).then_some(c)
-            });
-            lay_text_box_frame(nf, &inside, cache, inner_comp, None, depth + 1, notes);
-        }
+    let (mut blocks, mut nested) = flow_box_story(
+        &story,
+        size,
+        tb.source.text_color,
+        &inside,
+        cache,
+        comp,
+        notes,
+    );
+    let story_paths: Vec<EngineBlockPath> =
+        (0..blocks.len() as u32).map(EngineBlockPath::top).collect();
+    for nf in nested.iter_mut().filter(|nf| nf.text_box.is_some()) {
+        let inner_comp = nested_comp.and_then(|(h, a, c)| {
+            (nf.at == a && float_host_path(&story_paths, nf).as_ref() == Some(h)).then_some(c)
+        });
+        lay_text_box_frame(nf, &inside, cache, inner_comp, None, notes);
     }
-    let used = blocks
-        .iter()
-        .map(|bk| bk.origin().y + bk.size().height)
-        .fold(0.0_f32, f32::max);
+    /* Issue #163 — a box that fits its text holds the space after it too. */
+    let used = match story.auto_fit {
+        true => layout::stacked_height(&blocks),
+        false => flow_height(&blocks),
+    };
     let spare = (inner_h - used).max(0.0);
     let shift = match tb.source.v_align {
         engine::TextBoxVAlign::Top => 0.0,
@@ -4182,6 +4217,9 @@ struct StyleContext<'a> {
     ground: Ground,
     /// See [`Self::measuring`].
     measuring: bool,
+    /// Issue #163 — how many text boxes the paragraphs stand in
+    /// ([`Self::in_box`]).
+    boxes: u32,
 }
 
 impl<'a> StyleContext<'a> {
@@ -4201,6 +4239,7 @@ impl<'a> StyleContext<'a> {
             note_markers: None,
             note_self_mark: None,
             measuring: false,
+            boxes: 0,
             theme,
             theme_key: theme.map_or(0, |t| {
                 use std::hash::{Hash, Hasher};
@@ -4218,6 +4257,21 @@ impl<'a> StyleContext<'a> {
         StyleContext {
             ground: fill.or(self.ground),
             ..self
+        }
+    }
+
+    /// Issue #163 — this context for the story of a text box anchored in it,
+    /// filled with `fill`: whatever the paragraph around the box stands in (a
+    /// table cell, a note) says nothing about the text inside it.
+    fn in_box(self, fill: Option<[u8; 4]>) -> Self {
+        StyleContext {
+            cascade: self.cascade.in_table_cell(None),
+            hidden: self.hidden.in_table_cell(None),
+            table_cell: false,
+            note_self_mark: None,
+            measuring: false,
+            boxes: self.boxes + 1,
+            ..self.on(fill)
         }
     }
 
@@ -7454,6 +7508,7 @@ fn layout_paragraph_cached(
     cache: &mut paragraph_cache::ParagraphCache,
 ) -> ParagraphBox {
     let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
+    let key = text_box_fit::keyed(key, para, fonts, cfg, scale, sctx);
     if let Some(cached) = cache.get(&key) {
         /* Issue #87 — verified fast path at the paragraph tier. A cache
         hit predicts "this paragraph's layout is what it was"; check the
@@ -14532,7 +14587,6 @@ impl Engine {
                     &mut cache,
                     comp,
                     nested_comp,
-                    1,
                     &mut frame_notes,
                 );
                 /* The nested wrap loop reports against its pseudo page;
@@ -17539,6 +17593,11 @@ impl Engine {
                 im.width_emu = *width_emu;
                 im.height_emu = *height_emu;
                 im.text_box = matches!(io.kind, engine::InlineKind::TextBox { .. });
+                /* Issue #163 — a box that fits its text is as high as it is
+                laid out. */
+                if io.fits_its_text() {
+                    im.height_emu = text_box_fit::shown_height_emu(im.rect.h, self.scale());
+                }
                 /* Issue #856 — a shape carries its turn in its own frame; one
                 with text is drawn upright (#166). */
                 if let Some(d) = io.drawing.as_deref().filter(|_| !im.text_box) {
@@ -22882,7 +22941,8 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let fragment_doc = self.with_shown_look(source.clipboard_fragment(block_slice));
+            let fragment = source.clipboard_fragment(block_slice);
+            let fragment_doc = self.with_fitted_boxes(self.with_shown_look(fragment));
             let package = source.source_package.as_deref();
             format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
                 .unwrap_or_default()
@@ -24245,7 +24305,7 @@ impl Engine {
         writer patches `settings.xml` only when it differs from the
         source part. */
         doc.settings.track_revisions = self.saved_track_revisions(&doc);
-        let doc = self.with_shown_look(doc);
+        let doc = self.with_fitted_boxes(self.with_shown_look(doc));
         /* Issue #134 — a document opened from `.docx` saves against its
         retained source package (`write_docx`: every sibling part
         byte-identical); an engine-authored one through the minimal-package
@@ -27118,6 +27178,7 @@ mod tests {
             table_cell: false,
             ground: None,
             measuring: false,
+            boxes: 0,
         }
     }
 
@@ -27166,6 +27227,7 @@ mod tests {
             table_cell: false,
             ground: None,
             measuring: false,
+            boxes: 0,
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -27247,6 +27309,7 @@ mod tests {
             table_cell: false,
             ground: None,
             measuring: false,
+            boxes: 0,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {
@@ -37328,6 +37391,9 @@ mod tab_key_tests;
 #[cfg(test)]
 mod text_box_history_tests;
 
+/// Issue #163 — a text box that is as high as its text.
+#[cfg(test)]
+mod text_box_fit_tests;
 /// Issue #167 — a text box as an object: listed, selected, moved, sized,
 /// wrapped, and the way between the box and its text.
 #[cfg(test)]

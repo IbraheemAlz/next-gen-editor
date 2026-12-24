@@ -9,21 +9,25 @@ use super::story_tab_tests::{apply, engine_with};
 use super::*;
 use bridge::{ErrorKind, HeaderFooterArea as Area, ImageRect, ImageWrapMode as Mode, TextBoxHop};
 
-fn para(text: &str) -> engine::Block {
+pub(super) fn para(text: &str) -> engine::Block {
     engine::Block::Paragraph(engine::Paragraph {
         text: text.into(),
         ..Default::default()
     })
 }
 
-fn at(block: u32, offset: u32) -> EnginePos {
+pub(super) fn at(block: u32, offset: u32) -> EnginePos {
     EnginePos::new(EngineBlockPath::top(block), offset)
 }
 
 /// 2 in x 1 in.
 const SIZE: (i64, i64) = (1_828_800, 914_400);
 
-fn with_box(doc: &DocumentTree, pos: EnginePos, blocks: Vec<engine::Block>) -> DocumentTree {
+pub(super) fn with_box(
+    doc: &DocumentTree,
+    pos: EnginePos,
+    blocks: Vec<engine::Block>,
+) -> DocumentTree {
     let (doc, host, byte) = doc.insert_text_box_at(pos, SIZE.0, SIZE.1);
     doc.with_updated_text_box(&host, byte, blocks)
 }
@@ -58,7 +62,7 @@ fn document() -> DocumentTree {
     doc
 }
 
-fn objects(e: &mut Engine) -> Vec<ImageRect> {
+pub(super) fn objects(e: &mut Engine) -> Vec<ImageRect> {
     match apply(e, Command::GetImageRects) {
         Event::ImageRects { images } => images,
         other => panic!("{other:?}"),
@@ -66,7 +70,7 @@ fn objects(e: &mut Engine) -> Vec<ImageRect> {
 }
 
 /// The text box that `story` leads to from the body; `None` = by its host.
-fn boxed(e: &mut Engine, host: &EngineBlockPath, hops: usize) -> ImageRect {
+pub(super) fn boxed(e: &mut Engine, host: &EngineBlockPath, hops: usize) -> ImageRect {
     let path = engine_to_bridge_path(host.clone());
     let all = objects(e);
     let found = all
@@ -77,7 +81,7 @@ fn boxed(e: &mut Engine, host: &EngineBlockPath, hops: usize) -> ImageRect {
         .clone()
 }
 
-fn select(im: &ImageRect) -> Command {
+pub(super) fn select(im: &ImageRect) -> Command {
     Command::SelectObject {
         path: im.path.clone(),
         at: im.at,
@@ -115,15 +119,15 @@ fn text_of(e: &Engine) -> Vec<String> {
     })
 }
 
-fn content(e: &Engine) -> Vec<u8> {
+pub(super) fn content(e: &Engine) -> Vec<u8> {
     engine::snapshot::encode(e.undo.current()).expect("plain data encodes")
 }
 
-fn depth(e: &Engine) -> u32 {
+pub(super) fn depth(e: &Engine) -> u32 {
     e.undo.depth()
 }
 
-fn ok(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn ok(e: &mut Engine, cmd: Command) -> Event {
     let evt = apply(e, cmd);
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     evt
@@ -131,7 +135,7 @@ fn ok(e: &mut Engine, cmd: Command) -> Event {
 
 /// The box of `place`, with the story it stands in open: in the body, inside
 /// another box, in a table cell, in the header.
-fn go(e: &mut Engine, place: &str) -> ImageRect {
+pub(super) fn go(e: &mut Engine, place: &str) -> ImageRect {
     match place {
         "nested" => {
             let outer = boxed(e, &EngineBlockPath::top(0), 0);
@@ -156,7 +160,7 @@ fn go(e: &mut Engine, place: &str) -> ImageRect {
 }
 
 /// Every box a user can take hold of.
-fn places() -> Vec<(&'static str, Engine, ImageRect)> {
+pub(super) fn places() -> Vec<(&'static str, Engine, ImageRect)> {
     let all = ["body", "nested", "cell", "header"].into_iter();
     all.map(|place| {
         let mut e = engine_with(document());
@@ -252,7 +256,7 @@ fn it_is_moved_sized_and_wrapped_in_one_step_each() {
     }
 }
 
-fn opened(bytes: Vec<u8>) -> Engine {
+pub(super) fn opened(bytes: Vec<u8>) -> Engine {
     let mut e = engine_with(DocumentTree::new());
     ok(&mut e, open_docx(bytes));
     e

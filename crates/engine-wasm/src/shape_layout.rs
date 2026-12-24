@@ -237,17 +237,36 @@ pub(crate) fn fit_text_box(
     let Some(shape) = shapes.iter().find(|s| s.own_story) else {
         return;
     };
+    let taken = text_insets(shape, width_emu, height_emu, scale);
+    for (inset, by) in glyph.insets.iter_mut().zip(taken) {
+        *inset += by;
+    }
+    glyph.text_color = shape.text_color;
+    glyph.ground = shape.ground();
+}
+
+/// What the outline of `shape` takes of an object of `width_emu` x
+/// `height_emu` beside the shape's text: left, top, right, bottom in px.
+fn text_insets(shape: &Shape, width_emu: i64, height_emu: i64, scale: f32) -> [f32; 4] {
     let px = f64::from(scale) / engine::EMU_PER_PT as f64;
     let [l, t, r, b] = paint_shape(shape, px).text_rect;
     let (w, h) = (
         (width_emu as f64 * px) as f32,
         (height_emu as f64 * px) as f32,
     );
-    for (inset, by) in glyph.insets.iter_mut().zip([l, t, w - r, h - b]) {
-        *inset += by.max(0.0);
-    }
-    glyph.text_color = shape.text_color;
-    glyph.ground = shape.ground();
+    [l, t, w - r, h - b].map(|by| by.max(0.0))
+}
+
+/// [`text_insets`] of the shape whose text is the text box's story.
+pub(crate) fn own_text_insets(
+    drawing: &Drawing,
+    width_emu: i64,
+    height_emu: i64,
+    scale: f32,
+) -> [f32; 4] {
+    let shapes = fitted(drawing, width_emu, height_emu);
+    let own = shapes.iter().find(|s| s.own_story);
+    own.map_or([0.0; 4], |s| text_insets(s, width_emu, height_emu, scale))
 }
 
 /// The document's run defaults with the colour a shape's style gives its

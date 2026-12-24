@@ -332,6 +332,8 @@ mod section_scope;
 #[cfg(test)]
 mod section_scope_tests;
 pub use section_scope::SectionScope;
+/// Issue #163 — the text boxes that are as high as their text.
+mod text_box_heights;
 /// Issue #787 — a text box re-addressed across one Undo / Redo.
 mod text_box_history;
 #[cfg(test)]
@@ -3807,9 +3809,9 @@ pub struct TextBoxStory {
     pub fill: Option<[u8; 4]>,
     /// `<wps:spPr><a:ln>` — `None` ⇒ no outline.
     pub outline: Option<ShapeOutline>,
-    /// `<a:spAutoFit/>` — the shape grows to fit its text. Word stores
-    /// the fitted extent on save, so layout uses the extent; the flag
-    /// only rides the round-trip and the synthesized XML.
+    /// `<a:spAutoFit/>` — the shape is as high as its text (issue #163,
+    /// [`InlineObject::fits_its_text`]). The height beside it in the model
+    /// is the file's; the shown one is the layout's.
     pub auto_fit: bool,
     /// Verbatim source container (see the type docs).
     pub source_xml: Option<String>,

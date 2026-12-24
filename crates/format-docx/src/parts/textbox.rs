@@ -167,6 +167,12 @@ pub(crate) fn apply_body_pr(e: &BytesStart, story: &mut TextBoxStory) {
     };
 }
 
+/// `true` when a `<wps:bodyPr>` turns the lines of its text (`vert="vert"`,
+/// `"vert270"`, …).
+pub(crate) fn is_turned(e: &BytesStart) -> bool {
+    attr(e, b"vert").is_some_and(|v| v != "horz")
+}
+
 /// A DrawingML colour element (`srgbClr`, `schemeClr`, `prstClr`,
 /// `sysClr`) → RGBA. Theme colours cannot be resolved without the theme
 /// part; the two neutral slots map to white / black and the accents to
@@ -382,6 +388,7 @@ pub(crate) fn parse_vml(
     let mut stroke_color = [0u8, 0, 0, 255];
     let mut stroke_w: i64 = 9_525;
     let mut inset: Option<String> = None;
+    let mut auto_fit = false;
     let mut wrap: Option<String> = None;
     let mut story_blocks: Option<Vec<Block>> = None;
     loop {
@@ -417,7 +424,13 @@ pub(crate) fn parse_vml(
                     stroke_w = w;
                 }
             }
-            b"v:textbox" => inset = attr(&e, b"inset"),
+            b"v:textbox" => {
+                inset = attr(&e, b"inset");
+                let style = VmlStyle::parse(attr(&e, b"style").unwrap_or_default(), "v:textbox");
+                let upright = style.get("layout-flow").is_none_or(|v| v == "horizontal");
+                let fits = style.get("mso-fit-shape-to-text").map(str::to_string);
+                auto_fit = upright && vml_on(fits, false);
+            }
             b"w10:wrap" => wrap = attr(&e, b"type"),
             b"w:txbxContent" if story_blocks.is_none() => {
                 let start = prev;
@@ -448,6 +461,7 @@ pub(crate) fn parse_vml(
             width_emu: stroke_w,
         }),
         v_align: style.v_align(),
+        auto_fit,
         ..TextBoxStory::default()
     };
     if let Some(ins) = inset {

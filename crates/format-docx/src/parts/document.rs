@@ -1033,6 +1033,9 @@ fn lower_text_box(
     let mut prev_pos: usize = 0;
     let mut tb: Option<engine::TextBoxStory> = None;
     let mut has_story = false;
+    /* Issue #163 — text that runs up or down makes its shape wider, not
+    higher; it is laid out upright (#166), so its shape keeps its size. */
+    let mut turned = false;
     let skip_subtree = |reader: &mut Reader<&[u8]>, e: &BytesStart| -> Option<usize> {
         let end_tag = e.to_end().into_owned();
         let mut skip = Vec::new();
@@ -1049,6 +1052,7 @@ fn lower_text_box(
                 b"wps:bodyPr" if tb.is_some() => {
                     if let Some(t) = tb.as_mut() {
                         textbox::apply_body_pr(&e, t);
+                        turned = textbox::is_turned(&e);
                     }
                 }
                 b"wps:spPr" if tb.is_some() => {
@@ -1059,7 +1063,7 @@ fn lower_text_box(
                 }
                 b"a:spAutoFit" if tb.is_some() => {
                     if let Some(t) = tb.as_mut() {
-                        t.auto_fit = true;
+                        t.auto_fit = !turned;
                     }
                 }
                 b"w:txbxContent" => {
@@ -1079,11 +1083,12 @@ fn lower_text_box(
                 b"wps:bodyPr" if tb.is_some() => {
                     if let Some(t) = tb.as_mut() {
                         textbox::apply_body_pr(&e, t);
+                        turned = textbox::is_turned(&e);
                     }
                 }
                 b"a:spAutoFit" if tb.is_some() => {
                     if let Some(t) = tb.as_mut() {
-                        t.auto_fit = true;
+                        t.auto_fit = !turned;
                     }
                 }
                 _ => {}
