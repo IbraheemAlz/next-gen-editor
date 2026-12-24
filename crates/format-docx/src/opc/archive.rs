@@ -9,11 +9,13 @@
 //! model can never drift, because we re-emit them as raw bytes.
 
 use crate::error::{DocxError, DocxWarning};
+use crate::media_plan::{IMAGE_REL_TYPE, Package};
 use crate::opc::limits::{
     PackageLimits, check_xml_part, is_walked_xml_part, read_entry_bounded, read_package_entries,
 };
 use crate::opc::part_names::{PartNames, rels_entry_name, target_candidates};
 use crate::opc::well_formed::repair_part;
+use crate::opc::{signature, word_file};
 use crate::parts::comments;
 use crate::parts::document::parse_document_xml_with_warnings;
 use crate::parts::endnotes::parse_endnotes_xml;
@@ -23,7 +25,9 @@ use crate::parts::header::parse_header_xml;
 use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::rels::{parse_rels_xml, resolve_target};
 use crate::parts::styles::{StyleTable, parse_styles_xml};
+use crate::schema::family::same_uri;
 use crate::style_resolver::StyleResolver;
+use crate::writer::drawing_ids;
 use engine::numbering::resolve_story_markers;
 use engine::{DocumentTree, ImageBlob};
 use std::collections::HashMap;
@@ -484,6 +488,13 @@ fn read_entries_scoped(
     }
 
     let mut warnings: Vec<DocxWarning> = Vec::new();
+    /* Issues #1197 / #1193 — what the file is, before anything in it is
+    repaired. */
+    let is_signed = !signature::parts(&all_entries).is_empty();
+    let signed_as = is_signed
+        .then(|| signature::digest(all_entries.iter().map(|(name, data)| (&**name, &**data))));
+    warnings.extend(is_signed.then_some(DocxWarning::DigitallySigned));
+    warnings.extend(word_file::has_macros(&all_entries).then_some(DocxWarning::MacrosNotRun));
     /* Issue #353 — the main part and its siblings come from the package's
     relationships (fixed `word/…` names are the fallback). */
     let part_names = PartNames::discover(
@@ -491,6 +502,10 @@ fn read_entries_scoped(
         &|n| all_entries.iter().any(|(e, _)| e == n),
         &mut warnings,
     )?;
+    let xml_parts = (all_entries.iter())
+        .filter(|(name, _)| name.ends_with(".xml") || *name == part_names.main)
+        .map(|(_, data)| data.as_slice());
+    let drawings_alike = drawing_ids::alike(xml_parts);
     let main_at = all_entries
         .iter()
         .position(|(n, _)| *n == part_names.main)
@@ -674,17 +689,16 @@ fn read_entries_scoped(
       or resolve them, leaving raw `rId` strings as targets. Resolve
       against the part-local table; unresolved links drop, exactly the
       body semantics. */
-    /* Phase 7 / issue #188 — image blobs out of `word/media/`, keyed by
-    the resolved TARGET entry name (`word/media/image2.png`), never by
-    the bare relationship id: rel ids are scoped per part, so a header's
-    `rId5` and the body's `rId5` may name different pictures. Each part
-    registers its own rels (body here, header / footer below, notes
-    further down) and every picture is stamped with the media key its
-    part-local `r:embed` resolves to (`InlineKind::Image::media_key`). The
-    relationship `Type` would be the canonical filter (`.../image`), but
-    the pass is lenient — any rel resolving into `word/media/` counts. */
+    /* Phase 7 / issue #188 — image blobs, keyed by the resolved TARGET entry
+    name (`word/media/image2.png`), never by the bare relationship id: rel
+    ids are scoped per part, so a header's `rId5` and the body's `rId5` may
+    name different pictures. Each part registers its own rels (body here,
+    header / footer below, notes further down) and every picture is stamped
+    with the media key its part-local `r:embed` resolves to
+    (`InlineKind::Image::media_key`). */
+    let package = Package::of_entries(&other_entries);
     let mut media: HashMap<String, ImageBlob> = HashMap::new();
-    let body_media_keys = register_part_media(&other_entries, &part_names.main, &rels, &mut media);
+    let body_media_keys = register_part_media(&package, &part_names.main, &mut media);
     for (rid, blocks) in headers.iter_mut().chain(footers.iter_mut()) {
         if !numbering.num_instances.is_empty() {
             resolve_story_markers(blocks, &numbering, no_language);
@@ -699,7 +713,7 @@ fn read_entries_scoped(
                 .unwrap_or_default();
             resolve_hyperlinks(blocks, &part_rels);
             /* Issue #188 / #78 — part-local picture rels. */
-            let keys = register_part_media(&other_entries, &entry, &part_rels, &mut media);
+            let keys = register_part_media(&package, &entry, &mut media);
             stamp_media_keys(blocks, &keys);
             crate::parts::chart::stamp_part_charts(blocks, &other_entries, &entry, &part_rels);
         }
@@ -752,22 +766,8 @@ fn read_entries_scoped(
             document.table_styles.insert(id.clone(), style);
         }
     }
+    document.char_styles = style_table.character_styles().into();
     for (id, def) in &style_table.by_id {
-        if matches!(def.kind, crate::parts::styles::StyleKind::Character) {
-            document.char_styles.insert(
-                id.clone(),
-                engine::CharacterStyle {
-                    id: id.clone(),
-                    name: def.name.clone().unwrap_or_default(),
-                    based_on: def.based_on.clone(),
-                    run: def.run.clone(),
-                    link: def.link.clone(),
-                    is_default: style_table.default_character.as_deref() == Some(id.as_str()),
-                    gallery: def.gallery,
-                },
-            );
-            continue;
-        }
         if !matches!(def.kind, crate::parts::styles::StyleKind::Paragraph) {
             continue;
         }
@@ -838,7 +838,7 @@ fn read_entries_scoped(
             .and_then(|(_, b)| parse_rels_xml(b).ok())
             .unwrap_or_default();
         /* Issue #188 — note pictures resolve against the note part's rels. */
-        let note_media_keys = register_part_media(&other_entries, entry, &part_rels, &mut media);
+        let note_media_keys = register_part_media(&package, entry, &mut media);
         let mut stories: HashMap<i32, engine::NoteStory> = HashMap::with_capacity(part.notes.len());
         for mut story in part.notes {
             if !numbering.num_instances.is_empty() {
@@ -996,12 +996,16 @@ fn read_entries_scoped(
     carries the source package: the UI save path (`writer::save_docx`)
     re-emits every sibling part through `write_docx` instead of
     synthesizing a minimal package that drops them. */
-    document.source_package = Some(std::sync::Arc::new(engine::SourcePackage::from_entries(
-        other_entries.iter().cloned(),
-    )));
+    let package = engine::SourcePackage {
+        signed_as,
+        drawings_alike,
+        ..engine::SourcePackage::from_entries(other_entries.iter().cloned())
+    };
+    document.source_package = Some(std::sync::Arc::new(package));
     if document.numbering.has_words() {
         document.restamp_lists();
     }
+    document.note_bound_controls();
     /* Issue #1117 — last: a reference may stand in the text of a shape. */
     document.record_orphan_notes();
 
@@ -1232,37 +1236,35 @@ fn lower_shapes(
 ) {
     use crate::parts::shape::{DiagramPart, MAX_READ_AGAIN, PartScope, lower_part};
     /* What every part costs the first time, and what may be read again. */
-    let package: usize = entries.iter().map(|(_, b)| b.len()).sum();
-    let again = std::cell::Cell::new(MAX_READ_AGAIN + package);
-    let bytes_of = |name: &str| {
-        entries
-            .iter()
-            .find_map(|(n, b)| (n == name).then_some(b.as_slice()))
-    };
+    let size: usize = entries.iter().map(|(_, b)| b.len()).sum();
+    let again = std::cell::Cell::new(MAX_READ_AGAIN + size);
+    let package = Package::of_entries(entries);
     let rels_of = |part: &str| -> HashMap<String, String> {
-        bytes_of(&part_rels_entry_name(part))
+        package
+            .part(&part_rels_entry_name(part))
             .and_then(|b| parse_rels_xml(b).ok())
             .unwrap_or_default()
     };
     let theme = crate::parts::shape_color::ShapeTheme::read(
         document.theme.as_deref(),
-        bytes_of(&part_names.theme),
+        package.part(&part_names.theme),
     );
     let mut media = std::mem::take(&mut document.media);
     /* Every story of one part at a time: its pictures are looked up once,
     and a VML shape type is known to the stories after the one it is in. */
     type Stories<'b> = Vec<&'b mut [engine::Block]>;
     let mut lower = |stories: Stories<'_>, part: &str, rels: &HashMap<String, String>| {
-        let keys = register_part_media(entries, part, rels, &mut media);
+        let keys = register_part_media(&package, part, &mut media);
+        let external = crate::parts::external_picture::external_pictures(&package, part);
         let extra = std::cell::RefCell::new(&mut media);
         /* The data model of a diagram names the drawing Word saved for it
         by a relationship of the part the diagram is IN. */
         let diagram = |rid: &str| -> Option<DiagramPart> {
-            let data = bytes_of(&resolve_in_package(entries, part, rels.get(rid)?))?;
+            let data = package.part(&resolve_in_package(entries, part, rels.get(rid)?))?;
             let drawing = crate::parts::shape::diagram_drawing(data)?;
             let entry = resolve_in_package(entries, part, rels.get(&drawing)?);
-            let xml = bytes_of(&entry)?.to_vec();
-            let media = register_part_media(entries, &entry, &rels_of(&entry), *extra.borrow_mut());
+            let xml = package.part(&entry)?.to_vec();
+            let media = register_part_media(&package, &entry, *extra.borrow_mut());
             Some(DiagramPart { xml, media })
         };
         lower_part(
@@ -1272,6 +1274,7 @@ fn lower_shapes(
                 theme: &theme,
                 numbering,
                 media: &keys,
+                external: &external,
                 rels,
                 diagram: &diagram,
                 again: &again,
@@ -1331,45 +1334,30 @@ pub(crate) fn media_entry(
     if exists(&legacy) { legacy } else { entry }
 }
 
-/// Issue #188 — register every picture relationship of ONE part (`rels`
-/// is that part's own rels table, `source_part` its entry name) into
-/// `media`, keyed by the resolved target entry name, and return the
-/// part-local `rel id → media key` map. Identical targets reached from
-/// different parts (or under different ids) share one blob. Lenient
-/// like the pre-#188 pass: any relationship whose target resolves into
-/// `word/media/` and exists in the archive counts as a picture.
+/// Issue #188 — register every picture `source_part` relates to into `media`,
+/// keyed by the entry its relationship leads to, and return the part-local
+/// `rel id → media key` map. One entry reached from different parts (or under
+/// different ids) is one blob.
+///
+/// Issue #223 — a picture is what an IMAGE relationship leads to, wherever the
+/// part lies: an embedded object, a film or a sound in `word/media/` is none.
 fn register_part_media(
-    entries: &[(String, Vec<u8>)],
+    package: &Package<'_>,
     source_part: &str,
-    rels: &HashMap<String, String>,
     media: &mut HashMap<String, ImageBlob>,
 ) -> HashMap<String, String> {
     let mut keys: HashMap<String, String> = HashMap::new();
-    let exists = |name: &str| entries.iter().any(|(n, _)| n == name);
-    for (rid, target) in rels {
-        let entry = media_entry(&exists, source_part, target);
-        /* Issue #353 — media live in a `media/` directory next to the
-        main part, which is `word/media/` unless the main part moved. */
-        if !(entry.starts_with("media/") || entry.contains("/media/")) {
-            continue;
+    for (row, entry) in package.rows_of(source_part) {
+        if let Some(entry) = entry
+            && same_uri(&row.rel_type, IMAGE_REL_TYPE)
+            && let Some(bytes) = package.part(&entry)
+        {
+            media.entry(entry.clone()).or_insert_with(|| ImageBlob {
+                content_type: image_mime(&entry, bytes).to_string(),
+                data: bytes.to_vec().into(),
+            });
+            keys.insert(row.id, entry);
         }
-        if !media.contains_key(&entry) {
-            let Some(bytes) = entries
-                .iter()
-                .find(|(n, _)| n == &entry)
-                .map(|(_, b)| b.clone())
-            else {
-                continue;
-            };
-            media.insert(
-                entry.clone(),
-                ImageBlob {
-                    content_type: image_mime(&entry, &bytes).to_string(),
-                    data: bytes.into(),
-                },
-            );
-        }
-        keys.insert(rid.clone(), entry);
     }
     keys
 }
@@ -1424,7 +1412,8 @@ pub(crate) fn resolve_in_package(
 /// table cells and, issue #164, in the stories of text boxes, which belong to
 /// the part they are anchored in. A link whose id has no row is dropped
 /// (defensive — a link without an address is not useful); one to a place in
-/// the document (issue #81, `#name`) has none.
+/// the document (issue #81, `#name`) has none, but for the link of an object
+/// itself (issue #894), whose row says `#name`.
 pub(crate) fn resolve_hyperlinks(
     blocks: &mut [engine::Block],
     rels: &std::collections::HashMap<String, String>,
@@ -1433,7 +1422,7 @@ pub(crate) fn resolve_hyperlinks(
         match block {
             engine::Block::Paragraph(p) => {
                 p.hyperlinks.retain_mut(|h| {
-                    if h.target.starts_with('#') {
+                    if h.target.starts_with('#') && !h.in_drawing {
                         return true;
                     }
                     rels.get(&h.target).cloned().is_some_and(|url| {

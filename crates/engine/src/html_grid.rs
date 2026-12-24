@@ -11,7 +11,7 @@
 
 use crate::html::{HtmlTarget, css_background_color, css_color_value, css_length_to_twips};
 use crate::html_css::{declarations, value_of};
-use crate::html_para::{CssAlign, ParaLook};
+use crate::html_para::{CssAlign, Dir, ParaLook};
 use crate::html_reader::Look;
 use crate::html_tags::{attr, raw_attr};
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
@@ -205,7 +205,7 @@ impl TableBuild {
         side: Option<CssAlign>,
         target: &HtmlTarget<'_>,
     ) -> Self {
-        let rtl = looks.1.dir.flatten() == Some(TextDirection::Rtl);
+        let rtl = looks.1.dir == Some(Dir::To(TextDirection::Rtl));
         let mut props = TableProperties {
             bidi_visual: rtl,
             width: Width::declared(body, css).map(Width::model),

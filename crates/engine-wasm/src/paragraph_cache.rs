@@ -350,5 +350,8 @@ pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
         bytes +=
             alloc_bytes::<layout::ReviewMarks>(1) + alloc_bytes::<(u32, u32)>(marks.changed.len());
     }
+    if let Some(source) = &p.source {
+        bytes += alloc_bytes::<layout::ParagraphSource>(1) + str_bytes(&source.text);
+    }
     bytes + alloc_bytes::<usize>(p.page_break_after_line.len())
 }

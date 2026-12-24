@@ -54,3 +54,13 @@ export async function saveFile(page: Page): Promise<Buffer> {
     });
     return bytes;
 }
+
+/** File > Export > `kind` ("Plain Text", "HTML"): the file. */
+export async function exportAs(page: Page, kind: string): Promise<Buffer> {
+    const { bytes } = await downloaded(page, async () => {
+        await page.locator('.nge-fm__trigger').click();
+        await page.getByRole('menuitem', { name: 'Export', exact: true }).click();
+        await page.getByRole('menuitem', { name: new RegExp(`^${kind}`) }).click();
+    });
+    return bytes;
+}

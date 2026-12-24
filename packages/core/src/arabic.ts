@@ -596,6 +596,10 @@ export const ARABIC: Words = {
     'The ruler above the page: indents and tab stops':
         'المسطرة فوق الصفحة: المسافات البادئة وعلامات الجدولة',
     Ruler: 'المسطرة',
+    'Formatting Marks': 'علامات التنسيق',
+    'Show or hide the formatting marks': 'إظهار علامات التنسيق أو إخفاؤها',
+    'Breaks, spaces, tabs and paragraph ends on the page; never printed':
+        'الفواصل والمسافات وعلامات الجدولة ونهايات الفقرات على الصفحة؛ ولا تُطبع أبدًا',
     Light: 'فاتح',
     Dark: 'داكن',
     'Same as system': 'مثل النظام',
@@ -1842,6 +1846,7 @@ export const ARABIC: Words = {
     'More Paper Sizes...': 'أحجام ورق إضافية...',
     'Line Numbers: number the lines in the margin': 'أرقام الأسطر: ترقيم الأسطر في الهامش',
     'Suppress for Current Paragraph': 'منع الترقيم للفقرة الحالية',
+    'Leave this paragraph out of the numbers': 'استثناء هذه الفقرة من الترقيم',
     'Line Numbering Options...': 'خيارات ترقيم الأسطر...',
     'Page Borders': 'حدود الصفحة',
     'Page Borders: draw a border around the page': 'حدود الصفحة: رسم حد حول الصفحة',
@@ -2196,6 +2201,24 @@ export const ARABIC: Words = {
     'It vouched for the document as it was signed.': 'كان يخص المستند كما كان عند توقيعه.',
     'What you typed is saved. Word would have put the old text back.':
         'ما كتبته محفوظ. ولولا ذلك لأعاد Word النص القديم.',
+    'A .docx or .dotx file cannot hold macros. The file you opened still has them.':
+        'لا يمكن لملف ‎.docx أو ‎.dotx أن يحتوي على وحدات ماكرو. وهي باقية في الملف الذي فتحته.',
+    '{n} fields you changed are no longer filled in from the document’s properties or data.': {
+        one: 'لم يعد حقل واحد غيّرته يُملأ من خصائص المستند أو بياناته.',
+        two: 'لم يعد حقلان غيّرتهما يُملآن من خصائص المستند أو بياناته.',
+        few: 'لم تعد {n} حقول غيّرتها تُملأ من خصائص المستند أو بياناته.',
+        other: 'لم يعد {n} حقلًا غيّرته يُملأ من خصائص المستند أو بياناته.',
+    },
+
+    /* What the opened file is */
+    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
+    'Saving a change removes the signature.': 'حفظ أي تغيير يزيل التوقيع.',
+    'This document has macros': 'في هذا المستند وحدات ماكرو',
+    'They stay in the file. They do not run here.': 'تبقى في الملف، ولا تعمل هنا.',
+    'Dismiss notice about the file': 'إخفاء الإشعار عن الملف',
+    'Word macro-enabled document': 'مستند Word ممكّن بوحدات ماكرو',
+    'Word template': 'قالب Word',
+    'Word macro-enabled template': 'قالب Word ممكّن بوحدات ماكرو',
 
     /* Equations */
     Equation: 'معادلة',
@@ -2483,7 +2506,6 @@ export const ARABIC: Words = {
     Tilde: 'تيلدا',
     Dot: 'نقطة',
     'Two dots': 'نقطتان',
-    Arrow: 'سهم',
     Overbar: 'خط علوي',
     Underbar: 'خط سفلي',
     'Brace above, with text': 'حاصرة علوية مع نص',
@@ -2606,6 +2628,8 @@ export const ENGINE_ARABIC: Words = {
     'Page {n}': 'الصفحة {n}',
     'Field codes shown': 'تظهر الآن رموز الحقول',
     'Field results shown': 'تظهر الآن نتائج الحقول',
+    'Formatting marks shown': 'تظهر الآن علامات التنسيق',
+    'Formatting marks hidden': 'لا تظهر الآن علامات التنسيق',
     'Field code updated': 'تم تحديث رمز الحقل',
     'Fields are up to date': 'الحقول محدّثة',
     'Fields updated': 'تم تحديث الحقول',

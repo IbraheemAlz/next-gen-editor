@@ -72,10 +72,23 @@ pub(crate) struct Session {
     pub(crate) selection: Option<SelectionState>,
     stash: Option<SelectionState>,
     pub(crate) story: StoryTarget,
-    mark: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    mark: Option<MarkSelection>,
     placed: Option<PlacedEnds>,
     pub(crate) composition: Option<CompositionState>,
     pub(crate) tracking: bool,
+}
+
+/// The note that the selection between `ends` holds its last mark, where it
+/// was `live` on the other side ([`MarkSelection::by_paragraphs`]).
+fn mark_between(
+    ends: Option<(&BridgeLogicalPos, &BridgeLogicalPos)>,
+    live: Option<bool>,
+) -> Option<MarkSelection> {
+    let ((anchor, caret), by_paragraphs) = ends.zip(live)?;
+    Some(MarkSelection {
+        ends: ordered(anchor.clone(), caret.clone()),
+        by_paragraphs,
+    })
 }
 
 /// One stay in the view.
@@ -367,7 +380,7 @@ impl Engine {
             self.exit_story_to_body();
         }
         let stored = self.session();
-        let mark_live = self.live_mark_selection().is_some();
+        let mark_live = self.live_mark().map(|m| m.by_paragraphs);
         let placed_live = self.live_placed_ends().is_some();
         let tag = 1 + u8::from(self.review.view == ReviewView::Original);
         self.undo.show(lens.shown().clone(), tag);
@@ -388,9 +401,7 @@ impl Engine {
             .as_ref()
             .map(|sel| self.selection_in(&lens, &body, sel).0);
         let ends = self.selection.as_ref().map(|s| (&s.anchor, &s.caret));
-        self.mark_selection = ends
-            .filter(|_| mark_live)
-            .map(|(a, c)| ordered(a.clone(), c.clone()));
+        self.mark_selection = mark_between(ends, mark_live);
         self.placed_ends = match (ends, &stored.placed) {
             (Some((anchor, caret)), Some(placed)) if placed_live => Some(PlacedEnds {
                 shown: (anchor.clone(), caret.clone()),
@@ -446,7 +457,7 @@ impl Engine {
             shown,
             displaced,
         } = *viewing;
-        let mark_live = self.live_mark_selection().is_some();
+        let mark_live = self.live_mark().map(|m| m.by_paragraphs);
         let placed_live = self.live_placed_ends().is_some();
         let now = self.session();
         self.undo.hide();
@@ -474,7 +485,7 @@ impl Engine {
         } else {
             now.selection
                 .as_ref()
-                .map(|sel| self.selection_out(&lens, &story, sel, mark_live))
+                .map(|sel| self.selection_out(&lens, &story, sel, mark_live.is_some()))
         };
         self.selection = if unchanged && !settle {
             stored.selection.clone()
@@ -494,8 +505,7 @@ impl Engine {
         self.mark_selection = if unchanged && now.mark == shown.mark {
             stored.mark
         } else {
-            ends.filter(|_| mark_live)
-                .map(|(a, c)| ordered(a.clone(), c.clone()))
+            mark_between(ends, mark_live)
         };
         self.placed_ends = match (ends, &now.placed) {
             _ if unchanged && now.placed == shown.placed => stored.placed,

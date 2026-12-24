@@ -66,6 +66,10 @@ pub struct SettingsPart {
     pub do_not_hyphenate_caps: bool,
     /// Issue #345 — `<w:documentProtection>`, `None` when absent.
     pub protection: Option<engine::DocumentProtection>,
+    /// `<w:removePersonalInformation/>`, `<w:removeDateAndTime/>`: what a save
+    /// leaves out ([`crate::schema::personal_info`]).
+    pub remove_personal_information: bool,
+    pub remove_date_and_time: bool,
 }
 
 /// Issue #345 — lift `<w:documentProtection>`'s attributes (both the
@@ -229,6 +233,14 @@ pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
                 if attr(b"w:name").is_some_and(|n| n == "compatibilityMode") {
                     out.compatibility_mode = attr(b"w:val").and_then(|v| v.trim().parse().ok());
                 }
+            }
+            Event::Empty(e) | Event::Start(e)
+                if e.name().as_ref() == b"w:removePersonalInformation" =>
+            {
+                out.remove_personal_information = toggle_attr(e.attributes());
+            }
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:removeDateAndTime" => {
+                out.remove_date_and_time = toggle_attr(e.attributes());
             }
             /* Issue #610 — where the binding gutter goes. */
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:gutterAtTop" => {

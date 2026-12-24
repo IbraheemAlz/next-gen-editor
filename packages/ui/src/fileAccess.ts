@@ -8,16 +8,16 @@
  * boxes nor what a drop gives, so both are described here. Every function
  * takes the object it reads them from: unit-tested without a browser.
  */
+import { WORD_FILES, wordFormatOf, type WordFormat } from '@nge/core';
 import { t } from './language';
 import type { DiskFile } from './saveFlow';
 
-export const WORD_MIME =
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const WORD_FORMATS = Object.keys(WORD_FILES) as WordFormat[];
 
 /** Every format `OpenDocument` reads (issue #339, `docFormatForFileName` in
  *  `@nge/core`; #567: a legacy `.doc` too), as the browser's boxes want it. */
 const DOCUMENTS: Record<string, readonly string[]> = {
-    [WORD_MIME]: ['.docx'],
+    ...Object.fromEntries(WORD_FORMATS.map((f) => [WORD_FILES[f].mime, [`.${f}`]])),
     'application/msword': ['.doc'],
     'text/plain': ['.txt'],
     'text/html': ['.html', '.htm'],
@@ -81,11 +81,18 @@ export function fileBoxes(host: BoxHost): FileBoxes {
         };
     }
     if (typeof host.showSaveFilePicker === 'function') {
-        /* Without "All files" the browser adds the extension to a typed name. */
+        /* Issue #1193 - Word's kinds, the one the document has first: the box
+         * starts with it. Without "All files" the browser adds the extension
+         * to a typed name. */
         boxes.askPlace = (suggestedName, beside) =>
             host.showSaveFilePicker!({
                 suggestedName,
-                types: [{ description: t('Word document'), accept: { [WORD_MIME]: ['.docx'] } }],
+                types: [...new Set([wordFormatOf(suggestedName) ?? 'docx', ...WORD_FORMATS])].map(
+                    (f) => ({
+                        description: t(WORD_FILES[f].label),
+                        accept: { [WORD_FILES[f].mime]: [`.${f}`] },
+                    }),
+                ),
                 excludeAcceptAllOption: true,
                 ...(beside === undefined ? {} : { startIn: beside }),
             });
@@ -124,11 +131,11 @@ export function droppedFile(
         .then((found) => (found?.kind === 'file' ? { file, onDisk: found } : { file }));
 }
 
-/** The `.docx` a save may write back into: a Word file by its name and by its
+/** The file a save may write back into: one of Word's by its name and by its
  *  bytes, with a password or without one. Anything else (a `.doc`, a text or
  *  web page) is saved as a new file. */
 export function mayWriteBack(name: string, bytes: Uint8Array): boolean {
-    return /\.docx$/i.test(name) && (isZip(bytes) || isProtectedPackage(bytes));
+    return wordFormatOf(name) !== undefined && (isZip(bytes) || isProtectedPackage(bytes));
 }
 
 const ZIP_SIGNATURE = [0x50, 0x4b, 0x03, 0x04];
@@ -136,7 +143,7 @@ const ZIP_SIGNATURE = [0x50, 0x4b, 0x03, 0x04];
 const startsWith = (bytes: Uint8Array, signature: readonly number[]): boolean =>
     signature.every((byte, i) => bytes[i] === byte);
 
-export function isZip(bytes: Uint8Array): boolean {
+function isZip(bytes: Uint8Array): boolean {
     return startsWith(bytes, ZIP_SIGNATURE);
 }
 
@@ -149,7 +156,7 @@ const ENCRYPTED_PACKAGE = [...'EncryptedPackage\0'].flatMap((c) => [c.charCodeAt
 /** Issue #445 - a `.docx` with a password (MS-OFFCRYPTO): a compound file that
  *  holds the encrypted package. An old `.doc` is a compound file too, whatever
  *  its name says. */
-export function isProtectedPackage(bytes: Uint8Array): boolean {
+function isProtectedPackage(bytes: Uint8Array): boolean {
     if (!startsWith(bytes, COMPOUND_SIGNATURE)) return false;
     for (let at = 512; at + DIRECTORY_ROW <= bytes.length; at += DIRECTORY_ROW) {
         if (ENCRYPTED_PACKAGE.every((byte, i) => bytes[at + i] === byte)) return true;

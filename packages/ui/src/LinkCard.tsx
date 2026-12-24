@@ -5,6 +5,10 @@
  * scrolls and zooms with the text. With it comes the tip of a link the pointer
  * rests on ({@link LinkTip}, issue #891).
  *
+ * A cross-reference has the card too (issue #1035), without the tools: its
+ * field decides what it says and where it leads. So has a picture with a link
+ * (issue #894), at its frame.
+ *
  * The full stored address is always shown (`shownAddress`): a link's text can
  * say anything.
  * Nothing is fetched for it, not even a page title. An external link is a real
@@ -24,7 +28,7 @@ import {
 import { focusEditorInput } from './focus';
 import { t } from './language';
 import { linkDialogFor } from './linkDialogState';
-import { deadLink, linkBox, onBox, pageOf, placeBy } from './linkPlace';
+import { PICTURE_ROOM, deadLink, linkBox, onBox, pageOf, placeBy } from './linkPlace';
 import { LinkTip } from './LinkTip';
 import { protectionGate } from './protectionGate';
 import './LinkCard.css';
@@ -56,7 +60,8 @@ export const LinkCard: Component = () => {
     const [at, setAt] = createSignal({ x: 0, y: 0 });
     createEffect(() => {
         const now = shown();
-        if (now && cardEl) setAt(placeBy(now.on, now.box, cardEl));
+        const room = state.selectionKind()?.kind === 'OBJECT' ? PICTURE_ROOM : undefined;
+        if (now && cardEl) setAt(placeBy(now.on, now.box, cardEl, room));
     });
 
     const hide = (): void => {
@@ -89,9 +94,9 @@ export const LinkCard: Component = () => {
             const x = e.clientX - origin.left;
             const y = e.clientY - origin.top;
             /* The query is queued behind the click's caret placement: once it
-               answers, the caret the state shows is the clicked one. A press
-               that placed none (a picture, another story) misses the link's
-               box. */
+               answers, the caret or the picture the state shows is the
+               clicked one. A press that placed none (outside the story being
+               edited) misses the link's box. */
             void cmd.getLinkContext().then(() => {
                 const box = act === acts ? linkBox(state, on, state.linkAtCaret()) : undefined;
                 if (box && onBox(box, x, y)) setPage(on);
@@ -201,7 +206,7 @@ export const LinkCard: Component = () => {
                             ref={cardEl}
                             class="nge-linkcard"
                             role="dialog"
-                            aria-label={t('Link')}
+                            aria-label={now().link.reference ? t('Cross-reference') : t('Link')}
                             style={{ left: `${at().x}px`, top: `${at().y}px` }}
                         >
                             <span class="nge-linkcard__icon" aria-hidden="true">
@@ -210,38 +215,42 @@ export const LinkCard: Component = () => {
                             <div class="nge-linkcard__text">
                                 <Title link={now().link} />
                                 <span class="nge-linkcard__address" dir="ltr">
-                                    {shownAddress(now().link.address)}
+                                    {now().link.reference
+                                        ? t('Cross-reference')
+                                        : shownAddress(now().link.address)}
                                 </span>
                             </div>
-                            <button
-                                type="button"
-                                class="nge-btn nge-btn--icon"
-                                aria-label={t('Copy link')}
-                                title={t(copied() ? 'Copied' : 'Copy link')}
-                                onClick={() => void copy(now().link)}
-                            >
-                                <span aria-hidden="true">{copied() ? '✓' : '⧉'}</span>
-                            </button>
-                            <button
-                                type="button"
-                                class="nge-btn nge-btn--icon"
-                                aria-label={t('Edit link')}
-                                title={editGate.title(t('Edit link'))}
-                                disabled={editGate.locked()}
-                                onClick={edit}
-                            >
-                                <span aria-hidden="true">✎</span>
-                            </button>
-                            <button
-                                type="button"
-                                class="nge-btn nge-btn--icon"
-                                aria-label={t('Remove link')}
-                                title={removeGate.title(t('Remove link'))}
-                                disabled={removeGate.locked()}
-                                onClick={() => void remove()}
-                            >
-                                <span aria-hidden="true">✕</span>
-                            </button>
+                            <Show when={!now().link.reference}>
+                                <button
+                                    type="button"
+                                    class="nge-btn nge-btn--icon"
+                                    aria-label={t('Copy link')}
+                                    title={t(copied() ? 'Copied' : 'Copy link')}
+                                    onClick={() => void copy(now().link)}
+                                >
+                                    <span aria-hidden="true">{copied() ? '✓' : '⧉'}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="nge-btn nge-btn--icon"
+                                    aria-label={t('Edit link')}
+                                    title={editGate.title(t('Edit link'))}
+                                    disabled={editGate.locked()}
+                                    onClick={edit}
+                                >
+                                    <span aria-hidden="true">✎</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="nge-btn nge-btn--icon"
+                                    aria-label={t('Remove link')}
+                                    title={removeGate.title(t('Remove link'))}
+                                    disabled={removeGate.locked()}
+                                    onClick={() => void remove()}
+                                >
+                                    <span aria-hidden="true">✕</span>
+                                </button>
+                            </Show>
                         </div>
                     </Portal>
                 )}

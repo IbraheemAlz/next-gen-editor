@@ -459,11 +459,12 @@ impl InlineWriter for Inline<'_, '_> {
         named.map_or_else(|| self.0.ink_on(look.fill(theme)), |_| None)
     }
 
+    /// No `<a>`: it would end the link it stands in.
     fn places(&self, _: &Paragraph) -> Vec<(u32, String)> {
         let place = |(at, name): &(u32, String)| {
-            let mut open = String::from("<a");
+            let mut open = String::from("<span");
             push_attr(&mut open, "id", name);
-            open.push_str("></a>");
+            open.push_str("></span>");
             (*at, open)
         };
         let places = self.0.places.borrow();
@@ -490,20 +491,25 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
                 out.push_str("</aside>");
             }
         }
-        /* Issue #950 — a chart, or a drawing without a text: its frame, with
-        its name in it. */
+        /* Issue #950 — a chart, a drawing without a text or a picture that is
+        only linked (#225): its frame, with its name in it. */
         InlineKind::Image {
             rel_id,
             width_emu,
             height_emu,
             ..
         } if rel_id.is_empty() => {
-            out.push_str("<span role=\"img\"");
-            push_attr(
-                out,
-                "aria-label",
-                &engine::html_object::description(obj, media.doc),
-            );
+            out.push_str("<span");
+            if obj.is_decorative() {
+                push_attr(out, "aria-hidden", "true");
+            } else {
+                push_attr(out, "role", "img");
+                push_attr(
+                    out,
+                    "aria-label",
+                    &engine::html_object::description(obj, media.doc),
+                );
+            }
             let (w, h) = (emu_to_css_px(*width_emu), emu_to_css_px(*height_emu));
             out.push_str(&format!(
                 " style=\"display:inline-block;box-sizing:border-box;width:{w}px;height:{h}px;\
@@ -1758,3 +1764,6 @@ mod tests {
 #[cfg(test)]
 #[path = "alt_text_tests.rs"]
 mod alt_text_tests;
+#[cfg(test)]
+#[path = "frame_tests.rs"]
+mod frame_tests;

@@ -55,6 +55,7 @@ import type {
     LogicalPos,
     LogicalRange,
     MarkupView,
+    FormattingMarkNames,
     Rect,
     BlockPath,
     BridgeWatermark,
@@ -99,11 +100,15 @@ import type {
 } from './types';
 import type { LiveCommand } from './facadeMap';
 import { insertPictures, PICTURE_FIT } from './pictureFiles';
+import { wordFormatOf } from './wordFiles';
 
-/** Issue #339 — the `DocFormat` a file opens as, from its name: `.txt` →
- *  `plain_text`, `.html` / `.htm` / `.xhtml` → `html`, anything else (and no
- *  name) → `docx`. PDF is an export-only format and never inferred. */
+/** Issue #339 — the `DocFormat` a file opens as, from its name: Word's four
+ *  endings (issue #1193, `wordFiles.ts`), `.txt` → `plain_text`, `.html` /
+ *  `.htm` / `.xhtml` → `html`, anything else (and no name) → `docx`. PDF is an
+ *  export-only format and never inferred. */
 export function docFormatForFileName(name: string | undefined): DocFormat {
+    const word = wordFormatOf(name);
+    if (word !== undefined) return word;
     const ext = name?.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
     switch (ext) {
         case 'txt':
@@ -737,6 +742,11 @@ export interface EditorCommands {
     /** Issue #77 — Alt+F9: paint `{ INSTRUCTION }` codes in place of
      *  results. Pure display state; `state.fieldCodeView()` mirrors it. */
     setFieldCodeView(enabled: boolean): Promise<Event>;
+    /** Issue #1261 — paint the formatting marks (spaces, tabs, paragraph ends,
+     *  breaks) on the pages, or stop. `names` is what the lines of the breaks
+     *  say. The screen's alone: no document, copy or export has them, and a new
+     *  engine has to be told again. */
+    setFormattingMarks(enabled: boolean, names: FormattingMarkNames): Promise<Event>;
     /** Issue #77 — replace the code of the field the caret addresses
      *  (`state.fieldAtCaret()`); the cached result stays until the next
      *  update (Word parity). `at` defaults to the live caret; pass
@@ -1171,8 +1181,10 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
            scrolls (`createZoomAnchor`) remembers what the user looks at
            before the page cards resize, and puts it back after the repaint. */
         setZoom: (scale) => {
-            if (!holdThroughZoom(engine, scale)) beginZoomAnchor(engine, scale);
-            return dispatch({ type: 'SET_ZOOM', scale });
+            const answered = holdThroughZoom(engine, scale) ?? beginZoomAnchor(engine, scale);
+            const reply = dispatch({ type: 'SET_ZOOM', scale });
+            if (answered) void reply.then(answered, answered);
+            return reply;
         },
         setDeviceScale: (scale) => dispatch({ type: 'SET_DEVICE_SCALE', scale }),
         setViewport: (rect) => dispatch({ type: 'SET_VIEWPORT', rect }),
@@ -1468,6 +1480,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         updateFields: () => dispatch({ type: 'UPDATE_FIELDS' }),
         setFieldCodeView: (enabled) =>
             dispatch({ type: 'SET_FIELD_CODE_VIEW', enabled }),
+        setFormattingMarks: (enabled, names) =>
+            dispatch({ type: 'SET_FORMATTING_MARKS', enabled, names }),
         setFieldInstruction: (instruction, at) =>
             dispatch({
                 type: 'SET_FIELD_INSTRUCTION',

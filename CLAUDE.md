@@ -93,6 +93,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `clipboard-and-links.md`: Clipboard, HTML, links
 - `text-model.md`: Text, characters, styles, formatting commands
 - `equations.md`: Equations: typing, changing, their size and colour (issues #898 / #1027 / #899)
+- `formatting-marks.md`: Formatting marks (issue #1261)
 - `lists-and-dates.md`: Lists, numbers, date fields
 - `tab-stops.md`: Tab stops of styles and paragraphs
 - `tables.md`: Tables

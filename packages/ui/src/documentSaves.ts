@@ -1,21 +1,21 @@
 /**
  * Issue #976 - which file a save's answer becomes.
  *
- * A save as .docx and the HTML and plain-text exports are one engine command,
- * and its answer (`DOCUMENT_SAVED`) does not say which it was. Two can be
- * under way at once (Ctrl+S on a long document, then Export > HTML), so nothing
- * here remembers "the format asked for last":
+ * A save as a file of Word's and the HTML and plain-text exports are one engine
+ * command, and two can be under way at once (Ctrl+S on a long document, then
+ * Export > HTML), so nothing here remembers "the format asked for last":
  *
  * - An export is the answer to its own request, as a PDF is.
  * - A Word file is downloaded whoever asked for it: the menu, Ctrl+S, the box
- *   before New / Close / Open, the host. Its first bytes tell it: those of a
- *   ZIP archive, which no HTML or text export starts with. Bytes that go into
- *   a file of the user's own (`saveFlow.ts`, issue #895) never come here.
+ *   before New / Close / Open, the host. The answer says which of Word's it is
+ *   (issue #1193), with a password or without one. Bytes that go into a file of
+ *   the user's own (`saveFlow.ts`, issue #895) never come here.
  *
  * Without a DOM or an engine, so that it is unit-tested.
  */
-import type { DocFormat, Event } from '@nge/core';
-import { isZip, WORD_MIME } from './fileAccess';
+import { isWordFormat, WORD_FILES, type DocFormat, type Event } from '@nge/core';
+
+type Saved = Extract<Event, { type: 'DOCUMENT_SAVED' }>;
 
 export type ExportFormat = Extract<DocFormat, 'html' | 'plain_text'>;
 
@@ -32,8 +32,8 @@ export interface DocumentSavesDeps {
 }
 
 export interface DocumentSaves {
-    /** The bytes of a `DOCUMENT_SAVED`: a Word file is downloaded (`true`). */
-    onSaved(bytes: Uint8Array): boolean;
+    /** Any `DOCUMENT_SAVED`: a Word file is downloaded (`true`). */
+    onSaved(evt: Saved): boolean;
     /** Export > HTML / Plain Text: the engine's answer, downloaded unless it is
      *  a refusal. Rejects when the editor restarts under it. */
     exportAs(format: ExportFormat): Promise<Event>;
@@ -41,9 +41,9 @@ export interface DocumentSaves {
 
 export function createDocumentSaves(deps: DocumentSavesDeps): DocumentSaves {
     return {
-        onSaved(bytes) {
-            if (!isZip(bytes)) return false;
-            deps.download(bytes, WORD_MIME, `${deps.stem()}.docx`);
+        onSaved({ bytes, format = 'docx' }) {
+            if (!isWordFormat(format)) return false;
+            deps.download(bytes, WORD_FILES[format].mime, `${deps.stem()}.${format}`);
             return true;
         },
         async exportAs(format) {

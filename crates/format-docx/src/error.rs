@@ -182,6 +182,12 @@ pub enum DocxWarning {
         detail: String,
         repaired: bool,
     },
+    /// Issue #1197 — the file is digitally signed. The signature is kept
+    /// until something in the file changes, and never checked.
+    DigitallySigned,
+    /// Issue #1193 — the file holds a macro project. It is kept and never
+    /// run.
+    MacrosNotRun,
     /// Issue #496 — the file was damaged and opened as far as it can be read
     /// (`read_docx_repaired`): `parts` of the kind `what` are lost or not what
     /// they were. One warning per kind.
@@ -224,6 +230,8 @@ impl DocxWarning {
             | DocxWarning::FieldNestingTooDeep { .. }
             | DocxWarning::NotWordprocessingMl
             | DocxWarning::Damaged { .. }
+            | DocxWarning::DigitallySigned
+            | DocxWarning::MacrosNotRun
             | DocxWarning::UnsafeRelationshipTarget { .. } => None,
         }
     }
@@ -281,6 +289,8 @@ impl DocxWarning {
             DocxWarning::NotWordprocessingMl => {
                 "the main part's root is not a WordprocessingML element".to_string()
             }
+            /* The kind says it all. */
+            DocxWarning::DigitallySigned | DocxWarning::MacrosNotRun => String::new(),
             DocxWarning::MainPartFallback { target }
             | DocxWarning::UnsafeRelationshipTarget { target } => target.clone(),
             DocxWarning::MalformedPart {
@@ -377,4 +387,14 @@ pub enum WriteNote {
     /// them out of the model, so a note here means a text entry point
     /// bypassed it (an old snapshot, an unclassified command).
     ForbiddenCharactersReplaced { count: u32 },
+    /// Issue #1193 - the file asked for may not hold macros, so the macro
+    /// project of the source is not in it.
+    MacrosLeftOut,
+    /// Issue #1190 - `count` content controls that were edited lost their
+    /// data binding: the value behind it could not follow, and Word would
+    /// have put the old one back.
+    BindingsRemoved { count: u32 },
+    /// Issue #1197 - the source was digitally signed and something in it
+    /// changed, so the file has no signature.
+    SignatureRemoved,
 }

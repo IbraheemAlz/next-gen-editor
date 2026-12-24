@@ -5,9 +5,9 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
-    Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize,
-    PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
-    ThemeColor, UnderlineStyle, VerticalScript,
+    Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode, LogicalPos,
+    LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
+    RendererDowngrade, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
 use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
@@ -810,7 +810,8 @@ pub enum Command {
     /// a resolved part (own or inherited) is edited IN PLACE — edits
     /// appear on every page that resolves to it, Word's linked-editing
     /// semantics; only when NO section in the chain has a part does
-    /// the engine materialize an empty one on the edited section.
+    /// the engine materialize an empty one, in the section the chain
+    /// begins with (issue #1220).
     /// [`Command::SetHeaderFooterLink`] forks/relinks explicitly.
     /// `SelectionChanged.editing_story` reports the active story
     /// (rid + role + linked state).
@@ -846,12 +847,23 @@ pub enum Command {
     /// displays the First-role band (blank until one is authored).
     SetTitlePage {
         enabled: bool,
+        /// Issue #750 — with a header or footer open, the band its page
+        /// shows after the switch. Only the layout can tell: absent from a
+        /// live dispatch, filled in by the event log, as in
+        /// [`Command::EnterHeaderFooter`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Issue #74 — document-wide `<w:evenAndOddHeaders/>` toggle
     /// (settings.xml). Even-NUMBERED pages then display Even-role
     /// bands (blank until authored).
     SetEvenOddHeaders {
         enabled: bool,
+        /// As in [`Command::SetTitlePage`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Issue #43 — author a dynamic field at `at` (body paragraph or
     /// header/footer story; rejected with `Event::Error` inside table
@@ -1107,7 +1119,8 @@ pub enum Command {
     ///
     /// Issue #998 — which sections every page setup command changes: with
     /// `at` the one containing it, else every one the live selection touches
-    /// (a caret: its own), in one undo step.
+    /// (a caret: its own), in one undo step. While a header or footer is
+    /// open it is the section of its page (issue #1113).
     SetPageSetup {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1454,8 +1467,12 @@ pub enum Command {
     ///   inserts a tab character inside an item's text, also after a
     ///   Shift+Enter line break), Shift+Tab → `ChangeListLevel { delta:
     ///   -1 }`;
-    /// - otherwise Tab → `InsertText "\t"` at the caret (replacing a
-    ///   selection); Shift+Tab does nothing and answers the selection.
+    /// - otherwise, a selection over several paragraphs, or over one whole
+    ///   one: `FormatSelection { IndentMore | IndentLess }` (issue #1109:
+    ///   the paragraphs move, their text stays);
+    /// - otherwise Tab → `InsertText "\t"` at the caret (replacing the part
+    ///   of one paragraph that is selected); Shift+Tab does nothing and
+    ///   answers the selection.
     ///
     /// Replies what the resolved command replies.
     TabKey {
@@ -1573,22 +1590,26 @@ pub enum Command {
     /// engine's LIVE selection: Clear All Formatting (the toolbar), Ctrl+Space
     /// (characters) and Ctrl+Q (paragraphs). The rules (what goes, what
     /// stays, when a paragraph is included) are `engine::ClearScope`'s. A
-    /// bare caret: `All` / `Paragraph` act on its paragraph, `Character`
-    /// arms the next text typed. One undo step; nothing changed, none.
+    /// bare caret (issue #905): `Paragraph` resets its paragraph, `All`
+    /// also clears the word it touches, `Character` changes no text; behind
+    /// `All` and `Character` the next text typed is plain. One undo step;
+    /// nothing changed, none.
     /// Replies `SelectionChanged`; no selection is a typed `Event::Error`.
     ClearFormatting {
         scope: ClearFormattingScope,
     },
     /// Issue #847 — the Format Painter's pick-up (Ctrl+Alt+C): remember the
-    /// formatting of the live selection, or of the text a bare caret would
-    /// type (`engine::CopiedFormat`). Changes no document. Kept by the
-    /// engine (logged, and in every snapshot, so a recovery still has it)
-    /// until the next one or a new document. Replies `SelectionChanged`.
+    /// formatting of the live selection, or of a bare caret's paragraph and
+    /// the text typed there (`engine::CopiedFormat`). Changes no document.
+    /// Kept by the engine (logged, and in every snapshot, so a recovery
+    /// still has it) until the next one or a new document. Replies
+    /// `SelectionChanged`.
     CopyFormatting,
     /// Issue #847 — paint the copied formatting onto the live selection
     /// (the painter's drop, Ctrl+Alt+V); a bare caret paints the word it
-    /// stands in or touches. One undo step; nothing copied, or nothing
-    /// changed: none. Replies `SelectionChanged`.
+    /// stands in or touches, and its paragraph when one was copied. One
+    /// undo step; nothing copied, or nothing changed: none. Replies
+    /// `SelectionChanged`.
     PasteFormatting,
     /// Issue #847 — Change Case on the live selection, or on the word a bare
     /// caret stands in (`engine::LetterCase`). One undo step; formatting,
@@ -2013,10 +2034,11 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
-    /// Issue #167 — Escape: one step outwards. From the text of a text box to
-    /// the box as an object ([`crate::SelectionKind::Object`], in the story
-    /// it stands in); from a selected object to the caret in front of it; from
-    /// a header or footer to the body, from a note behind its reference. In
+    /// Issue #167 — Escape: one step outwards. From an equation to the text
+    /// behind it; from the text of a text box to the box as an object
+    /// ([`crate::SelectionKind::Object`], in the story it stands in); from a
+    /// selected object to the caret in front of it; from a header or footer
+    /// to the body; from a note behind its reference, the view with it. In
     /// the body's text nothing happens. The engine says which: its selection
     /// is the live one.
     StepOut,
@@ -2101,6 +2123,17 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         numbers: Option<HeadingNumbers>,
+    },
+    /// Issue #1261 — the formatting marks (a dot in every space, the end of a
+    /// paragraph, the name of a break) on the pages of the screen or off
+    /// them. They are paint: no letter moves, and nothing of it is in the
+    /// document, its file or an export. The shell tells every engine anew.
+    /// Answers `SelectionChanged`.
+    SetFormattingMarks {
+        enabled: bool,
+        /// What the page calls the breaks, in the language of the shell.
+        #[serde(default)]
+        names: FormattingMarkNames,
     },
 }
 
@@ -2282,7 +2315,8 @@ pub enum LinkAddress {
     Place { place: DocumentPlace },
 }
 
-/// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
+/// Issue #708 — the band a [`Command::EnterHeaderFooter`], or a switch of
+/// the open band's kind of page ([`Command::SetTitlePage`]), resolved to:
 /// the top-level block that owns the page's section (any block of the
 /// section) and the page's slot role. Layout-free input for the replay.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]

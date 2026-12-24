@@ -3,11 +3,14 @@
 import { describe, expect, it } from 'vitest';
 import {
     describeReadWarning,
+    openFacts,
+    openIssues,
     openWarningCount,
     openWarningSummary,
     READ_WARNING_LABELS,
+    readAsWritten,
 } from './openWarnings';
-import type { ReadWarning } from './types';
+import type { Event, ReadWarning, ReadWarningKind } from './types';
 
 const clamped: ReadWarning = {
     kind: 'MeasureClamped',
@@ -53,8 +56,35 @@ describe('describeReadWarning (#406)', () => {
             expect(label.length).toBeGreaterThan(10);
         }
         /* Issues #439 / #434 / #435 added `MalformedPart`, #567
-         * `LegacyContentNotImported`. */
-        expect(Object.keys(READ_WARNING_LABELS)).toHaveLength(18);
+         * `LegacyContentNotImported`, #1193 / #1197 the two
+         * facts, #496 the five of a damaged file. */
+        expect(Object.keys(READ_WARNING_LABELS)).toHaveLength(20);
+    });
+});
+
+describe('what a file is (#1193, #1197)', () => {
+    const report = (...kinds: ReadWarningKind[]) =>
+        kinds.map((kind): ReadWarning => ({ kind, detail: '', count: 1 }));
+
+    it('is a fact with its meaning, and no issue', () => {
+        const signed = report('DigitallySigned', 'MeasureClamped', 'MacrosNotRun');
+        expect(openFacts(signed).map((f) => `${f.title}. ${f.detail}`)).toEqual([
+            'This document is digitally signed. Saving a change removes the signature.',
+            'This document has macros. They stay in the file. They do not run here.',
+        ]);
+        expect(openWarningCount(signed)).toBe(1);
+        expect(openIssues(signed)).toEqual(report('MeasureClamped'));
+        expect(openWarningCount(report('DigitallySigned'))).toBe(0);
+    });
+
+    it('a file that is not all in the document must not be saved over', () => {
+        const opened = (...kinds: ReadWarningKind[]) =>
+            ({ type: 'DOCUMENT_LOADED', paragraph_count: 1, warnings: report(...kinds) }) as Event;
+        expect(readAsWritten(opened('NotWordprocessingMl'))).toBe(false);
+        expect(readAsWritten(opened('MeasureClamped', 'MalformedPart'))).toBe(false);
+        expect(readAsWritten(opened('DamagedPicture'))).toBe(false);
+        expect(readAsWritten(opened('MeasureClamped', 'DigitallySigned'))).toBe(true);
+        expect(readAsWritten({ type: 'DOCUMENT_LOADED', paragraph_count: 1 } as Event)).toBe(true);
     });
 });
 
