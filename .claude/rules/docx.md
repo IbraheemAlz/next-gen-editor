@@ -1707,7 +1707,8 @@ step): `trackRevisions` seeds it on open and `Engine::save_docx_bytes`
 stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
 The `<w:footnotePr>` / `<w:endnotePr>` of the whole document go the same way,
-child by child (#1339): the ids of the separators in them stay.
+child by child (#1339): the ids of the separators in them stay, and those this
+save puts into the notes part come behind them (#1263).
 `<w:documentProtection>` (#447 / #1343) is compared and patched the same way,
 in Word's spelling (`w:cryptAlgorithmSid`, `w:hash`; a Strict part has only the
 newer one).

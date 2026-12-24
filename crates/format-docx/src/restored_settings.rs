@@ -208,6 +208,8 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
         consecutive_hyphen_limit,
         do_not_hyphenate_caps,
         protection,
+        footnote_separators,
+        endnote_separators,
         /* A command, or the review switch, changes these: what the snapshot
         says stands ("off" is an answer). */
         even_and_odd_headers: _,
@@ -237,6 +239,8 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
     if s.protection.is_none() {
         s.protection.clone_from(protection);
     }
+    s.footnote_separators.named.clone_from(footnote_separators);
+    s.endnote_separators.named.clone_from(endnote_separators);
 }
 
 /// What no command changes in a list definition and its levels, taken from

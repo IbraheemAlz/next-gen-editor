@@ -33,9 +33,13 @@ fn settings(track: bool, even_odd: bool, mirror: bool) -> DocumentSettings {
     }
 }
 
+/// A save that adds none.
+const NO_SEPARATORS: [&[i32]; 2] = [&[]; 2];
+
 /// The minted part of a document whose notes are numbered as usual.
 fn build_settings_xml(s: &DocumentSettings) -> Option<String> {
-    super::build_settings_xml(s, [&NoteProps::default(), &NoteProps::default()])
+    let usual = NoteProps::default();
+    super::build_settings_xml(s, [&usual; 2], NO_SEPARATORS)
 }
 
 /// The patched part of a document whose notes are numbered as the part says.
@@ -45,7 +49,8 @@ fn patch(xml: &str, s: &DocumentSettings) -> Option<String> {
 }
 
 fn patch_notes(xml: &str, s: &DocumentSettings, notes: [&NoteProps; 2]) -> Option<String> {
-    patch_settings_xml(xml.as_bytes(), s, notes).map(|b| String::from_utf8(b).expect("utf8"))
+    let patched = patch_settings_xml(xml.as_bytes(), s, notes, NO_SEPARATORS);
+    patched.map(|b| String::from_utf8(b).expect("utf8"))
 }
 
 /// Issue #1339 — how the notes are numbered goes into the part and nothing
@@ -379,7 +384,8 @@ fn a_minted_part_carries_every_setting_of_the_tree() {
         num_restart: Some(NoteNumRestart::EachSect),
         ..NoteProps::default()
     };
-    let xml = super::build_settings_xml(&s, [&footnotes, &endnotes]).expect("minted");
+    let xml = super::build_settings_xml(&s, [&footnotes, &endnotes], NO_SEPARATORS);
+    let xml = xml.expect("minted");
     let children = xml.split_once("main\">").expect("root").1;
     assert_eq!(
         children,

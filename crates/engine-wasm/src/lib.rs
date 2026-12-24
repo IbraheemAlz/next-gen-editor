@@ -7984,6 +7984,27 @@ impl layout::ColumnReflow for BodyColumnReflow<'_> {
             para, self.fonts, self.cfg, self.scale, width, self.sctx, range,
         ))
     }
+
+    fn relayout_note(
+        &self,
+        note: engine::NoteAnchor,
+        block: u32,
+        range: std::ops::Range<usize>,
+        width: f32,
+    ) -> Option<ParagraphBox> {
+        let story = self.doc.note_story(note)?;
+        let para = story.body.get(block as usize)?.as_paragraph()?;
+        let mark = self.sctx.note_marker_text(note);
+        Some(layout_paragraph_fragment_uncached(
+            &cell_breaks::in_story(para),
+            self.fonts,
+            self.cfg,
+            self.scale,
+            width,
+            self.sctx.with_self_mark(&mark),
+            range,
+        ))
+    }
 }
 
 /// Issue #326 — the byte ranges of `para` automatic hyphenation may break
@@ -15051,11 +15072,6 @@ impl Engine {
         let notes_once = Arc::new(doc.notes_asked_for_again(sctx.hidden));
         let separators =
             note_separators::of_document(&doc, &font_stack, &cfg, scale, sctx, &mut cache);
-        /* The width of the table the live paginator draws from. */
-        let mut note_width = sections.first().map_or_else(
-            || engine::PageGeometry::a4().content_width() * scale,
-            |s| footnote_width(s, scale),
-        );
         let mut endnotes_placed: std::collections::HashSet<engine::NoteAnchor> =
             std::collections::HashSet::new();
         /* Each top-level block is covered by at most one effective section. The
@@ -15180,7 +15196,6 @@ impl Engine {
                     number_in_front: &mut number_in_front,
                     blank_sheets: &mut blank_sheets,
                     next_para_id: &mut next_para_id,
-                    note_width: &mut note_width,
                     endnotes_placed: &mut endnotes_placed,
                     processed_blocks: &mut processed_blocks,
                     after_keep_next: &mut after_keep_next,
@@ -15355,15 +15370,12 @@ impl Engine {
                     doc.resolved_note_props(engine::NoteKind::Footnote, Some(section))
                         .position,
                 );
-                /* Issue #130 — the page now flushes with this section's
-                geometry: notes committed from here on lay out at its
-                width (a same-width swap keeps the installed table). */
-                let w = footnote_width(section, scale);
-                if w.to_bits() != note_width.to_bits() {
-                    note_width = w;
-                    let (bodies, notice) = note_table_at(
+                /* Issue #235 — a note on this page is as wide as the section
+                the page begins with; from the next one on, as this one. */
+                let mut notes_at = |width| {
+                    note_table_at(
                         &mut note_tables,
-                        note_width,
+                        width,
                         &doc,
                         &font_stack,
                         &cfg,
@@ -15371,15 +15383,23 @@ impl Engine {
                         sctx,
                         &mut cache,
                     )
-                    .clone();
-                    pag.set_note_bodies(bodies, notice);
-                }
+                    .clone()
+                };
+                let own = footnote_width(section, scale);
+                let here = section.note_width_over(
+                    pag.page_text_width(),
+                    engine::NoteKind::Footnote,
+                    scale,
+                );
+                let differs = (here - own).abs() > 0.01;
+                let (bodies, notice) = notes_at(if differs { here } else { own });
+                pag.set_note_bodies(bodies, notice);
+                pag.set_own_note_bodies(differs.then(|| notes_at(own)));
             } else {
                 /* Issue #130 — this section's note table. */
-                note_width = footnote_width(section, scale);
                 let (note_bodies, continuation_notice) = note_table_at(
                     &mut note_tables,
-                    note_width,
+                    footnote_width(section, scale),
                     &doc,
                     &font_stack,
                     &cfg,
@@ -29585,12 +29605,11 @@ mod tests {
         assert_eq!(refs, s(&["1", "2", "1", "2"]));
     }
 
-    /// Issue #130 — a CONTINUOUS break into a section with wider margins
-    /// swaps the note table in place: the page flushes with the second
-    /// section's geometry, so its note lays out at that (narrower)
-    /// measure rather than the first section's.
+    /// Issue #235 — a CONTINUOUS break into a section with wider margins
+    /// changes nothing for the notes of the page: the page is the first
+    /// section's, and a note of the second one lays out at its measure.
     #[test]
-    fn continuous_section_swaps_the_note_width_in_place() {
+    fn a_continuous_section_takes_the_note_width_of_the_page() {
         let mut d = DocumentTree::from_text("First section body text.");
         let first = d.body_section.clone();
         if let Some(engine::Block::Paragraph(p)) = d.blocks.get_mut(0) {
@@ -29603,7 +29622,7 @@ mod tests {
         d.body_section.section_type = engine::SectionType::Continuous;
         d.body_section.geometry.margin_left += 72.0;
         d.body_section.geometry.margin_right += 72.0;
-        let narrow = d.body_section.geometry.content_width();
+        let wide = d.body_section.geometry.content_width() + 144.0;
         let mut engine = test_engine_with_doc(d);
         let evt = engine.do_insert_note(bpos_top(1, 6), engine::NoteKind::Footnote);
         assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
@@ -29615,8 +29634,8 @@ mod tests {
         let entry = pages[0].footnotes.entries.first().expect("the note");
         let para = entry.blocks[0].as_paragraph().expect("note paragraph");
         assert!(
-            (para.size.width - narrow).abs() < 0.01,
-            "note box {} != the second section's measure {narrow}",
+            (para.size.width - wide).abs() < 0.01,
+            "note box {} != the first section's measure {wide}",
             para.size.width
         );
     }
@@ -38025,6 +38044,10 @@ mod word_layout_tests;
 #[cfg(test)]
 mod shared_page_tests;
 
+/// Issue #235 — the notes on such a page.
+#[cfg(test)]
+mod page_note_width_tests;
+
 /// Issue #1056 — the columns of a section that ends on its page.
 #[cfg(test)]
 mod balanced_columns_tests;
@@ -38043,6 +38066,10 @@ mod note_column_count_tests;
 /// Issue #928 — the separator over a page's notes.
 #[cfg(test)]
 mod note_separator_tests;
+
+/// Issues #1263 / #1269 — which separators show, and on which side.
+#[cfg(test)]
+mod separator_side_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]

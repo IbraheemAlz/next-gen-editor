@@ -5534,26 +5534,6 @@ fn write_docx_raw(
                 || styles_bytes.is_some()
                 || doc.style_defaults == look_without_part.0,
         );
-        /* Issues #74 / #354 — the settings toggles the engine owns
-        (`evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`) are
-        patched into `word/settings.xml` IN PLACE, and only those whose
-        live value differs from what the source part reads as (a full
-        regenerate would drop every unmodeled sibling — zoom, proofState,
-        compat; an unchanged flag keeps the part byte-identical). A
-        minimal part is synthesized only when the archive never had one
-        and the document has something to say in it. */
-        let existing_settings = archive
-            .other_entries
-            .iter()
-            .find(|(n, _)| n == names.settings.as_str());
-        let settings_already_present = existing_settings.is_some();
-        let notes = [&doc.footnote_props, &doc.endnote_props];
-        let settings_bytes: Option<Vec<u8>> = match existing_settings {
-            Some((_, xml)) => settings_patch::patch_settings_xml(xml, &doc.settings, notes),
-            None => settings_patch::build_settings_xml(&doc.settings, notes)
-                .map(|xml| fam(&xml).into_owned().into_bytes()),
-        };
-        let synth_settings = !settings_already_present && settings_bytes.is_some();
         /* Issue #80 — regenerate a note part when the engine touched a
         story (`notes_dirty` flips on add / edit / remove, `NoteStory::dirty`
         per entry), when a note lost its last reference (issue #1117) OR when
@@ -5621,6 +5601,40 @@ fn write_docx_raw(
             names.endnotes.as_str(),
             doc.notes_dirty.endnotes,
         )?;
+        /* Issues #74 / #354 — the settings toggles the engine owns
+        (`evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`) are
+        patched into `word/settings.xml` IN PLACE, and only those whose
+        live value differs from what the source part reads as (a full
+        regenerate would drop every unmodeled sibling — zoom, proofState,
+        compat; an unchanged flag keeps the part byte-identical). A
+        minimal part is synthesized only when the archive never had one
+        and the document has something to say in it. */
+        let existing_settings = archive
+            .other_entries
+            .iter()
+            .find(|(n, _)| n == names.settings.as_str());
+        let settings_already_present = existing_settings.is_some();
+        let notes = [&doc.footnote_props, &doc.endnote_props];
+        /* Issue #1263 — Word takes a separator of the notes part only when
+        the settings name it: the ones this save puts there. */
+        let added = [
+            (engine::NoteKind::Footnote, &footnotes_bytes),
+            (engine::NoteKind::Endnote, &endnotes_bytes),
+        ]
+        .map(|(kind, part)| match part {
+            Some(_) => own_separators(kind, doc)
+                .iter()
+                .map(|(id, _)| *id)
+                .collect(),
+            None => Vec::new(),
+        });
+        let added = [&added[0][..], &added[1][..]];
+        let settings_bytes: Option<Vec<u8>> = match existing_settings {
+            Some((_, xml)) => settings_patch::patch_settings_xml(xml, &doc.settings, notes, added),
+            None => settings_patch::build_settings_xml(&doc.settings, notes, added)
+                .map(|xml| fam(&xml).into_owned().into_bytes()),
+        };
+        let synth_settings = !settings_already_present && settings_bytes.is_some();
         let synth_footnotes = !footnotes_present && footnotes_bytes.is_some();
         let synth_endnotes = !endnotes_present && endnotes_bytes.is_some();
         let mut comment_parts = comments::plan(archive, doc, &mut part_rels)?;
@@ -6499,7 +6513,8 @@ fn build_hf_xml(
 /// paragraphs still ride their own `source_xml`. Normal notes no body
 /// reference addresses any more are dropped — Word would otherwise show
 /// orphaned notes — while the special separator stories always survive;
-/// a part synthesized from scratch gets Word's two stock separators.
+/// a part synthesized from scratch gets Word's two stock separators
+/// ([`own_separators`]), on the side its first note put them (issue #1269).
 ///
 /// `written` is [`written_notes`], `link_ids` the note part's own link ids
 /// (issue #285).
@@ -6514,7 +6529,6 @@ fn build_notes_xml(
         engine::NoteKind::Footnote => ("w:footnotes", "w:footnote"),
         engine::NoteKind::Endnote => ("w:endnotes", "w:endnote"),
     };
-    let stories = doc.note_stories(kind);
     let bodies = || written.iter().flat_map(|(_, s)| &s.body);
     let has_text_box = written
         .iter()
@@ -6544,20 +6558,13 @@ fn build_notes_xml(
     let extra = extra_root_attrs(&out, root_attrs);
     out.push_str(&extra);
     out.push('>');
-    let has_separator = stories
-        .values()
-        .any(|s| s.note_type == engine::NoteType::Separator);
-    let has_continuation = stories
-        .values()
-        .any(|s| s.note_type == engine::NoteType::ContinuationSeparator);
-    if !has_separator {
+    let bidi = match doc.settings.separators(kind).on_the_right {
+        true => "<w:bidi/>",
+        false => "",
+    };
+    for (id, line) in own_separators(kind, doc) {
         out.push_str(&format!(
-            "<{entry} w:type=\"separator\" w:id=\"-1\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:separator/></w:r></w:p></{entry}>"
-        ));
-    }
-    if !has_continuation {
-        out.push_str(&format!(
-            "<{entry} w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:continuationSeparator/></w:r></w:p></{entry}>"
+            "<{entry} w:type=\"{line}\" w:id=\"{id}\"><w:p><w:pPr>{bidi}<w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:{line}/></w:r></w:p></{entry}>"
         ));
     }
     for &(id, story) in written {
@@ -6585,6 +6592,30 @@ fn build_notes_xml(
     out.push_str(root);
     out.push('>');
     out.into_bytes()
+}
+
+/// The separators a notes part gets from us because the document has no story
+/// for them, as `(w:id, element)`: in Word's files they are -1 and 0, here
+/// another number where a note has theirs.
+fn own_separators(kind: engine::NoteKind, doc: &DocumentTree) -> Vec<(i32, &'static str)> {
+    let stories = doc.note_stories(kind);
+    let mut taken: std::collections::HashSet<i32> = stories.keys().copied().collect();
+    [
+        (engine::NoteType::Separator, -1, "separator"),
+        (
+            engine::NoteType::ContinuationSeparator,
+            0,
+            "continuationSeparator",
+        ),
+    ]
+    .into_iter()
+    .filter(|(line, ..)| !stories.values().any(|s| s.note_type == *line))
+    .map(|(_, usual, element)| {
+        let mut ids = std::iter::once(usual).chain((i32::MIN..-1).rev());
+        let id = ids.find(|id| taken.insert(*id)).unwrap_or(usual);
+        (id, element)
+    })
+    .collect()
 }
 
 /// The notes of `kind` a regenerated note part holds, in ascending `w:id`
@@ -10473,7 +10504,7 @@ mod tests {
         };
         let patch = |xml: &str, on: bool| {
             let none = engine::NoteProps::default();
-            settings_patch::patch_settings_xml(xml.as_bytes(), &even_odd(on), [&none; 2])
+            settings_patch::patch_settings_xml(xml.as_bytes(), &even_odd(on), [&none; 2], [&[]; 2])
                 .map(|b| String::from_utf8(b).unwrap())
         };
         /* Bare element removal. */
@@ -12504,3 +12535,7 @@ mod note_tests;
 #[cfg(test)]
 #[path = "writer_own_values_tests.rs"]
 mod own_values_tests;
+/// Issues #1263 / #1269 — the separators over the notes.
+#[cfg(test)]
+#[path = "separator_name_tests.rs"]
+mod separator_name_tests;
