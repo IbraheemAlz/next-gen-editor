@@ -23,7 +23,7 @@ use crate::section_change::all_inserted;
 use crate::tracked_format::{Look, Looks};
 use crate::{
     BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, ReviewStamp, Revision, RevisionKind,
-    bump_last_block_index, envelope, mutate_paragraph_in_top,
+    SpanStyle, bump_last_block_index, envelope, mutate_paragraph_in_top, words,
 };
 
 /// The blocks `first..=last` of one list: one paragraph once every change is
@@ -189,6 +189,45 @@ impl DocumentTree {
             return None;
         }
         self.accepted_paragraph(&joined, (k, at.offset))
+    }
+
+    /// How text put in at `at` looks on a page that shows nothing of what is
+    /// struck: it goes on the text beside it there. `None`: as it looks here.
+    pub fn typing_style_when_accepted(&self, at: &LogicalPos) -> Option<SpanStyle> {
+        let (p, offset) = self.paragraph_when_accepted(at)?;
+        let there = p.typing_style_beside_links(offset, &self.char_styles);
+        (there != self.typing_style_at(at)).then_some(there)
+    }
+
+    /// Where text typed over `[start, end)` stops replacing on a page that
+    /// shows nothing of what is struck: the next word is the one a reader sees
+    /// ([`words::typing_replace_end`]). `None`: as it is here.
+    pub fn typing_replace_end_when_accepted(
+        &self,
+        start: &LogicalPos,
+        end: &LogicalPos,
+        typed: &str,
+    ) -> Option<LogicalPos> {
+        let (joined, last) = self.joined(&end.path)?;
+        let (_, first) = self.joined(&start.path).filter(|(j, _)| *j == joined)?;
+        let (_, lo) = self.accepted_paragraph(&joined, (first, start.offset))?;
+        let (p, hi) = self.accepted_paragraph(&joined, (last, end.offset))?;
+        let stays =
+            hi as usize - words::typing_replace_end(&p.text, lo as usize, hi as usize, typed);
+        /* So many bytes in front of `end` stay. */
+        let here = self.paragraph_at_path(&end.path)?;
+        let in_front = here
+            .kept_chars()
+            .take_while(|(i, _)| *i < end.offset as usize);
+        let in_front: Vec<(usize, char)> = in_front.collect();
+        let mut counted = 0;
+        let from = in_front.iter().rev().take_while(|(_, c)| {
+            let more = counted < stays;
+            counted += c.len_utf8();
+            more
+        });
+        let offset = from.last().map_or(end.offset, |(i, _)| *i as u32);
+        Some(LogicalPos::new(end.path.clone(), offset))
     }
 
     /// This tree with the paragraph at `path` set as `like` is, on the

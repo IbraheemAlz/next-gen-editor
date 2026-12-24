@@ -196,7 +196,7 @@ fn a_tiff_reaches_the_browser_as_a_png_of_the_same_pixels() {
         let (kind, png) = for_the_browser(&file).expect("a bitmap");
         assert_eq!(kind, "image/png");
         let read = |data: &[u8]| {
-            let p = prepare_image(data, "", AlphaMode::SoftMask, true).expect("decodes");
+            let p = prepare_image(data, "", AlphaMode::SoftMask).expect("decodes");
             (p.width, p.height, p.color, p.data, p.alpha)
         };
         assert_eq!(read(&png), read(&tiff));
@@ -205,7 +205,7 @@ fn a_tiff_reaches_the_browser_as_a_png_of_the_same_pixels() {
     /* Ink on paper: no ink is white, cyan and black. */
     let cmyk = [0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255];
     let png = format_pdf::tiff_as_png(&test_images::tiff_cmyk8(3, 1, &cmyk)).unwrap();
-    let p = prepare_image(&png, "", AlphaMode::SoftMask, true).unwrap();
+    let p = prepare_image(&png, "", AlphaMode::SoftMask).unwrap();
     assert_eq!(p.data, [255, 255, 255, 0, 255, 255, 0, 0, 0]);
     /* One that breaks off goes as it is: the browser reports it. */
     let mut cut = test_images::tiff_rgb8(2, 2, &rgb);

@@ -838,48 +838,43 @@ impl Engine {
     }
 
     /// A paragraph-level command over `start..=end` of the story being edited
-    /// reaches whole paragraphs, and so whole paragraphs of the PAGE: one that
-    /// is made of several (their marks are deleted) takes it in all of them,
-    /// or it would come out differently than it looks now.
+    /// (with `mark`: the mark behind it too) reaches whole paragraphs, and so
+    /// whole paragraphs of the PAGE, and those it holds there (issue #901): one
+    /// that is made of several (their marks are deleted) takes it in all of
+    /// them, or it would come out differently than it looks now. `None`: the
+    /// page shows the stored document.
     pub(crate) fn whole_on_page(
         &self,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
-    ) -> (BridgeLogicalPos, BridgeLogicalPos) {
-        let ends = (start.clone(), end.clone());
-        if self.viewing() {
-            return ends;
-        }
-        let Some(lens) = self.lens() else { return ends };
+        mark: bool,
+    ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
+        let lens = self.lens().filter(|_| !self.viewing())?;
         let way = Way::new(&lens, &self.active_story);
-        let (mut first, _) = shown_place(&lens, way.story(), start);
-        let (mut last, _) = shown_place(&lens, way.story(), end);
         let story = lens.story_shown(way.story()).unwrap_or_default();
-        let len = |path: &BridgeBlockPath| {
-            let path = bridge_to_engine_path(path.clone());
-            let doc = lens.shown();
-            let len = |d: &DocumentTree| d.paragraph_at_path(&path).map(|p| p.text.len() as u32);
-            match story.is_body() {
-                true => len(doc),
-                false => doc.story_tree(&story).as_ref().and_then(len),
-            }
+        let page = match story.is_body() {
+            true => DocumentTree::clone(lens.shown()),
+            false => lens.shown().story_tree(&story)?,
         };
+        let shown = |pos| shown_place(&lens, way.story(), pos).0;
+        let mut first = shown(start);
+        let mut last = held_end(&page, &first, shown(end), mark);
+        let len = page.paragraph_at_path(&bridge_to_engine_path(last.path.clone()));
+        last.offset = len.map_or(0, |p| p.text.len() as u32);
         first.offset = 0;
-        let first = way.pos(&first, Reach::End);
-        last.offset = len(&last.path).unwrap_or(0);
-        let last = way.pos(&last, Reach::Start);
-        let start = if first.path == start.path {
-            ends.0
-        } else {
-            first
-        };
-        /* A range that ends at a paragraph's start does not reach it. */
-        let end = if last.path == end.path || (end.offset == 0 && ends.1 != start) {
-            ends.1
-        } else {
-            last
-        };
-        (start, end)
+        Some((way.pos(&first, Reach::End), way.pos(&last, Reach::Start)))
+    }
+
+    /// How text put in at `at` of the stored `doc` looks where the page shows
+    /// nothing of what is struck there: it goes on the text beside it on the
+    /// page. `None`: as it looks in the stored document.
+    pub(crate) fn typing_look_on_page(
+        &self,
+        doc: &DocumentTree,
+        at: &EnginePos,
+    ) -> Option<engine::SpanStyle> {
+        let accepted = self.review.view.resolution() == Some(true);
+        accepted.then(|| doc.typing_style_when_accepted(at))?
     }
 
     /// The page shows changes the way `view` does from here on.

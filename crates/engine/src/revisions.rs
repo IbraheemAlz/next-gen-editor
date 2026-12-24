@@ -1064,8 +1064,9 @@ pub(crate) fn shift_overlays_after_removal(para: &mut Paragraph, from: u32, remo
 /// but drops its record: the `<w:rPrChange>` a source run carries in its
 /// grab bag over `[s, e)` (`SpanStyle::for_typing` — the element a split
 /// run carries on both halves goes from both). An engine-made change has
-/// no such record.
-fn drop_format_change_records(para: &mut Paragraph, s: u32, e: u32) {
+/// no such record. Issue #1300 — so does one whose record says something
+/// else from now on: the writer spells it from the model then.
+pub(crate) fn drop_format_change_records(para: &mut Paragraph, s: u32, e: u32) {
     let (s, e) = (para.snap_offset(s), para.snap_offset(e));
     let recorded = para
         .spans

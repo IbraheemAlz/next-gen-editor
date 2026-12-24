@@ -191,6 +191,45 @@ pub(crate) fn for_each_field_paragraph(
     });
 }
 
+/// The blocks of the note that `entry`, all of it or a part, shows on its
+/// page, one for one, and their paths in there. A notice below them that the
+/// note goes on is none of its text.
+pub(crate) fn note_blocks<'a>(
+    entry: &layout::FootnoteEntry,
+    doc: &'a DocumentTree,
+) -> impl Iterator<Item = (EngineBlockPath, &'a engine::Block)> + use<'a> {
+    let story = i32::try_from(entry.id).ok();
+    let story = story.and_then(|id| doc.note_stories(entry.kind).get(&id));
+    let blocks = story.map_or(&[][..], |story| story.body.as_slice());
+    let notice = if entry.continues_on_next {
+        crate::continuation_notice(doc).len()
+    } else {
+        0
+    };
+    let shown = entry.blocks.len().saturating_sub(notice);
+    let paths = (0u32..).map(EngineBlockPath::top);
+    let blocks = paths.zip(blocks).skip(entry.first_block_index as usize);
+    blocks.take(shown)
+}
+
+/// [`for_each_field_paragraph`] over the notes on `page` (issue #1151).
+pub(crate) fn for_each_note_field(
+    page: &PageBox,
+    doc: &DocumentTree,
+    f: &mut impl FnMut(&engine::StoryRef, &EngineBlockPath, &engine::Paragraph, &ParagraphBox),
+) {
+    let bands = [&page.footnotes, &page.endnotes];
+    for entry in bands.into_iter().flat_map(|band| &band.entries) {
+        let root = engine::StoryRoot::Note(entry.kind, entry.id as i32);
+        let story = engine::StoryRef::of(root);
+        for (block, (path, source)) in entry.blocks.iter().zip(note_blocks(entry, doc)) {
+            for_each_field_paragraph(block, source, &path, &mut |path, sp, pb| {
+                f(&story, path, sp, pb);
+            });
+        }
+    }
+}
+
 /// The page the text of the body is on, table cells included, as its number
 /// shows there: what a table of contents or of figures and a `PAGEREF`
 /// print. The spelling of the number is that of the section the text is in,
@@ -311,6 +350,8 @@ pub(crate) struct Relay<'a> {
     pub(crate) cache: &'a mut LayoutCache,
     /// What the pages were laid out with.
     pub(crate) live: &'a LiveDoc,
+    /// The note the paragraphs are in; `None` in the body.
+    pub(crate) note: Option<engine::NoteAnchor>,
     /// The values that need another layout ([`crate::live_fields`]).
     pub(crate) wanted: Vec<Wanted>,
 }
@@ -373,6 +414,35 @@ pub(crate) fn reshape_table_fields(
     }
 }
 
+/// Issue #1151 — let the notes on `page` show the values their fields have
+/// there, a page number the page the note stands on.
+pub(crate) fn reshape_note_fields(page: &mut PageBox, sctx: StyleContext, relay: &mut Relay<'_>) {
+    let live = relay.live;
+    for band in [&mut page.footnotes, &mut page.endnotes] {
+        for entry in &mut band.entries {
+            let blocks = note_blocks(entry, &live.stored);
+            relay.note = Some(engine::NoteAnchor {
+                kind: entry.kind,
+                id: entry.id,
+            });
+            let sctx = sctx.with_self_mark(&entry.marker);
+            for (block, (path, source)) in entry.blocks.iter_mut().zip(blocks) {
+                match (block, source) {
+                    (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp)) => {
+                        let sp = crate::cell_breaks::in_story(sp);
+                        reshape_placed_paragraph(pb, &sp, &path, sctx, relay);
+                    }
+                    (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
+                        reshape_table_fields(tb, t, &path, sctx, relay);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    relay.note = None;
+}
+
 /// The bytes of `source` whose fields `pb`, all of its box or the part of it
 /// on one page, shows the value of.
 pub(crate) fn shown_bytes(pb: &ParagraphBox, source: &engine::Paragraph) -> std::ops::Range<u32> {
@@ -415,7 +485,8 @@ pub(crate) fn reshape_placed_paragraph(
     if !pb.fields.iter().any(|f| f.evaluated_text.is_some()) || !fields_match(pb, source) {
         return;
     }
-    let laid = relay.live.values(path);
+    let (live, note) = (relay.live, relay.note);
+    let laid = live.values(note, path);
     let shown = |i: usize| match laid.and_then(|values| values.get(&i)) {
         Some(value) => Some(value.as_str()),
         None => {
@@ -455,6 +526,7 @@ pub(crate) fn reshape_placed_paragraph(
         }
     }
     let wanted = asked.into_iter().map(|(field, value)| Wanted {
+        note,
         path: path.clone(),
         field,
         value: value.to_owned(),
