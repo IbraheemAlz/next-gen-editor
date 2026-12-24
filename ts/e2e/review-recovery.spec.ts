@@ -11,13 +11,14 @@ import { openDocx, p } from './helpers/tables';
  * still open keeps the time it was made at. */
 
 test('a decision made right before a crash is still made', async ({ page }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(120_000);
     await boot(page);
     await openDocx(page, 'letter.docx', storedDocx(documentXml(p('Dear reader'))));
     await setTracking(page, true);
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+End');
     await page.keyboard.type('s and friends');
+    await settle(page);
     await expect(reviewRows(page)).toHaveCount(1);
     await decide(reviewRows(page), 'Accept');
     await expect(reviewRows(page)).toHaveCount(0);

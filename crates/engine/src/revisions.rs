@@ -26,9 +26,9 @@ use crate::revision_refs::RevisionPick;
 use crate::stories::StoryRef;
 use crate::text_remap::TextEdit;
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
-    SpanStyle, StyleRun, Table, delete_block_at_path, envelope, mutate_paragraph_in_top,
-    parent_container_len, replace_block_in_top,
+    Block, BlockPath, CellMove, DocumentTree, FieldSpan, Paragraph, PathStep, Revision,
+    RevisionKind, SpanStyle, StyleRun, Table, delete_block_at_path, envelope,
+    mutate_paragraph_in_top, parent_container_len, replace_block_in_top,
 };
 
 impl DocumentTree {
@@ -235,7 +235,10 @@ impl DocumentTree {
                 out.remap_text_edit_record(&path, e);
             }
         }
-        out.drop_emptied_tocs(self, |r| accept || self.toc_is_inserted(r));
+        out.drop_emptied_tocs(self, |r| match accept {
+            true => self.toc_marks_go(r, pick),
+            false => self.toc_is_inserted(r),
+        });
         out.resolve_props_changes(accept, pick);
         out.resolve_section_changes(accept, pick);
         out.resolve_table_changes(accept, pick);
@@ -352,8 +355,11 @@ impl DocumentTree {
         };
         let depth = table_depth(container);
         let mut fates = Vec::new();
+        let mut new_behind = false;
         for i in (0..len as u32).rev() {
             let path = child(container, i);
+            let new = matches!(self.block_at(&path), Some(Block::Paragraph(p))
+                if p.mark_revisions.iter().any(|r| r.kind == RevisionKind::Insert));
             let fate = match self.block_at(&path) {
                 Some(Block::Table(t)) if depth < MAX_TABLE_NESTING => {
                     let cells: Vec<(u32, u32)> = t
@@ -375,13 +381,57 @@ impl DocumentTree {
                 Some(Block::Paragraph(p))
                     if (0..p.mark_revisions.len()).any(|j| pick.mark(&path, j)) =>
                 {
-                    self.resolve_mark(container, i, accept, pick, map.lost_text(&path))
+                    let lost_text = map.lost_text(&path);
+                    if accept {
+                        self.drop_ends_inside(container, i, pick, lost_text, new_behind);
+                    }
+                    self.resolve_mark(container, i, accept, pick, lost_text)
                 }
                 _ => BlockFate::Stays,
             };
+            if matches!(fate, BlockFate::Stays) {
+                new_behind = new;
+            }
             fates.push(fate);
         }
         map.blocks_moved(container, fates);
+    }
+
+    /// Issue #1177 — an end of a field over several paragraphs goes with an
+    /// accepted deletion on both sides of it, and stays at its edge, as in the
+    /// deletion of a selection (`whole_fields::beside_gap`): the ends that
+    /// paragraph `i` of `container` holds, of which nothing else is left and
+    /// whose mark goes. `new_behind`: what is behind it now came in under
+    /// review, as the entries of a list that was brought up to date do: they
+    /// are in the field, whatever goes in front of it.
+    fn drop_ends_inside(
+        &mut self,
+        container: &[PathStep],
+        i: u32,
+        pick: &RevisionPick,
+        lost_text: bool,
+        new_behind: bool,
+    ) {
+        let goes = |i: u32| {
+            let path = child(container, i);
+            matches!(self.block_at(&path), Some(Block::Paragraph(p))
+                if p.mark_revisions.iter().enumerate()
+                    .any(|(j, r)| r.kind.removes_text(true) && pick.mark(&path, j)))
+        };
+        let path = child(container, i);
+        let only_ends = matches!(self.block_at(&path), Some(Block::Paragraph(p))
+            if p.text.is_empty() && p.fields.iter().any(|f| f.span.is_some()));
+        if !only_ends || !goes(i) {
+            return;
+        }
+        let above = i.checked_sub(1).is_some_and(goes);
+        let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
+            p.fields.retain(|f| match f.span {
+                Some(FieldSpan::Head) => !above || new_behind,
+                Some(FieldSpan::Tail) => !above && !lost_text,
+                None => true,
+            });
+        });
     }
 
     /// Resolve the mark revisions `pick` selects of paragraph `i` of

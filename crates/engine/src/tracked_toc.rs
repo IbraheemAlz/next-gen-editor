@@ -279,8 +279,10 @@ impl DocumentTree {
     }
 
     /// A table of contents nothing is left of goes whole: a field nobody sees
-    /// would come back with the next update. `before` is the tree in front of
-    /// the change; `goes` is asked about its region.
+    /// would come back with the next update ([`Self::with_whole_fields`]; here
+    /// it goes before the marks are decided, so that its paragraphs vanish as
+    /// if it had not been there). `before` is the tree in front of the change;
+    /// `goes` is asked about its region.
     pub(crate) fn drop_emptied_tocs(&mut self, before: &Self, goes: impl Fn(&TocRegion) -> bool) {
         if !self.has_toc() {
             return;
@@ -319,6 +321,47 @@ impl DocumentTree {
             }
             _ => false,
         })
+    }
+
+    /// Whether accepting `pick` takes the marks between the ends of `r`: an
+    /// empty line of a list is still a line of it.
+    pub(crate) fn toc_marks_go(&self, r: &TocRegion, pick: &RevisionPick) -> bool {
+        (r.first..r.last).all(|b| {
+            let path = BlockPath::top(b);
+            self.paragraph_at_path(&path).is_some_and(|p| {
+                let mut marks = p.mark_revisions.iter().enumerate();
+                marks.any(|(j, m)| {
+                    matches!(m.kind, RevisionKind::Delete | RevisionKind::MoveFrom)
+                        && pick.mark(&path, j)
+                })
+            })
+        })
+    }
+
+    /// Whether the table of contents that field `i` of body block `b` begins
+    /// has no other text than the entries review mode recorded: an update
+    /// filled an empty one.
+    pub(crate) fn toc_came_empty(&self, b: u32, i: usize) -> bool {
+        let new = |r: &&Revision| r.kind == RevisionKind::Insert;
+        let holds_new = |r: &TocRegion, b: u32| match self.blocks.get(b as usize) {
+            Some(Block::Paragraph(p)) => {
+                let head = p.fields.get(r.field_index).filter(|_| b == r.first);
+                let to = match b == r.last {
+                    true => r.tail_end,
+                    false => p.text.len() as u32,
+                };
+                let came = p.revisions.iter().filter(new).map(|r| (r.start, r.end));
+                let came: Vec<(u32, u32)> = came.collect();
+                let text = (head.map_or(0, |f| f.start), to);
+                (text.0 >= text.1 || crate::tracked::subtract(&[text], &came).is_empty())
+                    && (b == r.last || p.mark_revisions.iter().any(|r| new(&r)))
+            }
+            _ => false,
+        };
+        self.toc_regions()
+            .iter()
+            .filter(|r| r.first == b && r.field_index == i && !self.toc_is_inserted(r))
+            .any(|r| (r.first..=r.last).all(|b| holds_new(r, b)))
     }
 
     /// Whether the table of contents of `r` was put in with review mode on:

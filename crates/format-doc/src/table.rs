@@ -170,7 +170,7 @@ pub(crate) struct Assembled {
     /// Paragraphs of tables nested deeper than [`MAX_TABLE_DEPTH`]: kept
     /// as plain paragraphs of the deepest modelled cell.
     pub(crate) flattened: u32,
-    /// Tables with a tracked change of their formatting (issue #660): they
+    /// Tables with a tracked change of their formatting (issue #1285): they
     /// show the new one.
     pub(crate) changed: u32,
 }
