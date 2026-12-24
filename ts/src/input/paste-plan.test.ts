@@ -111,14 +111,15 @@ describe('paste-plan helpers', () => {
     });
 
     it('reads it once, not once for each beginning without an end (#653)', () => {
-        const start = performance.now();
+        const start = process.threadCpuUsage();
         for (const begun of ['<', '<!--', '<![', '<head>', '<xml></xml ', '<img ', '<img src=']) {
             const html = begun.repeat(100_000);
             htmlVisibleText(html);
             expect(htmlCarriesPictureData(html)).toBe(false);
         }
-        /* Linear: some milliseconds. Read to the end from each: 10 s and more. */
-        expect(performance.now() - start).toBeLessThan(1000);
+        /* Linear: some milliseconds. Read to the end from each: 10 s and more. Its own
+           work, not the clock: that also shows what else the machine is doing. */
+        expect(process.threadCpuUsage(start).user / 1000).toBeLessThan(1000);
     });
 
     it('tells a data: picture from a URL one', () => {
