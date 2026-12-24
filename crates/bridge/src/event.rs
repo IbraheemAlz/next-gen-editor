@@ -1218,6 +1218,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         replaced: Vec<String>,
+        /// Issue #474 - with new `families`: all the fonts of the document that
+        /// others stand in for, as [`Event::DocumentLoaded`] has them. Additive:
+        /// skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        substituted: Vec<FontSubstitution>,
     },
 
     /// Issue #858 — the document holds a formula, on whatever page, and no
@@ -2643,7 +2649,7 @@ pub struct MissingStyle {
 /// named by a theme binding — so it is redundant with `Theme` and is the
 /// only carrier of the origin when the source reads `Substituted`.
 /// Additive: skipped on the wire when `false`, absent decodes as `false`.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
 pub struct BridgeFontSources {
     pub latin: FontSource,
     pub complex_script: FontSource,
@@ -2653,6 +2659,14 @@ pub struct BridgeFontSources {
     #[serde(default, skip_serializing_if = "is_false")]
     #[tsify(optional)]
     pub complex_script_from_theme: bool,
+    /// Issue #474 — the family that draws a slot that reads `Substituted`
+    /// (`"Carlito"`). Additive: skipped on the wire otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub latin_stand_in: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub complex_script_stand_in: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -3961,16 +3975,17 @@ mod a11y_note_wire_tests {
         let themed = BridgeFontSources {
             latin: FontSource::Substituted,
             latin_from_theme: true,
+            latin_stand_in: Some("Carlito".into()),
             ..Default::default()
         };
+        let wire = serde_json::to_value(&themed).unwrap();
         assert_eq!(
-            serde_json::to_value(themed).unwrap(),
+            wire,
             serde_json::json!({ "latin": "Substituted", "complex_script": "Default",
-                "latin_from_theme": true })
+                "latin_from_theme": true, "latin_stand_in": "Carlito" })
         );
         assert_eq!(
-            serde_json::from_value::<BridgeFontSources>(serde_json::to_value(themed).unwrap())
-                .unwrap(),
+            serde_json::from_value::<BridgeFontSources>(wire).unwrap(),
             themed
         );
     }

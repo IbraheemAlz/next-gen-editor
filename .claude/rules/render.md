@@ -448,6 +448,11 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
     signs, and a page must not depend on which file came first.
   - What a user reads (the font box, the replaced fonts) is the family:
     `FontStack::regular_face`, never the id of a style file.
+  - The font lists have the names people know from Word (`fonts.json`
+    `stands_for`, on the face with the same widths; `harness-fonts` compares
+    them with the engine's table), and text gets that name. What draws the font
+    at the caret comes with the caret (`BridgeFontSources.*_stand_in`), all of
+    the document with `MissingGlyphs.substituted` when an edit brings a font.
   - A family that no loaded face is of is named the same way
     (`MissingGlyphs.families`, issue #1196): a font of the list that the boot
     does not load (Cairo) comes for a document, a paste or a watermark that
