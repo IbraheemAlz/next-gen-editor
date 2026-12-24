@@ -10786,7 +10786,9 @@ fn a11y_inline_marks(
                 let (name, descr) = io.image_label().unwrap_or((None, None));
                 /* Issue #859 — a chart nobody described says its kind and
                 title, not "Chart 1". */
-                let name = chart_description(&io.kind, charts).or(name);
+                let name = chart_description(&io.kind, charts)
+                    .or_else(|| io.external_picture())
+                    .or(name);
                 /* Issue #896 — a decorative one says nothing, as in the PDF. */
                 let shown = !io.is_decorative();
                 marks.push(A11ySentinelMark {
@@ -37276,6 +37278,9 @@ mod nested_table_flow_tests;
 #[cfg(test)]
 mod insert_table_at_caret_tests;
 
+/// Issue #225 — pictures whose file is not in the document.
+#[cfg(test)]
+mod external_picture_tests;
 /// Issue #1035 — following a cross-reference.
 #[cfg(test)]
 mod follow_reference_tests;

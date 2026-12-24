@@ -3986,6 +3986,14 @@ impl InlineObject {
     pub fn is_floating(&self) -> bool {
         self.anchor.is_some()
     }
+
+    /// Issue #225 — what stands for a picture that is only linked, in words:
+    /// "Linked picture: photo.png". `None` for any other object.
+    pub fn external_picture(&self) -> Option<String> {
+        let drawing = self.drawing.as_deref()?;
+        let linked = drawing.unsupported == Some(drawing::UnsupportedDrawing::LinkedPicture);
+        linked.then(|| drawing.label()).flatten()
+    }
 }
 
 /// Issue #165 — the unescaped value of attribute `key` in a start tag

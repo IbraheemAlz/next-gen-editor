@@ -88,6 +88,36 @@ pub fn linked_pictures_docx() -> Vec<u8> {
 /// The package around `body`, with the relationships [`linked_pictures_docx`]
 /// names.
 pub fn linked_pictures_package(body: &str) -> Vec<u8> {
+    let kind = format!("{R_NS}/hyperlink");
+    let link = |id, address: &'static str| (id, kind.as_str(), address, !address.starts_with('#'));
+    let [line, float, place, cell, head] = PICTURE_LINKS;
+    let image = ("rId5", IMAGE_REL, "media/image1.png", false);
+    pictures_package(
+        body,
+        &paragraph("Head ", &linked_picture_run("rId10", false), ""),
+        &[
+            link("rId10", line),
+            link("rId11", float),
+            link("rId12", place),
+            link("rId13", cell),
+            image,
+        ],
+        &[link("rId10", head), image],
+    )
+}
+
+/// A relationship: its id, its type, where it leads, and whether that is
+/// outside of the package.
+pub type PictureRow<'a> = (&'a str, &'a str, &'a str, bool);
+
+/// A page with `body`, the header `head`, the rows of either and one picture,
+/// `word/media/image1.png`.
+pub fn pictures_package(
+    body: &str,
+    head: &str,
+    rows: &[PictureRow],
+    head_rows: &[PictureRow],
+) -> Vec<u8> {
     let ns = format!(
         "xmlns:w=\"{W_NS}\" xmlns:r=\"{R_NS}\" xmlns:wp=\"{WP_NS}\" xmlns:a=\"{A_NS}\" \
          xmlns:pic=\"{PIC_NS}\""
@@ -102,49 +132,26 @@ pub fn linked_pictures_package(body: &str) -> Vec<u8> {
          <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
          w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>"
     ));
-    let header = part(format!(
-        "<w:hdr {ns}>{}</w:hdr>",
-        paragraph("Head ", &linked_picture_run("rId10", false), "")
-    ));
-    let rels = |links: &[(&str, &str)], rows: &[(&str, &str, &str)]| {
+    let header = part(format!("<w:hdr {ns}>{head}</w:hdr>"));
+    let rels = |rows: &[PictureRow]| {
         let mut out = String::from(
             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
         );
-        for (id, kind, target) in rows {
-            out += &format!("<Relationship Id=\"{id}\" Type=\"{kind}\" Target=\"{target}\"/>");
-        }
-        for (id, address) in links {
-            let mode = match address.starts_with('#') {
-                true => "",
-                false => " TargetMode=\"External\"",
+        for (id, kind, target, outside) in rows {
+            let target = target.replace('&', "&amp;");
+            let mode = match outside {
+                true => " TargetMode=\"External\"",
+                false => "",
             };
-            let target = address.replace('&', "&amp;");
-            out += &format!(
-                "<Relationship Id=\"{id}\" Type=\"{R_NS}/hyperlink\" Target=\"{target}\"{mode}/>"
-            );
+            out +=
+                &format!("<Relationship Id=\"{id}\" Type=\"{kind}\" Target=\"{target}\"{mode}/>");
         }
         part(out + "</Relationships>")
     };
-    let [line, float, place, cell, head] = PICTURE_LINKS;
-    let image = ("rId5", IMAGE_REL, "media/image1.png");
-    let document_rels = rels(
-        &[
-            ("rId10", line),
-            ("rId11", float),
-            ("rId12", place),
-            ("rId13", cell),
-        ],
-        &[image, ("rId7", HEADER_REL, "header1.xml")],
-    );
-    let header_rels = rels(&[("rId10", head)], &[image]);
-    let dot_rels = rels(
-        &[],
-        &[(
-            "rId1",
-            &format!("{R_NS}/officeDocument"),
-            "word/document.xml",
-        )],
-    );
+    let document_rels = rels(&[rows, &[("rId7", HEADER_REL, "header1.xml", false)]].concat());
+    let header_rels = rels(head_rows);
+    let main = format!("{R_NS}/officeDocument");
+    let dot_rels = rels(&[("rId1", &main, "word/document.xml", false)]);
     let wml = "application/vnd.openxmlformats-officedocument.wordprocessingml";
     let types = part(format!(
         "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\

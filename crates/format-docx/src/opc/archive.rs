@@ -1204,6 +1204,7 @@ fn lower_shapes(
     type Stories<'b> = Vec<&'b mut [engine::Block]>;
     let mut lower = |stories: Stories<'_>, part: &str, rels: &HashMap<String, String>| {
         let keys = register_part_media(&package, part, &mut media);
+        let external = crate::parts::external_picture::external_pictures(&package, part);
         let extra = std::cell::RefCell::new(&mut media);
         /* The data model of a diagram names the drawing Word saved for it
         by a relationship of the part the diagram is IN. */
@@ -1222,6 +1223,7 @@ fn lower_shapes(
                 theme: &theme,
                 numbering,
                 media: &keys,
+                external: &external,
                 rels,
                 diagram: &diagram,
                 again: &again,

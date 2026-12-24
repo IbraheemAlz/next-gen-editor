@@ -9,6 +9,7 @@ pub mod comments;
 pub mod core_props;
 pub mod document;
 pub mod endnotes;
+pub(crate) mod external_picture;
 pub mod footer;
 pub mod footnotes;
 pub(crate) mod format_change;

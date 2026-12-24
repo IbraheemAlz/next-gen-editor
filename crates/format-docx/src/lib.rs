@@ -20,6 +20,9 @@
 mod builtin_table_styles_tests;
 mod clipboard;
 pub mod error;
+/// Issue #191 — crop, rotation and flips through read, save, resize, drag.
+#[cfg(test)]
+mod external_picture_tests;
 mod media_plan;
 pub mod opc;
 mod page_background;
@@ -31,7 +34,6 @@ mod page_marks_tests;
 #[cfg(test)]
 mod part_scope_tests;
 pub mod parts;
-/// Issue #191 — crop, rotation and flips through read, save, resize, drag.
 #[cfg(test)]
 mod picture_framing_tests;
 #[cfg(test)]

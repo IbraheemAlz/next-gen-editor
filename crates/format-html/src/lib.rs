@@ -485,20 +485,25 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
                 out.push_str("</aside>");
             }
         }
-        /* Issue #950 — a chart, or a drawing without a text: its frame, with
-        its name in it. */
+        /* Issue #950 — a chart, a drawing without a text or a picture that is
+        only linked (#225): its frame, with its name in it. */
         InlineKind::Image {
             rel_id,
             width_emu,
             height_emu,
             ..
         } if rel_id.is_empty() => {
-            out.push_str("<span role=\"img\"");
-            push_attr(
-                out,
-                "aria-label",
-                &engine::html_object::description(obj, media.doc),
-            );
+            out.push_str("<span");
+            if obj.is_decorative() {
+                push_attr(out, "aria-hidden", "true");
+            } else {
+                push_attr(out, "role", "img");
+                push_attr(
+                    out,
+                    "aria-label",
+                    &engine::html_object::description(obj, media.doc),
+                );
+            }
             let (w, h) = (emu_to_css_px(*width_emu), emu_to_css_px(*height_emu));
             out.push_str(&format!(
                 " style=\"display:inline-block;box-sizing:border-box;width:{w}px;height:{h}px;\
@@ -1739,3 +1744,6 @@ mod tests {
 #[cfg(test)]
 #[path = "alt_text_tests.rs"]
 mod alt_text_tests;
+#[cfg(test)]
+#[path = "frame_tests.rs"]
+mod frame_tests;
