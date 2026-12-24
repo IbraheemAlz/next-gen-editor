@@ -5558,6 +5558,15 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issue #860 — a page colour, a watermark in each kind of header,
+        five horizontal lines (the visual-diff `page-marks` golden and the
+        e2e `page-marks.spec.ts` load it; steps 210-212 edit it). Zero-edit
+        drift 0. */
+        PrebuiltFixture {
+            name: "page_marks.docx",
+            bytes: format_docx::test_fixtures::page_marks_docx(),
+            entry: page_decor_fixture_entry(format_docx::test_fixtures::page_marks_texts()),
+        },
         /* Issues #630 / #451 / #432 — `Heading1` / `ListBullet` bind
         lists through their `<w:numPr>`, a paragraph's own `<w:numPr>`
         carries a tracked numbering change, `Boxed` draws a top border

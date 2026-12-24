@@ -452,6 +452,32 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "page_marks.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 14,
+        "paragraph_texts": [
+          "Every line below is one horizontal line; the paper is cream.",
+          "￼",
+          "Text after line 1.",
+          "￼",
+          "Text after line 2.",
+          "￼",
+          "Text after line 3.",
+          "￼",
+          "Text after line 4.",
+          "￼",
+          "Text after line 5.",
+          "\fThe second page.",
+          "",
+          "The first page of the second section."
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "run_content.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,

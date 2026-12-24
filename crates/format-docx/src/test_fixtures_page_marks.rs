@@ -109,6 +109,20 @@ pub fn page_marks_document_xml() -> String {
     )
 }
 
+/// The body's paragraph texts as the model holds them.
+pub fn page_marks_texts() -> Vec<String> {
+    let mut out =
+        vec!["Every line below is one horizontal line; the paper is cream.".to_string()];
+    for i in 1..=HORIZONTAL_LINES.len() {
+        out.push("\u{FFFC}".to_string());
+        out.push(format!("Text after line {i}."));
+    }
+    out.push("\u{C}The second page.".to_string());
+    out.push(String::new());
+    out.push("The first page of the second section.".to_string());
+    out
+}
+
 /// The package: three pages, three headers, five lines.
 pub fn page_marks_docx() -> Vec<u8> {
     let types: String = ["header1", "header2", "header3"]
