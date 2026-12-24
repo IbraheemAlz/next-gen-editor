@@ -6,8 +6,8 @@
 use crate::error::DocxError;
 use crate::error::WriteNote;
 #[cfg(test)]
-use crate::opc::archive::{DOC_XML, RELS_XML};
-use crate::opc::archive::{DocxArchive, root_attributes};
+use crate::opc::archive::RELS_XML;
+use crate::opc::archive::{DOC_XML, DocxArchive, root_attributes};
 use crate::opc::brought::Brought;
 use crate::opc::rows::{
     CONTENT_TYPES_PART, EMPTY_RELS_XML, NewRel, NewType, RelIds, add_content_types,
@@ -16,6 +16,7 @@ use crate::opc::rows::{
 use crate::opc::splice::{
     NUMBERING_CONTENT_TYPE, NUMBERING_REL_TYPE, STYLES_CONTENT_TYPE, STYLES_REL_TYPE,
 };
+use crate::opc::word_file::{self, WordFile};
 use crate::parts::comments::{
     build_comments_extended_xml, build_comments_extended_xml_with_overrides, build_comments_xml,
 };
@@ -6039,10 +6040,21 @@ pub fn save_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
 /// characters XML cannot carry were written as U+FFFD
 /// ([`WriteNote::ForbiddenCharactersReplaced`]).
 pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
+    save_word_file_with_notes(doc, WordFile::Document)
+}
+
+/// [`save_docx_with_notes`] for any kind of Word file (issue #1193): what a
+/// document, a template or their macro kinds may not hold is left out and
+/// said ([`WriteNote::MacrosLeftOut`]). A file saved as what it is keeps its
+/// macro project byte for byte.
+pub fn save_word_file_with_notes(
+    doc: &DocumentTree,
+    kind: WordFile,
+) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
     let Some(package) = doc.source_package.as_deref() else {
-        return run_collecting_notes(|| build_minimal_docx(doc));
+        return run_collecting_notes(|| build_fragment_docx(doc, None, kind));
     };
-    let other_entries: Vec<(String, Vec<u8>)> = package
+    let mut other_entries: Vec<(String, Vec<u8>)> = package
         .entries
         .iter()
         .map(|e| (e.name.clone(), e.data.clone()))
@@ -6053,6 +6065,7 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
     let part_names =
         crate::opc::part_names::PartNames::discover(&other_entries, &|_| true, &mut Vec::new())
             .unwrap_or_default();
+    let macros_left_out = word_file::make(&mut other_entries, &part_names.main, kind)?;
     let archive = DocxArchive {
         other_entries,
         /* `write_docx` writes `doc`, never `archive.document`. */
@@ -6061,13 +6074,15 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
         warnings: Vec::new(),
         part_names,
     };
-    write_docx_with_notes(&archive, doc)
+    let (bytes, mut notes) = write_docx_with_notes(&archive, doc)?;
+    notes.extend(macros_left_out.then_some(WriteNote::MacrosLeftOut));
+    Ok((bytes, notes))
 }
 
 /// Build a minimal valid `.docx` from a freshly created document — no
 /// existing archive to base on.
 pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
-    build_fragment_docx(doc, None)
+    build_fragment_docx(doc, None, WordFile::Document)
 }
 
 /// [`build_minimal_docx`] for a fragment of a document: `cut_from` is the
@@ -6078,10 +6093,12 @@ pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
 pub(crate) fn build_fragment_docx(
     doc: &DocumentTree,
     cut_from: Option<(&engine::SourcePackage, &Brought)>,
+    kind: WordFile,
 ) -> Result<Vec<u8>, DocxError> {
     /* The pictures are new to this package like one put into an opened
     document: `media_plan` gives each its part and its rows. */
     let mut other_entries = empty_package();
+    word_file::make(&mut other_entries, DOC_XML, kind)?;
     if let Some((_, along)) = cut_from {
         along.put_into(&mut other_entries, "word/_rels/document.xml.rels")?;
     }

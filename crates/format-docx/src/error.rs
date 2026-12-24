@@ -336,4 +336,7 @@ pub enum WriteNote {
     /// them out of the model, so a note here means a text entry point
     /// bypassed it (an old snapshot, an unclassified command).
     ForbiddenCharactersReplaced { count: u32 },
+    /// Issue #1193 - the file asked for may not hold macros, so the macro
+    /// project of the source is not in it.
+    MacrosLeftOut,
 }

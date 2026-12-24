@@ -58,6 +58,9 @@ mod tab_stop_tests;
 pub mod test_fixtures;
 #[cfg(test)]
 mod text_ground_tests;
+/// Issue #1193 - documents, templates and their macro kinds.
+#[cfg(test)]
+mod word_file_tests;
 #[cfg(test)]
 mod word_look_tests;
 pub mod writer;
@@ -72,10 +75,12 @@ pub use opc::archive::{
 };
 pub use opc::cfb::{CompoundFileKind, sniff_compound_file};
 pub use opc::limits::{PackageLimit, PackageLimits};
+pub use opc::word_file::WordFile;
 pub use parts::omml::{pasted_formula, read_formula};
 pub use restored_settings::complete_restored_settings;
 pub use writer::{
-    build_minimal_docx, save_docx, save_docx_with_notes, write_docx, write_docx_with_notes,
+    build_minimal_docx, save_docx, save_docx_with_notes, save_word_file_with_notes, write_docx,
+    write_docx_with_notes,
 };
 
 /// What the drawings of a legacy `.doc` (`format-doc`, issue #581) share with
@@ -112,6 +117,7 @@ pub fn build_clipboard_fragment_docx(
     /* Issues #765 / #801 — the fragment's lists and styles come with
     everything the source parts say of them: patched there when the editor
     changed one, else the parts themselves. */
-    let fragment = writer::build_fragment_docx(doc, Some((package, &along)))?;
+    let kind = WordFile::Document;
+    let fragment = writer::build_fragment_docx(doc, Some((package, &along)), kind)?;
     opc::splice::add_style_parts(&fragment, package)
 }

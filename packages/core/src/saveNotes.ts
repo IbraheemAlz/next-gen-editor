@@ -28,7 +28,11 @@ function noteCount(n: SaveNote): number {
         case 'STALE_MARKUP_CLAMPED':
             return n.markers;
         case 'INLINE_WRAPPER_WIDENED':
+        case 'BINDINGS_REMOVED':
             return n.count;
+        case 'MACROS_LEFT_OUT':
+        case 'SIGNATURE_REMOVED':
+            return 1;
     }
 }
 
@@ -42,6 +46,9 @@ const NOTE_KIND: Record<SaveNote['type'], SaveNoteKind> = {
     FORBIDDEN_CHARACTERS_REPLACED: 'ForbiddenCharactersReplaced',
     STALE_MARKUP_CLAMPED: 'StaleMarkupClamped',
     INLINE_WRAPPER_WIDENED: 'InlineWrapperWidened',
+    MACROS_LEFT_OUT: 'MacrosLeftOut',
+    SIGNATURE_REMOVED: 'SignatureRemoved',
+    BINDINGS_REMOVED: 'BindingsRemoved',
 };
 
 export function saveNoteKind(n: SaveNote): SaveNoteKind {
@@ -67,22 +74,62 @@ export function describeSaveNote(n: SaveNote): string {
                 `${n.count} content ${plural(n.count, 'control', 'controls')} ` +
                 `${plural(n.count, 'was', 'were')} widened to keep the file valid.`
             );
+        case 'MACROS_LEFT_OUT':
+            return 'The macros are not in the saved copy.';
+        case 'SIGNATURE_REMOVED':
+            return 'The digital signature was removed because the document was changed.';
+        case 'BINDINGS_REMOVED':
+            return (
+                `${n.count} ${plural(n.count, 'field', 'fields')} you changed ` +
+                `${plural(n.count, 'is', 'are')} no longer filled in from the document’s ` +
+                'properties or data.'
+            );
+    }
+}
+
+/** What a changed file cannot keep, and why (issues #1190, #1193, #1197).
+ *  Nothing is wrong with the text, so there is nothing to review. `undefined`
+ *  for a repair. */
+function leftOut(n: SaveNote): RecoveryNotice | undefined {
+    const notice = (detail: string): RecoveryNotice => ({
+        kind: 'save-notes',
+        title: describeSaveNote(n),
+        detail,
+    });
+    switch (n.type) {
+        case 'MACROS_LEFT_OUT':
+            return notice(
+                'A .docx or .dotx file cannot hold macros. The file you opened still has them.',
+            );
+        case 'SIGNATURE_REMOVED':
+            return notice('It vouched for the document as it was signed.');
+        case 'BINDINGS_REMOVED':
+            return notice('What you typed is saved. Word would have put the old text back.');
+        case 'FORBIDDEN_CHARACTERS_REPLACED':
+        case 'STALE_MARKUP_CLAMPED':
+        case 'INLINE_WRAPPER_WIDENED':
+            return undefined;
     }
 }
 
 /**
- * The notice a save report warrants; `[]` for a clean save (and for an
- * empty report). One line per note kind, in the order the engine sent.
+ * The notices a save report warrants; `[]` for a clean save (and for an
+ * empty report): one for the repairs, a line per kind in the order the engine
+ * sent, and one for each thing the file could not keep.
  */
 export function saveNotices(notes: readonly SaveNote[]): RecoveryNotice[] {
-    if (notes.length === 0) return [];
+    const news = notes.map(leftOut);
+    const repairs = notes.filter((_, i) => news[i] === undefined);
+    const notices = news.filter((n) => n !== undefined);
+    if (repairs.length === 0) return notices;
     return [
         {
             kind: 'save-notes',
             title: 'Your file was saved with repairs',
             detail: 'The saved file differs from the document on screen:',
-            lines: notes.map(describeSaveNote),
+            lines: repairs.map(describeSaveNote),
             action: 'Review the affected text, then save again.',
         },
+        ...notices,
     ];
 }

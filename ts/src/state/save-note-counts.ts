@@ -15,6 +15,9 @@ const KIND_RANK: Record<SaveNoteKind, number> = {
     ForbiddenCharactersReplaced: 0,
     StaleMarkupClamped: 1,
     InlineWrapperWidened: 2,
+    MacrosLeftOut: 3,
+    SignatureRemoved: 4,
+    BindingsRemoved: 5,
 };
 
 /** The class and occurrence count of one wire note. */
@@ -26,6 +29,12 @@ function classify(n: SaveNote): [SaveNoteKind, number] {
             return ['StaleMarkupClamped', n.markers];
         case 'INLINE_WRAPPER_WIDENED':
             return ['InlineWrapperWidened', n.count];
+        case 'MACROS_LEFT_OUT':
+            return ['MacrosLeftOut', 1];
+        case 'SIGNATURE_REMOVED':
+            return ['SignatureRemoved', 1];
+        case 'BINDINGS_REMOVED':
+            return ['BindingsRemoved', n.count];
     }
 }
 

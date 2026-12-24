@@ -1654,6 +1654,16 @@ pub enum SaveNote {
     /// control after an edit and were widened to enclose it so the part
     /// stays well-formed.
     InlineWrapperWidened { count: u32 },
+    /// Issue #1193 - the file asked for may not hold macros, so the
+    /// document's are not in it.
+    MacrosLeftOut,
+    /// Issue #1197 - the document's digital signature does not hold for what
+    /// was changed, so it is not in the file.
+    SignatureRemoved,
+    /// Issue #1190 - `count` content controls were changed whose connection
+    /// to the document's data the editor cannot follow: each is a control of
+    /// its own now, or Word would put the old value back.
+    BindingsRemoved { count: u32 },
 }
 
 /// Issue #485 - the class of a [`SaveNote`], the telemetry code
@@ -1666,6 +1676,9 @@ pub enum SaveNoteKind {
     ForbiddenCharactersReplaced,
     StaleMarkupClamped,
     InlineWrapperWidened,
+    MacrosLeftOut,
+    SignatureRemoved,
+    BindingsRemoved,
 }
 
 impl SaveNote {
@@ -1677,6 +1690,9 @@ impl SaveNote {
             }
             SaveNote::StaleMarkupClamped { .. } => SaveNoteKind::StaleMarkupClamped,
             SaveNote::InlineWrapperWidened { .. } => SaveNoteKind::InlineWrapperWidened,
+            SaveNote::MacrosLeftOut => SaveNoteKind::MacrosLeftOut,
+            SaveNote::SignatureRemoved => SaveNoteKind::SignatureRemoved,
+            SaveNote::BindingsRemoved { .. } => SaveNoteKind::BindingsRemoved,
         }
     }
 
@@ -1684,8 +1700,10 @@ impl SaveNote {
     pub const fn count(&self) -> u32 {
         match self {
             SaveNote::ForbiddenCharactersReplaced { count }
-            | SaveNote::InlineWrapperWidened { count } => *count,
+            | SaveNote::InlineWrapperWidened { count }
+            | SaveNote::BindingsRemoved { count } => *count,
             SaveNote::StaleMarkupClamped { markers } => *markers,
+            SaveNote::MacrosLeftOut | SaveNote::SignatureRemoved => 1,
         }
     }
 }
@@ -2936,6 +2954,9 @@ mod a11y_note_wire_tests {
                 SaveNote::ForbiddenCharactersReplaced { count: 3 },
                 SaveNote::StaleMarkupClamped { markers: 1 },
                 SaveNote::InlineWrapperWidened { count: 2 },
+                SaveNote::MacrosLeftOut,
+                SaveNote::SignatureRemoved,
+                SaveNote::BindingsRemoved { count: 4 },
             ],
         })
         .unwrap();
@@ -2945,13 +2966,16 @@ mod a11y_note_wire_tests {
                 { "type": "FORBIDDEN_CHARACTERS_REPLACED", "count": 3 },
                 { "type": "STALE_MARKUP_CLAMPED", "markers": 1 },
                 { "type": "INLINE_WRAPPER_WIDENED", "count": 2 },
+                { "type": "MACROS_LEFT_OUT" },
+                { "type": "SIGNATURE_REMOVED" },
+                { "type": "BINDINGS_REMOVED", "count": 4 },
             ])
         );
         let back: Event = serde_json::from_value(repaired).unwrap();
         let Event::DocumentSaved { notes, .. } = back else {
             panic!("not a DocumentSaved");
         };
-        assert_eq!(notes.len(), 3);
+        assert_eq!(notes.len(), 6);
         assert_eq!(notes[0].kind(), SaveNoteKind::ForbiddenCharactersReplaced);
         assert_eq!(notes[1].count(), 1);
     }
