@@ -631,6 +631,31 @@ fn a_payload_that_is_no_object_is_none() {
     ));
 }
 
+/// Issue #1393 — the XML parser compares each name in a tag with all before it,
+/// so a page could stop the engine with one pasted tag.
+#[test]
+fn a_tag_with_too_many_attributes_is_not_read() {
+    let many: String = (0..5_000).map(|n| format!(" a{n}=\"\"")).collect();
+    let target = said("x");
+    let pastes = |inside: &str, beside: &str| {
+        let beside = format!("<w:numbering{beside}/>");
+        let parts: [(&str, &[u8]); 1] = [("word/numbering.xml", beside.as_bytes())];
+        paste_into(&target, &made_up(inside, &parts, &[])).is_some()
+    };
+    let shape = shape_with_text("<w:p/>");
+    assert!(pastes(&shape, ""));
+    assert!(!pastes(&shape, &many));
+    assert!(!pastes(
+        &shape.replacen("<w:r>", &format!("<w:r{many}>"), 1),
+        ""
+    ));
+    /* A control comes as markup, without a package. */
+    let one = control("<w:id w:val=\"7\"/>", "");
+    assert!(pasted_control(&one).is_some());
+    let full = one.replacen("<w:sdtPr>", &format!("<w:sdtPr{many}>"), 1);
+    assert_eq!(pasted_control(&full), None);
+}
+
 #[test]
 fn many_small_packages_do_not_unpack_to_a_large_one() {
     let target = said("x");

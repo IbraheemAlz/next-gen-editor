@@ -21,7 +21,7 @@ use crate::media_plan::{
 };
 use crate::opc::archive::read_docx_with_limits;
 use crate::opc::brought::{Brought, Row, Source, parts_shown};
-use crate::opc::limits::{PackageLimits, read_package_entries};
+use crate::opc::limits::{PackageLimits, check_xml_part, is_walked_xml_part, read_package_entries};
 use crate::opc::relationships::Relationship;
 use crate::schema::family::NsFamily;
 use crate::writer::doc_family;
@@ -86,7 +86,9 @@ impl<'a> ObjectPaster<'a> {
         self
     }
 
-    /// The parts of the package `bytes`, while there is room for them.
+    /// The parts of the package `bytes`, while there is room for them and each
+    /// is one the reader of a file takes (issue #1393): the main part and its
+    /// relationships are read here before that reader sees anything of them.
     fn unpacked(&self, bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         let room = self.room.get();
         let limits = PackageLimits {
@@ -100,7 +102,11 @@ impl<'a> ObjectPaster<'a> {
             None => limits.max_total_bytes,
         };
         self.room.set(room.saturating_sub(used));
-        entries
+        entries.filter(|entries| {
+            entries.iter().all(|(name, data)| {
+                !is_walked_xml_part(name) || check_xml_part(name, data, &LIMITS).is_ok()
+            })
+        })
     }
 
     /// The document in the package `there`, read for this one, and its parts

@@ -11,6 +11,7 @@
 //! an object names is asked of the [`Place`] it goes to, and without a part it
 //! needs there is no object.
 
+use crate::opc::limits::has_too_many_attributes;
 use crate::parts::omml::has_whole_fields;
 use crate::schema::ct_rpr::rpr_child_rank;
 use crate::schema::family::{self, NsFamily};
@@ -169,6 +170,7 @@ impl<'p> Filter<'p> {
                     if elements > MAX_ELEMENTS
                         || self.open.len() == MAX_DEPTH
                         || (self.open.is_empty() && root_seen)
+                        || has_too_many_attributes(e)
                     {
                         return None;
                     }
