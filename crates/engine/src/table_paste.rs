@@ -7,7 +7,6 @@ use crate::table_props::{even_columns, grid_sum, restate_cell_width, row_states_
 use crate::{
     Block, BlockPath, CellMove, CellProperties, DocumentTree, LogicalPos, PathStep, ReviewStamp,
     Table, TableCell, TableRow, VMergeRole, replace_block_in_top, row_extents,
-    strip_section_marker,
 };
 
 /// `blocks` as a set of copied cells: one table, with nothing beside it but
@@ -47,7 +46,7 @@ impl<'a> Landing<'a> {
             return;
         }
         self.blocks.extend(cell.blocks.iter().map(|b| match b {
-            Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
+            Block::Paragraph(p) => Block::Paragraph(p.clone().pasted()),
             table => table.clone(),
         }));
     }

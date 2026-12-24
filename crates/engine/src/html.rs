@@ -17,6 +17,7 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::html_bookmark;
 use crate::html_cell_text::push_in_style;
 pub use crate::html_cell_text::{CellText, push_in_cell};
 use crate::html_css::{Sheet, style_sheets, value_of};
@@ -533,7 +534,8 @@ impl InlineWriter for Writer<'_> {
     }
 
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
-        p.fields.iter().filter_map(html_field::comment).collect()
+        let fields = p.fields.iter().filter_map(html_field::comment);
+        fields.chain(html_bookmark::places(p)).collect()
     }
 }
 

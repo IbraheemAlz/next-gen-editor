@@ -129,6 +129,7 @@ impl Seam<'_> {
         let (head, tail) = self.target.split_at(at);
         let mut out = head.concat(pasted).concat(&tail);
         out.source_markup = self.target.markup_with_room(at, pasted.text.len() as u32);
+        out.take_bookmark_ends(pasted, at);
         self.dressed(out, self.target, pasted)
     }
 
@@ -139,6 +140,7 @@ impl Seam<'_> {
         let mut out = head.concat(pasted);
         out.source_markup = head.markup_with_room(at, pasted.text.len() as u32);
         if at > 0 {
+            out.take_bookmark_ends(pasted, at);
             return self.dressed(out, head, pasted);
         }
         if let Some(markup) = out.source_markup.as_deref_mut() {
@@ -146,6 +148,7 @@ impl Seam<'_> {
             markup.attrs = own.map(|m| m.attrs.clone()).unwrap_or_default();
             markup.ppr = own.and_then(|m| m.ppr.clone());
         }
+        out.take_bookmark_ends(pasted, at);
         out.with_look_of(pasted)
     }
 

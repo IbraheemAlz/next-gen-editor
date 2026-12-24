@@ -25,7 +25,7 @@ paths:
 
 - **One writer, one reader, one module per matter** (`engine/src/html*.rs`): `html_css` (the ONE answer to what
   CSS an element gets), `html_text` (white space, `<br>`), `html_run`, `html_para`, `html_list`, `html_table` +
-  `html_grid`, `html_field`, `html_object`, `html_note`, `html_hidden`. Whoever adds a property adds it to both directions.
+  `html_grid`, `html_field`, `html_bookmark`, `html_object`, `html_note`, `html_hidden`. Whoever adds a property adds it to both directions.
 - **HTML that comes in is untrusted.** Every reader has its bounds beside it (sheet, nesting, spans, a field's code
   2048 bytes, objects 500 and 64 MiB of them unpacked) and looks at a byte a fixed number of times. Addresses go
   through `safe_link_target`, a field code through the allow-list `html_field::PASTED`: nothing that reads a file,

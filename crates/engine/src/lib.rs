@@ -572,6 +572,7 @@ pub use formula_doc::FORMULA_LEN;
 pub mod horizontal_line;
 pub mod html;
 /// Issue #836 — what a table's style makes of the text in its cells, in HTML.
+mod html_bookmark;
 mod html_cell_text;
 /// Issue #801 — a run's character style across the HTML clipboard.
 mod html_char_style;
@@ -12940,7 +12941,7 @@ impl DocumentTree {
         (#40) — no paste may transplant a section break. */
         let fitted = crate::nesting::fit_fragment_at(blocks_in, &target);
         let new_text = |b: &Block| match b {
-            Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
+            Block::Paragraph(p) => Block::Paragraph(p.clone().pasted()),
             table => table.clone(),
         };
         let pasted = fitted.iter().map(new_text).collect();

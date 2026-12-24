@@ -16,6 +16,7 @@
 use crate::html::{
     COPIED_MARK, HtmlTarget, LINK_TARGET, extract_attr, find_ci, parse_img, safe_link_target,
 };
+use crate::html_bookmark;
 use crate::html_cell_text::{self, GivenBy};
 use crate::html_char_style::CharStyleSpan;
 use crate::html_css::Sheet;
@@ -828,6 +829,9 @@ impl<'h> Reader<'h, '_, '_> {
         }
         if self.look().shows != Shows::All {
             return;
+        }
+        if let Some(end) = html_bookmark::declared(body) {
+            self.cur.push_bookmark_end(end);
         }
         let css = self.sheet.declared("span", body);
         if let Some(code) = declared_code(body, &css) {

@@ -23666,7 +23666,7 @@ impl Engine {
             return self.story_vanished();
         }
         let into = self.with_selection_page(DocumentTree::clone);
-        let (blocks_in, mut adopted) = {
+        let (mut blocks_in, mut adopted) = {
             let doc = self.undo.current();
             let room = into.text_area_at(&to_engine_pos(at.clone()).path);
             let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
@@ -23686,6 +23686,7 @@ impl Engine {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
+        self.settle_pasted_bookmarks(&into, &mut blocks_in, &mut adopted.notes);
         /* Issue #833 — cells over a table's cells take their places. */
         if let Some(reply) = self.paste_over_cells(&blocks_in, &mut adopted) {
             return with_pictures_not_pasted(reply, skipped);
@@ -37530,6 +37531,9 @@ mod clipboard_hidden_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_table_text_tests;
 
+/// Issue #1035 — a bookmark goes along with text that is cut (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod bookmark_move_tests;
 /// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_field_tests;
