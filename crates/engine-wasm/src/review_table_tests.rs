@@ -380,12 +380,13 @@ fn a_second_change_belongs_to_the_first_record_and_the_way_back_drops_it() {
     assert_eq!(records(&e), 2, "its lower line is the next cell's too");
     run(&mut e, style(&table, Some("GridTable4-Accent1")));
     assert_eq!(records(&e), 3, "the table's own beside them");
+    /* The table names "Table Grid", which its file does not define, and shows
+    no lines. With them it is not as it was (#1331). */
     run(&mut e, style(&table, Some("TableGrid")));
-    assert_eq!(records(&e), 2, "the style is as it was");
+    assert_eq!(records(&e), 3, "it has lines now");
     run(&mut e, Command::RejectAllRevisions);
     track(&mut e, false);
-    /* The definitions of the styles stay: the table names one of them, which
-    the file did not define. */
+    /* The definitions of the styles stay. */
     let document = "word/document.xml";
     assert_eq!(parts(&save(&mut e))[document], before[document], "rejected");
     /* Without review mode a change of what is recorded makes no new record,
@@ -398,6 +399,14 @@ fn a_second_change_belongs_to_the_first_record_and_the_way_back_drops_it() {
     assert_eq!(records(&e), 1, "nothing is recorded with review mode off");
     run(&mut e, shading(&table, 0, 2, None));
     assert_eq!(records(&e), 0, "as it was at first");
+    /* The way back to a style that is defined. */
+    let mut e = open(&source);
+    run(&mut e, style(&table, Some("GridTable1Light")));
+    track(&mut e, true);
+    run(&mut e, style(&table, Some("GridTable4-Accent1")));
+    assert_eq!(records(&e), 1);
+    run(&mut e, style(&table, Some("GridTable1Light")));
+    assert_eq!(records(&e), 0, "the style is as it was");
 }
 
 /// Issue #488 — columns and merged cells cannot be recorded: refused in words,
