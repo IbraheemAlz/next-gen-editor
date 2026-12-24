@@ -319,6 +319,7 @@ fn image_commands_with_an_empty_story_edit_the_part_being_edited() {
             at: 0,
             wrap: bridge::ImageWrapMode::BehindText,
             story: Vec::new(),
+            place: None,
         },
     );
     let wrapped = band_rects(&e)

@@ -29,6 +29,9 @@ export interface ToolPicture extends PictureAddress {
     /** Word's horizontal line: it has a size and nothing else. */
     readonly line: boolean;
     readonly floating: boolean;
+    /** Issue #137 — it can leave the line of text where it stands. */
+    readonly canFloat: boolean;
+    /** How the text runs around a floating one. */
     readonly wrap: ImageWrapMode | undefined;
     readonly framing: Framing;
     /** The frame before it is turned. */

@@ -214,7 +214,7 @@ pub(super) fn splice_children(
                 && find(rec, &g.key).map(|i| rec[i].xml.as_str()) != Some(g.xml.as_str())
         })
         .collect();
-    new.sort_by_key(|g| g.rank);
+    engine::sort::by_key(&mut new, |g| g.rank);
     let mut next_new = 0usize;
     let mut seen: Vec<&[u8]> = Vec::new();
     for c in src {
@@ -454,8 +454,7 @@ pub(super) fn splice_rpr(
 /// Issue #102 — a `<w:sectPr>` (`source`, as the file spells it) of a
 /// section whose page setup, type, headers or footers changed: every child
 /// that says what it said keeps its bytes, and so does what the model does
-/// not know (the line grid, the paper tray, a cover page's vertical
-/// alignment, a tracked section change). `None` for an element without
+/// not know (the line grid, the paper tray). `None` for an element without
 /// children (there is nothing to keep) or one that cannot be split.
 pub(super) fn splice_sect_pr(
     source: &str,
@@ -676,8 +675,8 @@ fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String
 /// `*Chars` value only while its twips twin is unchanged, and an explicit
 /// zero where the live value is zero too (it holds an inherited indent off,
 /// #819); of a section's children `<w:pgSz>` keeps the printer's paper
-/// `w:code` while the paper is the same, turned or not, `<w:pgMar>` a gutter
-/// of nothing and `<w:pgNumType>` the chapter numbers in front of the page's;
+/// `w:code` while the paper is the same, turned or not, and `<w:pgNumType>`
+/// the chapter numbers in front of the page's;
 /// every other element keeps nothing (its attributes are all owned).
 fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
     if k.starts_with(b"w:theme") {
@@ -706,12 +705,11 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
         b"w:pgSz" => {
             let paper = |list| {
                 let mut sides = [get(list, b"w:w"), get(list, b"w:h")];
-                sides.sort();
+                engine::sort::natural(&mut sides);
                 sides
             };
             k == b"w:code" && paper(src) == paper(live)
         }
-        b"w:pgMar" => k == b"w:gutter" && get(src, k).is_some_and(|v| v == b"0"),
         b"w:pgNumType" => matches!(k, b"w:chapStyle" | b"w:chapSep"),
         _ => false,
     }

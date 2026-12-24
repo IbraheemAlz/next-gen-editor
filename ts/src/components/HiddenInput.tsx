@@ -268,7 +268,18 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            a story is active. */
         if (e.key === 'Escape' && editingStoryForPointer()) {
             e.preventDefault();
-            void post({ type: 'EXIT_HEADER_FOOTER' });
+            /* Issue #133 — from a note back to its reference. */
+            const area = editingStoryForPointer()?.area;
+            const inNote = area === 'Footnote' || area === 'Endnote';
+            void post({ type: inNote ? 'GO_TO_NOTE' : 'EXIT_HEADER_FOOTER' });
+            return;
+        }
+
+        /* Issue #133 — Ctrl+F8 as in Word for the web: from a reference to
+           its note, and back. */
+        if (e.key === 'F8' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+            e.preventDefault();
+            void post({ type: 'GO_TO_NOTE' });
             return;
         }
 

@@ -37,12 +37,13 @@ use crate::schema::source_markup::{
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent, same_placement};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
+use engine::tab_stops;
 use engine::text_ground::highlight_name;
 use engine::{
     Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
     Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
-    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, Table, TableCell,
-    TableRow, TextDirection, UnderlineStyle, VMergeRole,
+    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, TabStop, Table,
+    TableCell, TableRow, TextDirection, UnderlineStyle, VMergeRole,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -282,7 +283,7 @@ impl PrChildren {
     /// pre-sink emitters produced for a non-default struct whose set
     /// fields have no element of their own.
     fn finish(mut self, elem: &str, out: &mut String) {
-        self.items.sort_by_key(|(rank, _)| *rank);
+        engine::sort::by_key(&mut self.items, |(rank, _)| *rank);
         out.push('<');
         out.push_str(elem);
         out.push('>');
@@ -711,7 +712,7 @@ pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     ));
     emit_doc_defaults(doc, &mut out);
     let mut ids: Vec<&String> = doc.styles.keys().collect();
-    ids.sort();
+    engine::sort::natural(&mut ids);
     for id in ids {
         emit_paragraph_style(id, &doc.styles[id], &mut out);
     }
@@ -783,7 +784,7 @@ fn emit_builtin_table_styles(
         .keys()
         .filter(|id| !in_source(id))
         .collect();
-    ids.sort();
+    engine::sort::natural(&mut ids);
     for id in ids {
         use engine::builtin_table_styles::{TABLE_NORMAL, builtin_table_style_xml};
         let Some(mut xml) = builtin_table_style_xml(id, doc.theme.as_deref()) else {
@@ -1059,7 +1060,7 @@ fn ppr_children(
             (2, "w:bottom", &b.bottom),
             (name_rank(right_name), right_name, &b.right),
         ];
-        edges.sort_by_key(|(rank, _, _)| *rank);
+        engine::sort::by_key(&mut edges, |(rank, _, _)| *rank);
         for (_, name, stroke) in edges {
             emit_border_edge(name, stroke, &mut s);
         }
@@ -1660,11 +1661,22 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         omit!(keep_next; direct.keep_next.is_none());
         omit!(keep_lines; direct.keep_lines.is_none());
         omit!(page_break_before; !direct.page_break_before);
-        omit!(tab_stops; direct.tab_stops.is_empty());
+        p.tab_stops = own_tab_stops(&p.tab_stops, &direct.tab_stops, &inherited.tab_stops);
         omit!(shading, shading_pattern; direct.shading.is_none() && direct.shading_pattern.is_none());
         omit!(borders, border_spelling; direct.borders.is_none());
         (p != *props).then_some(p)
     })
+}
+
+/// Issue #1073 — the tab stops a paragraph that shows `shown` has to spell
+/// where its styles give `inherited`: its `direct` ones, as long as the two
+/// make up what it shows (a tree built by hand has none on record).
+fn own_tab_stops(shown: &[TabStop], direct: &[TabStop], inherited: &[TabStop]) -> Vec<TabStop> {
+    if tab_stops::over(inherited.to_vec(), direct.to_vec()) == shown {
+        direct.to_vec()
+    } else {
+        tab_stops::own_for(shown, inherited, direct)
+    }
 }
 
 /// `<w:ind>` for `ind`, `None` when it says nothing. Issue #819 — a part
@@ -1728,13 +1740,31 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     if !source_bytes_trusted() {
         return None;
     }
+    let mut rec = sp.props.clone();
+    let mut live = Cow::Borrowed(live);
+    /* Issue #1073 — both sides with the stops the paragraph spells itself:
+    a `<w:tabs>` that changes never takes the style's along. */
+    WRITE_INHERITED_PROPS.with(|c| {
+        let table = c.borrow();
+        let Some(inherited) = table.as_ref().map(|t| t.of(para.style_id.as_deref())) else {
+            return;
+        };
+        let own = |shown: &[TabStop], direct: Option<&ParaProperties>| {
+            let direct = direct.map_or(&[][..], |d| &d.tab_stops);
+            own_tab_stops(shown, direct, &inherited.tab_stops)
+        };
+        rec.tab_stops = own(&rec.tab_stops, sp.direct.as_deref());
+        let stops = own(&live.tab_stops, Some(&para.direct_overrides));
+        if stops != live.tab_stops {
+            live.to_mut().tab_stops = stops;
+        }
+    });
     let live_children = ppr_children(
-        live,
+        &live,
         para.style_id.as_deref(),
         para.direct_list_binding(),
         para.section_end.as_deref(),
     );
-    let mut rec = sp.props.clone();
     rec.outline_level = None;
     rec.widow_control = None;
     rec.contextual_spacing = None;
@@ -1845,7 +1875,7 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
         .iter()
         .filter(|r| r.kind != RevisionKind::FormatChange)
         .collect();
-    ordered.sort_by_key(|r| rank(r.kind));
+    engine::sort::by_key(&mut ordered, |r| rank(r.kind));
     let mut head = String::new();
     for rev in ordered {
         let mut one = String::new();
@@ -2114,7 +2144,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     /* Issue #247 — two wrappers over the SAME range (`<w:moveTo><w:del>`
     in Tika-792) open in source order: the reader records a wrapper when
     it CLOSES, so the outer one sits later in `revisions`. */
-    sorted_revs.sort_by(|(ia, a), (ib, b)| {
+    engine::sort::by(&mut sorted_revs, |(ia, a), (ib, b)| {
         a.start
             .cmp(&b.start)
             .then(b.end.cmp(&a.end))
@@ -2130,7 +2160,9 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     boundary and the hyperlink close emits *after* the revision close —
     the reverse of the field/revision relationship above. */
     let mut sorted_hyperlinks: Vec<&Hyperlink> = para.hyperlinks.iter().collect();
-    sorted_hyperlinks.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    engine::sort::by(&mut sorted_hyperlinks, |a, b| {
+        a.start.cmp(&b.start).then(b.end.cmp(&a.end))
+    });
 
     /* Fields sorted the same way. Nesting model: revisions wrap fields
     (i.e. `<w:ins><w:r><w:fldChar/></w:r></w:ins>`), so the field
@@ -2139,7 +2171,9 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     are independent — interleaving by open / close order in the walk
     naturally produces well-formed XML. */
     let mut sorted_fields: Vec<&Field> = para.fields.iter().filter(|f| f.is_local()).collect();
-    sorted_fields.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    engine::sort::by(&mut sorted_fields, |a, b| {
+        a.start.cmp(&b.start).then(b.end.cmp(&a.end))
+    });
     /* Issue #81 — multi-paragraph field ends are POINT events, not a
     wrapper: a Head emits begin + instrText + separate at `start`, a
     Tail emits the end fldChar at `end`. They sit outside the hyperlink
@@ -2155,7 +2189,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             None => None,
         })
         .collect();
-    span_events.sort_by_key(|(at, order, _)| (*at, *order));
+    engine::sort::by_key(&mut span_events, |(at, order, _)| (*at, *order));
     let mut span_cursor = 0usize;
 
     /* Inline object lookup by anchor byte. */
@@ -2776,7 +2810,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     let bidi = bidi_wrapper_markers(&para.text);
     if !bidi.is_empty() {
         kept.extend(bidi);
-        kept.sort_by_key(|mk| mk.at);
+        engine::sort::by_key(&mut kept, |mk| mk.at);
     }
     if kept.is_empty() {
         return Vec::new();
@@ -2845,7 +2879,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     };
     if !conflict(&pairs) {
         /* Natural source order: stack-balanced, and monotone in offset. */
-        placed.sort_by_key(|p| p.at);
+        engine::sort::by_key(&mut placed, |p| p.at);
         return placed.into_iter().map(OutMarker::from).collect();
     }
     /* Widen to a fixpoint (ranges only grow, bounded by [0, len]; the
@@ -2922,7 +2956,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
             (key, PlacedMarker { at, ..p })
         })
         .collect();
-    keyed.sort_by_key(|(k, _)| *k);
+    engine::sort::by_key(&mut keyed, |(k, _)| *k);
     keyed.into_iter().map(|(_, p)| OutMarker::from(p)).collect()
 }
 
@@ -3208,14 +3242,13 @@ fn emit_inline_object(
             `<w:object>`): byte-for-byte while the model agrees with it.
             An object without a picture (a shape, chart, OLE object) has
             no typed regeneration and is ALWAYS written from its bytes —
-            never dropped; a shape with the size and place it was given
-            (issue #856). Issue #358 — bytes that are not UTF-8 (junk the
+            never dropped —, with the size and place it was given (issues
+            #856 / #137). Issue #358 — bytes that are not UTF-8 (junk the
             reader never decoded) are written lossily instead of dropping
             the object. */
             let current = |bytes: &[u8]| preserved_drawing_is_current(obj, bytes);
-            let opaque = rel_id.is_empty() && obj.drawing.is_none();
             if let Some(bytes) = obj.source_xml.as_deref()
-                && (opaque || current(bytes))
+                && current(bytes)
             {
                 open_source_run(style, src, out);
                 out.push_str(&String::from_utf8_lossy(bytes));
@@ -3238,7 +3271,7 @@ fn emit_inline_object(
                 return;
             }
             if rel_id.is_empty() {
-                /* A shape changed in a way the patch cannot express (VML:
+                /* An object changed in a way the patch cannot express (VML:
                 issue #941) keeps its old bytes. One that never had any
                 (issue #581, an importer's) is written from its model. No
                 picture, no bytes and no drawing (a pre-#119 snapshot, or a
@@ -4583,6 +4616,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.endnote_props.is_empty()
         || trailing.page_borders.is_some()
         || trailing.line_numbering.is_some()
+        || !trailing.v_align.is_top()
         || trailing.change.is_some()
         || !geometry_is_stock_a4(&trailing.geometry);
     /* Issue #865 — a section the file spelled out stays spelled out: taking
@@ -4611,8 +4645,7 @@ fn push_utf8(bytes: &[u8], out: &mut String) {
 /// exactly its live properties: they stand in for a regenerated
 /// `<w:sectPr>`. Issue #102 — else the source element with only the children
 /// that say something else now ([`ppr_splice::splice_sect_pr`]): the line
-/// grid, the paper tray, the vertical alignment of a cover page and whatever
-/// the model does not know stay. `None` when that would not read back as the
+/// grid, the paper tray and whatever else the model does not know stay. `None` when that would not read back as the
 /// live section (a malformed element): it is written anew.
 fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     /* The re-parse fills a `<w:sectPr>` that omits `<w:pgSz>` / `<w:pgMar>`
@@ -4658,6 +4691,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         endnote_props,
         page_borders,
         line_numbering,
+        v_align,
         change,
         source_xml: _,
     } = a;
@@ -4720,6 +4754,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         && *endnote_props == b.endnote_props
         && *page_borders == b.page_borders
         && same_line_numbering(line_numbering, &b.line_numbering)
+        && *v_align == b.v_align
         && same_section_change(change.as_deref(), b.change.as_deref())
 }
 
@@ -5081,20 +5116,17 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
         tw(g.width),
         tw(g.height)
     ));
-    /* Issue #610 — the binding gutter, only when there is one (absent
-    reads as 0). */
-    let gutter = match tw(g.gutter) {
-        0 => String::new(),
-        gutter => format!(" w:gutter=\"{gutter}\""),
-    };
+    /* CT_PageMar asks for all seven, the binding gutter (issue #610) of
+    nothing too. */
     push(format!(
-        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"{gutter}/>",
+        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"{}\"/>",
         tw(g.margin_top),
         tw(g.margin_right),
         tw(g.margin_bottom),
         tw(g.margin_left),
         tw(g.header_offset),
-        tw(g.footer_offset)
+        tw(g.footer_offset),
+        tw(g.gutter)
     ));
     /* Issue #328 — CT_SectPr order: pgMar, paperSrc, pgBorders,
     lnNumType, pgNumType. */
@@ -5109,6 +5141,10 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
     its own says so: both come back with the second column, as in Word. */
     if !props.columns.is_implicit() {
         push(emitted(&|out| emit_cols(&props.columns, out)));
+    }
+    /* Issue #1080 — the default stays unsaid. */
+    if !props.v_align.is_top() {
+        push(format!("<w:vAlign w:val=\"{}\"/>", props.v_align.token()));
     }
     /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi,
     rtlGutter (#610). */
@@ -5687,7 +5723,7 @@ fn write_docx_raw(
                     .filter(|(rid, _)| referenced.contains(&rid.as_str()))
                     .filter(|(rid, _)| dirty.contains(*rid) || existing_rels.by_id(rid).is_none())
                     .collect();
-                to_write.sort_by_key(|(rid, _)| *rid);
+                engine::sort::by_key(&mut to_write, |(rid, _)| *rid);
                 for (rid, blocks) in to_write {
                     plan(rid, blocks, header, &mut planned)?;
                 }
@@ -5764,7 +5800,7 @@ fn write_docx_raw(
                         .map(|(_, name, bytes, ..)| (&*name, bytes)),
                 )
                 .collect();
-            hf.sort_by(|a, b| a.0.cmp(b.0));
+            engine::sort::by(&mut hf, |a, b| a.0.cmp(b.0));
             let mut parts: Vec<&mut Vec<u8>> = vec![&mut doc_xml];
             parts.extend(hf.into_iter().map(|(_, bytes)| bytes));
             parts.extend(footnotes_bytes.as_mut());
@@ -12051,6 +12087,10 @@ mod columns_tests;
 #[cfg(test)]
 #[path = "writer_section_splice_tests.rs"]
 mod section_splice_tests;
+
+#[cfg(test)]
+#[path = "page_valign_tests.rs"]
+mod page_valign_tests;
 
 /// Issue #865 — `<w:sectPrChange>`: what a section was, not what it is.
 #[cfg(test)]

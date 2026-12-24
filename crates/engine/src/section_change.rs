@@ -157,29 +157,28 @@ impl DocumentTree {
         out
     }
 
-    /// Give every section the change `read` finds in the bytes it was read
-    /// from: a document of a build that kept them and did not know what they
-    /// say.
-    pub fn read_section_changes(&mut self, read: impl Fn(&[u8]) -> Option<Box<SectionChange>>) {
-        let found = |s: &SectionProps| match s.change {
-            Some(_) => None,
-            None => read(s.source_xml.as_deref()?),
+    /// Let `complete` put into every section what its bytes say and the
+    /// section does not hold: a document of a build that kept those bytes
+    /// ([`SectionProps::source_xml`]) and did not know all of what they say.
+    pub fn complete_sections(&mut self, complete: impl Fn(&mut SectionProps)) {
+        let completed = |s: &SectionProps| {
+            let mut next = s.clone();
+            complete(&mut next);
+            (next != *s).then_some(next)
         };
-        let changes: Vec<_> = self
+        let sections: Vec<_> = self
             .blocks
             .iter()
             .enumerate()
-            .filter_map(|(i, b)| Some((i, found(b.as_paragraph()?.section_end.as_deref()?)?)))
+            .filter_map(|(i, b)| Some((i, completed(b.as_paragraph()?.section_end.as_deref()?)?)))
             .collect();
-        for (i, change) in changes {
-            if let Some(Block::Paragraph(p)) = self.blocks.get_mut(i)
-                && let Some(section) = p.section_end.as_deref_mut()
-            {
-                section.change = Some(change);
+        for (i, section) in sections {
+            if let Some(Block::Paragraph(p)) = self.blocks.get_mut(i) {
+                p.section_end = Some(Box::new(section));
             }
         }
-        if let Some(change) = found(&self.body_section) {
-            self.body_section.change = Some(change);
+        if let Some(section) = completed(&self.body_section) {
+            self.body_section = section;
         }
     }
 

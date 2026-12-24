@@ -41,6 +41,7 @@
 use crate::ReviewStamp;
 use crate::captions::caption_field;
 use crate::nesting::for_each_paragraph_nested;
+use crate::tab_stops;
 use crate::text_input::is_break;
 use crate::tracked::{mark_change, stamp_inserted};
 use crate::{
@@ -490,7 +491,7 @@ impl DocumentTree {
             for (i, (path, p)) in self.cell_captions().into_iter().enumerate() {
                 collect(spans.len() + i, path, p, 0);
             }
-            out.sort_by(|a, b| a.path.cmp_doc_order(&b.path));
+            crate::sort::by(&mut out, |a, b| a.path.cmp_doc_order(&b.path));
         }
         out
     }
@@ -673,7 +674,7 @@ impl DocumentTree {
         });
         right.bookmarks = std::mem::take(&mut left.bookmarks);
         for q in [&mut left, &mut right] {
-            q.fields.sort_by_key(|f| (f.start, f.span.is_none()));
+            crate::sort::by_key(&mut q.fields, |f| (f.start, f.span.is_none()));
         }
         let head_at = if r.first == r.last {
             left.fields
@@ -841,7 +842,7 @@ impl DocumentTree {
         }
         paras[n - 1] = pl;
         for p in paras.iter_mut() {
-            p.fields.sort_by_key(|f| (f.start, f.span.is_none()));
+            crate::sort::by_key(&mut p.fields, |f| (f.start, f.span.is_none()));
         }
         paras
     }
@@ -856,14 +857,18 @@ impl DocumentTree {
     ) -> Paragraph {
         let style_id = style.map_or_else(|| format!("TOC{}", e.level), str::to_owned);
         let style_defined = self.styles.contains_key(&style_id);
-        let mut direct = ParaProperties {
-            tab_stops: vec![TabStop {
+        /* Issue #1073 — a style with a right stop of its own ("TOC 1" with
+        dots) says where the page numbers go. */
+        let from_style = self.resolve_style_cascade(Some(&style_id));
+        let gives = |f: &dyn Fn(&TabStop) -> bool| tab_stops::shown(&from_style.tab_stops).any(f);
+        let mut direct = ParaProperties::default();
+        if !gives(&|s| s.kind == TabKind::Right) {
+            direct.tab_stops.push(TabStop {
                 position_pt: tab_pos_pt,
                 kind: TabKind::Right,
                 leader: TabLeader::Dot,
-            }],
-            ..Default::default()
-        };
+            });
+        }
         if !style_defined {
             /* The stylesheet lacks Word's `TOC N` styles — carry their
             geometry directly so the entry still indents per level. */
@@ -881,21 +886,24 @@ impl DocumentTree {
         }
         let mut text = String::new();
         if let Some(number) = &e.number {
-            let indent = self
-                .resolve_style_cascade(Some(&style_id))
+            let indent = from_style
+                .clone()
                 .merged_with(direct.clone())
                 .indent
                 .start_twips;
             let end = indent.max(0) + number.chars().count() as i32 * TOC_NUMBER_CHAR_TWIPS;
             let stop = (end / TOC_NUMBER_STOP_TWIPS + 1) * TOC_NUMBER_STOP_TWIPS;
-            direct.tab_stops.insert(
-                0,
-                TabStop {
-                    position_pt: stop as f32 / 20.0,
-                    kind: TabKind::Left,
-                    leader: TabLeader::None,
-                },
-            );
+            let behind = |s: &TabStop| s.kind == TabKind::Left && s.position_pt * 20.0 > end as f32;
+            if !gives(&behind) {
+                direct.tab_stops.insert(
+                    0,
+                    TabStop {
+                        position_pt: stop as f32 / 20.0,
+                        kind: TabKind::Left,
+                        leader: TabLeader::None,
+                    },
+                );
+            }
             text.push_str(number);
             text.push('\t');
         }
@@ -929,9 +937,7 @@ impl DocumentTree {
                 });
             }
         }
-        let props = self
-            .resolve_style_cascade(Some(&style_id))
-            .merged_with(direct.clone());
+        let props = from_style.merged_with(direct.clone());
         Paragraph {
             text,
             props,
@@ -1202,7 +1208,7 @@ fn same_result(old: &[&Paragraph], fresh: &[Paragraph]) -> bool {
                 (f.span, f.instruction.trim().to_string(), s, e)
             })
             .collect();
-        v.sort_by(|a, b| (a.2, a.3, &a.1).cmp(&(b.2, b.3, &b.1)));
+        crate::sort::by(&mut v, |a, b| (a.2, a.3, &a.1).cmp(&(b.2, b.3, &b.1)));
         v
     }
     old.iter().zip(fresh).all(|(a, b)| {

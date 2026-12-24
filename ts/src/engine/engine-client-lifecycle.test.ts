@@ -87,7 +87,17 @@ beforeEach(async () => {
     onCrash = vi.fn<() => void>();
     client = new EngineClient('doc', onCrash);
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+});
+
+/** A client in a session where the GPU renderer was chosen (#233): the test
+ *  hook `?mockBackend=vello` stands in for the choice in Settings. */
+const gpuClient = (): EngineClient => {
+    vi.stubGlobal('location', { search: '?mockBackend=vello' });
+    return new EngineClient('doc', onCrash);
+};
 
 describe('init', () => {
     it('boots a fresh session: INIT carries the document id, log db and the canvas (transferred)', async () => {
@@ -95,12 +105,56 @@ describe('init', () => {
         const p = client.init(c);
         const init = await posted('INIT');
         expect(init).toMatchObject({ documentId: 'doc', logDb: 'engine-log', canvas: c });
-        expect(init).not.toHaveProperty('forceRenderer');
         expect(worker().transfers.at(-1)).toEqual([c]);
-        worker().reply(init.id, { renderer: 'vello', probed: true, crossOriginIsolated: true });
+        worker().reply(init.id, { renderer: 'canvas2d', probed: false, crossOriginIsolated: true });
         await p;
-        expect(client.renderer).toBe('vello');
+        expect(client.renderer).toBe('canvas2d');
         expect(client.rendererDowngrade).toBeUndefined();
+    });
+
+    /* Issue #233 - the GPU renderer draws the first page and no pictures. A
+       browser that offers WebGPU must not get it unasked. */
+    it('never asks for the GPU renderer unless somebody chose it, at boot and in a recovery', async () => {
+        const boot = client.init(canvas());
+        const init = await posted('INIT');
+        expect(init).not.toHaveProperty('probeGpu');
+        worker().reply(init.id, { renderer: 'canvas2d', probed: false });
+        await boot;
+        expect(client.rendererProbed).toBe(false);
+
+        const booted = worker();
+        booted.trap();
+        const back = client.recover(canvas());
+        const recover = await posted('RECOVER');
+        expect(recover).not.toHaveProperty('probeGpu');
+        worker().reply(recover.id, { renderer: 'canvas2d' }, recoveredEvt());
+        await back;
+        expect(client.rendererProbed).toBe(false);
+    });
+
+    it('chosen in Settings it is asked for from then on, until Canvas2D is chosen again', async () => {
+        /* The shell mounts a fresh canvas and recovers whenever the engine
+           asks for it (here: the switch retires the worker). */
+        onCrash.mockImplementation(() => void client.recover(canvas()));
+        const boot = client.init(canvas());
+        worker().reply((await posted('INIT')).id, { renderer: 'canvas2d', probed: false });
+        await boot;
+
+        for (const [kind, wanted] of [
+            ['vello', true],
+            ['canvas2d', undefined],
+        ] as const) {
+            const old = worker();
+            const switched = client.setRenderer(kind);
+            old.reply((await posted('RETIRE', () => old)).id);
+            await vi.waitFor(() => expect(worker()).not.toBe(old));
+            const recover = await posted('RECOVER');
+            expect(recover.probeGpu).toBe(wanted);
+            worker().reply(recover.id, { renderer: kind }, recoveredEvt({ renderer: kind }));
+            await switched;
+            expect(client.renderer).toBe(kind);
+            expect(client.rendererProbed).toBe(kind === 'vello');
+        }
     });
 
     it('a failed INIT reply rejects with the worker error', async () => {
@@ -110,16 +164,17 @@ describe('init', () => {
         await expect(p).rejects.toThrow('no webgpu adapter');
     });
 
-    it('a persisted Vello streak at the limit boots on Canvas2D WITHOUT probing (forceRenderer)', async () => {
+    it('a persisted Vello streak at the limit boots on Canvas2D WITHOUT probing, chosen or not', async () => {
         await eventLog.saveRendererStreak({
             renderer: 'vello',
             count: VELLO_TRAP_LIMIT,
             at: Date.now() - 1000,
             live: false,
         });
+        client = gpuClient();
         const p = client.init(canvas());
         const init = await posted('INIT');
-        expect(init).toMatchObject({ forceRenderer: 'canvas2d' });
+        expect(init).not.toHaveProperty('probeGpu');
         expect(client.rendererDowngrade).toMatchObject({
             from: 'vello',
             to: 'canvas2d',
@@ -138,9 +193,10 @@ describe('init', () => {
             at: Date.now() - 25 * 60 * 60 * 1000,
             live: false,
         });
+        client = gpuClient();
         const p = client.init(canvas());
         const init = await posted('INIT');
-        expect(init).not.toHaveProperty('forceRenderer');
+        expect(init).toMatchObject({ probeGpu: true });
         worker().reply(init.id, { renderer: 'vello', probed: true });
         await p;
         /* The stale count of 9 is gone: the Vello generation that booted
@@ -152,9 +208,10 @@ describe('init', () => {
 
     it('an unreadable streak is no streak (the boot still proceeds)', async () => {
         const spy = vi.spyOn(eventLog, 'loadRendererStreak').mockRejectedValue(new Error('idb'));
+        client = gpuClient();
         const p = client.init(canvas());
         const init = await posted('INIT');
-        expect(init).not.toHaveProperty('forceRenderer');
+        expect(init).toMatchObject({ probeGpu: true });
         worker().reply(init.id, { renderer: 'canvas2d', probed: true });
         await p;
         spy.mockRestore();
@@ -197,7 +254,7 @@ describe('recover', () => {
         expect(candidates[0]!.snapshot).toEqual(new Uint8Array([7, 7]));
         expect(candidates[1]!.snapshot).toHaveLength(0);
         expect((recover.commands as eventLog.LoggedCommand[]).map((x) => x.seq)).toEqual([1, 2]);
-        expect(recover).not.toHaveProperty('forceRenderer');
+        expect(recover).not.toHaveProperty('probeGpu');
         /* The canvas and every snapshot buffer travel as transferables. */
         const transfer = worker().transfers.at(-1)!;
         expect(transfer[0]).toBe(c);
@@ -638,6 +695,23 @@ describe('Recover previous document (#649)', () => {
         await p;
         expect(await activeTexts()).toEqual(['old words']);
         expect(client.previousSessions).toMatchObject([{ replaced: true }]);
+    });
+
+    it('a discarded offer goes at once, and is back when it could not be deleted', async () => {
+        let refuse: (e: Error) => void = () => undefined;
+        const deletion = vi
+            .spyOn(eventLog, 'discardArchive')
+            .mockImplementationOnce(() => new Promise((_, no) => (refuse = no)));
+        const stuck = client.discardPreviousSession(oldId);
+        expect(client.previousSessions).toEqual([]);
+        refuse(new Error('disk'));
+        await expect(stuck).rejects.toThrow('disk');
+        expect(client.previousSessions.map((s) => s.id)).toEqual([oldId]);
+
+        deletion.mockRestore();
+        await client.discardPreviousSession();
+        expect(client.previousSessions).toEqual([]);
+        expect(await eventLog.listArchive()).toEqual([]);
     });
 
     it('a full ring never evicts the entry being recovered to make room for the current session', async () => {

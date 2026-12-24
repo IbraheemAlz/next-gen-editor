@@ -29,7 +29,8 @@
 //!
 //! What is no text of its own (a field's characters, a note's number, a
 //! bookmark's end, a picture) comes from [`crate::fields`],
-//! [`crate::anchors`] and [`crate::art`].
+//! [`crate::anchors`] and [`crate::art`]; what was changed while changes were
+//! tracked is recorded beside the text ([`crate::revisions`]).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -40,7 +41,8 @@ use engine::numbering::NumberingDefinitions;
 use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK, REPLACEMENT};
 use engine::{
     Bookmark, FloatAnchor, ImageBlob, InlineKind, InlineObject, NoteKind, ParaProperties,
-    Paragraph, SourceMarker, SourceMarkup, SpanStyle, StyleCascade, StyleRun,
+    ParaPropsChange, Paragraph, Revision, RevisionKind, SourceMarker, SourceMarkup, SpanStyle,
+    StyleCascade, StyleRun,
 };
 
 use crate::anchors::{Anchors, What};
@@ -54,6 +56,7 @@ use crate::officeart::Blip;
 use crate::piece::{Piece, PieceTable, PrmRef, char_in_piece};
 use crate::props::{CharProps, ParaProps};
 use crate::report::{LegacyContent, NotImported, Report};
+use crate::revisions::{Authors, By, over_text};
 use crate::sprm::{Prl, SGC_CHARACTER, SGC_PARAGRAPH, SGC_TABLE, prls, sprm_of_isprm};
 use crate::styles::StyleSheet;
 use crate::table::{MarkKind, TableMark};
@@ -88,6 +91,8 @@ pub(crate) struct Source<'a> {
     pub(crate) lists: &'a NumberingDefinitions,
     /// The notes, the comments and the bookmarks.
     pub(crate) anchors: &'a Anchors,
+    /// Who made the tracked changes.
+    pub(crate) authors: &'a Authors,
     /// The pictures and the text boxes.
     pub(crate) art: &'a Art<'a>,
 }
@@ -426,6 +431,57 @@ impl<'a> Walk<'a> {
         p.resolve(&base, &shown, &styles.fonts)
     }
 
+    /// The tracked changes of a character with `p`, in a paragraph whose
+    /// style shows `para_run`: that it was inserted, that it was deleted, and
+    /// how it was formatted before.
+    fn changes(&mut self, p: &CharProps, para_run: &SpanStyle) -> Result<Vec<Revision>, DocError> {
+        let marks = [
+            (RevisionKind::Insert, p.inserted.made(), None),
+            (RevisionKind::Delete, p.deleted.made(), None),
+            match p.change.made() {
+                Some((was, by)) => (RevisionKind::FormatChange, Some(by), Some(was)),
+                None => (RevisionKind::FormatChange, None, None),
+            },
+        ];
+        let mut out = Vec::new();
+        for (kind, by, was) in marks {
+            let Some(by) = by else { continue };
+            let record = self.record(kind, by)?;
+            out.push(Revision {
+                prev_attrs: was.map(|was| self.span(was, para_run)),
+                ..record
+            });
+        }
+        Ok(out)
+    }
+
+    /// The record of a change of `kind`, paid for.
+    fn record(&mut self, kind: RevisionKind, by: By) -> Result<Revision, DocError> {
+        let record = self.src.authors.record(kind, by);
+        self.budget.change(&record.author)?;
+        Ok(record)
+    }
+
+    /// The record that the paragraph was formatted as `was`.
+    fn para_change(&mut self, was: ParaProps, by: By) -> Result<ParaPropsChange, DocError> {
+        let revision = self.record(RevisionKind::FormatChange, by)?;
+        let view = self.view(was.istd);
+        let mut before = Paragraph {
+            style_id: view.id.clone(),
+            direct_overrides: was.finish(&view.para, self.src.lists).direct(),
+            ..Paragraph::default()
+        };
+        /* Which list it was in may be its style's word. */
+        self.cascade
+            .recompute(&mut before, &self.src.styles.para_defaults);
+        Ok(ParaPropsChange {
+            revision,
+            style_id: before.style_id,
+            props: before.direct_overrides,
+            list_item: before.list_item,
+        })
+    }
+
     /// The paragraph `build`, formatted by `pp` (its direct formatting, not
     /// yet finished) on its style, its runs by their character formatting
     /// and `mark` (the paragraph mark's own, `Paragraph::mark_style`).
@@ -435,9 +491,14 @@ impl<'a> Walk<'a> {
         pp: ParaProps,
         mark: &CharProps,
         found: Overlays,
-    ) -> Paragraph {
+    ) -> Result<Paragraph, DocError> {
         let view = self.view(pp.istd);
-        let direct_overrides = pp.finish(&view.para, self.src.lists).direct();
+        let change = match pp.change.made() {
+            Some((was, by)) => Some(Box::new(self.para_change(was.clone(), by)?)),
+            None => None,
+        };
+        let mut direct_overrides = pp.finish(&view.para, self.src.lists).direct();
+        direct_overrides.change = change;
         let mut spans: Vec<StyleRun> = Vec::new();
         for (start, end, p) in &build.runs {
             let (start, end) = (*start, *end);
@@ -451,6 +512,11 @@ impl<'a> Walk<'a> {
             }
         }
         let mark_style = self.span(mark, &view.run);
+        let mark_revisions = self.changes(mark, &view.run)?;
+        let mut changes = Vec::new();
+        for (start, end, p) in &build.runs {
+            changes.push((*start, *end, self.changes(p, &view.run)?));
+        }
         let source_markup = (!build.markers.is_empty()).then(|| {
             Box::new(SourceMarkup {
                 text_len: build.text.len() as u32,
@@ -469,11 +535,13 @@ impl<'a> Walk<'a> {
             fields: found.fields,
             hyperlinks: found.hyperlinks,
             source_markup,
+            revisions: over_text(changes.into_iter()),
+            mark_revisions,
             ..Paragraph::default()
         };
         self.cascade
             .recompute(&mut paragraph, &self.src.styles.para_defaults);
-        paragraph
+        Ok(paragraph)
     }
 
     /// Add the character `c` to `build`.
@@ -606,7 +674,8 @@ impl<'a> Walk<'a> {
     /// The paragraph that the mark `c` at `at` ends: 0x0D ends a paragraph,
     /// 0x07 a table cell or row, a section mark the section's last
     /// paragraph. Every mark records what it ends in the table structure; a
-    /// row mark its row's table properties (`table.rs` assembles them).
+    /// row mark its row's table properties and whether the row was inserted
+    /// or deleted (`table.rs` assembles them).
     fn end_paragraph(&mut self, story: &mut Story, at: Place<'_>, c: char) -> Result<(), DocError> {
         self.budget.paragraph()?;
         let pp = self.para_props(at)?;
@@ -632,7 +701,7 @@ impl<'a> Walk<'a> {
         paragraph. */
         let mark_props = self.char_props(at)?;
         story.out.push(ParaOut {
-            paragraph: self.paragraph(build, pp, &mark_props, found),
+            paragraph: self.paragraph(build, pp, &mark_props, found)?,
             end_cp: at.cp + 1,
             mark,
             tap,
@@ -810,7 +879,7 @@ impl<'a> Walk<'a> {
             let closed = std::mem::take(&mut build.closed);
             let found = overlays(closed, false, &mut out);
             out.push(ParaOut {
-                paragraph: self.paragraph(build, pp, &mark, found),
+                paragraph: self.paragraph(build, pp, &mark, found)?,
                 end_cp: reached,
                 mark: TableMark::default(),
                 tap: None,

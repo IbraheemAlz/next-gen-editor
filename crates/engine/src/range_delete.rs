@@ -70,9 +70,10 @@
 use crate::Vector;
 
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, GridRect, InlineKind, LogicalPos, ObjectText,
-    PathStep, RangeTarget, ReviewStamp, RevisionKind, Table, VMergeRole, envelope, order_positions,
-    replace_block_in_top, row_extents, same_parent, text_input::PAGE_BREAK, visible_pieces,
+    Block, BlockPath, CellMove, DocumentTree, GridRect, InlineKind, LogicalPos, NoteLabels,
+    ObjectText, PathStep, RangeTarget, ReviewStamp, RevisionKind, Table, VMergeRole, envelope,
+    order_positions, replace_block_in_top, row_extents, same_parent, text_input::PAGE_BREAK,
+    visible_pieces,
 };
 
 /// Issue #615 — what a range deletion does with the rows of a table the
@@ -708,7 +709,7 @@ impl DocumentTree {
     /// The end of the paragraph at `path`; offset 0 at a path that is not
     /// a paragraph (a table between two deleted blocks — the same-container
     /// merge then treats it as an empty tail).
-    fn end_position_of(&self, path: &BlockPath) -> LogicalPos {
+    pub(crate) fn end_position_of(&self, path: &BlockPath) -> LogicalPos {
         let len = self
             .paragraph_at_path(path)
             .map_or(0, |p| p.text.len() as u32);
@@ -948,6 +949,12 @@ impl DocumentTree {
     /// Issue #857 — hidden text is left out too, and a paragraph nothing
     /// of which shows gives no line of its own.
     pub fn targets_plain_text(&self, targets: &[RangeTarget]) -> String {
+        self.targets_plain_text_with(targets, &|| self.note_markers())
+    }
+
+    /// [`Self::targets_plain_text`] with `notes`: what the references show on
+    /// the page (issue #238).
+    pub fn targets_plain_text_with(&self, targets: &[RangeTarget], notes: NoteLabels) -> String {
         let hidden = self.hidden_text();
         let shown: Vec<RangeTarget> = targets
             .iter()
@@ -957,18 +964,19 @@ impl DocumentTree {
             })
             .cloned()
             .collect();
-        self.targets_text(&shown, false)
+        self.targets_text(&shown, Some(notes))
     }
 
     /// The walk behind [`Self::targets_plain_text`] and
-    /// [`Self::text_range`]: `stored` gives the model's text as it is —
+    /// [`Self::text_range`]: without `notes` the model's text as it is —
     /// every picture's U+FFFC sentinel and the hidden text (issue #857)
     /// included.
-    pub(crate) fn targets_text(&self, targets: &[RangeTarget], stored: bool) -> String {
-        let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
-            return String::new();
-        };
-        let hidden = self.hidden_text().shown(stored);
+    pub(crate) fn targets_text(
+        &self,
+        targets: &[RangeTarget],
+        notes: Option<NoteLabels>,
+    ) -> String {
+        let hidden = self.hidden_text().shown(notes.is_none());
         let noted = |t: &RangeTarget| {
             let paragraph = self.paragraph_at_path(&t.path);
             paragraph.is_some_and(|p| {
@@ -981,16 +989,29 @@ impl DocumentTree {
             })
         };
         /* The numbers take a walk over the whole document. */
-        let markers = if !stored && targets.iter().any(noted) {
-            self.note_markers()
-        } else {
-            Default::default()
+        let markers = match notes {
+            Some(labels) if targets.iter().any(noted) => labels(),
+            _ => Default::default(),
         };
-        let objects = if stored {
-            ObjectText::Stored
-        } else {
-            ObjectText::Notes(&markers)
+        let objects = match notes {
+            None => ObjectText::Stored,
+            Some(_) => ObjectText::Notes(&markers),
         };
+        self.targets_text_as(targets, &hidden, objects)
+    }
+
+    /// [`Self::targets_text`] for who asks many times: `hidden` and `objects`
+    /// are made once.
+    pub(crate) fn targets_text_as(
+        &self,
+        targets: &[RangeTarget],
+        hidden: &crate::HiddenText<'_>,
+        objects: ObjectText<'_>,
+    ) -> String {
+        let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
+            return String::new();
+        };
+        let stored = matches!(objects, ObjectText::Stored);
         let (fs, ls) = (&first.path.steps, &last.path.steps);
         /* A cell (a step prefix ending in its `Cell` step) the range
         crosses: not every target lies inside it. */

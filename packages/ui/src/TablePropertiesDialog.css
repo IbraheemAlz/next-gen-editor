@@ -20,6 +20,20 @@
     width: 84px;
 }
 
+/* Top and left over bottom and right, as in Word. */
+.nge-tprops__margins {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--nge-space-2) var(--nge-space-4);
+}
+
+.nge-tprops__margin {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--nge-space-2);
+}
+
 .nge-tprops__error {
     color: var(--nge-color-danger);
     font-size: var(--nge-font-size-sm);

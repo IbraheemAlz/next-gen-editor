@@ -301,10 +301,8 @@ When unsure, copy the existing shape:
   `CommentsRail.tsx`.
 - **Modal dialog:** `Dialog.tsx` (the primitive) +
   `CellPropertiesDialog.tsx`, `PageSetupDialog.tsx`.
-- **Engine-pending pattern:** the inline snippet in "Honest UX" above; the
-  live instances are `ImageWrapPicker.tsx` and `WrapTextMenu`
-  (`PictureTabTools.tsx`), both for issue #137 (a picture in line with text
-  cannot be made floating yet).
+- **Engine-pending pattern:** the inline snippet in "Honest UX" above; no
+  control needs it at the moment.
 - **Pinned bottom strip:** `StatusBar.tsx`.
 - **Crash overlay via Portal:** `TrapOverlay.tsx` (focus-trapped, issue #683).
 - **Pane with a conversation of its own with the engine:** `findSession.ts`

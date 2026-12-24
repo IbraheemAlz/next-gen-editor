@@ -161,6 +161,11 @@ jobs:
       - name: Build engine-wasm (release)
         run: wasm-pack build --target web --release crates/engine-wasm
 
+      # The gate below says only "too big". This says how much room is left on
+      # every run, in the job summary; `--build` (locally) says who grew.
+      - name: Report the size of the engine file
+        run: node tools/lib/wasm-size.mjs crates/engine-wasm/pkg/engine_wasm_bg.wasm --summary
+
       - name: Enforce WASM size budget (<15 MB)
         run: |
           set -euo pipefail
