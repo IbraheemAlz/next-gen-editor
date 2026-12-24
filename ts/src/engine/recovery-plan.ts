@@ -26,9 +26,10 @@ export type TailRows = Pick<RecoveryLog, 'commands'> &
 
 /** Issue #268 - how good a recovery base is, best first:
  *  4 - full tail, package present (or none needed);
- *  3.5 - the same, but the replay could not do again what a command did (issue
- *      #1427: an Undo of a step the base does not hold any more). An older base
- *      with a longer tail may ({@link undoes}); among equals the newest stays;
+ *  3.5 - the same, but the replay could not do again what a command did (issues
+ *      #1427 / #1428: an Undo or a Redo of a step the base does not hold). An
+ *      older base with a longer tail may ({@link steps}); among equals the
+ *      newest stays;
  *  3.25 - the same, but `missing` rows of the tail were never written: what they
  *      did, and where the rows behind them belong, only a newer base knows;
  *  3 - full tail, but the snapshot's source package was lost (the session
@@ -65,11 +66,14 @@ export function recoveryRankCeiling(candidate: RecoveryCandidate, missing = 0): 
     return complete ? 2 : 1;
 }
 
-/** Issue #1427 - whether an older base may do again what this one could not:
- *  there is an Undo behind it. Any other row that needs what no replay has (the
- *  place of a click, the pages of a table of contents) needs it from every base. */
-const undoes = (base: RecoveryCandidate, { commands }: TailRows): boolean =>
-    commands.some(({ seq, cmd }) => seq > base.seq && cmd.type === 'UNDO');
+/** Issues #1427 / #1428 - whether an older base may do again what this one could
+ *  not: there is an Undo or a Redo behind it. Any other row that needs what no
+ *  replay has (the place of a click, the pages of a table of contents) needs it
+ *  from every base. */
+const steps = (base: RecoveryCandidate, { commands }: TailRows): boolean =>
+    commands.some(
+        ({ seq, cmd }) => seq > base.seq && (cmd.type === 'UNDO' || cmd.type === 'REDO'),
+    );
 
 export interface RecoveryChoice<E extends RecoverAttempt> {
     /** The winning attempt's reply (re-dispatched when a later, worse
@@ -112,7 +116,7 @@ export async function pickRecoveryBase<E extends RecoverAttempt>(
     for (const candidate of candidates) {
         if (bestRank >= 4) break;
         const before = candidate.seq < (rows.recoveredFrom ?? 0);
-        if (bestRank === 3.5 && base && (before || !undoes(base, rows))) break;
+        if (bestRank === 3.5 && base && (before || !steps(base, rows))) break;
         const missing = countJournalGap(candidate, rows.commands, rows.journalGapSeqs);
         if (recoveryRankCeiling(candidate, missing) <= bestRank) continue;
         const result = await attempt(candidate);

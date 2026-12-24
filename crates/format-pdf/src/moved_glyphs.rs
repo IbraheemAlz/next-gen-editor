@@ -29,17 +29,28 @@
 //! arm lies over the letter before it, in Amiri. Every reader takes the gap for a
 //! space ("وزير" was not found), and Firefox cuts the line where the next letter
 //! begins far inside this one ("شركة").
+//!
+//! The last kind is a glyph of another face, drawn once more: a line has one font
+//! ([`crate::line_font`]).
 
 use crate::font_program::{Outlines, be16, be32, sfnt_table, with_tables};
+use crate::letter_slots::FaceSlots;
 use crate::text_map::{Cluster, Piece, UnicodeMap, is_vowel_sign, shows};
 use crate::{FAUX_ITALIC_SHEAR, FontObj};
 use layout::{PositionedGlyph, VisualRun};
-use rustybuzz::ttf_parser::GlyphId;
+use rustybuzz::ttf_parser::{GlyphId, OutlineBuilder};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use text_pipeline::{LoadedFont, ShapingDirection};
 
 /// A glyph the embedded program gets.
+#[derive(Debug)]
+enum Added {
+    Moved(Moved),
+    Taken(Taken),
+}
+
+/// Glyphs of the face, moved.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Moved {
     /// What it draws: glyphs of the face, and how far each stands from the pen
@@ -60,11 +71,36 @@ enum Room {
     Wide(u16),
 }
 
-/// The moved glyphs of one face: their ids follow the face's own.
+/// A glyph of another face, in the units of this one.
+#[derive(Debug)]
+struct Taken {
+    /// Its entry in `glyf`; empty for one without ink.
+    outline: Vec<u8>,
+    points: u16,
+    contours: u16,
+    /// Where its ink begins, and its room on the line.
+    left: i16,
+    advance: u16,
+    reads: Option<Vec<char>>,
+}
+
+/// The face a run is drawn with, where its line has the font of another.
+pub(crate) struct Lender<'a> {
+    pub(crate) font: &'a str,
+    pub(crate) face: &'a LoadedFont,
+    pub(crate) fo: &'a FontObj,
+    pub(crate) decodes: Option<&'a UnicodeMap>,
+    pub(crate) slots: Option<&'a FaceSlots>,
+}
+
+/// The glyphs one face gets: their ids follow the face's own.
 #[derive(Debug, Default)]
 pub(crate) struct MovedGlyphs {
     ids: BTreeMap<Moved, u16>,
-    in_order: Vec<Moved>,
+    /// By font and glyph id there; `None` for one that cannot be taken.
+    taken: HashMap<String, BTreeMap<u16, Option<u16>>>,
+    /// Each with its id.
+    in_order: Vec<(u16, Added)>,
     /// From where to where the glyphs asked about reach.
     heights: HashMap<u16, [i16; 2]>,
     off: bool,
@@ -99,9 +135,9 @@ fn room_of(run: &VisualRun, face: &LoadedFont, wide: f32) -> Option<Room> {
     }
 }
 
-/// The code to show `glyph` of `run` with at the pen, on the baseline; `None`
-/// for one that stands there already, or that `face` cannot have moved.
-pub(crate) fn code(
+/// The glyph of `face` to show for `glyph` of `run` at the pen, on the baseline;
+/// `None` for one that stands there already, or that `face` cannot have moved.
+pub(crate) fn at_the_pen(
     run: &VisualRun,
     glyph: &PositionedGlyph,
     face: &LoadedFont,
@@ -142,12 +178,11 @@ pub(crate) fn code(
         room,
         reads: None,
     };
-    let id = all.id_of(moved, face)?;
-    Some(fo.show_code(id))
+    all.id_of(moved, face)
 }
 
-/// Cluster `c` of a right-to-left `run`, whose glyphs do not spell it, as codes
-/// that do, from left to right: its vowel signs, then one code that draws all the
+/// Cluster `c` of a right-to-left `run`, whose glyphs do not spell it, as glyphs
+/// that do, from left to right: its vowel signs, then one that draws all the
 /// rest and reads as the letter. `None` where that cannot be: it is more than one
 /// letter, or `face` cannot have such a glyph.
 pub(crate) fn joined(
@@ -202,7 +237,7 @@ pub(crate) fn joined(
     };
     let id = fo.moved.borrow_mut().id_of(moved, face)?;
     pieces.push(Piece {
-        code: Some(fo.show_code(id)),
+        id: Some(id),
         ..Piece::of(PositionedGlyph {
             x_advance: pen,
             x_offset: 0.0,
@@ -234,7 +269,13 @@ impl MovedGlyphs {
     /// Forget them: the pages are written once more.
     pub(crate) fn start_over(&mut self) {
         self.ids.clear();
+        self.taken.clear();
         self.in_order.clear();
+    }
+
+    /// Whether the program can take glyphs, and give its own to another.
+    pub(crate) fn can_change(&self) -> bool {
+        !self.off
     }
 
     /// Whether PDFium takes `glyph` for a line of its own ([`reach`]) where it
@@ -256,15 +297,50 @@ impl MovedGlyphs {
         if let Some(&id) = self.ids.get(&moved) {
             return Some(id);
         }
+        let id = self.next_id(face)?;
+        self.ids.insert(moved.clone(), id);
+        self.in_order.push((id, Added::Moved(moved)));
+        Some(id)
+    }
+
+    fn next_id(&self, face: &LoadedFont) -> Option<u16> {
         let own = usize::from(face.face_rustybuzz().number_of_glyphs());
         /* The last id is not one of a glyph's. */
         let id = u16::try_from(own + self.in_order.len()).ok()?;
-        if id == u16::MAX {
+        (id != u16::MAX).then_some(id)
+    }
+
+    /// The glyph of `face`, whose glyphs these are, that draws, takes the room of
+    /// and reads as glyph `id` of the face `from`; `None` where it cannot have one.
+    pub(crate) fn take(&mut self, face: &LoadedFont, from: &Lender<'_>, id: u16) -> Option<u16> {
+        if self.off {
             return None;
         }
-        self.ids.insert(moved.clone(), id);
-        self.in_order.push(moved);
-        Some(id)
+        if let Some(known) = self.taken.get(from.font).and_then(|ids| ids.get(&id)) {
+            return *known;
+        }
+        let glyph = Taken::of(from, id, face.units_per_em());
+        let own = self.next_id(face).filter(|_| glyph.is_some());
+        self.in_order.extend(own.zip(glyph.map(Added::Taken)));
+        let ids = self.taken.entry(from.font.to_string()).or_default();
+        ids.insert(id, own);
+        own
+    }
+
+    /// What glyph `id` of `face`, moved or not, is made of.
+    fn made_of(&self, id: u16, face: &LoadedFont) -> Option<Moved> {
+        let own = face.face_rustybuzz().number_of_glyphs();
+        let Some(at) = id.checked_sub(own) else {
+            return Some(Moved {
+                parts: vec![(id, [0, 0])],
+                room: Room::Own,
+                reads: None,
+            });
+        };
+        match self.in_order.get(usize::from(at))? {
+            (_, Added::Moved(moved)) => Some(moved.clone()),
+            (_, Added::Taken(_)) => None,
+        }
     }
 
     /// What names the subset beside the ids in it: two documents may move their
@@ -276,7 +352,7 @@ impl MovedGlyphs {
         Cow::Owned(format!("{id}{:?}", self.in_order))
     }
 
-    /// `map` with the moved glyphs: each reads like the one it is made of, or as
+    /// `map` with these glyphs: a moved one reads like the one it is made of, or as
     /// it says.
     pub(crate) fn decodes<'a>(&self, map: Option<&'a UnicodeMap>) -> Option<Cow<'a, UnicodeMap>> {
         let map = map?;
@@ -284,20 +360,28 @@ impl MovedGlyphs {
             return Some(Cow::Borrowed(map));
         }
         let mut all = map.clone();
-        for (moved, &id) in &self.ids {
-            let own = || map.get(&moved.parts[0].0).cloned();
-            if let Some(text) = moved.reads.map(|c| vec![c]).or_else(own) {
-                all.insert(id, text);
-            }
+        for (id, added) in &self.in_order {
+            let text = match added {
+                Added::Moved(moved) => moved.text(Some(map)),
+                Added::Taken(taken) => taken.reads.clone(),
+            };
+            all.extend(text.map(|text| (*id, text)));
         }
         Some(Cow::Owned(all))
     }
 
-    /// The advances of the face, `own` (1000 units to the em), with those of the
-    /// moved glyphs.
+    /// The advances of the face, `own` (1000 units to the em), with those of
+    /// these glyphs.
     pub(crate) fn widths(&self, mut own: Vec<f32>, units_per_em: u16) -> Vec<f32> {
         let em1000 = |units: u16| f32::from(units) * 1000.0 / f32::from(units_per_em);
-        for moved in &self.in_order {
+        for (_, added) in &self.in_order {
+            let moved = match added {
+                Added::Moved(moved) => moved,
+                Added::Taken(taken) => {
+                    own.push(em1000(taken.advance));
+                    continue;
+                }
+            };
             let part = usize::from(moved.parts[0].0);
             own.push(match moved.room {
                 Room::None => em1000(least_room(units_per_em)),
@@ -308,13 +392,159 @@ impl MovedGlyphs {
         own
     }
 
-    /// The font file `data` with the moved glyphs behind its own; as it is when
+    /// The font file `data` with these glyphs behind its own; as it is when
     /// there are none, `None` when it cannot take them.
     pub(crate) fn added_to<'a>(&self, data: Cow<'a, [u8]>) -> Option<Cow<'a, [u8]>> {
         if self.in_order.is_empty() {
             return Some(data);
         }
-        with_composites(&data, &self.in_order).map(Cow::Owned)
+        with_glyphs(&data, &self.in_order).map(Cow::Owned)
+    }
+}
+
+impl Moved {
+    /// What it reads as, `map` being what the glyphs of its face do.
+    fn text(&self, map: Option<&UnicodeMap>) -> Option<Vec<char>> {
+        let part = || map?.get(&self.parts[0].0).cloned();
+        self.reads.map(|c| vec![c]).or_else(part)
+    }
+}
+
+impl Taken {
+    /// Glyph `id` of `from`, moved there or not, in a face of `units_per_em`.
+    fn of(from: &Lender<'_>, id: u16, units_per_em: u16) -> Option<Self> {
+        let glyphs = from.fo.moved.borrow();
+        let moved = glyphs.made_of(id, from.face).filter(|_| !glyphs.off)?;
+        let file = from.face.face_rustybuzz();
+        let scale = f32::from(units_per_em) / f32::from(from.face.units_per_em());
+        let mut drawn = Drawing {
+            scale,
+            fits: true,
+            ..Drawing::default()
+        };
+        for &(part, by) in &moved.parts {
+            drawn.by = by.map(f32::from);
+            /* `None` for a glyph without ink. */
+            let _ = file.outline_glyph(GlyphId(part), &mut drawn);
+        }
+        let scaled = |units: u16| (f32::from(units) * scale).round() as u16;
+        let part = moved.parts[0].0;
+        let own = || {
+            crate::letter_slots::share(from.slots, part)
+                .or_else(|| file.glyph_hor_advance(GlyphId(part)))
+        };
+        let advance = match moved.room {
+            Room::None => least_room(units_per_em),
+            Room::Own => scaled(own()?),
+            Room::Wide(units) => scaled(units),
+        };
+        /* A sign over a letter reaches down here too. */
+        let as_it_is = moved.parts == [(id, [0, 0])];
+        drawn.done(units_per_em, !as_it_is).map(|taken| Self {
+            advance,
+            reads: moved.text(from.decodes),
+            ..taken
+        })
+    }
+}
+
+/// Glyphs of a face drawn as one glyph of points (OpenType `glyf`, "Simple Glyph
+/// Description"), `scale` times as large.
+#[derive(Default)]
+struct Drawing {
+    scale: f32,
+    /// How far the glyph being drawn stands from the pen, in its own units.
+    by: [f32; 2],
+    /// Whether each is on the curve, and its place.
+    points: Vec<(bool, [i16; 2])>,
+    /// The points up to the end of each contour.
+    ends: Vec<usize>,
+    /// No point is too far away, and every curve is one of a `glyf` table.
+    fits: bool,
+}
+
+impl Drawing {
+    fn add(&mut self, on: bool, x: f32, y: f32) {
+        let place = [x + self.by[0], y + self.by[1]].map(|v| (v * self.scale).round());
+        /* The way from one point to the next is an `i16` too. */
+        self.fits &= place.iter().all(|v| v.abs() < 16_000.0);
+        self.points.push((on, place.map(|v| v as i16)));
+    }
+
+    /// `None` for a glyph that `glyf` cannot hold.
+    fn done(mut self, units_per_em: u16, reaches: bool) -> Option<Taken> {
+        let mut taken = Taken {
+            outline: Vec::new(),
+            points: 0,
+            contours: 0,
+            left: 0,
+            advance: 0,
+            reads: None,
+        };
+        let Some(&(_, first)) = self.points.first() else {
+            return self.fits.then_some(taken);
+        };
+        let edges = |points: &[(bool, [i16; 2])]| {
+            let grown = |[a, b, c, d]: [i16; 4], &(_, [x, y]): &(bool, [i16; 2])| {
+                [a.min(x), b.min(y), c.max(x), d.max(y)]
+            };
+            let start = [first[0], first[1], first[0], first[1]];
+            points.iter().fold(start, grown)
+        };
+        let [left, bottom, _, top] = edges(&self.points);
+        if let Some(high) = reach([bottom, top], units_per_em).filter(|_| reaches) {
+            self.points.push((true, [left, high]));
+            self.ends.push(self.points.len());
+        }
+        taken.left = left;
+        taken.points = u16::try_from(self.points.len()).ok()?;
+        taken.contours = u16::try_from(self.ends.len()).ok().filter(|_| self.fits)?;
+        let mut words = vec![i16::try_from(taken.contours).ok()?];
+        words.extend(edges(&self.points));
+        words.extend(self.ends.iter().map(|&end| (end - 1) as i16));
+        /* No instructions. */
+        words.push(0);
+        let bytes = |words: Vec<i16>| words.into_iter().flat_map(i16::to_be_bytes);
+        taken.outline.extend(bytes(words));
+        taken
+            .outline
+            .extend(self.points.iter().map(|p| u8::from(p.0)));
+        for axis in [0, 1] {
+            let mut last = 0;
+            let way = |&(_, place): &(bool, [i16; 2])| {
+                place[axis] - std::mem::replace(&mut last, place[axis])
+            };
+            taken
+                .outline
+                .extend(bytes(self.points.iter().map(way).collect()));
+        }
+        Some(taken)
+    }
+}
+
+impl OutlineBuilder for Drawing {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.add(true, x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.add(true, x, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.add(false, x1, y1);
+        self.add(true, x, y);
+    }
+    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
+        self.fits = false;
+    }
+    fn close(&mut self) {
+        let start = self.ends.last().copied().unwrap_or(0);
+        /* The last point is the first one again. */
+        if self.points.len() > start + 1 && self.points.get(start) == self.points.last() {
+            self.points.pop();
+        }
+        if self.points.len() > start {
+            self.ends.push(self.points.len());
+        }
     }
 }
 
@@ -348,7 +578,7 @@ const MORE_COMPONENTS: i16 = 0x0020;
 /// A glyph of one contour with one point, at the origin: it draws nothing.
 const POINT: [u8; 17] = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x37, 0, 0];
 
-fn with_composites(data: &[u8], list: &[Moved]) -> Option<Vec<u8>> {
+fn with_glyphs(data: &[u8], list: &[(u16, Added)]) -> Option<Vec<u8>> {
     let table = |tag: &[u8; 4]| sfnt_table(data, *tag);
     let (glyf, loca, hmtx) = (table(b"glyf")?, table(b"loca")?, table(b"hmtx")?);
     let (mut head, mut hhea) = (table(b"head")?.to_vec(), table(b"hhea")?.to_vec());
@@ -387,9 +617,21 @@ fn with_composites(data: &[u8], list: &[Moved]) -> Option<Vec<u8>> {
     let mut starts = places.clone();
     let mut metrics: Vec<[u16; 2]> = (0..own).map(metric).collect::<Option<_>>()?;
     let mut most_parts = 1;
-    for moved in list {
+    let [mut most_points, mut most_contours] = [be16(&maxp, 6)?, be16(&maxp, 8)?];
+    for (_, added) in list {
         glyphs.resize(glyphs.len().next_multiple_of(4), 0);
         *starts.last_mut()? = u32::try_from(glyphs.len()).ok()?;
+        let moved = match added {
+            Added::Moved(moved) => moved,
+            Added::Taken(taken) => {
+                most_points = most_points.max(taken.points);
+                most_contours = most_contours.max(taken.contours);
+                glyphs.extend(&taken.outline);
+                starts.push(u32::try_from(glyphs.len()).ok()?);
+                metrics.push([taken.advance, taken.left as u16]);
+                continue;
+            }
+        };
         let mut parts: Vec<[i16; 3]> = Vec::with_capacity(moved.parts.len() + 1);
         let mut edges: Option<[i16; 4]> = None;
         for &(glyph, [right, up]) in &moved.parts {
@@ -442,17 +684,19 @@ fn with_composites(data: &[u8], list: &[Moved]) -> Option<Vec<u8>> {
     put(&mut hhea, 34, count)?;
     /* What a rasterizer makes room for: the parts, the point, and one more level
     of components. */
-    let most = |a: usize, b: usize| {
-        let one = be16(&maxp, a)?.max(be16(&maxp, b)?);
+    let most = |one: u16, at: usize| {
+        let one = one.max(be16(&maxp, at)?);
         Some(one.saturating_mul(most_parts).saturating_add(1))
     };
-    let (points, contours) = (most(6, 14)?, most(8, 16)?);
+    let (points, contours) = (most(most_points, 10)?, most(most_contours, 12)?);
     let elements = be16(&maxp, 28)?.max(most_parts).max(2);
     let depth = be16(&maxp, 30)?.saturating_add(1);
     for (at, value) in [
         (4, count),
-        (14, points),
-        (16, contours),
+        (6, most_points),
+        (8, most_contours),
+        (10, points),
+        (12, contours),
         (28, elements),
         (30, depth),
     ] {

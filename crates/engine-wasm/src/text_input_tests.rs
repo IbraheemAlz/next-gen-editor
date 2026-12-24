@@ -481,6 +481,7 @@ fn an_image_mime_type_is_cleaned_like_any_one_line_value() {
             },
             fit: bridge::ImageFit::Original,
             more: Vec::new(),
+            pasted: false,
         },
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");

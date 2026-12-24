@@ -127,7 +127,7 @@ fn a_rejected_list_of_contents_leaves_the_mark_in_front_of_it() {
             .expect("a place");
         let (built, _) = stub.regenerate_tocs(&|_| Some("1".to_string()));
         let split = stub.blocks.len() > before.blocks.len() + 1;
-        let out = built.toc_recorded(first, split, ME);
+        let out = built.toc_recorded(&first, split, ME);
         let theirs = para(before, 0).mark_revisions.len();
         let hers = |doc: &DocumentTree| {
             let entries = doc.revision_entries();

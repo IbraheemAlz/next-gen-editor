@@ -6,6 +6,7 @@ import {
     MAX_PICTURES_AT_ONCE,
     MAX_PICTURE_BYTES,
     insertPictures,
+    pastePictures,
     looksLikePicture,
     pictureTypeOf,
     readPicture,
@@ -118,6 +119,15 @@ describe('the command', () => {
         expect(insertPictures([one, two], 'Original')).toEqual({
             command: { type: 'INSERT_IMAGE', image: one, fit: 'Original', more: [two] },
             transfer: [one.bytes.buffer, two.bytes.buffer],
+        });
+    });
+
+    it('says when the pictures come off the clipboard', () => {
+        const one = { bytes: PNG.slice(), mime: 'image/png', width: 1, height: 1 };
+        expect(pastePictures([])).toBeUndefined();
+        expect(pastePictures([one])).toEqual({
+            command: { type: 'INSERT_IMAGE', image: one, fit: 'FitPage', pasted: true },
+            transfer: [one.bytes.buffer],
         });
     });
 });

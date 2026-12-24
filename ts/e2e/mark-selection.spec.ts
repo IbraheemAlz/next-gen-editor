@@ -66,8 +66,11 @@ async function setSize(page: Page, pt: number): Promise<void> {
 }
 
 /** Pull the mouse over `line`, from its first letter to `by` px behind the
- *  end of its text. */
+ *  end of its text. What `lines` selected is let go first: a press on selected
+ *  text takes hold of it (#1239). */
 async function dragOver(page: Page, line: Box, by: number): Promise<void> {
+    await page.keyboard.press('ArrowRight');
+    await settle(page);
     const y = line.y + line.height / 2;
     await page.mouse.move(line.x + 1, y);
     await page.mouse.down();

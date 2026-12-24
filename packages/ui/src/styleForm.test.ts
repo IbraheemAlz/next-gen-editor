@@ -33,11 +33,13 @@ const heading = {
         caps: false,
         small_caps: true,
         script: 'Normal',
+        language: 'en-US',
         effects: { hidden: false, spacing_pt: 1, scale_pct: 100, position_pt: 0 },
     },
     slot_formats: { latin: slot(16, true), complex_script: slot(18, false) },
     font_latin: 'Liberation Sans',
     font_cs: 'Liberation Sans',
+    language_cs: 'ar-SA',
     based_on: { id: 'Normal', name: 'Normal' },
     next: { id: 'Heading1', name: 'Heading 1' },
     heirs: ['Chapter'],
@@ -53,6 +55,8 @@ const heading = {
         line: { rule: 'MULTIPLE', lines: 1 },
         keep_next: true,
     },
+    tab_stops: [{ position_pt: 468, kind: 'Right', leader: 'Dot' }],
+    borders: { bottom: { style: 'Single', size_eighth_pt: 8, space_pt: 1, shadow: false } },
 } as unknown as StyleReport;
 
 /** A character style that says "bold" and nothing else. */
@@ -71,6 +75,8 @@ const strong = {
         },
     },
     paragraph: undefined,
+    tab_stops: [],
+    borders: undefined,
     based_on: undefined,
     next: undefined,
     heirs: [],
@@ -86,6 +92,8 @@ const strong = {
         small_caps: true,
         script: true,
         behind: true,
+        language: true,
+        language_cs: false,
     },
 } as unknown as StyleReport;
 
@@ -200,6 +208,53 @@ describe('the boxes of "Edit style" (issue #1348)', () => {
         expect(sent(strong, { behind: '#00ff00', underline: 'Wavy' })).toEqual(
             only({ bg_color: { r: 0, g: 255, b: 0, a: 255 }, underline: 'Wavy' }),
         );
+    });
+
+    it('say the language of each set by itself (issue #1375)', () => {
+        const { complex_script } = openStyle(heading);
+        const [en, eg] = ['en-GB', 'ar-EG'];
+        expect(sent(heading, { language: en })).toEqual({
+            run_props: { language: en, font_slot: 'Both' },
+        });
+        expect(sent(heading, { language_cs: eg })).toEqual({
+            complex_script: { language: eg, font_slot: 'ComplexScript' },
+        });
+        /* Beside a size of one set, and of both. */
+        const set = { ...complex_script, size: 20 };
+        expect(sent(heading, { language: en, language_cs: eg, complex_script: set })).toEqual({
+            run_props: { language: en, font_slot: 'Latin' },
+            complex_script: { language: eg, font_size: 20, font_slot: 'ComplexScript' },
+        });
+        /* A character style may leave either to the paragraph. */
+        const form = openStyle(strong);
+        expect([form.language, form.language_cs]).toEqual([undefined, 'ar-SA']);
+        expect(sent(strong, { language: en })).toEqual({
+            run_props: { language: en, font_slot: 'Both' },
+        });
+    });
+
+    it('say the tab stops there are to be, or which of them cannot stay (issue #1375)', () => {
+        const [right] = openStyle(heading).tab_stops;
+        const left = { position_pt: 72, kind: 'Left', leader: 'None' } as const;
+        expect(sent(heading, { tab_stops: [right!, left] })).toEqual({ tab_stops: [left, right] });
+        expect(sent(heading, { tab_stops: [] })).toEqual({ tab_stops: [] });
+        expect(openStyle(strong).tab_stops).toEqual([]);
+        expect(refused(heading, { tab_stops: [left, right!, left] })).toEqual([
+            'Two tab stops are at the same position.',
+            'tab-2-at',
+        ]);
+    });
+
+    it('say the lines that look otherwise (issue #1375)', () => {
+        const { borders } = openStyle(heading);
+        const { bottom } = borders;
+        expect(sent(heading, { borders: { ...borders, top: bottom, bottom: undefined } })).toEqual({
+            borders: {
+                lines: { top: bottom },
+                edges: { top: true, left: false, bottom: true, right: false, between: false },
+            },
+        });
+        expect(openStyle(strong).borders).toEqual({});
     });
 
     it('name a font by its name, in both sets with one value', () => {

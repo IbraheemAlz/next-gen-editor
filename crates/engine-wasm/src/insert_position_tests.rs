@@ -312,6 +312,7 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             },
             fit: ImageFit::Original,
             more: Vec::new(),
+            pasted: false,
         }),
         one(Command::SetSelection {
             range: range(),
