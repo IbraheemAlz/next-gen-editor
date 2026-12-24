@@ -804,6 +804,7 @@ command_meta! {
     SetTextThemeColor { .. } => M::FORMAT.protection(P::Formatting) ; (),
     // Issue #1180 - the text of one comment, named by its id.
     EditComment { .. } => M::FORMAT.protection(P::Comment) ; (text: T::Body),
+    SetPictureWatermark { .. } => M::FORMAT ; (image: T::Nested),
 }
 
 impl CommandKind {
@@ -1094,7 +1095,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 177;
+    const EXPECTED_VARIANT_COUNT: usize = 178;
 
     #[test]
     fn command_meta_is_exhaustive() {

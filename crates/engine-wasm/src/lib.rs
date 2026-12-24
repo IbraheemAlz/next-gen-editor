@@ -12546,6 +12546,11 @@ impl Engine {
             Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
+            Command::SetPictureWatermark {
+                image,
+                scale,
+                washout,
+            } => self.do_set_picture_watermark(image, scale, washout),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
                 path,
@@ -37349,6 +37354,10 @@ mod ribbon_command_tests;
 /// Issues #860 / #1007 — the same commands over a real package or a layout.
 #[cfg(test)]
 mod page_marks_edit_tests;
+
+/// Issue #934 — a picture for a watermark.
+#[cfg(test)]
+mod picture_watermark_tests;
 
 /// Issue #1050 — Insert > Page Numbers; issue #1051 — page numbers without
 /// a stored text.

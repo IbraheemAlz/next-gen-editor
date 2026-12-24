@@ -959,6 +959,15 @@ describe('a log that is not this session’s (#1128)', () => {
         expect(await open()).toHaveLength(1);
     });
 
+    it('a picture a command brings is copied too, whichever command it is', async () => {
+        await started(true);
+        for (const type of ['INSERT_IMAGE', 'SET_PICTURE_WATERMARK']) {
+            const image = { bytes: new Uint8Array(4), mime: 'image/png', width: 1, height: 1 };
+            void client.dispatch({ type, image } as unknown as Command, [image.bytes.buffer]);
+            expect(worker().transfers.at(-1), type).toHaveLength(0);
+        }
+    });
+
     it('the log this session has opened is the one a crash goes on with', async () => {
         const { session } = await started(true);
         await eventLog.openEventLog('doc', session);

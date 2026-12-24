@@ -1844,7 +1844,7 @@ export class EngineClient {
      *  document only while the browser stores nothing (#1128), and none that a
      *  password opens: the page does not keep that. */
     private keeps(cmd: Command): boolean {
-        if (cmd.type === 'INSERT_IMAGE') return true;
+        if ('image' in cmd) return true;
         const storesNothing = this.checkpoint.failures > 0;
         return cmd.type === 'OPEN_DOCUMENT' && cmd.password === undefined && storesNothing;
     }

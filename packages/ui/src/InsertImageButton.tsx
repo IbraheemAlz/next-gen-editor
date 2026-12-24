@@ -21,7 +21,7 @@ import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
 import { protectionGate } from './protectionGate';
 
-const ACCEPT = 'image/png,image/jpeg,image/gif,image/webp';
+export const PICTURE_FILES = 'image/png,image/jpeg,image/gif,image/webp';
 
 const FIT_MODES: readonly { fit: ImageFit; label: string; hint: string }[] = [
     { fit: 'FitWidth', label: 'Fit width', hint: 'Never wider than the text' },
@@ -115,7 +115,7 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
                 ref={(el) => (inputEl = el)}
                 type="file"
                 multiple
-                accept={ACCEPT}
+                accept={PICTURE_FILES}
                 style={{ display: 'none' }}
                 onChange={(e) => void onPick([...(e.currentTarget.files ?? [])])}
             />

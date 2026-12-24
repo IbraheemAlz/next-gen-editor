@@ -40,7 +40,7 @@ impl Engine {
         };
         /* A story's tree on its page: a picture is made to fit there. */
         let doc = self.with_selection_page(DocumentTree::clone);
-        if let Some(refused) = refused(self.undo.current(), &images) {
+        if let Some(refused) = refused(NAME, self.undo.current(), &images) {
             return refused;
         }
         let (mut tree, at) = match self.replace_base(NAME, &doc, &start, end) {
@@ -160,12 +160,7 @@ pub(crate) fn natural_frame(
     fit: ImageFit,
 ) -> (i64, i64) {
     let framing = engine::upright_framing(bytes);
-    let (w_px, h_px) = if framing.is_identity() {
-        pixels
-    } else {
-        engine::pixel_size(bytes).unwrap_or(pixels)
-    };
-    let (w, h) = framing.seen_sides(engine::natural_extent_emu(bytes, w_px, h_px));
+    let (w, h) = framing.seen_sides(natural_size(bytes, pixels));
     let (w, h) = match fit {
         ImageFit::Original => (w, h),
         ImageFit::FitWidth => engine::shrink_to_fit(w, h, room.width_emu, None),
@@ -176,13 +171,24 @@ pub(crate) fn natural_frame(
     framing.seen_sides(engine::fit_extent_within_bound(w, h))
 }
 
-/// Why `images` cannot go into the document, if so.
-fn refused(doc: &DocumentTree, images: &[BridgeImageBlob]) -> Option<Event> {
+/// The picture's own size in EMU, as it is stored. Its pixels are counted the
+/// same way where the browser, which counted `pixels`, turned it.
+pub(crate) fn natural_size(bytes: &[u8], pixels: (u32, u32)) -> (i64, i64) {
+    let (w_px, h_px) = if engine::upright_framing(bytes).is_identity() {
+        pixels
+    } else {
+        engine::pixel_size(bytes).unwrap_or(pixels)
+    };
+    engine::natural_extent_emu(bytes, w_px, h_px)
+}
+
+/// Why the `images` of the command `name` cannot go into the document, if so.
+pub(crate) fn refused(name: &str, doc: &DocumentTree, images: &[BridgeImageBlob]) -> Option<Event> {
     if images.len() > MAX_PICTURES {
         return Some(Event::error_kind(
             ErrorKind::OutOfRange,
             format!(
-                "{NAME}: {} pictures at once, at most {MAX_PICTURES}",
+                "{name}: {} pictures at once, at most {MAX_PICTURES}",
                 images.len()
             ),
         ));
@@ -194,7 +200,7 @@ fn refused(doc: &DocumentTree, images: &[BridgeImageBlob]) -> Option<Event> {
     (!fits).then(|| {
         Event::error_kind(
             ErrorKind::PicturesTooLarge,
-            format!("{NAME}: with these pictures the document could not be opened again"),
+            format!("{name}: with these pictures the document could not be opened again"),
         )
     })
 }

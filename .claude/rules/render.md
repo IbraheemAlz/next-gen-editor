@@ -1112,7 +1112,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   alpha. The page never shows through, so it is no see-through picture: the
   canvas draws a second bitmap with those pixels (`DrawImage::washout`,
   `render/src/washout.rs`), a PDF an image object of its own (`image_key`) with
-  those samples, a JPEG with them in its `/Decode`.
+  those samples, a JPEG with them in its `/Decode`. A picture watermark is one,
+  floating in the headers and known by its name (`engine/src/watermark.rs`).
 - **A horizontal line is an in-line object as wide as its text line; what is
   painted, selected and resized is its BAR** (`engine::HorizontalLine::bar`, the
   one place that knows Word's width and alignment rule). `ImageRect` reports the

@@ -16,7 +16,7 @@ const COLUMN: i64 = 9_026 * 635;
 const PAGE: i64 = 13_958 * 635;
 
 /// The head of a photo of `w` x `h` stored pixels whose mark says `value`.
-fn photo(value: u8, w: u16, h: u16) -> Vec<u8> {
+pub(crate) fn photo(value: u8, w: u16, h: u16) -> Vec<u8> {
     let mut b = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 34];
     b.extend_from_slice(b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0");
     b.extend_from_slice(&[value, 0, 0, 0, 0, 0, 0]);
