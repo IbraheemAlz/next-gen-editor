@@ -2331,8 +2331,9 @@ struct RevisionOut {
     /// addressed by the empty range `start == end == text length`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     mark: bool,
-    /// Issue #365 — a tracked table-ROW insertion / deletion: the row's
-    /// index in the top-level table at `block` (`start == end == 0`).
+    /// Issue #365 — a tracked table-ROW insertion / deletion, or (issue #660,
+    /// `formatted`) the row that was set another way: its index in the table
+    /// (`start == end == 0`).
     #[serde(skip_serializing_if = "Option::is_none")]
     row: Option<u32>,
     /// Issue #382 — a tracked PARAGRAPH-PROPERTY change (`<w:pPrChange>`,
@@ -2341,8 +2342,9 @@ struct RevisionOut {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     para_props: bool,
     /// What a `format` change is about when that is neither text nor a
-    /// paragraph: `section` (issue #967; `path` = its last block). Address it
-    /// by `revision_id`.
+    /// paragraph: `section` (issue #967; `path` = its last block), `table`
+    /// (issue #660: the table, one of its rows, a cell of that `row`). Address
+    /// it by `revision_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     formatted: Option<&'static str>,
     /// Issue #304 — the revision's stable id
@@ -2418,11 +2420,19 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                     .iter()
                     .filter(|s| matches!(s, EnginePathStep::Cell { .. }))
                     .count() as u32
-                    + u32::from(matches!(e.at.slot, engine::RevisionSlot::Row { .. }));
+                    + u32::from(matches!(
+                        e.at.slot,
+                        engine::RevisionSlot::Row { .. }
+                            | engine::RevisionSlot::Table
+                            | engine::RevisionSlot::RowProps { .. }
+                            | engine::RevisionSlot::CellProps { .. }
+                    ));
             let r = e.revision;
             let mark = matches!(e.at.slot, engine::RevisionSlot::Mark(_));
             let row = match e.at.slot {
-                engine::RevisionSlot::Row { row, .. } => Some(row),
+                engine::RevisionSlot::Row { row, .. }
+                | engine::RevisionSlot::RowProps { row }
+                | engine::RevisionSlot::CellProps { row, .. } => Some(row),
                 _ => None,
             };
             let para_props = matches!(e.at.slot, engine::RevisionSlot::Props);
@@ -2430,14 +2440,17 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 engine::RevisionSlot::Section | engine::RevisionSlot::BodySection => {
                     Some("section")
                 }
+                engine::RevisionSlot::Table
+                | engine::RevisionSlot::RowProps { .. }
+                | engine::RevisionSlot::CellProps { .. } => Some("table"),
                 _ => None,
             };
-            let (start, end) = if mark || formatted.is_some() {
+            let (start, end) = if mark || formatted == Some("section") {
                 let end = e.paragraph.map_or(0, |p| p.text.len() as u32);
                 (end, end)
             } else if para_props {
                 (0, e.paragraph.map_or(0, |p| p.text.len() as u32))
-            } else if row.is_some() {
+            } else if row.is_some() || formatted.is_some() {
                 (0, 0)
             } else {
                 (r.start, r.end)
@@ -6886,7 +6899,9 @@ fn layout_table_box_uncached(
             border_closing,
             closed: false,
             spaced: format.is_spaced(),
-            changed: !row.props.revisions.is_empty(),
+            changed: !row.props.revisions.is_empty()
+                || table.props.change.is_some()
+                || row.has_props_change(),
         });
     }
 
@@ -25104,6 +25119,9 @@ impl Engine {
         }) {
             return *e;
         }
+        if let Some(refused) = self.refuse_untracked("InsertColumn: an added column") {
+            return refused;
+        }
         /* Issue #641 — the new column's width comes out of `col`'s. */
         let after = matches!(side, bridge::InsertSide::After);
         if self.story_active() {
@@ -25131,6 +25149,9 @@ impl Engine {
         if let Err(e) = self.validate_table_cmd("DeleteColumn", &path, None, Some(col), |_| Ok(()))
         {
             return *e;
+        }
+        if let Some(refused) = self.refuse_untracked("DeleteColumn: a deleted column") {
+            return refused;
         }
         if self.story_active() {
             let epath = bridge_to_engine_path(path);
@@ -25178,6 +25199,9 @@ impl Engine {
         }) {
             return *e;
         }
+        if let Some(refused) = self.refuse_untracked("MergeCells: merged cells") {
+            return refused;
+        }
         let epath = bridge_to_engine_path(path);
         self.apply_table_edit(
             |d| d.try_merge_cells(epath, from_row, from_col, to_row, to_col),
@@ -25190,6 +25214,9 @@ impl Engine {
             self.validate_table_cmd("SplitCell", &path, Some(row), Some(col), |_| Ok(()))
         {
             return *e;
+        }
+        if let Some(refused) = self.refuse_untracked("SplitCell: a split cell") {
+            return refused;
         }
         let epath = bridge_to_engine_path(path);
         self.apply_table_edit(|d| d.try_split_cell(epath, row, col), "Cell split", false)
@@ -25208,14 +25235,14 @@ impl Engine {
             return *e;
         }
         let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(
-            |d| d.try_set_cell_shading(epath, row, col, rgba),
+        self.apply_table_format(
+            &epath,
+            |d| d.try_set_cell_shading(epath.clone(), row, col, rgba),
             if rgba.is_some() {
                 "Cell shading updated"
             } else {
                 "Cell shading cleared"
             },
-            true,
         )
     }
     fn do_set_cell_borders(
@@ -25232,9 +25259,31 @@ impl Engine {
         }
         let epath = bridge_to_engine_path(path);
         let engine_borders = bridge_to_engine_borders(borders);
-        self.apply_table_edit(
-            |d| d.try_set_cell_borders(epath, row, col, engine_borders),
+        self.apply_table_format(
+            &epath,
+            |d| d.try_set_cell_borders(epath.clone(), row, col, engine_borders),
             "Cell borders updated",
+        )
+    }
+
+    /// Issue #660 — [`Self::apply_table_edit`] of a command that sets the
+    /// table at `path`, its rows or its cells another way: the ONE door of
+    /// those commands. In review mode what they were is recorded.
+    fn apply_table_format(
+        &mut self,
+        path: &EngineBlockPath,
+        edit: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
+        announcement: &str,
+    ) -> Event {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let author = self.review_author.clone();
+        let review = date.as_deref().map(|date| engine::ReviewStamp {
+            author: &author,
+            date,
+        });
+        self.apply_table_edit(
+            |d| edit(d).map(|next| next.settle_table_changes(d, path, review)),
+            announcement,
             true,
         )
     }
@@ -38881,6 +38930,10 @@ mod review_field_tests;
 /// ... of page numbers put in and taken out (issue #1054).
 #[cfg(test)]
 mod review_page_number_tests;
+
+/// ... of a table set another way (issue #660).
+#[cfg(test)]
+mod review_table_tests;
 
 /// ... of many commands after one another, chosen at random.
 #[cfg(test)]

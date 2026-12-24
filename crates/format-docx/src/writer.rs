@@ -4005,13 +4005,27 @@ fn regenerate_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     emit_source_element(source_pr, &t.props, out, |src, s| {
         emit_tbl_pr(&t.props, src, s)
     });
+    /* Issue #660 — the widths a tracked change recorded. */
+    let recorded = t.props.change.as_deref().map_or(&[][..], |c| &c.grid);
     let source_grid = markup.and_then(|m| m.grid.as_ref());
-    emit_source_element(source_grid, &t.grid, out, |_, s| {
+    let source_grid = source_grid.map(|el| match recorded.is_empty() || records_a_grid(&el.xml) {
+        true => std::borrow::Cow::Borrowed(el),
+        /* Its bytes say nothing about them: written anew, for all that the
+        columns are as it says. */
+        false => std::borrow::Cow::Owned(engine::SourceElement {
+            model: Vec::new(),
+            ..el.clone()
+        }),
+    });
+    emit_source_element(source_grid.as_deref(), &t.grid, out, |_, s| {
         /* `<w:tblGrid>` — one `<w:gridCol w:w="…"/>` per template column. */
         if !t.grid.is_empty() {
             s.push_str("<w:tblGrid>");
             for w in &t.grid {
                 s.push_str(&format!("<w:gridCol w:w=\"{w}\"/>"));
+            }
+            if !recorded.is_empty() {
+                s.push_str(&format_change::grid_change_xml(recorded));
             }
             s.push_str("</w:tblGrid>");
         }
@@ -4032,6 +4046,12 @@ fn regenerate_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     }
     envelopes.finish(out);
     out.push_str("</w:tbl>");
+}
+
+/// Issue #660 — the bytes of a `<w:tblGrid>` say how wide its columns were.
+fn records_a_grid(grid: &[u8]) -> bool {
+    let tag = b"<w:tblGridChange";
+    grid.windows(tag.len()).any(|bytes| bytes == tag)
 }
 
 /// Issue #248 — the source bytes of a table property element still
@@ -4087,7 +4107,8 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         || props.bidi_visual_off
         || has_margins
         || props.own_layout().is_some()
-        || props.cell_spacing.is_some();
+        || props.cell_spacing.is_some()
+        || props.change.is_some();
     if !has_content {
         return;
     }
@@ -4157,6 +4178,7 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
     }
     ch.push_bag(&props.grab_bag, tbl_pr_child_rank);
     ch.adopt(source, fold);
+    format_change::push_table_change(&mut ch, props, rank, source, emit_tbl_pr);
     ch.finish("w:tblPr", out);
 }
 
@@ -4218,7 +4240,8 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
         || props.grid_after > 0
         || props.width_before.is_some()
         || props.width_after.is_some()
-        || props.cell_spacing.is_some();
+        || props.cell_spacing.is_some()
+        || props.change.is_some();
     if !has {
         return;
     }
@@ -4284,6 +4307,7 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
     ch.adopt(source, |xml| {
         crate::parts::table::fold_property_child(b"w:trPr", xml)
     });
+    format_change::push_table_change(&mut ch, props, rank, source, emit_tr_pr);
     ch.finish("w:trPr", out);
 }
 
@@ -4343,7 +4367,8 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         || props.shading.is_some()
         || props.own_v_align().is_some()
         || props.cell_margins.is_some()
-        || props.grab_bag.is_some();
+        || props.grab_bag.is_some()
+        || props.change.is_some();
     if !has {
         return;
     }
@@ -4398,6 +4423,7 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
     ch.adopt(source, |xml| {
         crate::parts::table::fold_property_child(b"w:tcPr", xml)
     });
+    format_change::push_table_change(&mut ch, props, rank, source, emit_tc_pr);
     ch.finish("w:tcPr", out);
 }
 
@@ -12121,6 +12147,11 @@ mod gutter_tests;
 #[cfg(test)]
 #[path = "writer_row_revision_tests.rs"]
 mod row_revision_tests;
+
+/// Issue #660 — how a table, a row and a cell were set.
+#[cfg(test)]
+#[path = "writer_table_change_tests.rs"]
+mod table_change_tests;
 
 /// How a table looks (`.claude/rules/tables.md`).
 #[cfg(test)]

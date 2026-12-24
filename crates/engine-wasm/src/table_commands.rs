@@ -8,9 +8,9 @@
 //! crash-recovery journal ([`Engine::table_journal_entry`]), because a
 //! replay has no layout.
 //!
-//! With Track Changes on, Word records table property changes as
-//! `tblPrChange` / `trPrChange` / `tcPrChange`; the model does not hold
-//! those yet (#660), so the commands apply untracked. The paragraph
+//! With Track Changes on, what a table, its rows and its cells were is
+//! recorded (issue #660, `engine::PropsChange`): every handler that sets them
+//! another way goes through `Engine::apply_table_format`. The paragraph
 //! alignment of the nine-button grid is recorded like any other.
 
 use super::*;
@@ -255,10 +255,10 @@ impl Engine {
             Some(id) => format!("Table style {}", self.table_style_name(id)),
             None => "Table style cleared".to_owned(),
         };
-        self.apply_table_edit(
+        self.apply_table_format(
+            &epath,
             |d| d.try_apply_table_style(&epath, style_id.as_deref()),
             &done,
-            true,
         )
     }
 
@@ -666,7 +666,8 @@ impl Engine {
         let epath = bridge_to_engine_path(path);
         let date = self.tracking_changes.then(|| self.current_review_date());
         let author = self.review_author.clone();
-        self.apply_table_edit(
+        self.apply_table_format(
+            &epath,
             |d| {
                 let edited = d.try_edit_table_props(&epath, &edit);
                 let (Some(align), Some(rect)) = (horizontal, rect) else {
@@ -680,7 +681,6 @@ impl Engine {
                 align_cells(base, &epath, rect, align, review).or(edited)
             },
             done,
-            true,
         )
     }
 
@@ -712,7 +712,8 @@ impl Engine {
                 )
                 .unwrap_or_default(),
         };
-        self.apply_table_edit(
+        self.apply_table_format(
+            &epath,
             |d| match axis {
                 TableAxis::Rows => d.try_distribute_rows(&epath, (from, to), &measured),
                 TableAxis::Columns => d.try_distribute_columns(&epath, (from, to), &measured),
@@ -721,7 +722,6 @@ impl Engine {
                 TableAxis::Rows => "Rows distributed evenly",
                 TableAxis::Columns => "Columns distributed evenly",
             },
-            true,
         )
     }
 
@@ -758,7 +758,11 @@ impl Engine {
             }
             bridge::TableAutoFit::Fixed => (engine::AutoFit::Fixed, "Column widths fixed"),
         };
-        self.apply_table_edit(|d| d.try_autofit_table(&epath, mode, &measured), done, true)
+        self.apply_table_format(
+            &epath,
+            |d| d.try_autofit_table(&epath, mode, &measured),
+            done,
+        )
     }
 
     /// The laid-out column widths; none without a layout.

@@ -220,14 +220,18 @@ export const TableCellButtons: Component = () => {
         title?: string;
         icon: IconName;
         disabled?: boolean;
+        /** Why it is closed for now. */
+        closed?: string | undefined;
         onPick: () => Promise<void>;
     }> = (p) => (
         <button
             class="nge-btn"
             type="button"
             aria-label={p.label}
-            title={gate.title(p.title ?? p.label)}
-            disabled={!tools.inTable() || gate.locked() || p.disabled === true}
+            title={gate.title(p.closed ?? p.title ?? p.label)}
+            disabled={
+                !tools.inTable() || gate.locked() || p.disabled === true || p.closed !== undefined
+            }
             onClick={() => void p.onPick()}
         >
             <Icon name={p.icon} />
@@ -271,12 +275,14 @@ export const TableCellButtons: Component = () => {
                 label="Insert column left"
                 word="Left"
                 icon="column-left"
+                closed={untrackedReason(state)}
                 onPick={() => tools.insertColumn('Left')}
             />
             <Button
                 label="Insert column right"
                 word="Right"
                 icon="column-right"
+                closed={untrackedReason(state)}
                 onPick={() => tools.insertColumn('Right')}
             />
             <div class="nge-menu-button">
@@ -309,6 +315,7 @@ export const TableCellButtons: Component = () => {
                 title={tools.canMerge() ? 'Merge the selected cells' : 'Select several cells to merge'}
                 icon="merge-cells"
                 disabled={!tools.canMerge()}
+                closed={untrackedReason(state)}
                 onPick={tools.merge}
             />
             <Button
@@ -317,6 +324,7 @@ export const TableCellButtons: Component = () => {
                 title={tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split'}
                 icon="split-cell"
                 disabled={!tools.canSplit()}
+                closed={untrackedReason(state)}
                 onPick={tools.split}
             />
         </>

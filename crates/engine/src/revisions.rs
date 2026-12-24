@@ -205,6 +205,7 @@ impl DocumentTree {
         out.drop_emptied_tocs(self, |r| accept || self.toc_is_inserted(r));
         out.resolve_props_changes(accept, pick);
         out.resolve_section_changes(accept, pick);
+        out.resolve_table_changes(accept, pick);
         out.resolve_marks_in(&[], accept, pick, &mut map);
         out.drop_move_range_markers(&moves, pick);
         (out.with_list_markers_refreshed(), map)
@@ -565,11 +566,12 @@ impl DocumentTree {
 
     /// Issue #755 — a mark of paragraph `i` of `container` that goes but
     /// cannot merge because a table follows it: when its paragraph is left
-    /// empty ([`vanishes_whole`]) and its mark ends no section, the
-    /// paragraph goes. Accepting a deletion then leaves what the untracked
-    /// deletion of a range from a paragraph's start into a table does
-    /// (#615, `range_delete.rs`); rejecting an insertion (#866, a caption
-    /// above a table) leaves the document as it was. `false` — nothing
+    /// empty ([`vanishes_whole`]), the paragraph goes. Accepting a deletion
+    /// then leaves what the untracked deletion of a range from a paragraph's
+    /// start into a table does (#615, `range_delete.rs`); rejecting an
+    /// insertion (#866, a caption above a table) leaves the document as it
+    /// was. A section break in the mark goes with it, as in
+    /// [`Self::merge_paragraph_with_next`] (issue #839). `false` — nothing
     /// done — otherwise (the mark just loses its revision).
     pub(crate) fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
         let path = child(container, i);
@@ -579,13 +581,22 @@ impl DocumentTree {
         ) else {
             return false;
         };
-        if !vanishes_whole(head) || head.section_end.is_some() {
+        if !vanishes_whole(head) {
             return false;
         }
+        let dropped = head
+            .section_end
+            .as_deref()
+            .map(|s| (s.header_refs.clone(), s.footer_refs.clone()));
         if delete_block_at_path(&mut self.blocks, &path).is_none() {
             return false;
         }
         self.remap_block_splice(container, i, 1, 0);
+        if let Some((headers, footers)) = dropped
+            && container.is_empty()
+        {
+            self.backfill_dropped_refs(i, &headers, &footers);
+        }
         true
     }
 
@@ -707,20 +718,24 @@ fn blocks_have_revisions(blocks: &[&Block]) -> bool {
             || p.props_change().is_some()
             || p.section_change().is_some();
     });
-    any || blocks.iter().any(|b| block_has_row_revisions(b))
+    any || blocks.iter().any(|b| block_has_table_revisions(b))
 }
 
-/// Issue #365 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]
-/// levels — issue #440) a table row carrying a tracked change.
-fn block_has_row_revisions(block: &Block) -> bool {
+/// Issues #365 / #660 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]
+/// levels — issue #440) a table with a tracked change of its own, of a row
+/// or of a cell.
+fn block_has_table_revisions(block: &Block) -> bool {
     fn at(block: &Block, depth: u32) -> bool {
         match block {
-            Block::Table(t) if depth < MAX_TABLE_NESTING => t.rows.iter().any(|r| {
-                !r.props.revisions.is_empty()
-                    || r.cells
-                        .iter()
-                        .any(|c| c.blocks.iter().any(|b| at(b, depth + 1)))
-            }),
+            Block::Table(t) if depth < MAX_TABLE_NESTING => {
+                t.has_props_change()
+                    || t.rows.iter().any(|r| {
+                        !r.props.revisions.is_empty()
+                            || r.cells
+                                .iter()
+                                .any(|c| c.blocks.iter().any(|b| at(b, depth + 1)))
+                    })
+            }
             _ => false,
         }
     }

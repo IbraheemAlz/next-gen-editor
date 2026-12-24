@@ -394,7 +394,10 @@ pub(crate) fn table_content_key(
         row_band_size,
         col_band_size,
         cell_spacing,
+        /* Issue #660 — a bar stands beside what changed. */
+        change,
     } = props;
+    change.is_some().hash(&mut h);
     /* Issue #356 — the style the id resolves to (folded `basedOn`
     chain, the default table style when it names none): a change to the
     style table must never serve a box laid out under the old one. */
@@ -441,10 +444,12 @@ pub(crate) fn table_content_key(
                     width_before,
                     width_after,
                     cell_spacing,
+                    change,
                 },
             cells,
             source_markup: _,
         } = row;
+        change.is_some().hash(&mut h);
         hash_debug(height, &mut h);
         (grid_before, grid_after).hash(&mut h);
         hash_debug(width_before, &mut h);
@@ -470,10 +475,12 @@ pub(crate) fn table_content_key(
                         v_align_top,
                         cell_margins,
                         grab_bag: _,
+                        change,
                     },
                 blocks,
                 source_markup: _,
             } = cell;
+            change.is_some().hash(&mut h);
             grid_span.hash(&mut h);
             hash_debug(v_merge, &mut h);
             hash_debug(cell_width, &mut h);

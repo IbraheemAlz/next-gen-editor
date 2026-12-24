@@ -87,6 +87,12 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         'sortTable',
     );
 
+    /* Issue #488 — columns, merged and split cells cannot be tracked. */
+    const shape = {
+        locked: () => gate.locked() || untrackedReason(state) !== undefined,
+        why: () => gate.refusal()?.title ?? untrackedReason(state),
+    };
+
     const close = () => setOpen(false);
     const isInTable = () => ctx() !== undefined;
 
@@ -194,12 +200,12 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                 <li role="presentation" class="nge-tcm__separator" />
                 <li role="presentation" class="nge-tcm__group">Columns</li>
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.insertColumn('Left'))}>
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={shape.locked()} title={shape.why()} onClick={() => run(() => tools.insertColumn('Left'))}>
                         Insert column left
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(() => tools.insertColumn('Right'))}>
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={shape.locked()} title={shape.why()} onClick={() => run(() => tools.insertColumn('Right'))}>
                         Insert column right
                     </button>
                 </li>
@@ -208,8 +214,8 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         class="nge-tcm__item nge-tcm__item--danger"
                         type="button"
                         role="menuitem"
-                        disabled={gate.locked() || untrackedReason(state) !== undefined}
-                        title={gate.refusal()?.title ?? untrackedReason(state)}
+                        disabled={shape.locked()}
+                        title={shape.why()}
                         onClick={() => run(tools.deleteColumn)}
                     >
                         Delete column
@@ -223,9 +229,9 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         class="nge-tcm__item"
                         type="button"
                         role="menuitem"
-                        disabled={!tools.canMerge() || gate.locked()}
+                        disabled={!tools.canMerge() || shape.locked()}
                         title={
-                            gate.refusal()?.title ??
+                            shape.why() ??
                             (tools.canMerge() ? 'Merge selected cells' : 'Select multiple cells to merge')
                         }
                         onClick={() => run(tools.merge)}
@@ -238,9 +244,9 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         class="nge-tcm__item"
                         type="button"
                         role="menuitem"
-                        disabled={!tools.canSplit() || gate.locked()}
+                        disabled={!tools.canSplit() || shape.locked()}
                         title={
-                            gate.refusal()?.title ??
+                            shape.why() ??
                             (tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')
                         }
                         onClick={() => run(tools.split)}

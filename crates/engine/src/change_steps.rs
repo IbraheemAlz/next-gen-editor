@@ -61,6 +61,8 @@ enum Formatted {
     Text,
     Paragraph,
     Section,
+    /// A table, its rows and its cells, together.
+    Table,
 }
 
 impl ChangeKey {
@@ -72,6 +74,9 @@ impl ChangeKey {
             }
             RevisionSlot::Props => Formatted::Paragraph,
             RevisionSlot::Section | RevisionSlot::BodySection => Formatted::Section,
+            RevisionSlot::Table
+            | RevisionSlot::RowProps { .. }
+            | RevisionSlot::CellProps { .. } => Formatted::Table,
         };
         ChangeKey {
             kind: r.kind,
@@ -96,6 +101,8 @@ enum Seam {
     Props(BlockPath),
     /// Where the section that ends in the block ends: nothing joins there.
     Section(BlockPath),
+    /// How a table is set, its rows and cells with it.
+    Table(BlockPath),
 }
 
 impl Seam {
@@ -105,7 +112,8 @@ impl Seam {
             | Seam::Block(p)
             | Seam::Row(p, _)
             | Seam::Props(p)
-            | Seam::Section(p) => p,
+            | Seam::Section(p)
+            | Seam::Table(p) => p,
         }
     }
 }
@@ -184,6 +192,7 @@ impl DocumentTree {
                 match (cmp(&c.start, pos), cmp(pos, &c.end)) {
                     (Ordering::Greater, _) | (_, Ordering::Greater) => continue,
                     _ if formatted == Some(Formatted::Section) => 0,
+                    _ if formatted == Some(Formatted::Table) => 1,
                     _ if formatted == Some(Formatted::Paragraph) => 2,
                     (Ordering::Less, Ordering::Less) => 4,
                     _ => 3,
@@ -233,7 +242,17 @@ impl DocumentTree {
                     let len = e.paragraph.map_or(0, |p| p.text.len() as u32);
                     t.mark || (len > 0 && t.lo == 0 && t.hi >= len)
                 }),
-                RevisionSlot::Row { row, .. } => row_reached(&story, &e.at.path, row, &reached),
+                RevisionSlot::Row { row, .. } | RevisionSlot::RowProps { row } => {
+                    row_reached(&story, &e.at.path, row, &reached)
+                }
+                RevisionSlot::Table => {
+                    let table = story.table_at_path(&e.at.path);
+                    let rows = table.map_or(0, |t| t.rows.len() as u32);
+                    rows > 0 && (0..rows).all(|r| row_reached(&story, &e.at.path, r, &reached))
+                }
+                RevisionSlot::CellProps { row, col } => {
+                    cell_reached(&story, &e.at.path, (row, col), &reached).is_some()
+                }
                 RevisionSlot::Section | RevisionSlot::BodySection => {
                     let end = story.section_ends_at(&e.at.path);
                     end.is_some_and(|end| reached.get(&end.path).is_some_and(|t| t.mark))
@@ -333,22 +352,36 @@ fn row_reached(
             continue;
         }
         live += 1;
-        for (i, block) in cell.blocks.iter().enumerate() {
-            let mut path = table.clone();
-            let col = col as u32;
-            path.steps.push(PathStep::Cell { row, col });
-            path.steps.push(PathStep::Block(i as u32));
-            let Block::Paragraph(p) = block else { continue };
-            let Some(t) = reached.get(&path) else {
-                return false;
-            };
-            if t.lo != 0 || (t.hi as usize) < p.text.len() {
-                return false;
-            }
-            to_mark = t.mark;
+        match cell_reached(story, table, (row, col as u32), reached) {
+            Some(mark) => to_mark = mark,
+            None => return false,
         }
     }
     live > 1 || (live == 1 && to_mark)
+}
+
+/// Whether the selection `reached` holds all text of the cell `cell` (row,
+/// cell) of the table at `table`; and the last mark in it too?
+fn cell_reached(
+    story: &DocumentTree,
+    table: &BlockPath,
+    (row, col): (u32, u32),
+    reached: &HashMap<&BlockPath, &RangeTarget>,
+) -> Option<bool> {
+    let row_of = story.table_at_path(table)?.rows.get(row as usize)?;
+    let mut to_mark = false;
+    for (i, block) in row_of.cells.get(col as usize)?.blocks.iter().enumerate() {
+        let mut path = table.clone();
+        path.steps.push(PathStep::Cell { row, col });
+        path.steps.push(PathStep::Block(i as u32));
+        let Block::Paragraph(p) = block else { continue };
+        let t = reached.get(&path)?;
+        if t.lo != 0 || (t.hi as usize) < p.text.len() {
+            return None;
+        }
+        to_mark = t.mark;
+    }
+    Some(to_mark)
 }
 
 /// The changes `entries`, records of the one story `story`, make, behind
@@ -409,7 +442,17 @@ fn changes_of(story: &DocumentTree, mut entries: Vec<&RevisionEntry<'_>>, out: &
                 let n = chain.open[open].0;
                 let change = &mut out[n];
                 change.ids.push(e.id);
-                change.end = piece.end;
+                /* A table's own piece reaches further than its cells'. */
+                let behind = match key.formatting {
+                    Some((_, Formatted::Table)) => {
+                        let path = piece.end.path.cmp_doc_order(&change.end.path);
+                        path.then(piece.end.offset.cmp(&change.end.offset)).is_gt()
+                    }
+                    _ => true,
+                };
+                if behind {
+                    change.end = piece.end;
+                }
                 change.to_mark = piece.to_mark;
                 change.rows = match (change.rows.take(), &piece.row) {
                     (Some((table, first, _)), Some((t, row))) if table == *t => {
@@ -510,6 +553,19 @@ fn piece_of(story: &DocumentTree, e: &RevisionEntry<'_>) -> Option<Piece> {
             row: Some((path.clone(), row)),
         });
     }
+    if let Some((first, last)) = table_piece(story, e) {
+        let end = story.paragraph_at_path(&last)?.text.len() as u32;
+        let start = LogicalPos::new(first, 0);
+        return Some(Piece {
+            from: Seam::Table(path.clone()),
+            to: Seam::Table(path.clone()),
+            at: start.clone(),
+            start,
+            end: LogicalPos::new(last, end),
+            to_mark: true,
+            row: None,
+        });
+    }
     if matches!(e.at.slot, RevisionSlot::Section | RevisionSlot::BodySection) {
         let end = story.section_ends_at(path)?;
         return Some(Piece {
@@ -567,6 +623,24 @@ fn piece_of(story: &DocumentTree, e: &RevisionEntry<'_>) -> Option<Piece> {
             at: pos(len),
         },
     })
+}
+
+/// The first and the last paragraph of what a change of a table, a row or a
+/// cell is about; `None` for any other one.
+fn table_piece(story: &DocumentTree, e: &RevisionEntry<'_>) -> Option<(BlockPath, BlockPath)> {
+    let table = &e.at.path;
+    match e.at.slot {
+        RevisionSlot::Table => {
+            let last = story.table_at_path(table)?.rows.len().checked_sub(1)?;
+            let (first, _) = row_bounds(story, table, 0)?;
+            Some((first, row_bounds(story, table, last as u32)?.1))
+        }
+        RevisionSlot::RowProps { row } => row_bounds(story, table, row),
+        RevisionSlot::CellProps { row, col } => {
+            story.cell_paragraph_bounds(&table.clone().push(PathStep::Cell { row, col }))
+        }
+        _ => None,
+    }
 }
 
 /// The first and the last paragraph of row `row` of the table at `table`; a

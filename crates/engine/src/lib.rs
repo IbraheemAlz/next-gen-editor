@@ -415,10 +415,13 @@ mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
 mod table_sort;
 pub use table_sort::{ParagraphSortKey, SortKey, SortKind, SortRefusal};
+/// Issue #660 — a tracked change of how a table, a row or a cell is set.
+mod table_change;
 #[cfg(test)]
 mod table_look_tests;
 #[cfg(test)]
 mod table_sort_tests;
+pub use table_change::{PropsChange, TrackedProps};
 /// Issue #726 — what a table style says about the table, its rows and cells.
 mod table_style_props;
 #[cfg(test)]
@@ -7084,6 +7087,13 @@ pub struct RowProperties {
     /// ([`TableProperties::cell_spacing`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_spacing: Option<CellWidth>,
+    /// Issue #660 — how the row was set before a tracked change
+    /// ([`crate::PropsChange`]).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<PropsChange<Self>>>,
 }
 
 impl TableRow {
@@ -7115,6 +7125,13 @@ pub struct CellProperties {
     /// Issue #84 — unmodeled `<w:tcPr>` children, verbatim. See
     /// [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
+    /// Issue #660 — how the cell was set before a tracked change
+    /// ([`crate::PropsChange`]).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<PropsChange<Self>>>,
 }
 
 /// Audit gap A.M8 — `<w:tblLayout w:type>`. `Autofit` (Word's
@@ -7188,6 +7205,13 @@ pub struct TableProperties {
     /// that apart. A row may say otherwise ([`RowProperties::cell_spacing`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_spacing: Option<CellWidth>,
+    /// Issue #660 — how the table and the widths of its columns were set before a tracked change
+    /// ([`crate::PropsChange`]).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<PropsChange<Self>>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -7973,7 +7997,7 @@ impl Table {
             match through {
                 Some(cont) => {
                     cells.push(TableCell {
-                        props: cont.props.clone(),
+                        props: cont.props.to_record(),
                         blocks: vec![Block::Paragraph(placeholder.clone())],
                         source_markup: None,
                     });
@@ -8236,6 +8260,8 @@ fn cell_formatted_like(
             // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:noWrap>`,
             // …) stay with the cell they were read on.
             grab_bag: _,
+            // What the neighbour was before is no change of the new cell.
+            change: _,
         } = &donor.props;
         cell.props.borders = borders.clone();
         cell.props.shading = *shading;

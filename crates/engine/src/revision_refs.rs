@@ -30,7 +30,7 @@ use std::collections::HashSet;
 use crate::stories::{StoryRef, StoryRoot};
 use crate::{
     Block, BlockPath, DocumentTree, NoteKind, Paragraph, PathStep, ResolveMap, Revision,
-    RevisionKind, TableRow,
+    RevisionKind, Table, TableCell, TableRow, TrackedProps,
 };
 
 /// Which revision of a paragraph (or, issue #365, of a table row) a
@@ -53,10 +53,17 @@ pub enum RevisionSlot {
     /// Issue #967 — the change of the body's last section, which ends with
     /// the body and in no mark: `path` is the body's last block.
     BodySection,
+    /// Issue #660 — the TABLE at `path` was set another way
+    /// (`<w:tblPrChange>`, [`crate::PropsChange`]).
+    Table,
+    /// Issue #660 — so was its row (`<w:trPrChange>`) …
+    RowProps { row: u32 },
+    /// … and its cell (`<w:tcPrChange>`).
+    CellProps { row: u32, col: u32 },
 }
 
 /// One tracked change: the story and the paragraph it lives in (the table,
-/// for a [`RevisionSlot::Row`]) and its slot there.
+/// for a row's, a cell's and its own) and its slot there.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RevisionRef {
     /// Issue #368 — the story `path` is rooted in.
@@ -146,6 +153,14 @@ impl RevisionPick {
         }
     }
 
+    /// Issue #660 — the change `slot` of the table at `table`.
+    pub(crate) fn of_table(&self, table: &BlockPath, slot: RevisionSlot) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(set) => Self::has(set, table, slot),
+        }
+    }
+
     /// Issue #365 — revision `i` of row `row` of the table at `table`.
     pub(crate) fn row(&self, table: &BlockPath, row: usize, i: usize) -> bool {
         match self {
@@ -165,9 +180,9 @@ pub struct RevisionEntry<'a> {
     pub id: u32,
     pub at: RevisionRef,
     pub revision: &'a Revision,
-    /// The paragraph the revision lives in; `None` for a table-row
-    /// revision (issue #365 — [`RevisionSlot::Row`]) and for the last
-    /// section of a body that ends with a table.
+    /// The paragraph the revision lives in; `None` for a revision of a
+    /// table, a row (issue #365 — [`RevisionSlot::Row`]) or a cell, and for
+    /// the last section of a body that ends with a table.
     pub paragraph: Option<&'a Paragraph>,
 }
 
@@ -179,8 +194,8 @@ impl DocumentTree {
     /// paragraph its text revisions, then its mark's changes in order (one
     /// entry each, issue #303), then its property change and the one of the
     /// section it ends (issue #967: the last section's behind the whole
-    /// body); issue #365 — per
-    /// row of a table its row changes, ahead of the row's cell contents —
+    /// body); issues #365 / #660 — a table's own change ahead of its rows,
+    /// a row's ahead of its cells, a cell's ahead of its contents —
     /// each with its stable `revision_id`. Ids are unique within the
     /// document, and the body's come first: a change in another story never
     /// moves them.
@@ -214,13 +229,38 @@ impl DocumentTree {
                             push(&path, slot, key, r, Some(p));
                         }
                     }
+                    Item::Table(table, t) => {
+                        if let Some(c) = t.props.change() {
+                            /* Its first row tells it from another table. */
+                            let cells = t.rows.get(0).map(|row| &row.cells[..]);
+                            let key = cells_key(&place, 4, cells.unwrap_or(&[]), &c.revision);
+                            push(&table, RevisionSlot::Table, key, &c.revision, None);
+                        }
+                    }
                     Item::Row(table, row, tr) => {
                         for (i, r) in tr.props.revisions.iter().enumerate() {
                             let slot = RevisionSlot::Row {
                                 row,
                                 index: i as u32,
                             };
-                            push(&table, slot, row_key(&place, tr, r), r, None);
+                            push(&table, slot, cells_key(&place, 2, &tr.cells, r), r, None);
+                        }
+                        if let Some(c) = tr.props.change() {
+                            let key = cells_key(&place, 5, &tr.cells, &c.revision);
+                            push(
+                                &table,
+                                RevisionSlot::RowProps { row },
+                                key,
+                                &c.revision,
+                                None,
+                            );
+                        }
+                    }
+                    Item::Cell(table, (row, col), cell) => {
+                        if let Some(c) = cell.props.change() {
+                            let key = cells_key(&place, 6, [cell], &c.revision);
+                            let slot = RevisionSlot::CellProps { row, col };
+                            push(&table, slot, key, &c.revision, None);
                         }
                     }
                 }
@@ -356,9 +396,14 @@ fn paragraph_slots(p: &Paragraph) -> impl Iterator<Item = (RevisionSlot, &Revisi
 /// One stop of [`items_deep`].
 enum Item<'a> {
     Paragraph(BlockPath, &'a Paragraph),
+    /// Issue #660 — the table at `.0`, when it was set another way.
+    Table(BlockPath, &'a Table),
     /// Issue #365 — row `.1` of the table at `.0` (issue #440: at any
     /// nesting depth).
     Row(BlockPath, u32, &'a TableRow),
+    /// Issue #660 — the cell `.1` (row, cell) of the table at `.0`, when it
+    /// was set another way.
+    Cell(BlockPath, (u32, u32), &'a TableCell),
 }
 
 /// Every paragraph the resolver walks — `blocks`, one story's, and, issue
@@ -394,7 +439,7 @@ pub(crate) fn row_paragraphs<'a>(
     }
     let paragraphs = out.into_iter().filter_map(|item| match item {
         Item::Paragraph(path, p) => Some((path, p)),
-        Item::Row(..) => None,
+        Item::Table(..) | Item::Row(..) | Item::Cell(..) => None,
     });
     paragraphs.collect()
 }
@@ -418,12 +463,19 @@ fn items_in<'a>(
                 let table = BlockPath {
                     steps: steps.clone(),
                 };
+                if t.props.change.is_some() {
+                    out.push(Item::Table(table.clone(), t));
+                }
                 for (ri, row) in t.rows.iter().enumerate() {
                     out.push(Item::Row(table.clone(), ri as u32, row));
                     for (ci, cell) in row.cells.iter().enumerate() {
+                        let at = (ri as u32, ci as u32);
+                        if cell.props.change.is_some() {
+                            out.push(Item::Cell(table.clone(), at, cell));
+                        }
                         steps.push(PathStep::Cell {
-                            row: ri as u32,
-                            col: ci as u32,
+                            row: at.0,
+                            col: at.1,
                         });
                         items_in(cell.blocks.iter(), steps, depth + 1, out);
                         steps.pop();
@@ -454,13 +506,18 @@ fn story_key(at: &StoryRef) -> String {
     }
 }
 
-/// Issue #365 — the content half of a row revision's id: what the
-/// revision is (kind, author, date, `w:id`) and the row's text (its
-/// direct cell paragraphs', cell by cell) — never where the row sits
-/// (`place`: [`story_key`]).
-fn row_key(place: &str, row: &TableRow, r: &Revision) -> u32 {
+/// Issue #365 — the content half of the id of a revision of a table, a row
+/// or a cell: what the revision is (kind, `slot_code`, author, date, `w:id`)
+/// and the text of `cells` (their direct paragraphs', cell by cell) — never
+/// where they sit (`place`: [`story_key`]).
+fn cells_key<'a>(
+    place: &str,
+    slot_code: u8,
+    cells: impl IntoIterator<Item = &'a TableCell>,
+    r: &Revision,
+) -> u32 {
     let mut h = Fnv1a::new_in(place);
-    h.write(&[kind_code(r.kind), 2]);
+    h.write(&[kind_code(r.kind), slot_code]);
     h.write_str(&r.author);
     h.write_str(&r.date);
     match r.id {
@@ -470,7 +527,7 @@ fn row_key(place: &str, row: &TableRow, r: &Revision) -> u32 {
         }
         None => h.write(b"-"),
     }
-    for cell in &row.cells {
+    for cell in cells {
         for p in cell.blocks.iter().filter_map(Block::as_paragraph) {
             h.write_str(&p.text);
         }
@@ -498,9 +555,15 @@ fn covered<'a>(p: &'a Paragraph, slot: RevisionSlot, r: &Revision) -> &'a str {
             let e = p.snap_offset(r.end.min(len)).max(s);
             p.text.get(s as usize..e as usize).unwrap_or("")
         }
-        RevisionSlot::Mark(_) | RevisionSlot::Row { .. } | RevisionSlot::Props => p.text.as_str(),
-        /* A section is about a page, not about its last words. */
-        RevisionSlot::Section | RevisionSlot::BodySection => "",
+        RevisionSlot::Mark(_) | RevisionSlot::Props => p.text.as_str(),
+        /* A section is about a page, not about its last words; a table's
+        changes are no paragraph's ([`cells_key`]). */
+        RevisionSlot::Section
+        | RevisionSlot::BodySection
+        | RevisionSlot::Row { .. }
+        | RevisionSlot::Table
+        | RevisionSlot::RowProps { .. }
+        | RevisionSlot::CellProps { .. } => "",
     }
 }
 
@@ -513,7 +576,11 @@ fn content_key(place: &str, covered: &str, slot: RevisionSlot, r: &Revision) -> 
         RevisionSlot::Mark(_) => 1,
         RevisionSlot::Props => 2,
         RevisionSlot::Section | RevisionSlot::BodySection => 3,
-        RevisionSlot::Text(_) | RevisionSlot::Row { .. } => 0,
+        RevisionSlot::Text(_)
+        | RevisionSlot::Row { .. }
+        | RevisionSlot::Table
+        | RevisionSlot::RowProps { .. }
+        | RevisionSlot::CellProps { .. } => 0,
     };
     h.write(&[kind, slot_code]);
     h.write_str(&r.author);
