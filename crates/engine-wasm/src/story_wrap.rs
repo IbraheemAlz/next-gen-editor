@@ -131,5 +131,8 @@ pub(crate) fn paragraph_beside(
 }
 
 #[cfg(test)]
+#[path = "merged_picture_cut_tests.rs"]
+mod merged_picture_cut_tests;
+#[cfg(test)]
 #[path = "story_wrap_tests.rs"]
 mod tests;
