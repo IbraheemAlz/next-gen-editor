@@ -6,7 +6,7 @@
  * used every day, into the group's `more` when it is not. `keep` says which
  * group stays whole the longest in a narrow window.
  */
-import { Show, type Component } from 'solid-js';
+import type { Component } from 'solid-js';
 import { createEditorState, useEngine } from '@nge/core';
 import {
     AlignmentButtons,
@@ -414,33 +414,57 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
             </RibbonTab>
 
             <RibbonTab label="Shape" when={isShape()}>
-                <Show when={props.selectedObject()?.chart}>
-                    <RibbonGroup label="Data" icon={<Icon name="table-design" />} keep={4}>
-                        <ChartDataButton />
-                    </RibbonGroup>
-                </Show>
+                <RibbonGroup
+                    label="Data"
+                    icon={<Icon name="table-design" />}
+                    keep={4}
+                    when={props.selectedObject()?.chart === true}
+                >
+                    <ChartDataButton />
+                </RibbonGroup>
                 {/* The frame of a picture that is only linked (#225, #1237). */}
-                <Show when={props.selectedObject()?.canReplace}>
-                    <RibbonGroup label="Adjust" icon={<Icon name="picture-change" />} keep={4}>
-                        <ChangePictureButton />
-                    </RibbonGroup>
-                </Show>
-                <Show when={isDrawing()}>
-                    <RibbonGroup label="Shape styles" icon={<Icon name="shape-fill" />} keep={4}>
-                        <ShapeFillMenu />
-                        <ShapeOutlineMenu />
-                    </RibbonGroup>
-                    <RibbonGroup label="Text" icon={<Icon name="text-margins" />} keep={0}>
-                        <TextMarginsButton />
-                    </RibbonGroup>
-                    <RibbonGroup label="Accessibility" icon={<Icon name="alt-text" />} keep={1}>
-                        <AltTextButton />
-                    </RibbonGroup>
-                    <RibbonGroup label="Arrange" icon={<Icon name="wrap-square" />} keep={3}>
-                        <WrapTextMenu />
-                        <RotateMenu />
-                    </RibbonGroup>
-                </Show>
+                <RibbonGroup
+                    label="Adjust"
+                    icon={<Icon name="picture-change" />}
+                    keep={4}
+                    when={props.selectedObject()?.canReplace === true}
+                >
+                    <ChangePictureButton />
+                </RibbonGroup>
+                <RibbonGroup
+                    label="Shape styles"
+                    icon={<Icon name="shape-fill" />}
+                    keep={4}
+                    when={isDrawing()}
+                >
+                    <ShapeFillMenu />
+                    <ShapeOutlineMenu />
+                </RibbonGroup>
+                <RibbonGroup
+                    label="Text"
+                    icon={<Icon name="text-margins" />}
+                    keep={0}
+                    when={isDrawing()}
+                >
+                    <TextMarginsButton />
+                </RibbonGroup>
+                <RibbonGroup
+                    label="Accessibility"
+                    icon={<Icon name="alt-text" />}
+                    keep={1}
+                    when={isDrawing()}
+                >
+                    <AltTextButton />
+                </RibbonGroup>
+                <RibbonGroup
+                    label="Arrange"
+                    icon={<Icon name="wrap-square" />}
+                    keep={3}
+                    when={isDrawing()}
+                >
+                    <WrapTextMenu />
+                    <RotateMenu />
+                </RibbonGroup>
                 <RibbonGroup
                     label="Size"
                     icon={<Icon name="picture-size" />}
