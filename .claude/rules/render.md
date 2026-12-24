@@ -718,7 +718,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
   - letters join across the border of two buffers, over marks too
     (`text_pipeline::joined_across`);
   - signs are set by the first letter of their buffer: a row of dots is wider
-    alone than in front of a name (`Probe::is_settled`);
+    alone than in front of a name, so where it is cut depends on whether the
+    name was in sight (`Probe::is_settled`; how far an opening looks ahead is
+    not free to change);
+  - beside East Asian letters a sign behind an ASCII one is Latin, and by
+    itself it is not (`Probe::last_clean`, #415);
   - a text alone on its line can have fewer directional runs, and other letters
     its leading signs go by (`Probe::stands_alone`).
 

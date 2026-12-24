@@ -376,6 +376,62 @@ fn a_row_of_signs_is_as_wide_as_the_letter_behind_it_says() {
     }
 }
 
+/// Where a row of signs is cut depends on whether the name behind it was in
+/// sight, so a line looks as far ahead as it did.
+#[test]
+fn a_row_of_signs_is_cut_where_it_was() {
+    let fonts = faces();
+    for (front, signs, width) in [
+        ("", ".".repeat(64), 360.0),
+        ("", ".".repeat(157), 360.0),
+        ("", "(".repeat(28), 200.0),
+        ("", "(".repeat(49), 360.0),
+        ("", "(".repeat(79), 360.0),
+        ("Word", ".".repeat(55), 360.0),
+    ] {
+        let text = format!("{front}{signs}NameName");
+        let spans = [
+            StyleSpan {
+                px_size: 16.0,
+                ..span(0, front.len())
+            },
+            StyleSpan {
+                font_family: Some("Amiri".into()),
+                ..span(front.len(), text.len())
+            },
+        ];
+        let spans = &spans[usize::from(front.is_empty())..];
+        let set = || ParagraphConfig {
+            base_direction: LTR,
+            ..config(&fonts, &text, spans, Alignment::Start, width)
+        };
+        let [now, before] = now_and_before(set);
+        assert!(now == before, "{}", explain(&set(), &now, &before));
+    }
+}
+
+/// Issue #415 — beside East Asian letters a sign behind an ASCII one is Latin
+/// and has the face of Latin text. So it has where only the last letters of a
+/// line are measured again.
+#[test]
+fn signs_behind_a_bracket_keep_their_face_beside_east_asian_letters() {
+    let fonts = faces();
+    let word = format!("({}{}", "\u{2026}".repeat(12), "\u{060C}".repeat(12));
+    let text = format!("{}\u{6F22}", word.repeat(3));
+    let spans = [StyleSpan {
+        font_family: Some("Carlito".into()),
+        ..span(0, text.len())
+    }];
+    for width in (100..320).step_by(4) {
+        let set = || ParagraphConfig {
+            base_direction: LTR,
+            ..config(&fonts, &text, &spans, Alignment::Start, width as f32)
+        };
+        let [now, before] = now_and_before(set);
+        assert!(now == before, "{}", explain(&set(), &now, &before));
+    }
+}
+
 /// Every paragraph is laid out twice: as the editor does and as it did before
 /// issue #1293. More of them, and others: `CASES=2000 SEED=7`.
 #[test]
@@ -410,7 +466,7 @@ fn a_paragraph_is_what_it_was_before() {
                 tab_stops_px: stops,
                 ..config(&fonts, &made.text, &made.spans, alignment, width)
             };
-            let [now, before] = now_and_before(&configured);
+            let [now, before] = now_and_before(configured);
             lines += now.lines.len();
             if now != before {
                 let what = format!("case {case} of seed {seed}, {width} px");

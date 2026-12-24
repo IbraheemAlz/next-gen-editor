@@ -32,6 +32,9 @@ pub(crate) const LONG_PIECE: usize = 256;
 /// the line in front held fewer of them.
 const SHORT_PIECE: usize = 32;
 
+/// How many bytes an [`Opening`] starts with, before one says better.
+const FIRST_LOOK: usize = LONG_PIECE / 8;
+
 /// How many cluster boundaries at the end of an [`Opening`] do not count yet:
 /// what follows may still change the letters in front of them.
 const UNSETTLED: usize = 8;
@@ -62,7 +65,7 @@ pub(crate) struct Probe<'c, 'a> {
     /// The last opening, and the start of the line it was measured for.
     opening: RefCell<Option<(usize, Rc<Opening>)>>,
     /// What the last opening took to overflow its line: how many bytes for
-    /// each unit of its width, and how many behind it.
+    /// each unit of its width, and how many in all.
     pace: Cell<Option<(f32, usize)>>,
     #[cfg(test)]
     pace_before: Cell<usize>,
@@ -296,22 +299,40 @@ impl<'c, 'a> Probe<'c, 'a> {
             return Rc::clone(last);
         }
         let text = self.cfg.text;
-        let (each, behind) = self.pace_at(piece.start);
-        /* A few letters more than it took last time. */
-        let mut len = ((room * each * 1.125) as usize).saturating_add(behind * 4 / 3);
-        let opening = loop {
+        let end_of = |len: usize| {
             let end = piece.start.saturating_add(len).min(piece.end);
-            let end = (end..piece.end)
-                .find(|&at| text.is_char_boundary(at))
-                .unwrap_or(piece.end);
-            let opening = self.measured(line, piece.start..end);
-            if end == piece.end || opening.overflows(room) {
-                break Rc::new(opening);
+            let mut ends = end..piece.end;
+            ends.find(|&at| text.is_char_boundary(at))
+                .unwrap_or(piece.end)
+        };
+        /* An eighth more than it took last time. A narrow line, which takes
+        less than a first look, tries with a quarter more. */
+        let took = self.pace.get().map_or(FIRST_LOOK, |(_, took)| took);
+        let mut len = match took.saturating_add(took / 8) {
+            len if self.pace.get().is_none() || len < FIRST_LOOK => FIRST_LOOK.min(took + took / 4),
+            len => len,
+        };
+        let opening = loop {
+            let opening = self.measured(line, piece.start..end_of(len));
+            /* Signs are set by the first letter behind them, so where a row of
+            them ends its line depends on whether that is in sight: less than a
+            first look counts only where that would say the same. */
+            let says_enough = || {
+                len >= FIRST_LOOK
+                    || opening.within(room) + UNSETTLED < opening.stops.len()
+                        && self.is_settled(&opening, end_of(FIRST_LOOK))
+            };
+            if opening.range.end == piece.end || opening.overflows(room) && says_enough() {
+                break opening;
             }
             /* The whole beginning anew, twice as long: twice the work of the
             last round, however many there are. */
-            len = len.saturating_mul(2);
+            len = match len < FIRST_LOOK {
+                true => FIRST_LOOK,
+                false => len.saturating_mul(2),
+            };
         };
+        let opening = Rc::new(opening);
         let full = opening.within(room);
         if let Some(settled) = opening.stops.get(full + UNSETTLED)
             && room > 0.0
@@ -320,7 +341,7 @@ impl<'c, 'a> Probe<'c, 'a> {
                 .checked_sub(1)
                 .map_or(piece.start, |k| opening.stops[k].at);
             let each = (held - piece.start) as f32 / room;
-            self.pace.set(Some((each, settled.at - held)));
+            self.pace.set(Some((each, settled.at - piece.start)));
         }
         *self.opening.borrow_mut() = Some((line, Rc::clone(&opening)));
         opening
@@ -337,22 +358,19 @@ impl<'c, 'a> Probe<'c, 'a> {
         letter(from..opening.range.end) || !letter(opening.range.end..end)
     }
 
-    /// [`Self::pace`]; before the first opening what letters half as wide as
-    /// high would take.
-    fn pace_at(&self, from: usize) -> (f32, usize) {
-        self.pace.get().unwrap_or_else(|| {
-            let cfg = self.cfg;
-            let bytes = cfg.text[from..].chars().next().map_or(1, char::len_utf8);
-            let px = style_at(cfg.spans, from as u32).map_or(0.0, |s| s.px_size * s.fx.x_scale);
-            (bytes as f32 / (px / 2.0).max(1.0), bytes * UNSETTLED)
-        })
-    }
-
     /// Issue #1160 — whether a piece of `len` bytes that starts at `from` may
     /// well be longer than a line of the width `room`: a line first reads as
     /// much of it as it holds ([`Self::opening`]).
     pub(crate) fn is_long(&self, from: usize, len: usize, room: f32) -> bool {
-        len > SHORT_PIECE && len as f32 > room * self.pace_at(from).0
+        /* Before the first opening: what letters half as wide as high take. */
+        let of_half_ems = || {
+            let cfg = self.cfg;
+            let bytes = cfg.text[from..].chars().next().map_or(1, char::len_utf8);
+            let px = style_at(cfg.spans, from as u32).map_or(0.0, |s| s.px_size * s.fx.x_scale);
+            bytes as f32 / (px / 2.0).max(1.0)
+        };
+        let each = || self.pace.get().map_or_else(of_half_ems, |(each, _)| each);
+        len > SHORT_PIECE && len as f32 > room * each()
     }
 
     /// `text[piece]`, shaped as a whole and measured cluster by cluster.
@@ -428,6 +446,30 @@ impl<'c, 'a> Probe<'c, 'a> {
         }) && runs.next().is_none()
     }
 
+    /// The last of `stops` from which on the text of the line that starts at
+    /// byte `line` can be shaped by itself.
+    fn last_clean(&self, line: usize, stops: &[Stop]) -> Option<usize> {
+        let mut stops = stops.iter();
+        stops.rposition(|s| s.is_clean() && !self.is_made_latin(line, s.at))
+    }
+
+    /// Issue #415 — whether the text at `at` is a sign beside East Asian
+    /// letters that an ASCII one in front of it makes Latin. Measured without
+    /// that one it would be theirs, and could take another face.
+    fn is_made_latin(&self, line: usize, at: usize) -> bool {
+        let text = self.cfg.text;
+        let neutral = |c: &char| script_of(*c) == Script::Common;
+        let sign = text[at..].chars().next();
+        let Some(sign) = sign.filter(|c| !c.is_ascii() && neutral(c)) else {
+            return false;
+        };
+        let part = self.parts(line, at..at + sign.len_utf8()).next();
+        let beside = part.and_then(|(_, _, lead)| lead);
+        let mut in_front = text[line..at].chars().rev().take_while(neutral);
+        beside.is_some_and(|(script, _)| script == Script::EastAsian)
+            && in_front.any(|c| c.is_ascii())
+    }
+
     /// Issue #1293 — whether the text of `opening` in front of its stop `k`,
     /// set by itself like the line it would make, goes into `room`. It is not
     /// shaped again where it looks as in the opening; else its last letters
@@ -439,8 +481,8 @@ impl<'c, 'a> Probe<'c, 'a> {
         let far = &opening.stops[..(k + 1).saturating_sub(UNSETTLED)];
         let width = if stop.ends_clean {
             stop.width
-        } else if let Some(from) = far.iter().rfind(|s| s.is_clean()) {
-            from.width + self.advance(line, from.at..stop.at)
+        } else if let Some(from) = self.last_clean(line, far) {
+            far[from].width + self.advance(line, far[from].at..stop.at)
         } else {
             return whole();
         };
@@ -478,7 +520,7 @@ impl<'c, 'a> Probe<'c, 'a> {
                 return around_fit(&[], stops);
             }
             let far = &stops[..(last + 1).saturating_sub(UNSETTLED)];
-            if let Some(from) = far.iter().rposition(|s| s.is_clean())
+            if let Some(from) = self.last_clean(line, far)
                 && stops[from].at <= fit
             {
                 let window = self.measured(line, stops[from].at..end);
