@@ -9,6 +9,7 @@ import { createEditorCommands, createEditorState, type BridgeWatermark } from '@
 import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
 import { focusEditorInput } from './focus';
+import { Chevron, Icon } from './icons';
 import { fromHex, toHex } from './pagePalette';
 import { protectionGate } from './protectionGate';
 import './PageMarks.css';
@@ -96,29 +97,27 @@ export const WatermarkMenu: Component = () => {
     };
 
     return (
-        <div class="nge-page-marks">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-page-marks__btn"
+                class="nge-btn"
                 type="button"
                 aria-label="Watermark"
                 title={gate.title('Watermark')}
                 disabled={!ready()}
                 {...menu.trigger}
             >
-                <span class="nge-page-marks__icon" aria-hidden="true">
-                    A
-                </span>
-                <span>Watermark</span>
-                <span aria-hidden="true">▾</span>
+                <Icon name="watermark" />
+                <span class="nge-btn__word">Watermark</span>
+                <Chevron />
             </button>
             <Show when={menu.open()}>
-                <div class="nge-page-marks__menu" {...menu.list}>
+                <div class="nge-menu" {...menu.list}>
                     <For each={PRESETS}>
                         {(p) => (
                             <button
                                 role="menuitemradio"
                                 aria-checked={isPreset(p.text)}
-                                class="nge-page-marks__item"
+                                class="nge-menu__item"
                                 type="button"
                                 lang={p.lang}
                                 onClick={() =>
@@ -135,10 +134,10 @@ export const WatermarkMenu: Component = () => {
                             </button>
                         )}
                     </For>
-                    <div role="separator" class="nge-page-marks__sep" />
+                    <div role="separator" class="nge-menu__separator" />
                     <button
                         role="menuitem"
-                        class="nge-page-marks__item"
+                        class="nge-menu__item"
                         type="button"
                         onClick={openDialog}
                     >
@@ -146,7 +145,7 @@ export const WatermarkMenu: Component = () => {
                     </button>
                     <button
                         role="menuitem"
-                        class="nge-page-marks__item"
+                        class="nge-menu__item"
                         type="button"
                         disabled={!hasWatermark()}
                         title={

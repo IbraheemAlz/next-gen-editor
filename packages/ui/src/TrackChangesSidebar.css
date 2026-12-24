@@ -1,10 +1,7 @@
 .nge-tc {
     display: flex;
     flex-direction: column;
-    width: var(--nge-sidebar-width);
-    max-height: 100%;
     background: var(--nge-color-bg);
-    border-inline-start: 1px solid var(--nge-color-border);
     font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
     color: var(--nge-color-text);
 }
@@ -39,7 +36,7 @@
 .nge-tc__error {
     margin: var(--nge-space-2) var(--nge-space-3);
     padding: var(--nge-space-2);
-    background: rgba(220, 38, 38, 0.08);
+    background: var(--nge-color-danger-tint);
     border: 1px solid var(--nge-color-danger);
     border-radius: var(--nge-radius-sm);
     color: var(--nge-color-danger);
@@ -172,11 +169,11 @@
 .nge-tc__action--accept:hover {
     border-color: var(--nge-color-accent-ins);
     color: var(--nge-color-success-text);
-    background: rgba(22, 163, 74, 0.06);
+    background: var(--nge-color-success-tint);
 }
 
 .nge-tc__action--reject:hover {
     border-color: var(--nge-color-accent-del);
     color: var(--nge-color-accent-del);
-    background: rgba(220, 38, 38, 0.06);
+    background: var(--nge-color-danger-tint);
 }

@@ -376,6 +376,7 @@ fn empty_sctx() -> StyleContext<'static> {
             Box::leak(Box::default()),
             Box::leak(Box::default()),
         ),
+        lists: None,
         run_defaults: Box::leak(Box::default()),
         note_markers: None,
         note_self_mark: None,

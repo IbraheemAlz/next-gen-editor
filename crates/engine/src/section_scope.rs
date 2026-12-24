@@ -89,7 +89,7 @@ impl DocumentTree {
     }
 
     /// Every section's properties, in document order.
-    pub(crate) fn section_props(&self) -> impl Iterator<Item = &SectionProps> {
+    pub fn section_props(&self) -> impl Iterator<Item = &SectionProps> {
         self.blocks
             .iter()
             .filter_map(|b| b.as_paragraph()?.section_end.as_deref())

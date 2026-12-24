@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { recentSymbols, RECENT_SYMBOLS, rememberSymbol } from './recentSymbols';
 import {
-    findSymbols,
+    EMOJI,
     moveInSymbols,
+    symbolCode,
     symbolFace,
-    SYMBOL_GROUPS,
-    symbolOf,
+    SYMBOLS,
     type SymbolEntry,
 } from './symbolTable';
 
-const all = SYMBOL_GROUPS.flatMap((group) => group.symbols);
+const all = SYMBOLS.groups.flatMap((group) => group.symbols);
 const names = (found: readonly SymbolEntry[]) => found.map((entry) => entry.name);
 const entry = (char: string): SymbolEntry => {
-    const found = symbolOf(char);
+    const found = SYMBOLS.of(char);
     if (!found) throw new Error(`U+${char.codePointAt(0)?.toString(16)} is not offered`);
     return found;
 };
@@ -28,7 +28,7 @@ describe('the symbol table', () => {
         for (const char of [
             '\u00A9', '\u2192', '\u00BD', '\uFDFC', '\uFDFA', '\u2014', '\u00A0', '\u20C1',
         ]) {
-            expect(symbolOf(char), char).toBeDefined();
+            expect(SYMBOLS.of(char), char).toBeDefined();
         }
     });
 
@@ -39,30 +39,48 @@ describe('the symbol table', () => {
     });
 });
 
-describe('findSymbols', () => {
+describe('the emoji table', () => {
+    const emoji = EMOJI.groups.flatMap((group) => group.symbols);
+
+    it('has one entry per emoji and per name', () => {
+        expect(new Set(emoji.map((s) => s.char)).size).toBe(emoji.length);
+        expect(new Set(emoji.map((s) => s.name.toLowerCase())).size).toBe(emoji.length);
+    });
+
+    it('holds an emoji of several code points as one, and finds it by name', () => {
+        const heart = EMOJI.of('\u2764\uFE0F');
+        expect(heart?.name).toBe('Red heart');
+        expect(heart && symbolCode(heart)).toBe('U+2764 U+FE0F');
+        expect(names(EMOJI.find('red he'))).toEqual(['Red heart']);
+        expect(names(EMOJI.find('laugh'))).toContain('Face with tears of joy');
+        expect(names(EMOJI.find('1f600'))).toEqual(['Grinning face']);
+    });
+});
+
+describe('the search', () => {
     it('finds by the start of every word, names first', () => {
-        expect(names(findSymbols('em d'))).toEqual(['Em dash']);
-        expect(names(findSymbols('RIYAL'))).toEqual(['Saudi riyal sign', 'Rial sign']);
-        expect(names(findSymbols('em'))[0]).toBe('Em dash');
-        expect(findSymbols('zzz')).toEqual([]);
-        expect(findSymbols('   ')).toEqual([]);
+        expect(names(SYMBOLS.find('em d'))).toEqual(['Em dash']);
+        expect(names(SYMBOLS.find('RIYAL'))).toEqual(['Saudi riyal sign', 'Rial sign']);
+        expect(names(SYMBOLS.find('em'))[0]).toBe('Em dash');
+        expect(SYMBOLS.find('zzz')).toEqual([]);
+        expect(SYMBOLS.find('   ')).toEqual([]);
     });
 
     it('finds a hyphenated name typed with or without the hyphen', () => {
-        expect(names(findSymbols('non breaking space'))[0]).toBe('Non-breaking space');
-        expect(names(findSymbols('non-breaking space'))[0]).toBe('Non-breaking space');
+        expect(names(SYMBOLS.find('non breaking space'))[0]).toBe('Non-breaking space');
+        expect(names(SYMBOLS.find('non-breaking space'))[0]).toBe('Non-breaking space');
     });
 
     it('finds by code, by the character itself and by a fraction', () => {
-        expect(names(findSymbols('u+20c1'))).toEqual(['Saudi riyal sign']);
-        expect(names(findSymbols('20C1'))).toEqual(['Saudi riyal sign']);
-        expect(names(findSymbols('\u2192'))).toEqual(['Rightwards arrow']);
-        expect(names(findSymbols('1/2'))).toEqual(['One half']);
+        expect(names(SYMBOLS.find('u+20c1'))).toEqual(['Saudi riyal sign']);
+        expect(names(SYMBOLS.find('20C1'))).toEqual(['Saudi riyal sign']);
+        expect(names(SYMBOLS.find('\u2192'))).toEqual(['Rightwards arrow']);
+        expect(names(SYMBOLS.find('1/2'))).toEqual(['One half']);
     });
 
     it('finds the honorifics by their Arabic words, with or without harakat', () => {
-        expect(names(findSymbols('صلى الله عليه وسلم'))).toEqual(['Sallallahu alayhi wa sallam']);
-        expect(names(findSymbols('صَلَّى'))).toEqual(['Sallallahu alayhi wa sallam']);
+        expect(names(SYMBOLS.find('صلى الله عليه وسلم'))).toEqual(['Sallallahu alayhi wa sallam']);
+        expect(names(SYMBOLS.find('صَلَّى'))).toEqual(['Sallallahu alayhi wa sallam']);
     });
 });
 
@@ -107,25 +125,32 @@ describe('recently used symbols', () => {
     it('keeps the newest first, each once, one row of them', () => {
         const s = store();
         const used = all.slice(0, RECENT_SYMBOLS + 3);
-        for (const symbol of used) rememberSymbol(symbol, s);
-        rememberSymbol(used[5]!, s);
-        const recent = recentSymbols(s);
+        for (const symbol of used) rememberSymbol(SYMBOLS, symbol, s);
+        rememberSymbol(SYMBOLS, used[5]!, s);
+        const recent = recentSymbols(SYMBOLS, s);
         expect(recent).toHaveLength(RECENT_SYMBOLS);
         expect(recent[0]).toBe(used[5]);
         expect(recent.filter((symbol) => symbol === used[5])).toHaveLength(1);
     });
 
+    it('keeps the emoji apart from the symbols', () => {
+        const s = store();
+        rememberSymbol(EMOJI, EMOJI.of('\u{1F600}')!, s);
+        expect(names(recentSymbols(EMOJI, s))).toEqual(['Grinning face']);
+        expect(recentSymbols(SYMBOLS, s)).toEqual([]);
+    });
+
     it('drops what the picker does not offer and survives a broken store', () => {
-        expect(recentSymbols(store('["\\u2192","\\u2713",7,null]'))).toEqual([entry('\u2192')]);
-        expect(recentSymbols(store('not json'))).toEqual([]);
-        expect(recentSymbols(store('{"a":1}'))).toEqual([]);
-        expect(recentSymbols(undefined)).toEqual([]);
+        expect(recentSymbols(SYMBOLS, store('["\\u2192","\\u2713",7,null]'))).toEqual([entry('\u2192')]);
+        expect(recentSymbols(SYMBOLS, store('not json'))).toEqual([]);
+        expect(recentSymbols(SYMBOLS, store('{"a":1}'))).toEqual([]);
+        expect(recentSymbols(SYMBOLS, undefined)).toEqual([]);
         const full = {
             getItem: () => null,
             setItem: () => {
                 throw new Error('QuotaExceededError');
             },
         };
-        expect(() => rememberSymbol(entry('\u2192'), full)).not.toThrow();
+        expect(() => rememberSymbol(SYMBOLS, entry('\u2192'), full)).not.toThrow();
     });
 });

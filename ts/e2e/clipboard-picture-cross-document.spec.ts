@@ -2,12 +2,13 @@ import { test, expect, type Page } from '@playwright/test';
 import { copied } from './helpers/clipboard';
 import { boot } from './helpers/editor';
 import {
-    GREEN,
-    RED,
     expectPainted,
-    insertPng,
-    waitForImages,
+    GREEN,
     type Img,
+    insertPng,
+    originalSize,
+    RED,
+    waitForImages,
 } from './helpers/images';
 
 /* Issue #579 — a picture crosses the clipboard by its BYTES, through the
@@ -40,7 +41,7 @@ async function prepare(page: Page, text: string): Promise<void> {
         await d({ type: 'SELECT_ALL' });
         await d({ type: 'INSERT_TEXT', at: undefined, text: t });
     }, text);
-    await page.locator('select[aria-label="Image fit mode"]').selectOption('Original');
+    await originalSize(page);
 }
 
 test('a picture copied in one tab pastes into another document with its own pixels (#579)', async ({

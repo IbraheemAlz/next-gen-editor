@@ -107,7 +107,7 @@ fn a_paragraph_no_cutout_meets_is_laid_out_as_without_them() {
         let exact = rng.below(5) == 0;
         let alignment = [Alignment::Start, Alignment::End, Alignment::Justify][rng.below(3)];
         let (start, end, first) = (indent(&mut rng), indent(&mut rng), indent(&mut rng));
-        let marker = (rng.below(4) == 0).then(|| "12.".to_string());
+        let marker = (rng.below(4) == 0).then(|| crate::ListMarker::from("12."));
         let cfg = || ParagraphConfig {
             text: &text,
             fonts: &fonts,

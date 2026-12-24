@@ -16,21 +16,25 @@ import {
     type UnderlineStyle,
 } from '@nge/core';
 import { createMenu } from './createMenu';
+import { Chevron, Icon } from './icons';
 import { protectionGate } from './protectionGate';
 import './UnderlineStyleDropdown.css';
 
-const STYLES: { value: UnderlineStyle; label: string; preview: string }[] = [
-    { value: 'Single', label: 'Single', preview: '────────' },
-    { value: 'Double', label: 'Double', preview: '════════' },
-    { value: 'Dotted', label: 'Dotted', preview: '········' },
-    { value: 'Dashed', label: 'Dashed', preview: '╴ ╴ ╴ ╴' },
-    { value: 'Wavy', label: 'Wavy', preview: '∿∿∿∿∿∿∿' },
-];
+const STYLES = [
+    { value: 'Single', label: 'Single', line: 'solid' },
+    { value: 'Double', label: 'Double', line: 'double' },
+    { value: 'Dotted', label: 'Dotted', line: 'dotted' },
+    { value: 'Dashed', label: 'Dashed', line: 'dashed' },
+    { value: 'Wavy', label: 'Wavy', line: 'wavy' },
+] as const satisfies readonly { value: UnderlineStyle; label: string; line: string }[];
 
 export interface UnderlineStyleDropdownProps {
     /** Default style applied when the U button is clicked directly. */
     defaultStyle?: UnderlineStyle;
 }
+
+/** Spaces: what one sees is the line under them. */
+const SAMPLE = '\u00a0'.repeat(20);
 
 export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (props) => {
     const cmd = createEditorCommands();
@@ -67,51 +71,59 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
     };
 
     return (
-        <div class="nge-underline">
+        <div class="nge-split">
             <button
-                class="nge-btn nge-underline__main"
+                class="nge-btn nge-btn--icon"
                 type="button"
                 aria-label="Underline"
                 aria-pressed={isActive()}
                 data-active={isActive()}
+                data-mixed={state.attrsMixed()?.underline === true}
                 disabled={gate.locked()}
                 title={gate.title(withShortcut('Underline', 'underline'))}
                 onClick={() => void applyToggle()}
             >
-                <span class="nge-underline__glyph">U</span>
+                <Icon name="underline" />
             </button>
             <button
-                class="nge-btn nge-underline__chevron"
+                class="nge-btn nge-split__arrow"
                 type="button"
                 aria-label="Underline style"
                 disabled={gate.locked()}
                 title={gate.title('Underline style')}
                 {...menu.trigger}
             >
-                ▾
+                <Chevron />
             </button>
             <Show when={menu.open()}>
-                <ul class="nge-underline__menu" {...menu.list}>
+                <ul class="nge-menu nge-underline__menu" {...menu.list}>
                     <For each={STYLES}>
                         {(s) => (
                             <li role="none">
                                 <button
                                     role="menuitemradio"
                                     aria-checked={lastStyle() === s.value}
-                                    class="nge-underline__item"
+                                    class="nge-menu__item"
                                     type="button"
                                     onClick={() => void choose(s.value)}
                                 >
-                                    <span class="nge-underline__label">{s.label}</span>
-                                    <span class="nge-underline__preview">{s.preview}</span>
+                                    {s.label}
+                                    <span
+                                        class="nge-menu__aside nge-underline__preview"
+                                        style={{ 'text-decoration-style': s.line }}
+                                        aria-hidden="true"
+                                    >
+                                        {SAMPLE}
+                                    </span>
                                 </button>
                             </li>
                         )}
                     </For>
+                    <li role="separator" class="nge-menu__separator" />
                     <li role="none">
                         <button
                             role="menuitem"
-                            class="nge-underline__item nge-underline__item--clear"
+                            class="nge-menu__item"
                             type="button"
                             onClick={() => void choose('None')}
                         >

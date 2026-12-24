@@ -57,12 +57,14 @@ import type {
     A11yCell,
     A11yNode,
     A11yNoteKind,
+    A11yLink,
     A11yObjectRef,
     A11yParagraph,
     A11yPatch,
     A11yRun,
 } from '../engine/types';
 
+import { shownAddress } from '@nge/core';
 import { planLists, type NodeShape } from './lists';
 
 /** Inline CSS for a run, so a screen reader can announce its formatting. */
@@ -162,6 +164,29 @@ function buildRun(run: A11yRun): HTMLElement {
     return el;
 }
 
+/** Issue #892 — the element around the text of a link. `role="link"` is said
+ *  aloud, the address is the element's own (`href`, or in words for a place in
+ *  the document); following it is `AccessibilityTree`'s, never the browser's: a
+ *  followed `<a>` would take the page away from under the document. Out of the
+ *  tab order like every link here: the hidden textarea owns the focus. */
+function buildLink(link: A11yLink): HTMLElement {
+    const a = document.createElement('a');
+    a.setAttribute('role', 'link');
+    a.tabIndex = -1;
+    if (link.type === 'URL') {
+        a.href = link.url;
+    } else if (link.type === 'PLACE') {
+        a.dataset.ngePlace = link.name;
+        const named = link.name !== '' && !link.name.startsWith('_');
+        const where = named ? `the place ${link.name}` : 'a place';
+        a.setAttribute('aria-description', `Leads to ${where} in this document`);
+    } else {
+        a.setAttribute('aria-disabled', 'true');
+        a.setAttribute('aria-description', `Cannot be opened: ${shownAddress(link.address)}`);
+    }
+    return a;
+}
+
 /** Issue #758 — a list marker as the text a screen reader speaks before the
  *  item ("1. "). */
 function buildMarker(marker: string): HTMLElement {
@@ -213,22 +238,38 @@ function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
        mirrored as text. */
     const stack: HTMLElement[] = [el];
     const top = (): HTMLElement => stack[stack.length - 1] ?? el;
+    /* Issue #892 — the runs of one link stand in one element. */
+    let open: { key: string; host: HTMLElement; el: HTMLElement } | undefined;
+    const put = (run: A11yRun): void => {
+        const host = top();
+        if (run.link === undefined || run.note_ref !== undefined) {
+            open = undefined;
+            host.appendChild(buildRun(run));
+            return;
+        }
+        const key = JSON.stringify(run.link);
+        if (open?.key !== key || open.host !== host) {
+            open = { key, host, el: buildLink(run.link) };
+            host.appendChild(open.el);
+        }
+        open.el.appendChild(buildRun(run));
+    };
     for (const run of p.runs) {
         if (run.object !== undefined || run.note_ref !== undefined || !BIDI_CONTROL.test(run.text)) {
-            top().appendChild(buildRun(run));
+            put(run);
             continue;
         }
         let piece = '';
         const flush = (): void => {
-            if (piece) top().appendChild(buildRun({ ...run, text: piece }));
+            if (piece) put({ ...run, text: piece });
             piece = '';
         };
         for (const ch of run.text) {
-            const open = BIDI_OPENERS[ch];
-            if (open !== undefined) {
+            const opener = BIDI_OPENERS[ch];
+            if (opener !== undefined) {
                 flush();
-                const wrapper = document.createElement(open.override ? 'bdo' : 'span');
-                wrapper.dir = open.dir;
+                const wrapper = document.createElement(opener.override ? 'bdo' : 'span');
+                wrapper.dir = opener.dir;
                 top().appendChild(wrapper);
                 stack.push(wrapper);
             } else if (ch === BIDI_POP) {

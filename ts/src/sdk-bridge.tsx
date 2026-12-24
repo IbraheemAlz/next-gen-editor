@@ -4,11 +4,12 @@
  * @nge/core context, and assembles the default `@nge/ui` shell around
  * the editor canvas.
  *
- * The shell is a CSS-Grid frame (see `@nge/ui/Shell.css`): stacked
- * toolbar rows on top, ruler beneath, the editor canvas in the main
- * grid track, the review rails (Track Changes + Comments) pinned to
- * the right, and the StatusBar pinned to the bottom. The host app
- * (`ts/src/App.tsx`) passes the canvas + overlays in as `children`.
+ * The shell is a CSS-Grid frame (see `@nge/ui/Shell.css`): the ribbon
+ * (`components/EditorRibbon.tsx` says what stands on which tab), the
+ * ruler, the editor canvas in the main grid track, the review column
+ * (Track Changes + Comments) at its far side while it is open, and the
+ * StatusBar at the bottom. The host app (`ts/src/App.tsx`) passes the
+ * canvas + overlays in as `children`.
  *
  * `engineReady` gates the right-rail snapshot calls so they don't fire
  * before the worker finishes `Command::Init`; otherwise the engine
@@ -22,59 +23,31 @@ import {
     TelemetryProvider,
     type EngineHandle,
     type FontRegistry,
-    type LogicalRange,
     type TelemetryConfig,
 } from '@nge/core';
 import {
-    DevHud,
-    UnderlineStyleDropdown,
-    SuperSubButtons,
-    InsertImageButton,
-    TrackChangesSidebar,
-    CommentsRail,
     CommentConnectors,
-    TableContextMenu,
-    LayoutControls,
-    PageColorMenu,
-    WatermarkMenu,
-    HorizontalLineButton,
-    FileMenu,
-    StylesDropdown,
-    ListButtons,
-    ParagraphControls,
-    ReviewControls,
-    StatusBar,
-    TrapOverlay,
-    RecoveryBanner,
-    OpenWarningsBanner,
+    CommentsRail,
+    DevHud,
     ErrorToast,
-    Ruler,
-    ZoomControls,
-    TextFormatButtons,
-    FontPickers,
-    ColorPickers,
-    AlignmentButtons,
-    InsertTableButton,
-    TableDesignButton,
-    TableLayoutButton,
-    SymbolPicker,
-    HeaderFooterButtons,
-    PageNumbersMenu,
-    FieldButtons,
-    ReferencesMenu,
-    LinkButton,
     LinkCard,
-    NoteButtons,
-    TextBoxButton,
-    HistoryButtons,
-    CapsButtons,
     NavigationPane,
-    FindButton,
+    OpenWarningsBanner,
+    RecoveryBanner,
+    ReferenceDialogs,
+    ReviewColumn,
+    ReviewIdentity,
+    Ruler,
+    rulerShown,
+    StatusBar,
+    TableContextMenu,
+    TrackChangesSidebar,
+    TrapOverlay,
 } from '@nge/ui';
 import type { EngineClient } from './engine/engine-client';
 import { devHooksEnabled } from './dev-hooks';
-
-import '@nge/ui/theme.css';
+import { EditorRibbon } from './components/EditorRibbon';
+import type { ImageRectCss } from './state/engine-store';
 
 export interface SdkShelfProps {
     client: EngineClient;
@@ -101,6 +74,9 @@ export interface SdkShelfProps {
      *  just moved the selection onto a comment's text). The host owns the
      *  scrolling viewport. */
     onRevealCaret?: () => void;
+    /** Issue #863 — the picture or shape that is selected in the page, for
+     *  the tabs of the ribbon that are about it. */
+    selectedObject?: (() => ImageRectCss | undefined) | undefined;
     /** Issue #850 — the page the user is looking at, 1-based, for the
      *  status bar's page counter (the host owns the scrolling viewport). */
     pageInView?: () => number | undefined;
@@ -123,65 +99,34 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
           <TelemetryProvider config={props.telemetry}>
             <div class="nge-root nge-shell" inert={!ready()}>
                 <header class="nge-shell__topbar">
-                    <div class="nge-shell__toolbar-row">
-                        <FileMenu acceptDrops />
-                        <StylesDropdown />
-                        <HistoryButtons />
-                        <FindButton />
-                    </div>
-                    <div class="nge-shell__toolbar-row">
-                        <FontPickers />
-                        <TextFormatButtons />
-                        <UnderlineStyleDropdown />
-                        <SuperSubButtons />
-                        <CapsButtons />
-                        <ColorPickers />
-                    </div>
-                    <div class="nge-shell__toolbar-row">
-                        <AlignmentButtons />
-                        <ListButtons />
-                        <ParagraphControls />
-                        <InsertImageButton />
-                        <InsertTableButton />
-                        <TableDesignButton />
-                        <TableLayoutButton />
-                        <SymbolPicker />
-                        <HorizontalLineButton />
-                        <HeaderFooterButtons />
-                        <PageNumbersMenu />
-                        <FieldButtons />
-                        <ReferencesMenu />
-                        <LinkButton />
-                        <NoteButtons />
-                        <TextBoxButton />
-                        <LayoutControls />
-                        <PageColorMenu />
-                        <WatermarkMenu />
-                        <ReviewControls />
-                    </div>
+                    <EditorRibbon selectedObject={() => props.selectedObject?.()} />
                 </header>
-                <div class="nge-shell__ruler">
-                    <Ruler />
-                </div>
+                <Show when={rulerShown()}>
+                    <div class="nge-shell__ruler">
+                        <Ruler />
+                    </div>
+                </Show>
                 <main class="nge-shell__main">
                     {/* Issue #845 - headings, find and replace. */}
                     <NavigationPane onReveal={() => props.onRevealCaret?.()} />
                     <div class="nge-shell__canvas">{props.children}</div>
                 </main>
-                <aside class="nge-shell__rails">
+                <ReviewColumn>
                     <Show when={ready()}>
                         <TrackChangesSidebar />
                         <CommentsRail onNavigate={() => props.onRevealCaret?.()} />
                     </Show>
-                </aside>
+                </ReviewColumn>
                 {/* Issue #465 - dotted leaders from each anchor to its card. */}
                 <Show when={ready()}>
                     <CommentConnectors />
                 </Show>
                 <footer class="nge-shell__statusbar">
                     <StatusBar pageInView={props.pageInView} />
-                    <ZoomControls />
                 </footer>
+                {/* Issue #863 - what the ribbon's buttons ask for. */}
+                <ReviewIdentity />
+                <ReferenceDialogs />
                 <TableContextMenu />
                 {/* Issue #846 - what a clicked link leads to. */}
                 <LinkCard />

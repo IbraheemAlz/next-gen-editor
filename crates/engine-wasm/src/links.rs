@@ -233,7 +233,7 @@ impl Engine {
     /// one undo step; in a story it goes back into its part of `base`
     /// ([`write_story`]). `caret` collapses the selection there; `None` keeps
     /// it (no text moved).
-    fn commit_link_edit(
+    pub(crate) fn commit_link_edit(
         &mut self,
         base: &DocumentTree,
         edited: DocumentTree,

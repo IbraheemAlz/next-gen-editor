@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
-import { boot, documentText, scrollViewportTo, settle } from './helpers/editor';
-import { reviewRows, saveThroughFileMenu, setTracking } from './helpers/review';
+import { boot, documentText, ribbonTool, scrollViewportTo, settle } from './helpers/editor';
+import { decide, reviewRows, saveThroughFileMenu, setTracking } from './helpers/review';
 import { block, caretRectAt, inCell, openDocx, p, tbl } from './helpers/tables';
 
 /* Issue #865 - Layout > Page Borders and Layout > Line Numbers, as Word for
@@ -154,11 +154,9 @@ async function showPage2(page: Page): Promise<void> {
 
 /* ---- the menus ---------------------------------------------------------- */
 
-const bordersButton = (page: Page) =>
-    page.getByRole('button', { name: 'Page Borders', exact: true });
-const numbersButton = (page: Page) =>
-    page.getByRole('button', { name: 'Line Numbers', exact: true });
-const dropCapButton = (page: Page) => page.getByRole('button', { name: 'Drop Cap', exact: true });
+const bordersButton = (page: Page) => ribbonTool(page, 'Layout', 'Page Borders');
+const numbersButton = (page: Page) => ribbonTool(page, 'Layout', 'Line Numbers');
+const dropCapButton = (page: Page) => ribbonTool(page, 'Insert', 'Drop Cap');
 const item = (page: Page, name: string): Locator =>
     page
         .getByRole('menuitem', { name, exact: true })
@@ -209,7 +207,7 @@ test('Page Borders: the box, its line, its pages, and gone again, one step each 
     await showPage2(page);
     expect(await framed(page, 0)).toEqual([]);
 
-    await bordersButton(page).click();
+    await (await bordersButton(page)).click();
     expect(await menuItems(page)).toEqual({
         names: [
             'Box',
@@ -235,20 +233,20 @@ test('Page Borders: the box, its line, its pages, and gone again, one step each 
     expect((await borderAt(page, 0, 'left')).px, 'a new line is 1 pt').toBeLessThanOrEqual(2);
 
     /* The line: 3 pt = 4 px, dark red, double. */
-    await choose(page, bordersButton(page), 'Weight', '3 pt');
+    await choose(page, await bordersButton(page), 'Weight', '3 pt');
     expect(await borderAt(page, 0, 'left')).toEqual({ strokes: 1, px: 4, color: [0, 0, 0] });
-    await choose(page, bordersButton(page), 'Color', 'Dark red');
+    await choose(page, await bordersButton(page), 'Color', 'Dark red');
     expect((await borderAt(page, 0, 'top')).color).toEqual([192, 0, 0]);
-    await choose(page, bordersButton(page), 'Style', 'Double');
+    await choose(page, await bordersButton(page), 'Style', 'Double');
     expect((await borderAt(page, 0, 'right')).strokes).toBe(2);
 
     /* One side off, then the first page only. */
-    await choose(page, bordersButton(page), 'Left border');
+    await choose(page, await bordersButton(page), 'Left border');
     expect(await framed(page, 0)).toEqual(['top', 'bottom', 'right']);
-    await choose(page, bordersButton(page), 'Only first page');
+    await choose(page, await bordersButton(page), 'Only first page');
     expect(await framed(page, 0)).toEqual(['top', 'bottom', 'right']);
     expect(await framed(page, 1)).toEqual([]);
-    expect(await checkedIn(page, bordersButton(page))).toEqual([
+    expect(await checkedIn(page, await bordersButton(page))).toEqual([
         'Bottom border',
         'Top border',
         'Right border',
@@ -261,7 +259,7 @@ test('Page Borders: the box, its line, its pages, and gone again, one step each 
             `${line('bottom', 'double', 24, C)}${line('right', 'double', 24, C)}</w:pgBorders>`,
     );
 
-    await choose(page, bordersButton(page), 'Remove Page Border');
+    await choose(page, await bordersButton(page), 'Remove Page Border');
     expect(await framed(page, 0)).toEqual([]);
     expect(await savedXml(page)).not.toContain('pgBorders');
 
@@ -283,7 +281,7 @@ test('Page Borders by keyboard; a list that has no room opens to the other side 
 }) => {
     test.setTimeout(60_000);
     await openLetter(page);
-    await bordersButton(page).focus();
+    await (await bordersButton(page)).focus();
     await page.keyboard.press('Enter');
     await page.keyboard.press('Home');
     await expect(item(page, 'Box')).toBeFocused();
@@ -291,7 +289,7 @@ test('Page Borders by keyboard; a list that has no room opens to the other side 
     await settle(page);
     expect(await framed(page, 0)).toEqual(SIDES);
 
-    await expect(bordersButton(page)).toBeFocused();
+    await expect(await bordersButton(page)).toBeFocused();
     await page.keyboard.press('Enter');
     await page.keyboard.press('Home');
     for (let i = 0; i < 5; i += 1) await page.keyboard.press('ArrowDown');
@@ -312,7 +310,7 @@ test('Page Borders by keyboard; a list that has no room opens to the other side 
     const flipped: boolean[] = [];
     for (const width of [1280, 1100, 950, 800, 700]) {
         await page.setViewportSize({ width, height: 800 });
-        await bordersButton(page).click();
+        await (await bordersButton(page)).click();
         await item(page, 'Style').click();
         const list = page.getByRole('menu').filter({ has: page.getByText('Dashed') }).last();
         const box = (await list.boundingBox())!;
@@ -334,7 +332,7 @@ test('Line Numbers: continuous, per page, none, and a paragraph left out (#865)'
     await showPage2(page);
     expect(await numberAt(page, 0, 0)).toBeUndefined();
 
-    await numbersButton(page).click();
+    await (await numbersButton(page)).click();
     expect(await menuItems(page)).toEqual({
         names: [
             'None',
@@ -354,16 +352,16 @@ test('Line Numbers: continuous, per page, none, and a paragraph left out (#865)'
     expect(await digits(page, 0, 0)).toBe(1);
     expect(await digits(page, 0, 11), 'line 12').toBe(2);
     expect(await digits(page, 1, 0), 'the count goes on').toBe(2);
-    expect(await checkedIn(page, numbersButton(page))).toEqual(['Continuous']);
+    expect(await checkedIn(page, await numbersButton(page))).toEqual(['Continuous']);
 
-    await choose(page, numbersButton(page), 'Restart Each Page');
+    await choose(page, await numbersButton(page), 'Restart Each Page');
     expect(await digits(page, 1, 0), 'page 2 starts at 1').toBe(1);
-    expect(await checkedIn(page, numbersButton(page))).toEqual(['Restart Each Page']);
+    expect(await checkedIn(page, await numbersButton(page))).toEqual(['Restart Each Page']);
 
     /* The caret is in the first paragraph. */
-    await choose(page, numbersButton(page), 'Suppress for Current Paragraph');
+    await choose(page, await numbersButton(page), 'Suppress for Current Paragraph');
     expect(await numberAt(page, 0, 0)).toBeUndefined();
-    expect(await checkedIn(page, numbersButton(page))).toEqual([
+    expect(await checkedIn(page, await numbersButton(page))).toEqual([
         'Restart Each Page',
         'Suppress for Current Paragraph',
     ]);
@@ -371,9 +369,9 @@ test('Line Numbers: continuous, per page, none, and a paragraph left out (#865)'
     expect(xml.match(/<w:suppressLineNumbers\/>/g)).toHaveLength(1);
     expect(xml).toMatch(/<w:lnNumType w:countBy="1"\/>/);
 
-    await choose(page, numbersButton(page), 'Suppress for Current Paragraph');
+    await choose(page, await numbersButton(page), 'Suppress for Current Paragraph');
     expect(await digits(page, 0, 0)).toBe(1);
-    await choose(page, numbersButton(page), 'None');
+    await choose(page, await numbersButton(page), 'None');
     expect(await numberAt(page, 0, 0)).toBeUndefined();
 
     /* None, counted again, suppressed, per page: one step each. */
@@ -395,7 +393,7 @@ test('Line Numbering Options: closed until it is on, one step for OK, nothing fo
     const dialog = page.getByRole('dialog', { name: 'Line Numbers' });
     const field = (name: string) => dialog.getByLabel(name, { exact: true });
     const open = async () => {
-        await numbersButton(page).click();
+        await (await numbersButton(page)).click();
         await item(page, 'Line Numbering Options...').click();
         await expect(dialog).toBeVisible();
     };
@@ -461,37 +459,54 @@ test('A right-to-left section: numbers on the right, "Left border" stays the lef
     page,
 }) => {
     await openLetter(page, letter('<w:bidi/>'));
-    await choose(page, numbersButton(page), 'Restart Each Page');
+    await choose(page, await numbersButton(page), 'Restart Each Page');
     expect(await numberAt(page, 0, 0, 'left')).toBeUndefined();
     const one = (await numberAt(page, 0, 0, 'right'))!;
     expect(Math.abs(one.left - (PAGE_W - MARGIN + 24))).toBeLessThanOrEqual(2);
-    await choose(page, bordersButton(page), 'Left border');
+    await choose(page, await bordersButton(page), 'Left border');
     expect(await framed(page, 0)).toEqual(['left']);
 });
 
-test('Track Changes closes what cannot be recorded and records the paragraph (#865)', async ({
-    page,
-}) => {
+test('Track Changes records the borders, the numbers and the paragraph (#967)', async ({ page }) => {
+    test.setTimeout(60_000);
     await openLetter(page, letter('<w:lnNumType w:countBy="1"/>'));
+    const before = await savedXml(page);
     await setTracking(page, true);
-    await expect(bordersButton(page)).toBeDisabled();
-    await expect(bordersButton(page)).toHaveAttribute('title', /turn off Track Changes/);
-    await expect(dropCapButton(page)).toBeDisabled();
-    await expect(dropCapButton(page)).toHaveAttribute('title', /turn off Track Changes/);
-    await numbersButton(page).click();
-    for (const name of ['None', 'Continuous', 'Line Numbering Options...']) {
-        await expect(item(page, name)).toBeDisabled();
-        await expect(item(page, name)).toHaveAttribute('title', /turn off Track Changes/);
-    }
-    await item(page, 'Suppress for Current Paragraph').click();
-    await settle(page);
+    await choose(page, await bordersButton(page), 'Box');
+    await choose(page, await numbersButton(page), 'None');
+    expect(await framed(page, 0)).toEqual(SIDES);
     expect(await numberAt(page, 0, 0)).toBeUndefined();
+    /* A section has one record, whatever was done to it. */
     await expect(reviewRows(page)).toHaveCount(1);
-    await reviewRows(page).getByRole('button', { name: 'Reject revision' }).click();
+    await expect(reviewRows(page)).toContainText('Section formatted');
+    const [, was] = (await savedXml(page)).split('<w:sectPrChange ');
+    expect(was).toContain('<w:lnNumType w:countBy="1"/>');
+    expect(was).not.toContain('pgBorders');
+    /* Made one by one, taken back one by one. */
+    await undo(page);
+    expect(await digits(page, 0, 0)).toBe(1);
+    expect(await framed(page, 0)).toEqual(SIDES);
+
+    await decide(reviewRows(page).first(), 'Reject');
+    await expect(reviewRows(page)).toHaveCount(0);
+    expect(await framed(page, 0)).toEqual([]);
+    expect(await digits(page, 0, 0)).toBe(1);
+    expect(await savedXml(page)).toBe(before);
+
+    /* What a paragraph is kept out of is the paragraph's. */
+    await choose(page, await numbersButton(page), 'Suppress for Current Paragraph');
+    expect(await numberAt(page, 0, 0)).toBeUndefined();
+    await expect(reviewRows(page)).toContainText('Paragraph formatted');
+    await decide(reviewRows(page).first(), 'Reject');
     await expect(reviewRows(page)).toHaveCount(0);
     expect(await digits(page, 0, 0)).toBe(1);
+
+    /* What cannot be recorded says so. */
+    const closed = 'This change cannot be tracked yet: turn off Track Changes first';
+    await expect(await dropCapButton(page)).toBeDisabled();
+    await expect(await dropCapButton(page)).toHaveAttribute('title', closed);
     await setTracking(page, false);
-    await expect(bordersButton(page)).toBeEnabled();
+    await expect(await bordersButton(page)).toBeEnabled();
 });
 
 /* ---- Drop Cap ------------------------------------------------------------ */
@@ -540,7 +555,7 @@ test('Drop Cap: dropped, in margin and gone, the caret stays at its character (#
     const source = await savedXml(page);
     expect(await tallest(page, MARGIN)).toBeLessThan(16);
     await caretAfter(page, 3);
-    await dropCapButton(page).click();
+    await (await dropCapButton(page)).click();
     expect(await menuItems(page)).toEqual({
         names: ['None', 'Dropped', 'In margin', 'Drop Cap Options...'],
         checked: ['None'],
@@ -549,7 +564,7 @@ test('Drop Cap: dropped, in margin and gone, the caret stays at its character (#
     await settle(page);
     const three = await tallest(page, MARGIN);
     expect(Math.abs(three - lettersHeight(3))).toBeLessThanOrEqual(2);
-    expect(await checkedIn(page, dropCapButton(page))).toEqual(['Dropped']);
+    expect(await checkedIn(page, await dropCapButton(page))).toEqual(['Dropped']);
     expect(await savedXml(page)).toContain(DROPPED(3));
 
     /* The caret was behind "H0.". */
@@ -569,12 +584,12 @@ test('Drop Cap: dropped, in margin and gone, the caret stays at its character (#
     await undo(page);
 
     await caretAfter(page, 0);
-    await choose(page, dropCapButton(page), 'In margin');
+    await choose(page, await dropCapButton(page), 'In margin');
     expect(await tallest(page, MARGIN), 'the text is where it was').toBeLessThan(16);
     expect(Math.abs((await tallest(page, MARGIN - 56)) - three)).toBeLessThanOrEqual(1);
     expect(await savedXml(page)).toContain(DROPPED(3, 'margin', '', 'page'));
 
-    await choose(page, dropCapButton(page), 'None');
+    await choose(page, await dropCapButton(page), 'None');
     expect(await documentText(page)).toMatch(/^H0\. Here is/);
     expect(await savedXml(page)).toBe(source);
 
@@ -602,7 +617,7 @@ test('Drop Cap Options: lines, distance and font in one step (#865)', async ({ p
     const dialog = page.getByRole('dialog', { name: 'Drop Cap' });
     const field = (name: string) => dialog.getByLabel(name, { exact: true });
     const open = async () => {
-        await dropCapButton(page).click();
+        await (await dropCapButton(page)).click();
         await item(page, 'Drop Cap Options...').click();
         await expect(dialog).toBeVisible();
     };
@@ -654,13 +669,13 @@ test('A right-to-left paragraph has its drop cap on the right (#865)', async ({ 
     const arabic = 'انتهى العمل على هذا النص الطويل الذي يملأ أكثر من سطر واحد في الصفحة. '.repeat(6);
     await openLetter(page, letter(), p(arabic, '<w:bidi/>') + p('Two'));
     const [start, end] = [PAGE_W - MARGIN - 56, PAGE_W - MARGIN];
-    await choose(page, dropCapButton(page), 'Dropped');
+    await choose(page, await dropCapButton(page), 'Dropped');
     expect(await tallest(page, start)).toBeGreaterThan(30);
     expect(await tallest(page, MARGIN)).toBeLessThan(24);
-    await choose(page, dropCapButton(page), 'In margin');
+    await choose(page, await dropCapButton(page), 'In margin');
     expect(await tallest(page, end)).toBeGreaterThan(30);
     expect(await tallest(page, start)).toBeLessThan(24);
-    await choose(page, dropCapButton(page), 'None');
+    await choose(page, await dropCapButton(page), 'None');
     expect(await documentText(page)).toContain(arabic.trim());
 });
 
@@ -674,7 +689,7 @@ for (const [where, pPr, x] of [
         page,
     }) => {
         await openLetter(page, letter(), p('Hello world', pPr) + p(SENTENCE.repeat(5)));
-        await choose(page, dropCapButton(page), 'Dropped');
+        await choose(page, await dropCapButton(page), 'Dropped');
         const tall = await tallest(page, x, 56, 100);
         expect(Math.abs(tall - lettersHeight(3)), `${tall} px`).toBeLessThanOrEqual(2);
         const next = await caretRectAt(page, block(2));
@@ -692,10 +707,10 @@ test('Drop Cap says where there can be none (#865)', async ({ page }) => {
         p(' A space comes first') + tbl([4680], [[p('Cell text')]]) + p('Last'),
     );
     const why = /begins with a letter, outside lists, tables and headers/;
-    await expect(dropCapButton(page)).toBeDisabled();
-    await expect(dropCapButton(page)).toHaveAttribute('title', why);
+    await expect(await dropCapButton(page)).toBeDisabled();
+    await expect(await dropCapButton(page)).toHaveAttribute('title', why);
     await caretRectAt(page, inCell(block(1), 0, 0));
-    await expect(dropCapButton(page)).toBeDisabled();
+    await expect(await dropCapButton(page)).toBeDisabled();
     await caretRectAt(page, block(2));
-    await expect(dropCapButton(page)).toBeEnabled();
+    await expect(await dropCapButton(page)).toBeEnabled();
 });

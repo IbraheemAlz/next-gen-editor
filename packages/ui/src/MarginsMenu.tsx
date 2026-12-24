@@ -10,6 +10,7 @@
 import { createMemo, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createMenu } from './createMenu';
+import { Chevron } from './icons';
 import { MarginsIcon } from './layoutIcons';
 import {
     MARGIN_PRESETS,
@@ -56,9 +57,9 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
     };
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-layout__btn"
+                class="nge-btn"
                 type="button"
                 title={gate.title(`Set the margins of ${sectionWords(section())}`)}
                 disabled={section() === undefined || gate.locked()}
@@ -66,14 +67,14 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
             >
                 <MarginsIcon
                     margins={{ top: 90, right: 90, bottom: 90, left: 90 }}
-                    size={16}
+                    size={20}
                 />
-                <span>Margins</span>
-                <span aria-hidden="true">▾</span>
+                <span class="nge-btn__word">Margins</span>
+                <Chevron />
             </button>
             <Show when={menu.open() ? section() : undefined}>
                 {(g) => (
-                    <ul class="nge-layout-menu__list" {...menu.list}>
+                    <ul class="nge-menu" {...menu.list}>
                         <For each={MARGIN_PRESETS}>
                             {(p) => {
                                 const m = p.margins;
@@ -85,7 +86,7 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
                                         <button
                                             role="menuitemradio"
                                             aria-checked={isCurrent(m)}
-                                            class="nge-layout-menu__item nge-layout-menu__item--icon"
+                                            class="nge-menu__item"
                                             type="button"
                                             disabled={!fits()}
                                             title={
@@ -100,7 +101,7 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
                                                 <span class="nge-layout-menu__name">{p.label}</span>
                                                 {/* <bdi>: the inch mark stays behind its
                                                     number in a right-to-left host. */}
-                                                <span class="nge-layout-menu__aside nge-layout-menu__measures">
+                                                <span class="nge-menu__hint nge-layout-menu__measures">
                                                     <span><bdi>Top: {inches(m.top)}</bdi></span>{' '}
                                                     <span><bdi>Bottom: {inches(m.bottom)}</bdi></span>{' '}
                                                     <span><bdi>{side('left')}: {inches(m.left)}</bdi></span>{' '}
@@ -112,11 +113,11 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
                                 );
                             }}
                         </For>
-                        <li role="separator" class="nge-layout-menu__sep" />
+                        <li role="separator" class="nge-menu__separator" />
                         <li role="none">
                             <button
                                 role="menuitem"
-                                class="nge-layout-menu__item nge-layout-menu__item--icon"
+                                class="nge-menu__item"
                                 type="button"
                                 onClick={() => {
                                     menu.close();
@@ -126,7 +127,7 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
                                 <MarginsIcon margins={{ top: 0, right: 0, bottom: 0, left: 0 }} />
                                 <span class="nge-layout-menu__stack">
                                     <span class="nge-layout-menu__name">Custom Margins</span>
-                                    <span class="nge-layout-menu__aside">
+                                    <span class="nge-menu__hint">
                                         Define custom margins
                                     </span>
                                 </span>

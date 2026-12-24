@@ -84,9 +84,9 @@ fn tools(range: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
             "indent",
             Command::SetParagraphIndent {
                 range: Some(range.clone()),
-                start_pt: 36.0,
-                end_pt: 0.0,
-                first_line_pt: 0.0,
+                start_pt: Some(36.0),
+                end_pt: Some(0.0),
+                first_line_pt: Some(0.0),
             },
         ),
         (

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { pixels } from './helpers/images';
 
 /* Issues #647 / #648 - a paragraph border set in the real dialog.
@@ -142,7 +142,7 @@ test('a border from the dialog keeps off the text and doubles its pixels at 200 
     const before = await caret(page);
 
     /* The dialog: 3 pt, red, all four edges. */
-    await page.getByRole('button', { name: 'Paragraph borders' }).click();
+    await (await ribbonTool(page, 'Home', 'Paragraph borders')).click();
     const dialog = page.getByRole('dialog', { name: 'Paragraph Borders' });
     await dialog.locator('#nge-para-border-width').fill('24');
     await dialog.locator('#nge-para-border-color').fill('#ff0000');
@@ -184,7 +184,7 @@ test('Enter inside a bordered paragraph grows its box instead of adding one', as
     await page.locator(INPUT).focus();
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type('HHHH');
-    await page.getByRole('button', { name: 'Paragraph borders' }).click();
+    await (await ribbonTool(page, 'Home', 'Paragraph borders')).click();
     const dialog = page.getByRole('dialog', { name: 'Paragraph Borders' });
     await dialog.locator('#nge-para-border-color').fill('#ff0000');
     await dialog.getByRole('button', { name: 'All', exact: true }).click();

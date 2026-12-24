@@ -2,16 +2,17 @@
 //! around it make of it ([`ParaLook`]), and its text while it is read
 //! ([`Para`]).
 
-use crate::html::{FragmentList, HtmlTarget, NO_DIRECTION, css_background_color};
+use crate::html::{HtmlTarget, NO_DIRECTION, css_background_color};
 use crate::html_css::{declarations, value_of};
+use crate::html_list_read::{ItemTag, ListTag};
 use crate::html_reader::Look;
 use crate::html_run::settle;
 use crate::html_tags::{attr, raw_attr};
 use crate::html_text::{Ending, LineText};
 use crate::text_input::OBJECT_SENTINEL;
 use crate::{
-    Alignment, Field, FieldSpan, Hyperlink, InlineObject, ParaProperties, Paragraph, SpanStyle,
-    StyleRun, TextDirection,
+    Alignment, Field, FieldSource, FieldSpan, Hyperlink, InlineObject, ParaProperties, Paragraph,
+    SpanStyle, StyleRun, TextDirection,
 };
 use std::rc::Rc;
 
@@ -25,14 +26,6 @@ pub(crate) struct ParaLook {
     pub align: Option<CssAlign>,
     /// Issue #714 — `data-nge-style`, else a heading element's `HeadingN`.
     pub style: Option<Rc<str>>,
-    /// Issue #714 — the innermost `<ul>` / `<ol>`: numbered?, and the source
-    /// list (`data-nge-list`, our own clipboard).
-    pub list: Option<(bool, Option<u32>)>,
-    /// How many lists are open.
-    pub depth: u8,
-    /// An `<li>` is open in the innermost of them, and the level it says it
-    /// has (Word for the web gives every item a list of its own).
-    pub item: Option<u8>,
     /// Issue #749 — a Word list paragraph (`mso-list:l0 level2 lfo1`).
     pub mso_list: Option<MsoList>,
     /// What stands behind its text from margin to margin.
@@ -73,19 +66,6 @@ impl ParaLook {
             .or(heading)
         {
             self.style = Some(style.into());
-        }
-        match name {
-            "ul" | "ol" => {
-                let own = attr(body, "data-nge-list").and_then(|v| v.trim().parse().ok());
-                self.list = Some((name == "ol", own));
-                self.depth = self.depth.saturating_add(1);
-                self.item = None;
-            }
-            "li" => {
-                let says = attr(body, "data-aria-level").and_then(|v| v.trim().parse().ok());
-                self.item = Some(self.depth.max(says.unwrap_or(0)).clamp(1, 9) - 1);
-            }
-            _ => {}
         }
         if let Some(list) = declared_mso_list(css) {
             self.mso_list = Some(list);
@@ -233,10 +213,15 @@ fn first_strong_is_rtl(text: &str) -> bool {
 /// Make `p` what the elements around it declare: its direction (issue #339 —
 /// an explicit, DIRECT direction, so `ApplyStyle` keeps it, issue #218, and
 /// the `.docx` writer emits `<w:bidi>`), and, issue #714, its alignment
-/// (direct), its paragraph style, and — inside a list item — its list
-/// membership at the list's nesting depth. The target's style cascade then
+/// (direct), its paragraph style, and — inside the list `item` — its list
+/// membership ([`HtmlTarget::place_in_item`]). The target's style cascade then
 /// re-derives the resolved properties ([`HtmlTarget::cascade`]).
-pub(crate) fn finish_paragraph(p: &mut Paragraph, look: &ParaLook, target: &mut HtmlTarget<'_>) {
+pub(crate) fn finish_paragraph(
+    p: &mut Paragraph,
+    look: &ParaLook,
+    item: Option<(&mut ListTag, &mut ItemTag)>,
+    target: &mut HtmlTarget<'_>,
+) {
     let declared = look.dir.flatten();
     if let Some(d) = declared {
         p.props.direction = Some(d);
@@ -263,22 +248,12 @@ pub(crate) fn finish_paragraph(p: &mut Paragraph, look: &ParaLook, target: &mut 
         p.direct_overrides.shading = Some(shade);
     }
     p.style_id = look.style.as_deref().map(str::to_owned);
-    let mut list = None;
-    if let Some(level) = look.item
-        && let Some((ordered, source)) = look.list
-    {
-        let source = source.map_or(FragmentList::Unnamed, FragmentList::Own);
-        list = target.list_item(ordered, level, source, p.style_id.as_deref());
-    } else if let Some(mso) = look.mso_list {
-        /* Issue #749 — a Word list paragraph: its level is Word's
-        (1-based), its kind the style sheet's. */
-        let ordered = !target.is_mso_bullet(mso);
-        let source = FragmentList::Word {
-            list: mso.list,
-            lfo: mso.lfo,
-        };
-        list = target.list_item(ordered, mso.level - 1, source, p.style_id.as_deref());
+    if let Some(item) = item {
+        target.place_in_item(p, item);
+        return;
     }
+    let word = look.mso_list.map(|mso| target.word_item(mso));
+    let list = word.and_then(|want| target.list_item(&want, None, p));
     target.cascade(p, list);
 }
 
@@ -362,13 +337,14 @@ impl Para {
         (start, end): (usize, usize),
         instruction: String,
         span: Option<FieldSpan>,
+        source: Option<Box<FieldSource>>,
     ) {
         self.fields.push(Field {
             start: start as u32,
             end: end as u32,
             instruction,
             span,
-            source: None,
+            source,
         });
     }
 
@@ -408,12 +384,13 @@ impl Para {
 
     /// The paragraph, its text finished; `None`: there was only white space
     /// between two elements. `block` is what the block element around it
-    /// makes of its text, `space` learns whether a space the page does not
-    /// show stood at its end.
+    /// makes of its text, `item` the list item it is in, `space` learns
+    /// whether a space the page does not show stood at its end.
     pub(crate) fn finish(
         mut self,
         block: &Look,
         para: &ParaLook,
+        item: Option<(&mut ListTag, &mut ItemTag)>,
         target: &mut HtmlTarget<'_>,
         space: &mut bool,
     ) -> Option<Paragraph> {
@@ -479,7 +456,7 @@ impl Para {
         if block.hides {
             mark.vanish = Some(true);
         }
-        finish_paragraph(&mut p, para, target);
+        finish_paragraph(&mut p, para, item, target);
         /* What is off where the paragraph's style has it off says nothing. */
         for run in &mut p.spans {
             let named = run.style.char_style.clone();

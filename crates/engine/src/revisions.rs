@@ -38,9 +38,11 @@ impl DocumentTree {
     /// any table row (nested tables included) a tracked row insertion /
     /// deletion.
     pub fn has_revisions(&self) -> bool {
-        self.stories()
-            .iter()
-            .any(|(_, blocks)| blocks_have_revisions(blocks))
+        self.body_section.change.is_some()
+            || self
+                .stories()
+                .iter()
+                .any(|(_, blocks)| blocks_have_revisions(blocks))
     }
 
     /// Issue #262 — accept (`accept == true`) or reject every tracked
@@ -72,6 +74,8 @@ impl DocumentTree {
     ///    just drops the row's revision — so a paragraph whose deleted
     ///    mark stood in front of a fully deleted table merges with the
     ///    paragraph after it.
+    ///    Before the marks, the changed properties (issue #382 the
+    ///    paragraphs', issue #967 the sections').
     /// 3. With every move resolved, the orphaned in-paragraph move-range
     ///    markers (`<w:moveFromRangeStart/>` …) are dropped.
     pub fn resolve_all_revisions(&self, accept: bool) -> Self {
@@ -195,6 +199,7 @@ impl DocumentTree {
             }
         }
         out.resolve_props_changes(accept, pick);
+        out.resolve_section_changes(accept, pick);
         out.resolve_marks_in(&[], accept, pick, &mut map);
         out.drop_move_range_markers(&moves, pick);
         (out.with_list_markers_refreshed(), map)
@@ -368,7 +373,12 @@ impl DocumentTree {
             .zip(&decided)
             .any(|(r, &d)| d && r.kind.removes_text(accept));
         let (vanishes, len) = (vanishes_whole(head), head.text.len() as u32);
-        if removes && self.merge_paragraph_with_next(container, i) {
+        let merged = removes
+            && match accept {
+                true => self.merge_paragraph_with_next(container, i),
+                false => self.take_back_mark(container, i),
+            };
+        if merged {
             return if vanishes {
                 BlockFate::Goes
             } else {
@@ -666,50 +676,10 @@ impl DocumentTree {
         headers: &crate::HeaderFooterRefs,
         footers: &crate::HeaderFooterRefs,
     ) {
-        if headers.is_empty() && footers.is_empty() {
-            return;
-        }
-        let fill = |h: &mut crate::HeaderFooterRefs, f: &mut crate::HeaderFooterRefs| {
-            let before = (h.clone(), f.clone());
-            h.inherit_missing_from(headers);
-            f.inherit_missing_from(footers);
-            before != (h.clone(), f.clone())
-        };
-        let terminal =
-            self.blocks
-                .iter()
-                .enumerate()
-                .skip(from as usize)
-                .find_map(|(k, b)| match b {
-                    Block::Paragraph(p) if p.section_end.is_some() => Some(k as u32),
-                    _ => None,
-                });
-        match terminal {
-            Some(k) => {
-                let Some(mut props) = self
-                    .blocks
-                    .get(k as usize)
-                    .and_then(Block::as_paragraph)
-                    .and_then(|p| p.section_end.clone())
-                else {
-                    return;
-                };
-                let (mut h, mut f) = (props.header_refs.clone(), props.footer_refs.clone());
-                if fill(&mut h, &mut f) {
-                    props.header_refs = h;
-                    props.footer_refs = f;
-                    let _ = mutate_paragraph_in_top(&mut self.blocks, &BlockPath::top(k), |p| {
-                        p.section_end = Some(props);
-                    });
-                }
-            }
-            None => {
-                let mut body = self.body_section.clone();
-                if fill(&mut body.header_refs, &mut body.footer_refs) {
-                    self.body_section = body;
-                }
-            }
-        }
+        self.change_section_at(from, |section| {
+            section.header_refs.inherit_missing_from(headers);
+            section.footer_refs.inherit_missing_from(footers);
+        });
     }
 }
 
@@ -718,8 +688,10 @@ impl DocumentTree {
 fn blocks_have_revisions(blocks: &[&Block]) -> bool {
     let mut any = false;
     for_each_paragraph_nested(blocks.iter().copied(), &mut |_, p| {
-        any |=
-            !p.revisions.is_empty() || !p.mark_revisions.is_empty() || p.props_change().is_some();
+        any |= !p.revisions.is_empty()
+            || !p.mark_revisions.is_empty()
+            || p.props_change().is_some()
+            || p.section_change().is_some();
     });
     any || blocks.iter().any(|b| block_has_row_revisions(b))
 }

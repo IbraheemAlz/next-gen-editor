@@ -2,10 +2,9 @@
 //!
 //! One list command used to have the whole part built again from the
 //! engine's list definitions. Those hold what a list counts and shows by:
-//! every level of the opened document lost its alignment (`<w:lvlJc>`), its
-//! suffix (`<w:suff>`), its linked style, its picture bullet and the
-//! marker's own formatting, every definition its `<w:nsid>`, name and style
-//! links. Now the package's part is PATCHED, like `styles.xml` (#371) and
+//! every level of the opened document lost its linked style, its picture
+//! bullet and whatever else the model does not know, every definition its
+//! `<w:nsid>`, name and style links. Now the package's part is PATCHED, like `styles.xml` (#371) and
 //! `settings.xml` (#354):
 //!
 //! - what the editor added goes in at its schema position, new
@@ -27,11 +26,14 @@ use super::part_edit::{Child, Edit, PartLayout, open_up, scan};
 use super::ppr_splice::{
     Gen, SrcElement, by_name, parse_element, rewrap, splice_children, splice_ppr, splice_rpr,
 };
-use super::{emit_ppr, mint_root, ppr_children, push_escaped_attr};
+use super::{emit_ppr, mint_root, ppr_children, push_escaped_attr, rpr_children};
 use crate::parts::numbering::parse_numbering_xml;
 use crate::schema::ct_rpr::{attr_val, rpr_child_rank};
 use crate::schema::grab_bag::{NamespaceScope, bound_by_root};
-use engine::numbering::{AbstractNum, LvlDef, LvlOverride, NumInstance, NumberingDefinitions};
+use crate::schema::mce::NS_MC;
+use engine::numbering::{
+    AbstractNum, LevelPlace, LvlDef, LvlOverride, NumInstance, NumberingDefinitions,
+};
 use engine::{DocumentTree, ParaProperties};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -44,19 +46,20 @@ pub(super) fn saved_part(source: Option<&[u8]>, doc: &DocumentTree) -> Option<Ve
     let live = &doc.numbering;
     let Some(source) = source else {
         let saved = live.for_save(None, &doc.referenced_num_ids());
-        return (!saved.num_instances.is_empty()).then(|| built_part(&saved));
+        return (!saved.num_instances.is_empty()).then(|| built_part(live, &saved));
     };
     if !live.dirty {
         return None;
     }
-    let recorded = parse_numbering_xml(source).unwrap_or_default();
+    let mut recorded = parse_numbering_xml(source).unwrap_or_default();
+    recorded.style_nums.clone_from(&live.style_nums);
     let saved = live.for_save(Some(&recorded), &doc.referenced_num_ids());
     if saved.abstract_nums == recorded.abstract_nums
         && saved.num_instances == recorded.num_instances
     {
         return None;
     }
-    Some(patched_part(source, &recorded, &saved).unwrap_or_else(|| built_part(&saved)))
+    Some(patched_part(source, &recorded, &saved).unwrap_or_else(|| built_part(live, &saved)))
 }
 
 /// `xml` with what `saved` adds to `recorded` (what the part reads as) or
@@ -122,8 +125,9 @@ fn insertion(layout: &PartLayout, own: &[u8], after: &[&[u8]], text: String) -> 
 }
 
 /// The part from the model alone, every abstract definition in front of the
-/// nums that name it.
-fn built_part(saved: &NumberingDefinitions) -> Vec<u8> {
+/// nums that name it. A definition holds its levels itself (`live` knows
+/// them): there may be no list style to refer to (issue #887).
+fn built_part(live: &NumberingDefinitions, saved: &NumberingDefinitions) -> Vec<u8> {
     let nothing = NumberingDefinitions::default();
     let source = Source::none(&nothing);
     let mut out = String::from(
@@ -131,7 +135,7 @@ fn built_part(saved: &NumberingDefinitions) -> Vec<u8> {
          <w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
     );
     for (_, abs) in sorted(&saved.abstract_nums) {
-        out.push_str(&source.abstract_num(abs));
+        out.push_str(&source.abstract_num(&live.standalone(abs)));
     }
     for (_, num) in sorted(&saved.num_instances) {
         out.push_str(&source.num(num));
@@ -271,8 +275,9 @@ impl<'a> Source<'a> {
 
     /// The source `<w:lvl>` the level of `o`, one of `num`'s overrides, was
     /// made from, and what it reads as: the num's own, the one of the num a
-    /// restart copied, else the abstract definition's. A copy may only use
-    /// the prefixes the root binds: its new place has other ancestors.
+    /// restart copied, else the abstract definition's, which may be a list
+    /// style's (issue #887). A copy may only use the prefixes the root binds:
+    /// its new place has other ancestors.
     fn level_source(&self, num: &NumInstance, o: &LvlOverride) -> Option<(&'a str, &'a LvlDef)> {
         let of_num = |id: u32| {
             let overriding = level_key("w:lvlOverride", o.ilvl);
@@ -289,7 +294,12 @@ impl<'a> Source<'a> {
         of_num(num.num_id).or_else(|| {
             o.lvl_from
                 .and_then(of_num)
-                .or_else(|| of_abstract(num.abstract_num_id))
+                .or_else(
+                    || match self.recorded.level_place(num.abstract_num_id, o.ilvl)? {
+                        LevelPlace::Num(id) => of_num(id),
+                        LevelPlace::Definition(id) => of_abstract(id),
+                    },
+                )
                 .filter(|(xml, _)| bound_by_root(xml.as_bytes(), &self.scope))
         })
     }
@@ -314,10 +324,10 @@ fn level_xml(live: &LvlDef, source: Option<(&str, &LvlDef)>) -> String {
                 let spliced = match c.qname.as_slice() {
                     b"w:pPr" => splice_ppr(
                         c.xml.as_bytes(),
-                        &ppr_children(&indents(rec), None, None, None).items,
-                        &ppr_children(&indents(live), None, None, None).items,
+                        &ppr_children(&paragraph_props(rec), None, None, None).items,
+                        &ppr_children(&paragraph_props(live), None, None, None).items,
                     ),
-                    b"w:rPr" => splice_rpr(c.xml, &face(rec), &face(live)),
+                    b"w:rPr" => splice_rpr(c.xml, &look(rec), &look(live)),
                     _ => None,
                 };
                 spliced.unwrap_or_else(|| new.xml.clone())
@@ -339,7 +349,7 @@ fn level_xml(live: &LvlDef, source: Option<(&str, &LvlDef)>) -> String {
 fn level_children(l: &LvlDef) -> Vec<Gen> {
     let mut out = vec![
         child_of("w:start".into(), val("w:start", l.start)),
-        child_of("w:numFmt".into(), val("w:numFmt", l.num_fmt.token())),
+        format_child(&l.num_fmt),
         child_of("w:lvlText".into(), val("w:lvlText", &l.lvl_text)),
     ];
     if let Some(after) = l.lvl_restart {
@@ -348,40 +358,78 @@ fn level_children(l: &LvlDef) -> Vec<Gen> {
     if l.is_legal {
         out.push(child_of("w:isLgl".into(), "<w:isLgl/>".into()));
     }
+    if !l.suffix.is_default() {
+        out.push(child_of("w:suff".into(), val("w:suff", l.suffix.token())));
+    }
+    if !l.align.is_default() {
+        out.push(child_of("w:lvlJc".into(), val("w:lvlJc", l.align.token())));
+    }
     let mut ppr = String::new();
-    emit_ppr(&indents(l), None, None, None, None, &mut ppr);
+    emit_ppr(&paragraph_props(l), None, None, None, None, &mut ppr);
     out.push(child_of("w:pPr".into(), ppr));
-    let face: String = face(l).into_iter().map(|(_, xml)| xml).collect();
-    let rpr = match face.as_str() {
+    let look: String = look(l).into_iter().map(|(_, xml)| xml).collect();
+    let rpr = match look.as_str() {
         "" => String::new(),
-        face => open_up("<w:rPr/>", face),
+        look => open_up("<w:rPr/>", look),
     };
     out.push(child_of("w:rPr".into(), rpr));
     out.sort_by_key(|c| c.rank);
     out
 }
 
-/// The level's indents as paragraph properties, for the writer's one
-/// `<w:ind>`.
-fn indents(l: &LvlDef) -> ParaProperties {
+/// `<w:numFmt>`. Issue #889: Word writes a pattern of its own (`w:format`)
+/// beside the format to fall back to; the bindings are inline, because the
+/// part's root need not have them.
+fn format_child(format: &engine::numbering::NumFmt) -> Gen {
+    use engine::numbering::NumFmt;
+    let NumFmt::Custom(pattern) = format else {
+        return child_of("w:numFmt".into(), val("w:numFmt", format.token()));
+    };
+    let mut escaped = String::new();
+    push_escaped_attr(pattern, &mut escaped);
+    let xml = format!(
+        "<mc:AlternateContent xmlns:mc=\"{NS_MC}\">\
+         <mc:Choice Requires=\"w14\" xmlns:w14=\"{W14}\">\
+         <w:numFmt w:val=\"custom\" w:format=\"{escaped}\"/></mc:Choice>\
+         <mc:Fallback><w:numFmt w:val=\"decimal\"/></mc:Fallback></mc:AlternateContent>"
+    );
+    child_of(CUSTOM_FORMAT.into(), xml)
+}
+
+const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+/// The child of a `<w:lvl>` that holds a pattern, at `<w:numFmt>`'s place.
+const CUSTOM_FORMAT: &str = "mc:AlternateContent";
+
+/// What the level gives its paragraphs (indents, tab stops), for the writer's
+/// one `<w:ind>` and one `<w:tabs>`.
+fn paragraph_props(l: &LvlDef) -> ParaProperties {
     ParaProperties {
         indent: l.indent,
+        tab_stops: l.tab_stops.clone(),
         ..ParaProperties::default()
     }
 }
 
-/// Issue #730 — the marker's face (a Word bullet's Symbol / Wingdings): the
-/// code in `<w:lvlText>` means nothing without it.
-fn face(l: &LvlDef) -> Vec<(u16, String)> {
-    let Some(face) = l.marker_font.as_deref() else {
-        return Vec::new();
-    };
-    let mut name = String::new();
-    push_escaped_attr(face, &mut name);
-    vec![(
-        rpr_child_rank(b"w:rFonts"),
-        format!("<w:rFonts w:ascii=\"{name}\" w:hAnsi=\"{name}\" w:hint=\"default\"/>"),
-    )]
+/// Issue #886 — the number's own formatting, as `<w:rPr>`'s children in
+/// schema order.
+fn look(l: &LvlDef) -> Vec<(u16, String)> {
+    let style = l.marker_style.as_deref();
+    let mut out = style.map_or_else(Vec::new, |style| rpr_children(style).items);
+    let rank = rpr_child_rank(b"w:rFonts");
+    /* Issue #730 — the marker's face (a Word bullet's Symbol / Wingdings):
+    the code in `<w:lvlText>` means nothing without it. */
+    if let Some(face) = l.marker_font.as_deref()
+        && out.iter().all(|(r, _)| *r != rank)
+    {
+        let mut name = String::new();
+        push_escaped_attr(face, &mut name);
+        out.push((
+            rank,
+            format!("<w:rFonts w:ascii=\"{name}\" w:hAnsi=\"{name}\" w:hint=\"default\"/>"),
+        ));
+    }
+    out.sort_by_key(|(rank, _)| *rank);
+    out
 }
 
 /// `<name w:val="value"/>`.
@@ -477,6 +525,11 @@ fn rank(key: &[u8]) -> i64 {
     ];
     let key = String::from_utf8_lossy(key);
     let (name, level) = key.split_once('@').unwrap_or((&key, "0"));
+    let name = if name == CUSTOM_FORMAT {
+        "w:numFmt"
+    } else {
+        name
+    };
     let place = ORDER.iter().position(|n| *n == name);
     let level: i64 = level.parse().unwrap_or(0);
     place.map_or(i64::MAX, |place| place as i64 * 256 + level)
@@ -491,6 +544,12 @@ fn number_attr(xml: &str, name: &[u8]) -> Option<u32> {
     attr_val(&e, name)?.trim().parse().ok()
 }
 
+#[cfg(test)]
+#[path = "writer_list_format_tests.rs"]
+mod list_format_tests;
+#[cfg(test)]
+#[path = "writer_list_style_link_tests.rs"]
+mod list_style_link_tests;
 #[cfg(test)]
 #[path = "writer_numbering_tests.rs"]
 mod tests;

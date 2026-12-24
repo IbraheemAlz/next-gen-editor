@@ -288,7 +288,7 @@ test('zoom and device scale re-sync from Event::Recovered after a real trap', as
     const h100 = await pageHeight();
     expect(h100).toBeGreaterThan(0);
     await page.locator('.nge-zoom__select').first().selectOption('1.5');
-    await expect.poll(zoomValues).toEqual(['1.5', '1.5']);
+    await expect.poll(zoomValues).toEqual(['1.5']);
     const h150 = await pageHeight();
     expect(h150 / h100).toBeCloseTo(1.5, 3);
 
@@ -311,7 +311,7 @@ test('zoom and device scale re-sync from Event::Recovered after a real trap', as
 
     /* The controls show the engine's zoom, and the recovered engine paints
        at exactly the pre-trap 150 % scale. */
-    await expect.poll(zoomValues).toEqual(['1.5', '1.5']);
+    await expect.poll(zoomValues).toEqual(['1.5']);
     expect(await pageHeight()).toBeCloseTo(h150, 3);
     const text = await page.evaluate(async () => {
         const dispatch = (window as any).__dispatch;

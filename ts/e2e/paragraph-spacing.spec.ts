@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, openTab, settle } from './helpers/editor';
 import { NS, REL, XML, docxPackage, sectPr } from './helpers/picture-docx';
 import { block, caretRectAt, client, drag, openDocx, selectionBoxes } from './helpers/tables';
 
@@ -224,6 +224,7 @@ test('a row cut between two paragraphs opens the next page with the rest of thei
 test('the Before / After boxes read and set the selected paragraphs', async ({ page }) => {
     test.setTimeout(60_000);
     await boot(page);
+    await openTab(page, 'Layout');
     await openDocx(page, 'paragraph_spacing.docx', FIXTURE);
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Web cell');
     const ptPx = await pxPerPt(page);
@@ -318,6 +319,7 @@ async function engineGaps(page: Page, i: number): Promise<{ before: number; afte
 
 async function openedAt(page: Page, paragraph: number): Promise<void> {
     await boot(page);
+    await openTab(page, 'Layout');
     await openDocx(page, 'paragraph_spacing.docx', FIXTURE);
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Web cell');
     await clickParagraph(page, paragraph);

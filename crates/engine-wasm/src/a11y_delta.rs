@@ -7,11 +7,18 @@ use bridge::{A11yListItem, A11yNode, A11yParagraph, A11yPatch};
 /// and the marker the page paints (`resolved_marker`, symbol-font codes
 /// already mapped, #730). `None` for a paragraph in no list and for a list
 /// paragraph that shows NO marker (a dangling `numId`, a `none` level with
-/// an empty `lvlText`): the page shows plain text there, and so does the
-/// mirror.
-pub(crate) fn a11y_list_item(p: &engine::Paragraph) -> Option<A11yListItem> {
+/// an empty `lvlText`, a number that is hidden, #916): the page shows plain
+/// text there, and so does the mirror. `hidden` is absent outside a document.
+pub(crate) fn a11y_list_item(
+    p: &engine::Paragraph,
+    hidden: Option<engine::HiddenText<'_>>,
+) -> Option<A11yListItem> {
     let item = p.list_item?;
-    let marker = p.resolved_marker.as_deref()?.trim();
+    let marker = match hidden {
+        Some(hidden) => hidden.marker(p),
+        None => p.resolved_marker.as_deref(),
+    }?
+    .trim();
     (!marker.is_empty()).then(|| A11yListItem {
         num_id: item.num_id,
         level: item.ilvl.saturating_add(1),
@@ -24,6 +31,19 @@ fn marker_of(node: &A11yNode) -> Option<&str> {
     match node {
         A11yNode::Paragraph(p) => p.list.as_ref().map(|l| l.marker.as_str()),
         _ => None,
+    }
+}
+
+/// Issue #892 — where `link` leads, as the mirror tells it.
+pub(crate) fn a11y_link(link: &engine::ParagraphLink) -> bridge::A11yLink {
+    match link.address.strip_prefix('#') {
+        Some(name) => bridge::A11yLink::Place { name: name.into() },
+        None => match engine::openable_url(&link.address) {
+            Some(url) => bridge::A11yLink::Url { url: url.into() },
+            None => bridge::A11yLink::Blocked {
+                address: link.address.clone(),
+            },
+        },
     }
 }
 

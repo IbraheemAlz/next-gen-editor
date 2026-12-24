@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { documentText, settle } from './editor';
+import { documentText, ribbonTool, settle } from './editor';
 
 /* Shared helpers for the picture specs (issues #506 / #554):
  * `image-insert-keys.spec.ts` and `image-selection-flows.spec.ts`.
@@ -214,4 +214,13 @@ export async function caretBox(page: Page): Promise<{ x: number; y: number; h: n
             h: parseFloat(el.style.height),
         };
     });
+}
+
+/** Insert > Picture > "Original size": it asks for the file at once, and the
+ *  pictures of `insertPng` come in at their own size from here on. */
+export async function originalSize(page: Page): Promise<void> {
+    await (await ribbonTool(page, 'Insert', 'Picture size')).click();
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('menuitemradio', { name: /^Original size/ }).click();
+    await chooser;
 }

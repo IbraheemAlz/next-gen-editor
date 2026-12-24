@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 import { caretBox } from './helpers/images';
 import { REL, docxPackage, sectPr } from './helpers/picture-docx';
 import { openFile } from './helpers/files';
@@ -189,12 +189,18 @@ test('every list and heading of a document is described, nested and numbered as 
         return {
             focusable: all.filter((el) => el.tabIndex >= 0).length,
             focusInside: root.contains(document.activeElement),
-            right: box.right,
+            size: [box.width, box.height],
             overflow: getComputedStyle(root).overflow,
+            clip: getComputedStyle(root).clipPath,
         };
     });
-    expect(mirror).toEqual({ focusable: 0, focusInside: false, right: expect.any(Number), overflow: 'hidden' });
-    expect(mirror.right).toBeLessThan(0);
+    expect(mirror).toEqual({
+        focusable: 0,
+        focusInside: false,
+        size: [1, 1],
+        overflow: 'hidden',
+        clip: 'inset(50%)',
+    });
 });
 
 test("Chrome's accessibility tree has the nested list and the heading", async ({ page }) => {
@@ -290,7 +296,7 @@ test('typing, Enter, Tab and the list buttons keep the lists current, in place',
 
     /* The nested item leaves the list: two lists around a paragraph, the
        count going on in the second. */
-    await page.getByRole('button', { name: 'Remove list' }).click();
+    await (await ribbonTool(page, 'Home', 'Remove list')).click();
     await expect
         .poll(() => outline(page))
         .toEqual([

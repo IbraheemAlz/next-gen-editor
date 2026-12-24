@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BlockPath, DocumentTree, GrabBag, ListItem, LogicalPos, ParaProperties, Paragraph, RangeTarget,
-    Revision, RevisionKind, StyleCascade,
+    ReviewStamp, Revision, StyleCascade,
 };
 
 /// Issue #382 — one `<w:pPrChange>` (module docs).
@@ -60,44 +60,6 @@ pub struct ParaPropsChange {
     /// The recorded list binding (`<w:numPr>`, or the recorded style's).
     #[serde(default)]
     pub list_item: Option<ListItem>,
-}
-
-thread_local! {
-    /// Issue #378 — set while the recorded properties of a change are
-    /// being decoded: a change nested inside them is skipped, never
-    /// decoded.
-    static DECODING_RECORDED_PROPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Issue #378 — `#[serde(deserialize_with)]` for [`ParaProperties::change`]:
-/// a recorded `<w:pPr>` holds no change record (the reader reads none —
-/// `format_docx::parts::format_change` — and no command makes one), so a
-/// change nested inside a change's recorded properties can only come from
-/// a corrupt or hostile snapshot. It is skipped as an untyped value
-/// (`IgnoredAny`, a few hundred bytes of stack per container, bounded by
-/// `snapshot::MAX_PAYLOAD_DEPTH`) and decodes as `None`: the type's own
-/// recursion (`ParaProperties` → change → recorded `ParaProperties` → …)
-/// never reaches a second typed level, so neither the decoder nor the
-/// `Clone` / `Drop` / serde glue after it walks a chain.
-pub(crate) fn de_change<'de, D>(deserializer: D) -> Result<Option<Box<ParaPropsChange>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    if DECODING_RECORDED_PROPS.get() {
-        serde::de::IgnoredAny::deserialize(deserializer)?;
-        return Ok(None);
-    }
-    /* Cleared however the inner decode ends (an error unwinds through
-    here as a returned `Err`, a panic through the guard's drop). */
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            DECODING_RECORDED_PROPS.set(false);
-        }
-    }
-    DECODING_RECORDED_PROPS.set(true);
-    let _reset = Reset;
-    Option::<Box<ParaPropsChange>>::deserialize(deserializer)
 }
 
 impl Paragraph {
@@ -177,14 +139,6 @@ pub(crate) fn reject(para: &mut Paragraph, cascade: &StyleCascade<'_>, defaults:
     para.list_item = list_item;
     cascade.recompute(para, defaults);
     para.dirty = true;
-}
-
-/// Issue #662 — who records an editor-made paragraph-property change, and
-/// when: the `w:author` / `w:date` of its `<w:pPrChange>`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReviewStamp<'a> {
-    pub author: &'a str,
-    pub date: &'a str,
 }
 
 /// Issue #847 — who records what a formatting command changed when it
@@ -285,16 +239,7 @@ impl Paragraph {
             return false;
         };
         let change = Box::new(ParaPropsChange {
-            revision: Revision {
-                start: 0,
-                end: 0,
-                kind: RevisionKind::FormatChange,
-                author: stamp.author.to_owned(),
-                date: stamp.date.to_owned(),
-                id: None,
-                prev_attrs: None,
-                move_name: None,
-            },
+            revision: stamp.format_change(),
             style_id: was.style_id,
             props: was.props,
             list_item: before.list_item,

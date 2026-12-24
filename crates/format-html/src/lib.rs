@@ -422,6 +422,28 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
                 out.push_str("</aside>");
             }
         }
+        /* Issue #950 — a chart, or a drawing without a text: its frame, with
+        its name in it. */
+        InlineKind::Image {
+            rel_id,
+            width_emu,
+            height_emu,
+            ..
+        } if rel_id.is_empty() => {
+            out.push_str("<span role=\"img\"");
+            push_attr(
+                out,
+                "aria-label",
+                &engine::html_object::description(obj, media.doc),
+            );
+            let (w, h) = (emu_to_css_px(*width_emu), emu_to_css_px(*height_emu));
+            out.push_str(&format!(
+                " style=\"display:inline-block;box-sizing:border-box;width:{w}px;height:{h}px;\
+                 border:1px solid #999;overflow:hidden\">"
+            ));
+            engine::html_object::push_shown_text(obj, Some(media.doc), out);
+            out.push_str("</span>");
+        }
         /* Issue #188 — the blob lives under the part-resolved media key;
         `rel_id` is only part-local. */
         InlineKind::Image {
@@ -1030,6 +1052,40 @@ mod tests {
         );
     }
 
+    /// Issue #950 — a chart is a frame with its name, a shape without a text
+    /// an empty one; neither is a broken picture.
+    #[test]
+    fn a_chart_is_a_frame_with_its_name() {
+        let object = |media_key: Option<&str>| InlineObject {
+            at: 0,
+            kind: InlineKind::Image {
+                rel_id: String::new(),
+                width_emu: 952_500,
+                height_emu: 476_250,
+                media_key: media_key.map(Into::into),
+                framing: Default::default(),
+            },
+            anchor: None,
+            source_xml: None,
+            drawing: None,
+        };
+        let page = |object: InlineObject| {
+            to_html_fragment(&doc_with(vec![Block::Paragraph(Paragraph {
+                text: "\u{FFFC}".into(),
+                inline_objects: vec![object],
+                ..Default::default()
+            })]))
+        };
+        let chart = page(object(Some("word/charts/chart1.xml")));
+        assert!(chart.contains(">Chart</span>"), "{chart}");
+        let shape = page(object(None));
+        assert!(shape.contains("aria-label=\"Drawing\""), "{shape}");
+        for html in [chart, shape] {
+            assert!(html.contains("width:100px;height:50px"), "{html}");
+            assert!(!html.contains("<img") && !html.contains("cid:"), "{html}");
+        }
+    }
+
     #[test]
     fn image_without_media_blob_falls_back_to_cid_pointer() {
         let p = Paragraph {
@@ -1366,12 +1422,12 @@ mod tests {
 
         let html = to_html_fragment(&doc);
         assert!(
-            html.contains("<sup><a role=\"doc-noteref\" href=\"#endnote-7\">1</a></sup>"),
-            "endnotes number from 1 in document order, not the OOXML id: {html}"
+            html.contains("<sup><a role=\"doc-noteref\" href=\"#endnote-7\">i</a></sup>"),
+            "endnotes number from i in document order, not the OOXML id: {html}"
         );
         assert!(
             html.contains(
-                "<section role=\"doc-endnotes\" aria-label=\"Endnotes\"><ol><li id=\"endnote-7\"><sup>1</sup> <p>Endnote text</p></li></ol></section>"
+                "<section role=\"doc-endnotes\" aria-label=\"Endnotes\"><ol><li id=\"endnote-7\"><sup>i</sup> <p>Endnote text</p></li></ol></section>"
             ),
             "got: {html}"
         );

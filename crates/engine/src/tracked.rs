@@ -808,7 +808,7 @@ impl DocumentTree {
             .mark_revisions
             .iter()
             .any(|r| matches!(r.kind, RevisionKind::Delete | RevisionKind::MoveFrom));
-        if own && self.merge_paragraph_with_next(container, i) {
+        if own && self.take_back_mark(container, i) {
             return true;
         }
         if !dead {

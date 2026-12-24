@@ -140,8 +140,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   as a glyph. Positions run from the leading MARGIN along the reading
   direction (right-to-left mirrors). (1) The next stop is the nearest custom
   stop past the pen — a hanging indent is one more left stop at the start
-  indent, not for a list item, whose hanging indent is the marker's gutter —
-  and only when none is ahead the next multiple of `<w:defaultTabStop>`.
+  indent, for the tab behind a list number too — and only when none is
+  ahead the next multiple of `<w:defaultTabStop>`.
   (2) Automatic stops reach up to the trailing indent, custom ones up to the
   trailing margin; an aligned stop past the margin is a right stop at the
   indent. (3) With no stop in reach the tab starts the next line; already
@@ -225,10 +225,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
 - **List indents are logical (issue #778).** A numbering level's `w:ind`
   start / end land in the layout START / END slots in both directions
   (`Paragraph::shown_indent`, no RTL swap): `layout_paragraph` ends an RTL
-  line `indent_start_px` from the right edge, and `place_marker` measures
-  the marker gutter from `indent_start_px` too, so an RTL item is indented
-  from the right with its marker in the right-hand hanging gutter. Never
-  re-introduce a per-direction slot swap for list indents.
+  line `indent_start_px` from the right edge, and `layout::marker` places
+  the number along the reading direction, so an RTL item is indented from
+  the right with its number right of its text. Never re-introduce a
+  per-direction slot swap for list indents.
 - **A page's margins have ONE per-page resolution (issue #354).**
   `layout::Margins::for_page(page_number, mirror)`: under
   `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`, switched by
@@ -391,7 +391,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   glyph is RESOLVED or text is READ, and never to the stored text (the
   `.docx` round trip stays byte-identical): the marker resolvers stamp
   `Paragraph::resolved_marker` already mapped (`engine::numbering::
-  marker_in_font`, both `render_marker`s, from the level's
+  marker_in_font`, in `render_marker`, from the level's
   `LvlDef::marker_font` = `<w:lvl><w:rPr><w:rFonts>`; the regenerated
   `numbering.xml` writes it back), `<w:sym>` goes through
   `engine::run_content::symbol_char`, layout shapes a run in a symbol font
@@ -405,8 +405,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
   symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
   exact text, issue #764). A mapped character no loaded face draws
-  paints the visible stand-in U+25A1 (`symbol_face`, and `build_marker` for
-  markers), never nothing — the boot faces draw • ▪ ● ■ □, the Dingbats come
+  paints the visible stand-in U+25A1 (`symbol_face`; a marker is shaped like
+  text), never nothing — the boot faces draw • ▪ ● ■ □, the Dingbats come
   from the on-demand symbols face (#763). A symbol face that IS loaded shapes
   the text as stored.
 - **No character is ever blank (issues #861 / #790).** A text piece whose
@@ -571,17 +571,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   paragraph continues on the next column / page (strictly shorter, so the
   loop terminates). Pinning the whole remainder stacked every following
   line past the bottom margin, never painted.
-- **The column balance stays on the page and keeps the spacing (issue
-  #669).** `balance_current_section_columns` re-stacks a continuous
-  section's blocks with the gaps the flow placed them with (`stored_gaps`:
-  `ParaFlow` before / after; only the first column keeps the `before` of the
-  section's first block) and bounds every column by the page's room (body
-  bottom above the footnote band and the footer): `plan_balance` searches the
-  least column height that takes every block; when none fits (a block taller
-  than the room) the flow's placement stands with a
-  `ColumnBalanceFallback` note. Uniform and uneven columns share the plan;
-  `refit_for_column` is THE re-layout of a block for a column (the flow's
-  `fit_block_to_column` goes through it too).
+- **Balanced columns are the flow in shorter columns (issues #669 / #1056):**
+  `layout/src/column_balance.rs`, see `sections-and-notes.md`.
 - **A cap inside a layout FUNCTION reports through its return value
   (issue #347).** `layout::layout_paragraph_wrapped`'s defensive band cap
   (past it the remainder is composed ignoring the float cutouts) used to
@@ -767,8 +758,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   them.
 - **A list marker never prints over its text (issue #819).** A list item
   with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
-  its first line behind the marker (`paragraph::with_marker_room`: a first-line
-  indent, so the line is broken in the width left). Where the
+  its first line with the marker (`layout::marker`, see
+  `lists-and-dates.md`), so the line is broken in the width left. Where the
   indent comes from is ONE resolution, `Paragraph::shown_indent` (layout, the
   ruler's read-back, Backspace out of a list): the paragraph's own
   `<w:ind>` part by part, then the numbering level (when the paragraph names
@@ -941,8 +932,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   them: `layout::StackCursor` (cells, notes and their page cuts, text
   boxes, bands) through `layout::join_stacked`; the paginator at its
   cursor (`join_border_box`, taken back by `undo_join` when the block moves
-  on; `place_atomic` is its only placement step); the column balance in
-  `plan_balance`, which measures CLOSED boxes and joins the pairs it stacks.
+  on; `place_atomic` is its only placement step), balanced columns with it.
   A viewport band that stops inside a group is provisional
   (`open_from_page`), never deferred.
 - **A break leaves the box OPEN on both sides (#823, measured).** No bottom
@@ -950,8 +940,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   for either; the side lines run to the end of the text; a group's
   `w:between` rule opens the next part. Whoever cuts says so in
   `ParagraphBorders::cut`: `split_paragraph_owned` (halves of one
-  paragraph), `para_border::cut_apart` (two members: cells, notes, balanced
-  columns), the paginator at the first block of a column or page
+  paragraph), `para_border::cut_apart` (two members: cells, notes), the
+  paginator at the first block of a column or page
   (`opens_column`). Only a paragraph's LAST line needs `closing_room()`.
 - **Shading without borders runs from indent to indent (#822, measured):**
   1.5 pt outside the text area (`layout::text_inset`, the borders' rule: a

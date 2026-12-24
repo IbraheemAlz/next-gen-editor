@@ -137,8 +137,8 @@ pub enum BorderJoin {
     /// The next member of a group: the `w:between` rule (if any) separates
     /// the two.
     Member,
-    /// The next lines of the SAME paragraph (two fragments a column balance
-    /// stacked again): nothing separates them.
+    /// The next lines of the SAME paragraph (two pieces of it in one of the
+    /// balanced columns): nothing separates them.
     Fragment,
 }
 
@@ -310,7 +310,7 @@ impl ParagraphBox {
                 l.origin.y += dy;
             }
             if let Some(m) = &mut self.marker {
-                m.origin.y += dy;
+                m.line.origin.y += dy;
             }
         }
         self.size.height += dy + (below - had_below);
@@ -422,7 +422,8 @@ pub(crate) fn cut_apart(prev: Option<&mut LayoutBlock>, next: &mut LayoutBlock) 
     }
 }
 
-/// How a block's box is joined and cut, to put it back later.
+/// How a block's box is joined to the one above it, and cut at its top and
+/// its bottom.
 pub(crate) type BoxState = (BorderJoin, [BorderJoin; 2]);
 
 pub(crate) fn state_of(block: &LayoutBlock) -> BoxState {
@@ -431,21 +432,6 @@ pub(crate) fn state_of(block: &LayoutBlock) -> BoxState {
         LayoutBlock::Table(_) => None,
     }
     .unwrap_or_default()
-}
-
-/// Put the boxes of `blocks`, detached since, back into `states`.
-pub(crate) fn restore(blocks: &mut [LayoutBlock], states: &[BoxState]) {
-    for (j, &(join, cut)) in states.iter().enumerate().take(blocks.len()) {
-        let (above, rest) = blocks.split_at_mut(j);
-        if let LayoutBlock::Paragraph(p) = &mut rest[0] {
-            p.set_cut(0, cut[0]);
-            p.set_cut(1, cut[1]);
-        }
-        join_above(&mut rest[0], join);
-        if let Some(prev) = above.last_mut() {
-            join_below(prev, join);
-        }
-    }
 }
 
 /// How `block` continues the box above it.
@@ -492,18 +478,6 @@ pub(crate) fn reclaimed_room(prev: &LayoutBlock, join: BorderJoin) -> f32 {
             .borders
             .as_ref()
             .map_or(0.0, |b| b.below - b.joined_room(join).0),
-        _ => 0.0,
-    }
-}
-
-/// How much shorter `next`, opened above, gets when it continues a box with
-/// `join`.
-pub(crate) fn joined_saving(next: &LayoutBlock, join: BorderJoin) -> f32 {
-    match next {
-        LayoutBlock::Paragraph(p) if join != BorderJoin::None => p
-            .borders
-            .as_ref()
-            .map_or(0.0, |b| b.above - b.joined_room(join).1),
         _ => 0.0,
     }
 }
@@ -665,7 +639,7 @@ fn box_decor(
     let ink = |p: &ParagraphBox| {
         p.marker
             .as_ref()
-            .map(|m| (m.origin.x, m.origin.x + m.width))
+            .map(|m| (m.line.origin.x, m.line.origin.x + m.line.width))
     };
     let text_l = members
         .iter()

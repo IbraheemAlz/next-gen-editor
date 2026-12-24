@@ -174,12 +174,8 @@ fn review_mode_refuses_what_it_cannot_record() {
     e.tracking_changes = true;
     let depth = e.undo.depth();
     let refused = |evt: Event| matches!(evt, Event::Error { kind, .. } if kind == Some(ErrorKind::CannotTrackChange));
-    let numbering = Command::SetPageNumbering {
-        format: "lowerRoman".into(),
-        start_at: None,
-    };
     let right = number(HEADER, PageNumberPlace::Right, false);
-    for cmd in [right, Command::RemovePageNumbers, numbering] {
+    for cmd in [right, Command::RemovePageNumbers] {
         let evt = apply(&mut e, cmd);
         assert!(refused(evt.clone()), "{evt:?}");
     }
@@ -187,6 +183,14 @@ fn review_mode_refuses_what_it_cannot_record() {
     /* What changes nothing needs no record. */
     let evt = apply(&mut e, number(HEADER, PageNumberPlace::Left, false));
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    /* How the pages count is the section's, which has its record (#967). */
+    let numbering = Command::SetPageNumbering {
+        format: "lowerRoman".into(),
+        start_at: None,
+    };
+    let evt = apply(&mut e, numbering);
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    assert_eq!(e.undo.current().revision_entries().len(), 1);
 }
 
 /// The section the caret stands in, in a table cell too.

@@ -221,13 +221,13 @@ fn a_header_reference_numbers_ahead_of_its_sections_body() {
     let markers = d.note_markers();
     assert_eq!(markers[&fn_anchor(7)], "1");
     assert_eq!(markers[&fn_anchor(8)], "2");
-    /* Endnotes run their own sequence from 1. */
+    /* Endnotes run their own sequence, in Word's default format. */
     assert_eq!(
         markers[&engine::NoteAnchor {
             kind: engine::NoteKind::Endnote,
             id: 9
         }],
-        "1"
+        "i"
     );
 }
 
@@ -294,7 +294,10 @@ const PINNED_NOTE_CELL_AND_BOX: u64 = 0xfe01e691593acc15;
 /// the header's endnote trails the document with the others. Pinned.
 #[test]
 fn header_footnote_lands_once_on_the_first_page_showing_the_header() {
-    let engine = tests::test_engine_with_doc(header_note_doc());
+    let mut doc = header_note_doc();
+    /* The pinned geometry is the one of a `1`. */
+    doc.endnote_props.num_format = Some(engine::PageNumFormat::Decimal);
+    let engine = tests::test_engine_with_doc(doc);
     let (pages, _, _, info) = engine.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     assert_eq!(pages.len(), 2);
@@ -328,7 +331,9 @@ fn header_footnote_lands_once_on_the_first_page_showing_the_header() {
     assert_eq!(fp, PINNED_NOTE_HEADER, "header note fixture moved");
 }
 
-const PINNED_NOTE_HEADER: u64 = 0xa9c8e63978ee734a;
+/// Issue #928 — moved with the separator, which is one line of the document's
+/// text high, not 12 pt; was `0xa9c8e63978ee734a`.
+const PINNED_NOTE_HEADER: u64 = 0xdbcff6082e7ee87c;
 
 /// Issue #317 — the committed `footnotes_endnotes.docx` (3 footnotes, 2
 /// endnotes, one page): each footnote paints once in the page's footnote
@@ -356,8 +361,9 @@ fn endnote_references_paint_only_in_the_trailing_band() {
 }
 
 /// Issue #329 — moved by Word's font-derived line pitch for a document
-/// read from a Word package; was `0x5f524151979df92b`.
-const PINNED_FOOTNOTES_ENDNOTES: u64 = 0xf2d2b78a29326154;
+/// read from a Word package; was `0x5f524151979df92b`. Issue #928 — and by
+/// the separators being its own paragraphs; was `0xf2d2b78a29326154`.
+const PINNED_FOOTNOTES_ENDNOTES: u64 = 0x48375585d4ae44dc;
 
 /// A header note spans sections: a NextPage section break builds a fresh
 /// paginator, which must not place the note a second time.
@@ -423,7 +429,7 @@ fn cell_box_and_header_references_are_mirrored_to_accessibility() {
             "footnote-2=3",
             "footnote-3=4",
             "footnote-7=1",
-            "endnote-9=1",
+            "endnote-9=i",
         ],
         "{nodes:#?}"
     );

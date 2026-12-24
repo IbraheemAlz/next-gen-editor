@@ -12,7 +12,10 @@ import type { NumberedArea } from './pageNumbersModel';
 import { PAGE_SIZES, upright, type Paper } from './pageSizes';
 
 const PAGE = { x: 4.5, y: 2.5, width: 15, height: 19 };
-const LINE_GAP = 2.5;
+
+/** On a button the lines are as heavy as those of the other icons, and
+ *  farther apart. */
+const isSmall = (size: number | undefined): boolean => size !== undefined && size <= 20;
 
 /** The sheet's text columns, left to right: `[x, width]`. */
 const COLUMN_BANDS: Record<ColumnPreset | 'more', readonly (readonly [number, number])[]> = {
@@ -42,18 +45,27 @@ const COLUMN_BANDS: Record<ColumnPreset | 'more', readonly (readonly [number, nu
     ],
 };
 
-const Sheet: ParentComponent<{ size?: number | undefined }> = (props) => (
+/** The distance between two lines of text. */
+const lineGap = (size: number | undefined): number => (isSmall(size) ? 4 : 2.5);
+
+const Drawing: ParentComponent<{ size?: number | undefined }> = (props) => (
     <svg
+        class="nge-icon"
         width={props.size ?? 24}
         height={props.size ?? 24}
         viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
+        style={{ 'stroke-width': isSmall(props.size) ? '1.6' : '1' }}
         aria-hidden="true"
     >
-        <rect x={PAGE.x} y={PAGE.y} width={PAGE.width} height={PAGE.height} rx="0.5" />
         {props.children}
     </svg>
+);
+
+const Sheet: ParentComponent<{ size?: number | undefined }> = (props) => (
+    <Drawing size={props.size}>
+        <rect x={PAGE.x} y={PAGE.y} width={PAGE.width} height={PAGE.height} rx="0.5" />
+        {props.children}
+    </Drawing>
 );
 
 /** A sheet laid out in the preset's columns. */
@@ -63,7 +75,7 @@ export const ColumnsIcon: Component<{ columns: ColumnPreset | 'more'; size?: num
     const lines = () => {
         const out: string[] = [];
         for (const [x, width] of COLUMN_BANDS[props.columns]) {
-            for (let y = 6; y <= 18.5; y += LINE_GAP) out.push(`M${x} ${y}h${width}`);
+            for (let y = 6; y <= 18.5; y += lineGap(props.size)) out.push(`M${x} ${y}h${width}`);
         }
         return out.join('');
     };
@@ -155,23 +167,16 @@ export const PageIcon: Component<{ page: Paper; size?: number }> = (props) => {
     const lines = () => {
         const { x, y, w, h } = box();
         const out: string[] = [];
-        for (let at = y + 3; at <= y + h - 2.5; at += LINE_GAP) {
+        for (let at = y + 3; at <= y + h - 2.5; at += lineGap(props.size)) {
             out.push(`M${x + 2.5} ${at}h${w - 5}`);
         }
         return out.join('');
     };
     return (
-        <svg
-            width={props.size ?? 24}
-            height={props.size ?? 24}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            aria-hidden="true"
-        >
+        <Drawing size={props.size}>
             <rect x={box().x} y={box().y} width={box().w} height={box().h} rx="0.5" />
             <path d={lines()} />
-        </svg>
+        </Drawing>
     );
 };
 

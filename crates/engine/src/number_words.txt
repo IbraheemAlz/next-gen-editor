@@ -1,0 +1,969 @@
+# Issue #889: numbers in words, language by language, for the number formats
+# `cardinalText`, `ordinalText`, `hindiCounting`, `thaiCounting` and
+# `vietnameseCounting`. Read by `counter_words.rs`, which says what the marks
+# mean.
+#
+# The rules are the "rule-based number formats" of Unicode CLDR 48.0.0
+# (`cldr-rbnf/rbnf/<language>.json`, Unicode License V3, see
+# THIRD-PARTY-NOTICES.md), cut to the sets a counter needs below a million:
+# `%cardinal` is the way the language counts, `%ordinal` the masculine order,
+# `%x1` ... their parts. Written here, not taken from there: Arabic (whose
+# rules are misspelled in CLDR), the Persian ordinals (it has none) and the
+# French `et` (`vingt et un`, not `vingt-et-un`).
+@ar
+%cardinal
+0 صفر
+1 واحد
+2 اثنان
+3 ثلاثة
+4 أربعة
+5 خمسة
+6 ستة
+7 سبعة
+8 ثمانية
+9 تسعة
+10 عشرة
+11 أحد عشر
+12 اثنا عشر
+13 →→ عشر
+20 [→→ و]عشرون
+30 [→→ و]ثلاثون
+40 [→→ و]أربعون
+50 [→→ و]خمسون
+60 [→→ و]ستون
+70 [→→ و]سبعون
+80 [→→ و]ثمانون
+90 [→→ و]تسعون
+100 مائة[ و→→]
+200 مائتان[ و→→]
+300 ثلاثمائة[ و→→]
+400 أربعمائة[ و→→]
+500 خمسمائة[ و→→]
+600 ستمائة[ و→→]
+700 سبعمائة[ و→→]
+800 ثمانمائة[ و→→]
+900 تسعمائة[ و→→]
+1000 ألف[ و→→]
+2000 ألفان[ و→→]
+3000 ←← آلاف[ و→→]
+11000/1000 ←← ألفًا[ و→→]
+100000/1000 ←← ألف[ و→→]
+%ordinal
+0 =%cardinal=
+1 الأول
+2 الثاني
+3 الثالث
+4 الرابع
+5 الخامس
+6 السادس
+7 السابع
+8 الثامن
+9 التاسع
+10 العاشر
+11 →%x1→ عشر
+20 [→%x1→ و]العشرون
+30 [→%x1→ و]الثلاثون
+40 [→%x1→ و]الأربعون
+50 [→%x1→ و]الخمسون
+60 [→%x1→ و]الستون
+70 [→%x1→ و]السبعون
+80 [→%x1→ و]الثمانون
+90 [→%x1→ و]التسعون
+100 المائة
+101/100 →→ بعد المائة
+200 المائتان
+201/100 →→ بعد المائتين
+300 الثلاثمائة
+301/100 →→ بعد الثلاثمائة
+400 الأربعمائة
+401/100 →→ بعد الأربعمائة
+500 الخمسمائة
+501/100 →→ بعد الخمسمائة
+600 الستمائة
+601/100 →→ بعد الستمائة
+700 السبعمائة
+701/100 →→ بعد السبعمائة
+800 الثمانمائة
+801/100 →→ بعد الثمانمائة
+900 التسعمائة
+901/100 →→ بعد التسعمائة
+1000 الألف
+1001/1000 →→ بعد الألف
+2000 =%cardinal=
+%x1
+1 الحادي
+2 =%ordinal=
+@de
+%cardinal
+0 null
+1 eins
+2 zwei
+3 drei
+4 vier
+5 fünf
+6 sechs
+7 sieben
+8 acht
+9 neun
+10 zehn
+11 elf
+12 zwölf
+13 →→zehn
+16 sechzehn
+17 siebzehn
+18 →→zehn
+20 [→%x2→und]zwanzig
+30 [→%x2→und]dreißig
+40 [→%x2→und]vierzig
+50 [→%x2→und]fünfzig
+60 [→%x2→und]sechzig
+70 [→%x2→und]siebzig
+80 [→%x2→und]achtzig
+90 [→%x2→und]neunzig
+100 ←%x2←hundert[→→]
+1000 ←%x2←tausend[→→]
+%ordinal
+0 nullte
+1 erste
+2 zweite
+3 dritte
+4 vierte
+5 fünfte
+6 sechste
+7 siebte
+8 achte
+9 =%cardinal=te
+20 =%cardinal=ste
+100 ←%x2←hundert→%x3→
+1000 ←%x2←tausend→%x3→
+%x2
+0 null
+1 ein
+2 =%cardinal=
+100 ←%x2←hundert[→→]
+1000 ←%x2←tausend[→→]
+%x3
+0 ste
+1 =%ordinal=
+@es
+%cardinal
+0 cero
+1 uno
+2 dos
+3 tres
+4 cuatro
+5 cinco
+6 seis
+7 siete
+8 ocho
+9 nueve
+10 diez
+11 once
+12 doce
+13 trece
+14 catorce
+15 quince
+16 dieciséis
+17 dieci→→
+20 veinte
+21 veintiuno
+22 veintidós
+23 veintitrés
+24 veinticuatro
+25 veinticinco
+26 veintiséis
+27 veinti→→
+30 treinta[ y →→]
+40 cuarenta[ y →→]
+50 cincuenta[ y →→]
+60 sesenta[ y →→]
+70 setenta[ y →→]
+80 ochenta[ y →→]
+90 noventa[ y →→]
+100 cien
+101 ciento →→
+200 doscientos[ →→]
+300 trescientos[ →→]
+400 cuatrocientos[ →→]
+500 quinientos[ →→]
+600 seiscientos[ →→]
+700 setecientos[ →→]
+800 ochocientos[ →→]
+900 novecientos[ →→]
+1000 mil[ →→]
+2000 ←%x2← mil[ →→]
+%ordinal
+0 cero
+1 primero
+2 segundo
+3 tercero
+4 cuarto
+5 quinto
+6 sexto
+7 séptimo
+8 octavo
+9 noveno
+10 décimo
+11 decimo→→
+18 decim→→
+19 decimo→→
+20 vigésimo[ →→]
+30 trigésimo[ →→]
+40 cuadragésimo[ →→]
+50 quincuagésimo[ →→]
+60 sexagésimo[ →→]
+70 septuagésimo[ →→]
+80 octogésimo[ →→]
+90 nonagésimo[ →→]
+100 centésimo[ →→]
+200 ducentésimo[ →→]
+300 tricentésimo[ →→]
+400 cuadringentésimo[ →→]
+500 quingentésimo[ →→]
+600 sexcentésimo[ →→]
+700 septingentésimo[ →→]
+800 octingésimo[ →→]
+900 noningentésimo[ →→]
+1000 milésimo[ →→]
+2000 ←%x2← milésimo[ →→]
+%x2
+0 cero
+1 un
+2 =%cardinal=
+21 veintiún
+22 =%cardinal=
+30 treinta[ y →→]
+40 cuarenta[ y →→]
+50 cincuenta[ y →→]
+60 sesenta[ y →→]
+70 setenta[ y →→]
+80 ochenta[ y →→]
+90 noventa[ y →→]
+100 cien
+101 ciento →→
+200 doscientos[ →→]
+300 trescientos[ →→]
+400 cuatrocientos[ →→]
+500 quinientos[ →→]
+600 seiscientos[ →→]
+700 setecientos[ →→]
+800 ochocientos[ →→]
+900 novecientos[ →→]
+1000 mil[ →→]
+2000 ←%x2← mil[ →→]
+@fa
+%cardinal
+0 صفر
+1 یک
+2 دو
+3 سه
+4 چهار
+5 پنج
+6 شش
+7 هفت
+8 هشت
+9 نه
+10 ده
+11 یازده
+12 دوازده
+13 سیزده
+14 چهارده
+15 پانزده
+16 شانزده
+17 هفده
+18 هجده
+19 نوزده
+20 بیست[ و →→]
+30 سی[ و →→]
+40 چهل[ و →→]
+50 پنجاه[ و →→]
+60 شصت[ و →→]
+70 هفتاد[ و →→]
+80 هشتاد[ و →→]
+90 نود[ و →→]
+100 صد[ و →→]
+200 دویست[ و →→]
+300 سیصد[ و →→]
+400 چهارصد[ و →→]
+500 پانصد[ و →→]
+600 ششصد[ و →→]
+700 هفتصد[ و →→]
+800 هشتصد[ و →→]
+900 نهصد[ و →→]
+1000 ←← هزار[ و →→]
+%ordinal
+0 =%cardinal=
+1 اول
+2 دوم
+3 سوم
+4 =%cardinal=م
+20 بیست→%x1→
+30 سی→%x2→
+40 چهل→%x1→
+50 پنجاه→%x1→
+60 شصت→%x1→
+70 هفتاد→%x1→
+80 هشتاد→%x1→
+90 نود→%x1→
+100 صد→%x1→
+200 دویست→%x1→
+300 سیصد→%x1→
+400 چهارصد→%x1→
+500 پانصد→%x1→
+600 ششصد→%x1→
+700 هفتصد→%x1→
+800 هشتصد→%x1→
+900 نهصد→%x1→
+1000 ←%cardinal← هزار→%x1→
+%x1
+0 م
+1 ' و یکم
+2 ' و =%ordinal=
+%x2
+0 ‌ام
+1 ' و یکم
+2 ' و =%ordinal=
+@fr
+%cardinal
+0 zéro
+1 un
+2 deux
+3 trois
+4 quatre
+5 cinq
+6 six
+7 sept
+8 huit
+9 neuf
+10 dix
+11 onze
+12 douze
+13 treize
+14 quatorze
+15 quinze
+16 seize
+17 dix-→→
+20 vingt[→%x2→]
+30 trente[→%x2→]
+40 quarante[→%x2→]
+50 cinquante[→%x2→]
+60/20 soixante[→%x2→]
+80/20 quatre-vingt→%x3→
+100 cent[ →→]
+200 ←← cent→%x4→
+1000 mille[ →→]
+2000 ←%x5← mille[ →→]
+%ordinal
+0 zéroième
+1 premier
+2 =%x6=
+%x2
+1 ' et un
+2 -=%cardinal=
+11 ' et onze
+12 -=%cardinal=
+%x3
+0 s
+1 -=%cardinal=
+%x4
+0 s
+1 ' =%cardinal=
+%x5
+0 =%cardinal=
+80/20 quatre-vingt[-→→]
+100 cent[ →→]
+200 ←← cent[ →→]
+1000 =%cardinal=
+%x6
+1 unième
+2 deuxième
+3 troisième
+4 quatrième
+5 cinquième
+6 sixième
+7 septième
+8 huitième
+9 neuvième
+10 dixième
+11 onzième
+12 douzième
+13 treizième
+14 quatorzième
+15 quinzième
+16 seizième
+17 dix-→→
+20 vingtième
+21 vingt→%x7→
+30 trentième
+31 trente→%x7→
+40 quarantième
+41 quarante→%x7→
+50 cinquantième
+51 cinquante→%x7→
+60 soixantième
+61/20 soixante→%x7→
+80/20 quatre-vingt→%x8→
+100 cent→%x9→
+200 ←%cardinal← cent→%x9→
+1000 mill→%x10→
+2000 ←%x5← mill→%x10→
+%x7
+1 ' et unième
+2 -=%x6=
+11 ' et onzième
+12 -=%x6=
+%x8
+0 ième
+1 -=%x6=
+%x9
+0 ième
+1 ' =%x6=
+%x10
+0 ième
+1 e =%x6=
+@hi
+%cardinal
+0 शून्य
+1 एक
+2 दो
+3 तीन
+4 चार
+5 पाँच
+6 छह
+7 सात
+8 आठ
+9 नौ
+10 दस
+11 ग्यारह
+12 बारह
+13 तेरह
+14 चौदह
+15 पन्द्रह
+16 सोलह
+17 सत्रह
+18 अठारह
+19 उन्नीस
+20 बीस
+21 इक्कीस
+22 बाईस
+23 तेईस
+24 चौबीस
+25 पच्चीस
+26 छब्बीस
+27 सत्ताईस
+28 अट्ठाईस
+29 उनतीस
+30 तीस
+31 इकतीस
+32 बत्तीस
+33 तैंतीस
+34 चौंतीस
+35 पैंतीस
+36 छत्तीस
+37 सैंतीस
+38 अड़तीस
+39 उनतालीस
+40 चालीस
+41 इकतालीस
+42 बयालीस
+43 तैंतालीस
+44 चौवालीस
+45 पैंतालीस
+46 छियालीस
+47 सैंतालीस
+48 अड़तालीस
+49 उनचास
+50 पचास
+51 इक्यावन
+52 बावन
+53 तिरेपन
+54 चौवन
+55 पचपन
+56 छप्पन
+57 सत्तावन
+58 अट्ठावन
+59 उनसठ
+60 साठ
+61 इकसठ
+62 बासठ
+63 तिरेसठ
+64 चौंसठ
+65 पैंसठ
+66 छियासठ
+67 सड़सठ
+68 अड़सठ
+69 उनहत्तर
+70 सत्तर
+71 इकहत्तर
+72 बहत्तर
+73 तिहत्तर
+74 चौहत्तर
+75 पचहत्तर
+76 छिहत्तर
+77 सतहत्तर
+78 अठहत्तर
+79 उनासी
+80 अस्सी
+81 इक्यासी
+82 बयासी
+83 तिरासी
+84 चौरासी
+85 पचासी
+86 छियासी
+87 सत्तासी
+88 अट्ठासी
+89 नवासी
+90 नब्बे
+91 इक्यानबे
+92 बानबे
+93 तिरानबे
+94 चौरानबे
+95 पंचानबे
+96 छियानबे
+97 सत्तानबे
+98 अट्ठानबे
+99 निन्यानबे
+100 ←← सौ[ →→]
+1000 ←← हज़ार[ →→]
+100000 ←← लाख[ →→]
+%ordinal
+0 शून्यवाँ
+1 पहला
+2 दूसरा
+3 तीसरा
+4 चौथा
+5 पाँचवाँ
+6 छठा
+7 =%cardinal=वाँ
+@id
+%cardinal
+0 nol
+1 satu
+2 dua
+3 tiga
+4 empat
+5 lima
+6 enam
+7 tujuh
+8 delapan
+9 sembilan
+10 sepuluh
+11 sebelas
+12 →→ belas
+20 ←← puluh[ →→]
+100 seratus[ →→]
+200 ←← ratus[ →→]
+1000 seribu[ →→]
+2000 ←← ribu[ →→]
+%ordinal
+0 ke=%cardinal=
+1 pertama
+2 ke=%cardinal=
+@it
+%cardinal
+0 zero
+1 uno
+2 due
+3 tre
+4 quattro
+5 cinque
+6 sei
+7 sette
+8 otto
+9 nove
+10 dieci
+11 undici
+12 dodici
+13 tredici
+14 quattordici
+15 quindici
+16 sedici
+17 diciassette
+18 diciotto
+19 diciannove
+20 vent→%x2→
+30 trent→%x3→
+40 quarant→%x3→
+50 cinquant→%x3→
+60 sessant→%x3→
+70 settant→%x3→
+80 ottant→%x3→
+90 novant→%x3→
+100 cent→%x4→
+200 ←←cent→%x4→
+1000 mille[→→]
+2000 ←%x5←mila[→→]
+%ordinal
+0 zeresimo
+1 primo
+2 secondo
+3 terzo
+4 quarto
+5 quinto
+6 sesto
+7 settimo
+8 ottavo
+9 nono
+10 decimo
+11 undicesimo
+12 dodicesimo
+13 tredicesimo
+14 quattordicesimo
+15 quindicesimo
+16 sedicesimo
+17 diciassettesimo
+18 diciottesimo
+19 diciannovesimo
+20 vent→%x6→
+30 trent→%x7→
+40 quarant→%x7→
+50 cinquant→%x7→
+60 sessant→%x7→
+70 settant→%x7→
+80 ottant→%x7→
+90 novant→%x7→
+100 cent→%x8→
+200 ←%x9←cent→%x8→
+1000 mille→%x10→
+2000 ←%x9←mille→%x10→
+2001 ←%x9←mila→%x10→
+%x2
+0 i
+1 uno
+2 idue
+3 itré
+4 i=%cardinal=
+8 otto
+9 inove
+%x3
+0 a
+1 uno
+2 adue
+3 atré
+4 a=%cardinal=
+8 otto
+9 anove
+%x4
+0 o
+1 ouno
+2 odue
+3 otré
+4 o=%cardinal=
+8 otto
+9 o=%cardinal=
+80 =%cardinal=
+90 o=%cardinal=
+%x5
+0 =%x9=
+20 vent→%x11→
+30 trent→%x12→
+40 quarant→%x12→
+50 cinquant→%x12→
+60 sessant→%x12→
+70 settant→%x12→
+80 ottant→%x12→
+90 novant→%x12→
+100 cent→%x13→
+200 ←←cent→%x13→
+%x6
+0 esimo
+1 unesimo
+2 iduesimo
+3 itreesimo
+4 iquattresimo
+5 icinquesimo
+6 iseiesimo
+7 isettesimo
+8 ottesimo
+9 inovesimo
+10 =%ordinal=
+%x7
+0 esimo
+1 unesimo
+2 aduesimo
+3 atreesimo
+4 aquattresimo
+5 acinquesimo
+6 aseiesimo
+7 asettesimo
+8 ottesimo
+9 anovesimo
+10 =%ordinal=
+%x8
+0 esimo
+1 unesimo
+2 oduesimo
+3 otreesimo
+4 oquattresimo
+5 ocinquesimo
+6 oseiesimo
+7 osettesimo
+8 ottesimo
+9 onovesimo
+10 o=%ordinal=
+%x9
+0 zero
+1 un
+2 =%cardinal=
+20 vent→%x14→
+30 trent→%x15→
+40 quarant→%x15→
+50 cinquant→%x15→
+60 sessant→%x15→
+70 settant→%x15→
+80 ottant→%x15→
+90 novant→%x15→
+100 cent→%x16→
+200 ←←cent→%x16→
+1000 mille[→→]
+2000 ←%x5←mila[→→]
+%x10
+0 simo
+1 unesimo
+2 duesimo
+3 treesimo
+4 quattresimo
+5 cinquesimo
+6 seiesimo
+7 settesimo
+8 ottesimo
+9 novesimo
+10 =%ordinal=
+%x11
+0 =%x14=
+3 itre
+4 =%x14=
+%x12
+0 =%x15=
+3 atre
+4 =%x15=
+%x13
+0 =%x16=
+3 otre
+4 =%x16=
+%x14
+0 i
+1 un
+2 =%x2=
+%x15
+0 a
+1 un
+2 =%x3=
+%x16
+0 o
+1 ouno
+2 odue
+3 otré
+4 o=%cardinal=
+8 otto
+9 o=%cardinal=
+80 =%cardinal=
+90 o=%cardinal=
+@pt
+%cardinal
+0 zero
+1 um
+2 dois
+3 três
+4 quatro
+5 cinco
+6 seis
+7 sete
+8 oito
+9 nove
+10 dez
+11 onze
+12 doze
+13 treze
+14 catorze
+15 quinze
+16 dezesseis
+17 dezessete
+18 dezoito
+19 dezenove
+20 vinte[ e →→]
+30 trinta[ e →→]
+40 quarenta[ e →→]
+50 cinquenta[ e →→]
+60 sessenta[ e →→]
+70 setenta[ e →→]
+80 oitenta[ e →→]
+90 noventa[ e →→]
+100 cem
+101 cento e →→
+200 duzentos[ e →→]
+300 trezentos[ e →→]
+400 quatrocentos[ e →→]
+500 quinhentos[ e →→]
+600 seiscentos[ e →→]
+700 setecentos[ e →→]
+800 oitocentos[ e →→]
+900 novecentos[ e →→]
+1000 mil[→%x2→]
+2000 ←← mil[→%x2→]
+%ordinal
+0 zero
+1 primeiro
+2 segundo
+3 terceiro
+4 quarto
+5 quinto
+6 sexto
+7 sétimo
+8 oitavo
+9 nono
+10 décimo[ →→]
+20 vigésimo[ →→]
+30 trigésimo[ →→]
+40 quadragésimo[ →→]
+50 quinquagésimo[ →→]
+60 sexagésimo[ →→]
+70 septuagésimo[ →→]
+80 octogésimo[ →→]
+90 nonagésimo[ →→]
+100 centésimo[ →→]
+200 ducentésimo[ →→]
+300 tricentésimo[ →→]
+400 quadringentésimo[ →→]
+500 quingentésimo[ →→]
+600 sexcentésimo[ →→]
+700 septingentésimo[ →→]
+800 octingentésimo[ →→]
+900 noningentésimo[ →→]
+1000 milésimo[ →→]
+2000 ←%cardinal← milésimo[ →→]
+%x2
+0 ' e =%cardinal=
+100 →%x3→=%cardinal=
+%x3
+0 ' e 
+1 ' 
+@th
+%cardinal
+0 ศูนย์
+1 หนึ่ง
+2 สอง
+3 สาม
+4 สี่
+5 ห้า
+6 หก
+7 เจ็ด
+8 แปด
+9 เก้า
+10 สิบ[→%x2→]
+20 ยี่สิบ[→%x2→]
+30 ←←สิบ[→%x2→]
+100 ←←ร้อย[→→]
+1000 ←←พัน[→→]
+10000 ←←หมื่น[→→]
+100000 ←←แสน[→→]
+%ordinal
+0 ที่=%cardinal=
+%x2
+1 เอ็ด
+2 =%cardinal=
+@tr
+%cardinal
+0 sıfır
+1 bir
+2 iki
+3 üç
+4 dört
+5 beş
+6 altı
+7 yedi
+8 sekiz
+9 dokuz
+10 on[ →→]
+20 yirmi[ →→]
+30 otuz[ →→]
+40 kırk[ →→]
+50 elli[ →→]
+60 altmış[ →→]
+70 yetmiş[ →→]
+80 seksen[ →→]
+90 doksan[ →→]
+100 yüz[ →→]
+200 ←← yüz[ →→]
+1000 bin[ →→]
+2000 ←← bin[ →→]
+%ordinal
+0 sıfırıncı
+1 birinci
+2 ikinci
+3 üçüncü
+4 dördüncü
+5 beşinci
+6 altıncı
+7 yedinci
+8 sekizinci
+9 dokuzuncu
+10 on→%x2→
+20 yirmi→%x3→
+30 otuz→%x2→
+40 kırk→%x4→
+50 elli→%x3→
+60 altmış→%x4→
+70 yetmiş→%x5→
+80 seksen→%x5→
+90 doksan→%x4→
+100 yüz→%x6→
+200 ←%x7← yüz→%x6→
+1000 bin→%x5→
+2000 ←%x7← bin→%x5→
+%x2
+0 uncu
+1 ' =%ordinal=
+%x3
+0 nci
+1 ' =%ordinal=
+%x4
+0 ıncı
+1 ' =%ordinal=
+%x5
+0 inci
+1 ' =%ordinal=
+%x6
+0 üncü
+1 ' =%ordinal=
+%x7
+0 =%cardinal=
+@vi
+%cardinal
+0 không
+1 một
+2 hai
+3 ba
+4 bốn
+5 năm
+6 sáu
+7 bảy
+8 tám
+9 chín
+10 mười[ →%x2→]
+20 ←← mươi[ →%x3→]
+100 ←← trăm[ →%x4→]
+1000 ←← nghìn[ →%x5→]
+%ordinal
+0 thứ =%cardinal=
+1 thứ nhất
+2 thứ nhì
+3 thứ =%cardinal=
+4 thứ tư
+5 thứ =%cardinal=
+%x2
+0 =%cardinal=
+5 lăm
+6 =%cardinal=
+%x3
+0 =%cardinal=
+1 mốt
+2 =%x2=
+4 tư
+5 =%x2=
+%x4
+0 lẻ =%cardinal=
+10 =%cardinal=
+%x5
+0 không trăm =%x4=
+100 =%cardinal=

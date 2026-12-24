@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, burst, documentText, settle } from './helpers/editor';
+import { boot, burst, documentText, ribbonTool, settle } from './helpers/editor';
 import { expectNoMessage, toast } from './helpers/messages';
 
 /* Issue #345 — encrypted packages and document protection through the
@@ -135,8 +135,8 @@ test('forms protection: typing outside a field is refused, inside it lands', asy
     await select(page, [0, 0], [0, 0]);
     await expect(page.locator('.nge-protection')).toContainText('Filling in forms');
     /* Track Changes / Accept / Reject are locked by the protection. */
-    await expect(page.getByRole('button', { name: 'Track changes' })).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Accept all revisions' })).toBeDisabled();
+    await expect(await ribbonTool(page, 'Review', 'Track changes')).toBeDisabled();
+    await expect(await ribbonTool(page, 'Review', 'Accept all revisions')).toBeDisabled();
 
     const before = await documentText(page);
     expect(before).toContain('Please fill in the form below.');

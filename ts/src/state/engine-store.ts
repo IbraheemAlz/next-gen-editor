@@ -406,6 +406,13 @@ export type SelectedImageForKeys = Pick<
     'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'rtl'
 >;
 
+/** Issue #863 — the selected picture or shape as the page shows it, for the
+ *  tabs of the ribbon that are about it. */
+export function selectedObject(): ImageRectCss | undefined {
+    const sel = selectedImageSig();
+    return sel ? imageRectsSig().find((r) => sameImageAddr(r, sel)) : undefined;
+}
+
 /** Issue #554 — the selected picture's current rect, for the non-reactive
  *  key path (`undefined` when nothing is selected or the engine no longer
  *  lists it). Issue #506 — one the rect query has not listed yet answers
@@ -413,7 +420,7 @@ export type SelectedImageForKeys = Pick<
 export function selectedImageForKeys(): SelectedImageForKeys | undefined {
     const sel = selectedImageSig();
     if (!sel) return undefined;
-    const listed = imageRectsSig().find((r) => sameImageAddr(r, sel));
+    const listed = selectedObject();
     if (listed) return listed;
     if (sel.unlisted) {
         return {

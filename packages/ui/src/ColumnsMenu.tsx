@@ -18,6 +18,7 @@ import {
 } from './columnsModel';
 import { ColumnsDialog } from './ColumnsDialog';
 import { createMenu } from './createMenu';
+import { Chevron } from './icons';
 import { ColumnsIcon } from './layoutIcons';
 import { differ, sectionWords } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
@@ -61,21 +62,21 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
     };
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-layout__btn"
+                class="nge-btn"
                 type="button"
                 title={gate.title(`Lay ${sectionWords(state.sectionGeometry())} out in columns`)}
                 disabled={columns() === undefined || gate.locked()}
                 {...menu.trigger}
             >
-                <ColumnsIcon columns={current() ?? 'more'} size={16} />
-                <span>Columns</span>
-                <span aria-hidden="true">▾</span>
+                <ColumnsIcon columns={current() ?? 'more'} size={20} />
+                <span class="nge-btn__word">Columns</span>
+                <Chevron />
             </button>
             <Show when={menu.open() ? columns() : undefined}>
                 {(c) => (
-                    <ul class="nge-layout-menu__list nge-layout-menu__list--narrow" {...menu.list}>
+                    <ul class="nge-menu" {...menu.list}>
                         <For each={COLUMN_PRESETS}>
                             {(p) => {
                                 const fits = () => presetFits(c().textWidth, p.count);
@@ -84,7 +85,7 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
                                         <button
                                             role="menuitemradio"
                                             aria-checked={current() === p.id}
-                                            class="nge-layout-menu__item nge-layout-menu__item--icon"
+                                            class="nge-menu__item"
                                             type="button"
                                             disabled={!fits()}
                                             title={
@@ -101,11 +102,11 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
                                 );
                             }}
                         </For>
-                        <li role="separator" class="nge-layout-menu__sep" />
+                        <li role="separator" class="nge-menu__separator" />
                         <li role="none">
                             <button
                                 role="menuitem"
-                                class="nge-layout-menu__item nge-layout-menu__item--icon"
+                                class="nge-menu__item"
                                 type="button"
                                 onClick={() => {
                                     menu.close();

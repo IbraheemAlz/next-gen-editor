@@ -71,9 +71,9 @@ async function seed(page: Page): Promise<void> {
 }
 
 /** Park the engine's caret at the very top of the document, far from the
- *  picture. Object selection is shell-side: the engine's caret stays where
- *  it was, and a key that fell through to it (the pre-#554 behaviour) acted
- *  THERE - Delete ate the first letter of `above`, Up / Left stayed in it.
+ *  picture. A key that acted on the caret and not on the picture (the
+ *  pre-#554 behaviour) acted THERE - Delete ate the first letter of `above`,
+ *  Up / Left stayed in it.
  *  Right after an insert the caret sits just after the picture, which would
  *  make Backspace and the arrows pass by accident. */
 async function parkCaretAtTop(page: Page): Promise<void> {
@@ -144,7 +144,7 @@ test.describe('an inserted picture (#506, #554)', () => {
         expect(await documentText(page)).toContain('above');
     });
 
-    test('a click then Delete in one synchronous burst resolves against the shell-side selection', async ({
+    test('a click then Delete in one synchronous burst takes the clicked picture', async ({
         page,
     }) => {
         await insertPng(page, RED);
@@ -374,10 +374,9 @@ test.describe('with a picture selected, typing and Enter act AFTER it (#780)', (
         expect(await textWithPictures(page)).toBe(`xxL${PIC}Ryy`);
     });
 
-    /* The click's shell-side selection and the key that follows it are
-       resolved synchronously, ahead of the `beforeinput` the same key
-       causes: with the planner's commands deferred by even a task, the `Z`
-       would be inserted at the parked caret (in front of `xx`). */
+    /* The click's command and the key's are posted in their own tasks, in this
+       order: with the first deferred by even a task, the `Z` would be
+       inserted at the parked caret (in front of `xx`). */
     test('a click, a letter and Enter in ONE synchronous burst still act behind the picture', async ({
         page,
     }) => {

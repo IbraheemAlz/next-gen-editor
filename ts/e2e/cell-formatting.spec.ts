@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { pickTableSize } from './helpers/tables';
 
 /* Issue #509 - formatting inside and across table cells, end to end through
@@ -224,7 +224,7 @@ test('the real UI: a bullet on a cell paragraph paints a marker', async ({ page 
     await expect.poll(async () => (await ink()) - before).toBeGreaterThan(15);
 
     /* Remove list takes it away again. */
-    await page.getByRole('button', { name: 'Remove list' }).click();
+    await (await ribbonTool(page, 'Home', 'Remove list')).click();
     await settle(page);
     await expect.poll(async () => Math.abs((await ink()) - before)).toBeLessThan(15);
 });

@@ -25,10 +25,7 @@ pub(crate) type ColorKey = (String, u16);
 /// Every glyph run `page` paints, markers and line numbers included.
 pub(crate) fn for_each_run(page: &PageBox, f: &mut impl FnMut(&VisualRun)) {
     let mut collect = |para: &ParagraphBox| {
-        if let Some(marker) = &para.marker {
-            f(&marker.run);
-        }
-        for run in para.lines.iter().flat_map(|l| &l.runs) {
+        for run in para.painted_lines().flat_map(|l| &l.runs) {
             f(run);
         }
     };
@@ -48,7 +45,7 @@ pub(crate) fn for_each_run(page: &PageBox, f: &mut impl FnMut(&VisualRun)) {
         }
     });
     for n in &page.decor.line_numbers {
-        f(&n.run);
+        n.line.runs.iter().for_each(&mut *f);
     }
 }
 
@@ -234,11 +231,7 @@ pub(crate) fn paint(
             }
         }
     };
-    if let Some(m) = &para.marker {
-        let baseline = para_y + m.origin.y + m.baseline;
-        paint_run(&m.run, para_x + m.origin.x, baseline);
-    }
-    for line in &para.lines {
+    for line in para.painted_lines() {
         let baseline = para_y + line.origin.y + line.baseline;
         let mut x = para_x + line.origin.x;
         for run in &line.runs {

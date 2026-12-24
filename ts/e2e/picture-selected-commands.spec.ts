@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, burst, openTab, settle, type BurstStep } from './helpers/editor';
+import { boot, burst, openTab, ribbonTool, settle, type BurstStep } from './helpers/editor';
 import { crash } from './helpers/event-log';
 import { GREEN, RED, clickRect, images, insertPng, waitForImages } from './helpers/images';
 import { INSERTS, labelled } from './helpers/inserts';
@@ -126,8 +126,7 @@ test('a double click, a right click and a crash leave the picture selected', asy
     await crash(page);
     await expect(handles(page)).toHaveCount(1);
 
-    await openTab(page, 'Insert');
-    await page.locator(labelled('Horizontal line')).click();
+    await (await ribbonTool(page, 'Insert', 'Horizontal line')).click();
     await settle(page);
     expect(outline(await savedXml(page))).toEqual(['first', 'be[picture][line]hind']);
 });

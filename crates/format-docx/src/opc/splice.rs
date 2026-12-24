@@ -25,9 +25,8 @@ use crate::opc::rows::{
     CONTENT_TYPES_PART, NewRel, NewType, RelIds, add_content_types, add_relationships,
 };
 use engine::SourcePackage;
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 use zip::ZipArchive;
-use zip::write::{SimpleFileOptions, ZipWriter};
 
 pub(crate) const STYLES_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
@@ -171,20 +170,7 @@ pub fn add_style_parts(docx: &[u8], package: &SourcePackage) -> Result<Vec<u8>, 
         entries.push((part.name.to_string(), part.data.to_vec()));
     }
 
-    let extra_bytes: usize = extras.iter().map(|p| p.data.len()).sum();
-    let mut buf = Vec::with_capacity(docx.len() + extra_bytes);
-    {
-        let mut zip = ZipWriter::new(Cursor::new(&mut buf));
-        let opts = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(0o644);
-        for (name, data) in &entries {
-            zip.start_file(name, opts)?;
-            zip.write_all(data)?;
-        }
-        zip.finish()?;
-    }
-    Ok(buf)
+    crate::opc::zipped(&entries)
 }
 
 #[cfg(test)]
@@ -344,12 +330,18 @@ mod tests {
             }],
             ..Default::default()
         }));
-        let opened = crate::build_clipboard_fragment_docx(&doc, Some(&package)).expect("build");
+        let opened =
+            crate::build_clipboard_fragment_docx(&doc, Some(&package), &crate::StoryPart::Body)
+                .expect("build");
         let doc = crate::read_docx(&opened).expect("read").document;
         let styles_of = |doc: &DocumentTree| {
             let fragment = doc.clipboard_fragment(doc.blocks.iter().cloned().collect());
-            let docx =
-                crate::build_clipboard_fragment_docx(&fragment, Some(&package)).expect("build");
+            let docx = crate::build_clipboard_fragment_docx(
+                &fragment,
+                Some(&package),
+                &crate::StoryPart::Body,
+            )
+            .expect("build");
             String::from_utf8(entry(&zip_entries(&docx), "word/styles.xml").to_vec()).expect("text")
         };
         assert_eq!(styles_of(&doc), styles);

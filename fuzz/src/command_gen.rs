@@ -1225,9 +1225,9 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
         },
         10 => Command::SetParagraphIndent {
             range: Some(range(u)),
-            start_pt: points_or_hostile(u, 200),
-            end_pt: points_or_hostile(u, 200),
-            first_line_pt: points_or_hostile(u, 200),
+            start_pt: Some(points_or_hostile(u, 200)),
+            end_pt: Some(points_or_hostile(u, 200)),
+            first_line_pt: Some(points_or_hostile(u, 200)),
         },
         // ---- table --------------------------------------------------------------
         11 => Command::InsertTable {
@@ -1424,7 +1424,7 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
     let at = maybe_pos(u);
     if u.ratio(1, 5).unwrap_or(false) {
         return Command::SetSectionDirection {
-            at: Some(at),
+            at,
             direction: if u.ratio(1, 2).unwrap_or(false) {
                 Direction::Rtl
             } else {
@@ -1444,7 +1444,7 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
         _ => 0,
     };
     Command::SetColumns {
-        at: Some(at),
+        at,
         count,
         gutter_pt: unsigned_points_or_hostile(u, 40),
         cols: (0..listed)
@@ -2777,9 +2777,11 @@ mod tests {
     }
 
     /// Issue #599 (`repro_599_paste_html_nbsp`) - every `&nbsp;` of the
-    /// pasted shapes lands as its own U+00A0 (3 + 4 + the blank line's 1 +
-    /// the cell's 1 + the three spellings' 3 = 12), none collapsed into an
-    /// ASCII space and no `&nbsp;`-only paragraph / cell dropped.
+    /// pasted shapes lands as its own U+00A0 (3 + 4 + the cell's 1 + the
+    /// three spellings' 3 = 11), none collapsed into an ASCII space and no
+    /// `&nbsp;`-only cell dropped. The blank line is Word's
+    /// `<o:p>&nbsp;</o:p>`, the mark of a paragraph without text (issue
+    /// #1042): the paragraph lands and holds nothing.
     #[test]
     fn paste_html_nbsp_lands_every_no_break_space() {
         let (mut engine, events) = apply_scenario(Scenario::PasteHtmlNbsp);
@@ -2796,7 +2798,7 @@ mod tests {
             .expect("the save re-reads")
             .document
             .to_plain_text();
-        assert_eq!(plain.matches('\u{a0}').count(), 12, "{plain:?}");
+        assert_eq!(plain.matches('\u{a0}').count(), 11, "{plain:?}");
         assert!(plain.contains("a\u{a0}\u{a0}\u{a0}b"), "{plain:?}");
         assert!(
             plain.contains("\u{a0}\u{a0}\u{a0}\u{a0}indented"),

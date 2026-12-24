@@ -18,19 +18,36 @@ export interface Pt {
 }
 
 /** The point a connector leaves from: the leading edge of the comment's
- *  FIRST rect in reading direction (left for LTR, right for RTL), at the
- *  rect's vertical middle. A point comment's 3 pt marker is its own first
- *  rect, so its leading edge is the marker. `undefined` when the comment
- *  has no rect (its anchor is beyond the laid-out band). */
+ *  FIRST rect in reading direction (left for LTR, right for RTL), at its
+ *  foot: through the middle of the line it struck the words out. A point
+ *  comment's 3 pt marker is its own first rect, so its leading edge is the
+ *  marker. `undefined` when the comment has no rect (its anchor is beyond the
+ *  laid-out band). */
 export function anchorPoint(rects: readonly BoxRect[], rtl: boolean): Pt | undefined {
     const r = rects[0];
     if (!r) return undefined;
-    return { x: rtl ? r.x + r.w : r.x, y: r.y + r.h / 2 };
+    return { x: rtl ? r.x + r.w : r.x, y: r.y + r.h };
 }
 
-/** Dotted leader: a horizontal run from the anchor to `elbowX` (the
- *  page's margin edge on the rail's side), then a straight line to the
- *  rail edge at the card's height. All coordinates in one space. */
+/** How far in front of the rail a leader turns at the latest. */
+const TURN_BEFORE_RAIL = 24;
+
+/** Where a leader turns towards its card: at the edge of the page on the
+ *  rail's side, and in front of the rail where the page is wider than its
+ *  window and that edge lies behind it. */
+export function elbowX(
+    page: { left: number; right: number },
+    rail: { left: number; right: number },
+    railOnRight: boolean,
+): number {
+    return railOnRight
+        ? Math.min(page.right, rail.left - TURN_BEFORE_RAIL)
+        : Math.max(page.left, rail.right + TURN_BEFORE_RAIL);
+}
+
+/** Dotted leader: a horizontal run from the anchor to `elbowX`, then a
+ *  straight line to the rail edge at the card's height. All coordinates in
+ *  one space. */
 export function connectorPath(anchor: Pt, elbowX: number, railX: number, cardY: number): string {
     /* The elbow never lies behind the anchor relative to the rail. */
     const towardRight = railX >= anchor.x;
@@ -83,4 +100,24 @@ export function activeCommentId(
         if (!best || comparePos(c.range.start, best.range.start) >= 0) best = c;
     }
     return best ? best.id : null;
+}
+
+/** The comment before or after the one the caret is in, else before or after
+ *  the caret; past the last one the first again. `comments` in document
+ *  order. */
+export function commentBeside(
+    caret: LogicalPos | undefined,
+    active: number | null,
+    comments: readonly { id: number; range: LogicalRange }[],
+    forward: boolean,
+): number | undefined {
+    const n = comments.length;
+    if (n === 0) return undefined;
+    const at = comments.findIndex((c) => c.id === active);
+    if (at >= 0) return comments[(at + (forward ? 1 : n - 1)) % n]!.id;
+    const after = caret
+        ? comments.findIndex((c) => comparePos(c.range.start, caret) > 0)
+        : 0;
+    const next = after < 0 ? n : after;
+    return comments[(forward ? next : next - 1 + n) % n]!.id;
 }

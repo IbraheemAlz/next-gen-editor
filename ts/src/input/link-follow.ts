@@ -16,6 +16,22 @@ const CLICK_SLOP_PX = 4;
 const followKey = (e: MouseEvent | KeyboardEvent): boolean =>
     (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
 
+/** Open an address beside the editor, or take the caret to a bookmark. */
+export async function followLink(
+    client: EngineClient,
+    to: { url: string } | { place: string },
+): Promise<void> {
+    if ('url' in to) {
+        openExternalLink(to.url);
+        return;
+    }
+    await client.dispatch({
+        type: 'GO_TO_PLACE',
+        place: { type: 'BOOKMARK', name: to.place },
+        select: false,
+    });
+}
+
 export function attachLinkFollow(
     canvas: HTMLCanvasElement,
     client: EngineClient,
@@ -39,14 +55,8 @@ export function attachLinkFollow(
         if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > CLICK_SLOP_PX) return;
         void leadsTo(toLocal(e))
             .then(async (to) => {
-                if (to?.type === 'URL') openExternalLink(to.url);
-                if (to?.type === 'PLACE') {
-                    await client.dispatch({
-                        type: 'GO_TO_PLACE',
-                        place: { type: 'BOOKMARK', name: to.name },
-                        select: false,
-                    });
-                }
+                if (to?.type === 'URL') await followLink(client, to);
+                if (to?.type === 'PLACE') await followLink(client, { place: to.name });
             })
             .catch(failed);
     };

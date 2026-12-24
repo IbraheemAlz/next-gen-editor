@@ -5,7 +5,7 @@ use tsify_next::Tsify;
 
 use crate::command::{
     BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
-    PageBorderPages, PageOrientation,
+    ListKind, PageBorderPages, PageOrientation,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
@@ -495,6 +495,11 @@ pub enum Event {
         /// read-back for the UI only: the Tab key is decided by the engine
         /// itself (`Command::TabKey`, issue #664), never from this mirror.
         list_ilvl: Option<u8>,
+        /// Issue #863 — the kind of list every selected paragraph is in:
+        /// what the list buttons show as pressed. Absent: none, or they
+        /// differ.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        list_kind: Option<ListKind>,
         /// Issue #41 — the caret paragraph's `<w:pPr><w:pBdr>` per-edge
         /// borders, or `None` when the paragraph has no border set. Lets
         /// the paragraph border picker prefill each edge's style / width /
@@ -1405,9 +1410,9 @@ error_kinds! {
     /// its `<w:maxLength>` allows.
     FormFieldFull,
     /// Issue #865 — review mode is on and the engine cannot record this
-    /// change as a tracked one yet (a section's page borders or line
-    /// numbers, a drop cap). Nothing was changed: an edit the reviewer
-    /// cannot see is worse than none.
+    /// change as a tracked one yet (a drop cap, a page number's line in a
+    /// header or footer). Nothing was changed: an edit the reviewer cannot
+    /// see is worse than none.
     CannotTrackChange,
     /// Issue #47 — the page shows the Original
     /// ([`crate::MarkupView::Original`]), where an edit would not show.
@@ -1537,6 +1542,9 @@ pub enum ReadWarningKind {
     /// too damaged to read — issue #575); the detail names the class, the
     /// count how many. A save writes a `.docx`.
     LegacyContentNotImported,
+    /// Issue #805 — a `.html` file has pictures the document does not: one
+    /// entry per reason (the detail), the count how many.
+    PictureNotLoaded,
 }
 
 /// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:
@@ -1574,6 +1582,9 @@ pub enum PictureSkipReason {
     LinkedFile,
     /// No picture data at all.
     NoData,
+    /// Issue #968 - a drawing (a shape, a chart, SmartArt) that only the
+    /// document it was copied in can show; its text is pasted.
+    Drawing,
 }
 
 /// Issue #616 - `count` pictures of one paste that did not come across for
@@ -1794,6 +1805,15 @@ pub struct BridgeIndent {
 pub struct BridgeParagraphSpacing {
     pub before_pt: Option<f32>,
     pub after_pt: Option<f32>,
+    /// Issue #863 — the line spacing, as a multiple of single: also `None`
+    /// for an exact or a least height.
+    #[serde(default)]
+    pub line: Option<f32>,
+    /// Issue #863 — the leading and the trailing indent.
+    #[serde(default)]
+    pub start_pt: Option<f32>,
+    #[serde(default)]
+    pub end_pt: Option<f32>,
 }
 
 /// Issue #70 — which band SLOT a story edits, mirroring the page role
@@ -2543,6 +2563,24 @@ pub struct A11yRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub object: Option<A11yObjectRef>,
+    /// Issue #892 — the run is text of a link, and where that leads.
+    /// Neighbouring runs of one link carry the same value. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub link: Option<A11yLink>,
+}
+
+/// Issue #892 — where a link in the accessibility mirror leads. Only what the
+/// paragraph itself says: whether a place exists is asked when it is followed.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum A11yLink {
+    /// An address outside the document that may be opened.
+    Url { url: String },
+    /// The bookmark `name` of this document.
+    Place { name: String },
+    /// An address an editor does not open (a script, a local file).
+    Blocked { address: String },
 }
 
 /// Table node — mirrored as `<table role="table">` in the DOM. PR 3b
@@ -3133,6 +3171,7 @@ mod a11y_note_wire_tests {
             underline: false,
             note_ref,
             object: None,
+            link: None,
         }
     }
 

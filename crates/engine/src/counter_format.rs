@@ -9,11 +9,19 @@
 //! notes on the standard for what a page cannot show (MS-OI29500
 //! §17.18.59: the largest number each format writes).
 //!
-//! A format the editor has no glyphs or no verified spelling for (the CJK,
-//! Hindi, Thai and Korean ones) counts in digits: a readable number beats a
-//! row of stand-in boxes. Its token is kept, so a save writes it back.
+//! The formats that are a table (digits of a script, letters in their order,
+//! the numerals of East Asia) are [`counter_sets`], those in words
+//! [`counter_words`], in the language the caller names. Two count in digits
+//! because Word does: `bahtText` and `dollarText` (notes d, t).
 
 use serde::{Deserialize, Serialize};
+
+use crate::DateLanguage;
+
+#[path = "counter_sets.rs"]
+mod counter_sets;
+#[path = "counter_words.rs"]
+mod counter_words;
 
 /// The largest counter spelled as repeated letters or Roman numerals
 /// (Word's own largest "start at" value); past it, digits. Issue #422 — the
@@ -39,8 +47,14 @@ const ARABIC_ABJAD: &[char] = &[
     'ر', 'ش', 'ت', 'ث', 'خ', 'ذ', 'ض', 'ظ', 'غ',
 ];
 
-/// The Hebrew letters and their number values, largest first.
-const HEBREW: [(i64, char); 22] = [
+/// The Hebrew letters and their number values, largest first; five to nine
+/// hundred are the final forms.
+const HEBREW: [(i64, char); 27] = [
+    (900, 'ץ'),
+    (800, 'ף'),
+    (700, 'ן'),
+    (600, 'ם'),
+    (500, 'ך'),
     (400, 'ת'),
     (300, 'ש'),
     (200, 'ר'),
@@ -71,10 +85,14 @@ const HEBREW: [(i64, char); 22] = [
 /// past the largest number Word writes in a format. A format this function
 /// does not know reads as `decimal`; so does a negative number.
 ///
+/// `language` is the one of the text the number stands in. Only the formats
+/// [`has_words`] names ask for it.
+///
 /// Word also sets a zero-width non-joiner beside an Arabic number
 /// (MS-OI29500 w, x). It is left out: it changes nothing unless an Arabic
 /// letter of the level's own text touches the number.
-pub fn spell(format: &str, n: i64) -> String {
+pub fn spell(format: &str, n: i64, language: DateLanguage) -> String {
+    let tag = language.tag();
     match format {
         "none" | "bullet" => String::new(),
         _ if n < 0 => n.to_string(),
@@ -86,40 +104,89 @@ pub fn spell(format: &str, n: i64) -> String {
         "arabicAlpha" => letters(n, ARABIC_ALPHABET),
         "arabicAbjad" => letters(n, ARABIC_ABJAD),
         "hebrew1" => hebrew_numeral(n),
-        /* How Word goes on after the 22 letters is not verified. */
-        "hebrew2" if n <= HEBREW.len() as i64 => {
-            let letters: Vec<char> = HEBREW.iter().rev().map(|&(_, c)| c).collect();
-            self::letters(n, &letters)
-        }
+        "hebrew2" => hebrew_letters(n),
         "chicago" if n > 116 => String::new(),
         "chicago" => letters(n, &['*', '†', '‡', '§']),
-        "decimalEnclosedCircle" => match u32::try_from(n) {
-            /* U+2460 ① … U+2473 ⑳. */
-            Ok(n @ 1..=20) => char::from_u32(0x245F + n).into_iter().collect(),
-            _ => n.to_string(),
-        },
         "numberInDash" => format!("- {n} -"),
         "hex" if n > 0xFFFF => String::new(),
         "hex" => format!("{n:X}"),
-        "ordinal" => format!("{n}{}", ordinal_suffix(n)),
-        "cardinalText" | "ordinalText" if n > 999_999 => String::new(),
-        "cardinalText" => capitalized(cardinal_words(n as usize)),
-        "ordinalText" => capitalized(ordinal_words(n as usize)),
-        _ => n.to_string(),
+        "ordinal" => ordinal(n, tag),
+        "cardinalText" | "ordinalText" if n > counter_words::MAX_WORDS => String::new(),
+        "cardinalText" => capitalized(
+            counter_words::cardinal(tag, n).unwrap_or_else(|| cardinal_words(n as usize)),
+            tag,
+        ),
+        "ordinalText" => capitalized(
+            counter_words::ordinal(tag, n).unwrap_or_else(|| ordinal_words(n as usize)),
+            tag,
+        ),
+        "hindiCounting" => counter_words::cardinal("hi", n).unwrap_or_else(|| n.to_string()),
+        "thaiCounting" => counter_words::cardinal("th", n).unwrap_or_else(|| n.to_string()),
+        "vietnameseCounting" => counter_words::cardinal("vi", n).unwrap_or_else(|| n.to_string()),
+        _ => counter_sets::spell(format, n).unwrap_or_else(|| n.to_string()),
+    }
+}
+
+/// Whether a number in `format` depends on the language of its text.
+pub fn has_words(format: &str) -> bool {
+    matches!(format, "ordinal" | "cardinalText" | "ordinalText")
+}
+
+/// Issue #889 — `n` by the pattern of `<w:numFmt w:val="custom" w:format>`,
+/// which shows the first numbers (`001, 002, 003, ...`). Its first entry
+/// decides, as an XSLT `format` token does (ECMA-376 §17.9.17): zeros and a
+/// one are the least number of digits, in the digits of their script; a
+/// letter is the alphabet it begins (with a `ç` behind it the Turkish one);
+/// anything else is the format that writes 1 like this. What says nothing
+/// reads as `decimal`.
+pub fn spell_pattern(pattern: &str, n: i64, language: DateLanguage) -> String {
+    /* The digit zero of the scripts that have ten in a row. */
+    const ZEROS: [char; 9] = ['0', '٠', '۰', '०', '০', '੦', '๐', '໐', '０'];
+    let first = pattern
+        .split([',', '،', ';', ' '])
+        .find(|entry| !entry.is_empty())
+        .unwrap_or("1");
+    let digits = ZEROS.into_iter().find(|zero| {
+        let (end, one) = (first.chars().next_back(), *zero as u32 + 1);
+        end.map(u32::from) == Some(one) && first.chars().rev().skip(1).all(|c| c == *zero)
+    });
+    if let Some(zero) = digits
+        && n >= 0
+    {
+        /* The width comes from the file. */
+        let width = first.chars().count().min(20);
+        let own = |c: char| char::from_u32(zero as u32 + c.to_digit(10)?);
+        return format!("{n:0width$}").chars().filter_map(own).collect();
+    }
+    let alphabet = |letters: &str| {
+        let all: Vec<char> = letters.chars().collect();
+        self::letters(n, &all)
+    };
+    match first {
+        _ if n < 0 => n.to_string(),
+        "a" if pattern.contains('ç') => alphabet("abcçdefgğhıijklmnoöprsştuüvyz"),
+        "A" if pattern.contains('Ç') => alphabet("ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZ"),
+        "α" => alphabet("αβγδεζηθικλμνξοπρστυφχψω"),
+        "Α" => alphabet("ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"),
+        _ => {
+            let same = |format: &&PageNumFormat| spell(format.token(), 1, language) == first;
+            let format = PageNumFormat::ALL.iter().find(same).copied();
+            spell(format.unwrap_or_default().token(), n, language)
+        }
     }
 }
 
 /// Letter number `n` of `alphabet`; past its end the letters REPEAT — 26 is
 /// `z`, 27 `aa`, 28 `bb`, 53 `aaa` — it is not a base-26 number.
-fn letters(n: i64, alphabet: &[char]) -> String {
+fn letters<T: std::fmt::Display>(n: i64, alphabet: &[T]) -> String {
     if n > i64::from(MAX_LETTER_COUNTER) {
         return n.to_string();
     }
     let Some(index) = usize::try_from(n).ok().and_then(|n| n.checked_sub(1)) else {
         return String::new();
     };
-    let letter = alphabet[index % alphabet.len()];
-    std::iter::repeat_n(letter, index / alphabet.len() + 1).collect()
+    let letter = alphabet[index % alphabet.len()].to_string();
+    letter.repeat(index / alphabet.len() + 1)
 }
 
 /// The Roman numeral `n`, nothing for 0; from 4000 on the `M`s repeat.
@@ -153,16 +220,19 @@ fn roman(n: i64) -> String {
     out
 }
 
-/// The Hebrew numeral `n`, nothing for 0; past 999 digits. 15 and 16 are
-/// written 9 + 6 and 9 + 7.
+/// The Hebrew numeral `n`, nothing for 0; the thousands are written as the
+/// ones are, past 9 999 digits. 15 and 16 are written 9 + 6 and 9 + 7.
 fn hebrew_numeral(n: i64) -> String {
-    if n > 999 {
+    if n > 9_999 {
         return n.to_string();
     }
-    let mut left = n;
-    let mut out = String::new();
+    let mut out = match n / 1000 {
+        0 => String::new(),
+        thousands => hebrew_numeral(thousands),
+    };
+    let mut left = n % 1000;
     for (value, letter) in HEBREW {
-        while left >= value && !(value == 10 && (15..=16).contains(&left)) {
+        if left >= value && !(value == 10 && (15..=16).contains(&left)) {
             out.push(letter);
             left -= value;
         }
@@ -170,14 +240,44 @@ fn hebrew_numeral(n: i64) -> String {
     out
 }
 
-fn ordinal_suffix(n: i64) -> &'static str {
-    match (n % 100, n % 10) {
-        (11..=13, _) => "th",
-        (_, 1) => "st",
-        (_, 2) => "nd",
-        (_, 3) => "rd",
-        _ => "th",
+/// Letter number `n` of the Hebrew alphabet; past its 22 letters the last
+/// one, tav, comes as often as the alphabet was gone through and then the
+/// letter of the rest (23 is `תא`).
+fn hebrew_letters(n: i64) -> String {
+    if n > i64::from(MAX_LETTER_COUNTER) {
+        return n.to_string();
     }
+    let alphabet: Vec<char> = HEBREW.iter().rev().map(|&(_, c)| c).take(22).collect();
+    let Some(index) = usize::try_from(n).ok().and_then(|n| n.checked_sub(1)) else {
+        return String::new();
+    };
+    let last = alphabet[alphabet.len() - 1];
+    let mut out: String = std::iter::repeat_n(last, index / alphabet.len()).collect();
+    out.push(alphabet[index % alphabet.len()]);
+    out
+}
+
+/// `n` as an ordinal number in digits (`1st`, `1er`). The marks are those of
+/// Unicode CLDR 48; a language that is not listed has the English ones.
+fn ordinal(n: i64, tag: &str) -> String {
+    let suffix = match tag {
+        "fr" if n == 1 => "er",
+        "fr" => "e",
+        "es" => ".º",
+        "it" | "pt" => "º",
+        "ar" | "de" | "fa" | "hi" | "tr" => ".",
+        "id" => return format!("ke-{n}"),
+        "th" => return format!("ที่ {n}"),
+        "vi" => return format!("thứ {n}"),
+        _ => match (n % 100, n % 10) {
+            (11..=13, _) => "th",
+            (_, 1) => "st",
+            (_, 2) => "nd",
+            (_, 3) => "rd",
+            _ => "th",
+        },
+    };
+    format!("{n}{suffix}")
 }
 
 /// `n` (below a million) in English: `twenty-one`, `one hundred five`.
@@ -244,11 +344,14 @@ fn ordinal_words(n: usize) -> String {
     format!("{head}{ordinal}")
 }
 
-fn capitalized(mut words: String) -> String {
-    if let Some(first) = words.get_mut(..1) {
-        first.make_ascii_uppercase();
+/// `words` with its first letter a capital one, as Word starts them.
+fn capitalized(words: String, tag: &str) -> String {
+    let mut chars = words.chars();
+    match chars.next() {
+        Some('i') if tag == "tr" => format!("İ{}", chars.as_str()),
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => words,
     }
-    words
 }
 
 /// One row per `ST_NumberFormat` value: the variant and its token.
@@ -259,7 +362,7 @@ macro_rules! page_number_formats {
         /// `ST_NumberFormat` value, so a section or a note setting the
         /// editor re-writes keeps the one it had. `custom` alone is
         /// missing: it means nothing without its `w:format` pattern, which
-        /// the editor does not model.
+        /// only a list level has here ([`spell_pattern`]).
         #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
         pub enum PageNumFormat {
             #[default]
@@ -355,150 +458,13 @@ page_number_formats! {
 }
 
 impl PageNumFormat {
-    /// The number `n` as this format writes it ([`spell`]).
-    pub fn render(self, n: u32) -> String {
-        spell(self.token(), i64::from(n))
+    /// The number `n` as this format writes it ([`spell`]) in a document in
+    /// `language` ([`crate::DocumentTree::text_language`]).
+    pub fn render(self, n: u32, language: DateLanguage) -> String {
+        spell(self.token(), i64::from(n), language)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::numbering::NumFmt;
-
-    /// What Word's page rendering of the probe document shows (2026-12-24,
-    /// section N2 and N3), row by row.
-    #[test]
-    fn counters_read_as_word_draws_them() {
-        for (format, from, shown) in [
-            ("lowerLetter", 25, &["y", "z", "aa", "bb"][..]),
-            ("upperLetter", 52, &["ZZ", "AAA"]),
-            ("upperRoman", 3998, &["MMMCMXCVIII", "MMMCMXCIX", "MMMM"]),
-            ("decimalZero", 9, &["09", "10"]),
-            ("lowerRoman", 0, &["", "i"]),
-            ("ordinal", 1, &["1st", "2nd"]),
-            ("ordinalText", 1, &["First", "Second"]),
-            ("cardinalText", 1, &["One", "Two"]),
-            ("arabicAlpha", 1, &["أ", "ب"]),
-            ("arabicAbjad", 1, &["أ", "ب"]),
-            ("hebrew1", 1, &["א", "ב"]),
-            ("numberInDash", 1, &["- 1 -", "- 2 -"]),
-            ("none", 1, &["", ""]),
-            ("decimalEnclosedCircle", 1, &["①", "②"]),
-            ("chicago", 1, &["*", "†"]),
-            ("hex", 1, &["1", "2"]),
-        ] {
-            for (n, shown) in (from..).zip(shown) {
-                assert_eq!(spell(format, n), *shown, "{format} {n}");
-                /* A list marker, a page number and a note mark alike. */
-                assert_eq!(NumFmt::from_token(format).spell(n as i32), *shown);
-                assert_eq!(PageNumFormat::from_token(format).render(n as u32), *shown);
-            }
-        }
-    }
-
-    /// Past what the probe shows: the same rules further on, and the limits
-    /// Microsoft documents (MS-OI29500 §17.18.59 j, k, l).
-    #[test]
-    fn counters_go_on_and_stop_where_words_do() {
-        for (format, n, shown) in [
-            ("lowerLetter", 0, ""),
-            ("lowerLetter", 1990, &*"n".repeat(77)),
-            ("lowerLetter", 32_768, "32768"),
-            ("lowerRoman", 1990, "mcmxc"),
-            (
-                "lowerRoman",
-                32_767,
-                &*format!("{}dcclxvii", "m".repeat(32)),
-            ),
-            ("lowerRoman", 32_768, "32768"),
-            ("upperRoman", i64::from(i32::MAX), "2147483647"),
-            ("arabicAlpha", 3, "ت"),
-            ("arabicAlpha", 28, "ي"),
-            ("arabicAlpha", 30, "بب"),
-            ("arabicAbjad", 3, "ج"),
-            ("arabicAbjad", 28, "غ"),
-            ("arabicAbjad", 31, "جج"),
-            ("hebrew1", 11, "יא"),
-            ("hebrew1", 15, "טו"),
-            ("hebrew1", 16, "טז"),
-            ("hebrew1", 17, "יז"),
-            ("hebrew1", 115, "קטו"),
-            ("hebrew1", 999, "תתקצט"),
-            ("hebrew1", 1000, "1000"),
-            ("hebrew2", 11, "כ"),
-            ("hebrew2", 22, "ת"),
-            ("hebrew2", 23, "23"),
-            ("chicago", 4, "§"),
-            ("chicago", 5, "**"),
-            ("chicago", 116, &*"§".repeat(29)),
-            ("chicago", 117, ""),
-            ("decimalEnclosedCircle", 20, "⑳"),
-            ("decimalEnclosedCircle", 21, "21"),
-            ("hex", 10, "A"),
-            ("hex", 65_535, "FFFF"),
-            ("hex", 65_536, ""),
-            ("ordinal", 3, "3rd"),
-            ("ordinal", 4, "4th"),
-            ("ordinal", 11, "11th"),
-            ("ordinal", 112, "112th"),
-            ("ordinal", 121, "121st"),
-            ("cardinalText", 21, "Twenty-one"),
-            ("cardinalText", 100, "One hundred"),
-            ("cardinalText", 115, "One hundred fifteen"),
-            (
-                "cardinalText",
-                999_999,
-                "Nine hundred ninety-nine thousand nine hundred ninety-nine",
-            ),
-            ("cardinalText", 1_000_000, ""),
-            ("ordinalText", 3, "Third"),
-            ("ordinalText", 5, "Fifth"),
-            ("ordinalText", 8, "Eighth"),
-            ("ordinalText", 9, "Ninth"),
-            ("ordinalText", 12, "Twelfth"),
-            ("ordinalText", 14, "Fourteenth"),
-            ("ordinalText", 20, "Twentieth"),
-            ("ordinalText", 21, "Twenty-first"),
-            ("ordinalText", 100, "One hundredth"),
-            ("ordinalText", 1002, "One thousand second"),
-            ("ordinalText", 1_000_000, ""),
-            /* Digits: no face the editor ships draws these. */
-            ("hindiNumbers", 7, "7"),
-            ("thaiLetters", 7, "7"),
-            ("japaneseCounting", 7, "7"),
-            /* Below zero there are only digits. */
-            ("upperRoman", -3, "-3"),
-            ("decimalZero", -3, "-3"),
-        ] {
-            assert_eq!(spell(format, n), shown, "{format} {n}");
-        }
-        for format in PageNumFormat::ALL {
-            for n in [0, 1, 27, 4000, i64::from(MAX_LETTER_COUNTER), i64::MAX] {
-                assert!(spell(format.token(), n).chars().count() <= 1261);
-            }
-        }
-    }
-
-    /// Every token reads back as the format that writes it; what is no
-    /// format is `decimal`.
-    #[test]
-    fn page_number_formats_and_their_tokens() {
-        for &format in PageNumFormat::ALL {
-            assert_eq!(PageNumFormat::from_token(format.token()), format);
-        }
-        assert_eq!(
-            PageNumFormat::from_token(" lowerRoman "),
-            PageNumFormat::LowerRoman
-        );
-        for token in ["", "custom", "LowerRoman", "nonsense"] {
-            assert_eq!(PageNumFormat::from_token(token), PageNumFormat::Decimal);
-        }
-        /* A list marker reads the very same tokens. */
-        for format in PageNumFormat::ALL {
-            let list = NumFmt::from_token(format.token());
-            assert_eq!(list.token(), format.token());
-            assert_eq!(list.spell(30), format.render(30), "{}", format.token());
-        }
-    }
-}
+#[path = "counter_format_tests.rs"]
+mod tests;

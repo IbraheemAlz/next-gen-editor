@@ -1,0 +1,187 @@
+# Issue #828: month and weekday names, language by language, for DATE and TIME
+# fields and date controls. Read by `date_language.rs`; Arabic and English are
+# spelled there.
+#
+# From Unicode CLDR 48.0.0 (`cldr-dates-full/main/<language>/ca-gregorian.json`
+# and `cldr-cal-islamic-full/main/<language>/ca-islamic.json`, Unicode License
+# V3, see THIRD-PARTY-NOTICES.md). `@fr` opens a language; a set the language
+# does not tell apart from the one it stands for has no line.
+#
+# months    in a date with its day ("24 grudnia 2026"), January first
+# alone     without a day ("grudzień 2026"), where that is another form
+# short     `MMM`, where the language shortens the names
+# days      as they stand alone, Sunday first
+# short-days  `ddd`
+# clock     before and after noon, where it is not AM and PM
+# hijri     the months of the Hijri year, Muharram first, where they are not
+#           the English ones
+@cs
+months ledna,února,března,dubna,května,června,července,srpna,září,října,listopadu,prosince
+alone leden,únor,březen,duben,květen,červen,červenec,srpen,září,říjen,listopad,prosinec
+short led,úno,bře,dub,kvě,čvn,čvc,srp,zář,říj,lis,pro
+days neděle,pondělí,úterý,středa,čtvrtek,pátek,sobota
+short-days ne,po,út,st,čt,pá,so
+clock dop.,odp.
+hijri muharrem,safar,rebí’u l-awwal,rebí’u s-sání,džumádá al-úlá,džumádá al-áchira,redžeb,ša’bán,ramadán,šawwal,zú l-ka’da,zú l-hidždža
+@da
+months januar,februar,marts,april,maj,juni,juli,august,september,oktober,november,december
+short jan.,feb.,mar.,apr.,maj,jun.,jul.,aug.,sep.,okt.,nov.,dec.
+days søndag,mandag,tirsdag,onsdag,torsdag,fredag,lørdag
+short-days søn.,man.,tirs.,ons.,tors.,fre.,lør.
+hijri muharram,safar,rabiʻ I,rabiʻ II,jumada I,jumada II,rajab,shaʻban,ramadan,shawwal,dhuʻl-Qiʻdah,dhuʻl-Hijjah
+@de
+months Januar,Februar,März,April,Mai,Juni,Juli,August,September,Oktober,November,Dezember
+short Jan.,Feb.,März,Apr.,Mai,Juni,Juli,Aug.,Sept.,Okt.,Nov.,Dez.
+days Sonntag,Montag,Dienstag,Mittwoch,Donnerstag,Freitag,Samstag
+short-days So,Mo,Di,Mi,Do,Fr,Sa
+hijri Muharram,Safar,Rabiʻ I,Rabiʻ II,Dschumada I,Dschumada II,Radschab,Shaʻban,Ramadan,Shawwal,Dhu l-qaʿda,Dhu l-Hiddscha
+@el
+months Ιανουαρίου,Φεβρουαρίου,Μαρτίου,Απριλίου,Μαΐου,Ιουνίου,Ιουλίου,Αυγούστου,Σεπτεμβρίου,Οκτωβρίου,Νοεμβρίου,Δεκεμβρίου
+alone Ιανουάριος,Φεβρουάριος,Μάρτιος,Απρίλιος,Μάιος,Ιούνιος,Ιούλιος,Αύγουστος,Σεπτέμβριος,Οκτώβριος,Νοέμβριος,Δεκέμβριος
+short Ιαν,Φεβ,Μαρ,Απρ,Μαΐ,Ιουν,Ιουλ,Αυγ,Σεπ,Οκτ,Νοε,Δεκ
+days Κυριακή,Δευτέρα,Τρίτη,Τετάρτη,Πέμπτη,Παρασκευή,Σάββατο
+short-days Κυρ,Δευ,Τρί,Τετ,Πέμ,Παρ,Σάβ
+clock π.μ.,μ.μ.
+@es
+months enero,febrero,marzo,abril,mayo,junio,julio,agosto,septiembre,octubre,noviembre,diciembre
+short ene,feb,mar,abr,may,jun,jul,ago,sept,oct,nov,dic
+days domingo,lunes,martes,miércoles,jueves,viernes,sábado
+short-days dom,lun,mar,mié,jue,vie,sáb
+clock a. m.,p. m.
+hijri muharram,safar,rabiʻ I,rabiʻ II,jumada I,jumada II,rajab,shaʻban,ramadán,shawwal,dhuʻl-qiʻdah,dhuʻl-hijjah
+@fa
+months ژانویهٔ,فوریهٔ,مارس,آوریل,مهٔ,ژوئن,ژوئیهٔ,اوت,سپتامبر,اکتبر,نوامبر,دسامبر
+alone ژانویه,فوریه,مارس,آوریل,مه,ژوئن,ژوئیه,اوت,سپتامبر,اکتبر,نوامبر,دسامبر
+short ژانویه,فوریه,مارس,آوریل,مه,ژوئن,ژوئیه,اوت,سپتامبر,اکتبر,نوامبر,دسامبر
+days یکشنبه,دوشنبه,سه‌شنبه,چهارشنبه,پنجشنبه,جمعه,شنبه
+clock ق.ظ.,ب.ظ.
+hijri محرم,صفر,ربیع‌الاول,ربیع‌الثانی,جمادی‌الاول,جمادی‌الثانی,رجب,شعبان,رمضان,شوال,ذیقعده,ذیحجه
+@fi
+months tammikuuta,helmikuuta,maaliskuuta,huhtikuuta,toukokuuta,kesäkuuta,heinäkuuta,elokuuta,syyskuuta,lokakuuta,marraskuuta,joulukuuta
+alone tammikuu,helmikuu,maaliskuu,huhtikuu,toukokuu,kesäkuu,heinäkuu,elokuu,syyskuu,lokakuu,marraskuu,joulukuu
+short tammi,helmi,maalis,huhti,touko,kesä,heinä,elo,syys,loka,marras,joulu
+days sunnuntai,maanantai,tiistai,keskiviikko,torstai,perjantai,lauantai
+short-days su,ma,ti,ke,to,pe,la
+clock ap.,ip.
+hijri muharram,safar,rabi’ al-awwal,rabi’ al-akhir,džumada-l-ula,džumada-l-akhira,radžab,ša’ban,ramadan,šawwal,dhu-l-qa’da,dhu-l-hiddža
+@fr
+months janvier,février,mars,avril,mai,juin,juillet,août,septembre,octobre,novembre,décembre
+short janv.,févr.,mars,avr.,mai,juin,juil.,août,sept.,oct.,nov.,déc.
+days dimanche,lundi,mardi,mercredi,jeudi,vendredi,samedi
+short-days dim.,lun.,mar.,mer.,jeu.,ven.,sam.
+hijri mouharram,safar,rabia al awal,rabia ath-thani,joumada al oula,joumada ath-thania,rajab,chaabane,ramadan,chawwal,dhou al qi`da,dhou al-hijja
+@he
+months ינואר,פברואר,מרץ,אפריל,מאי,יוני,יולי,אוגוסט,ספטמבר,אוקטובר,נובמבר,דצמבר
+short ינו׳,פבר׳,מרץ,אפר׳,מאי,יוני,יולי,אוג׳,ספט׳,אוק׳,נוב׳,דצמ׳
+days יום ראשון,יום שני,יום שלישי,יום רביעי,יום חמישי,יום שישי,יום שבת
+short-days יום א׳,יום ב׳,יום ג׳,יום ד׳,יום ה׳,יום ו׳,שבת
+hijri מוחרם,צפר,רביע אל-אוול,רביע א-ת׳אני,ג׳ומאדא אל-אולא,ג׳ומאדא א-ת׳אניה,רג׳ב,שעבאן,רמדאן,שוואל,ד׳ו אל־קעדה,ד׳ו אל־חיג׳ה
+@hi
+months जनवरी,फ़रवरी,मार्च,अप्रैल,मई,जून,जुलाई,अगस्त,सितंबर,अक्टूबर,नवंबर,दिसंबर
+short जन॰,फ़र॰,मार्च,अप्रैल,मई,जून,जुल॰,अग॰,सित॰,अक्टू॰,नव॰,दिस॰
+days रविवार,सोमवार,मंगलवार,बुधवार,गुरुवार,शुक्रवार,शनिवार
+short-days रवि,सोम,मंगल,बुध,गुरु,शुक्र,शनि
+hijri मुहर्रम,सफर,राबी प्रथम,राबी द्वितीय,जुम्डा प्रथम,जुम्डा द्वितीय,रजब,शावन,रमजान,शव्व्ल,जिल-क्दाह,जिल्-हिज्जाह
+@hu
+months január,február,március,április,május,június,július,augusztus,szeptember,október,november,december
+short jan.,febr.,márc.,ápr.,máj.,jún.,júl.,aug.,szept.,okt.,nov.,dec.
+days vasárnap,hétfő,kedd,szerda,csütörtök,péntek,szombat
+short-days V,H,K,Sze,Cs,P,Szo
+clock de.,du.
+hijri Moharrem,Safar,Rébi el avvel,Rébi el accher,Dsemádi el avvel,Dsemádi el accher,Redseb,Sabán,Ramadán,Sevvál,Dsül kade,Dsül hedse
+@id
+months Januari,Februari,Maret,April,Mei,Juni,Juli,Agustus,September,Oktober,November,Desember
+short Jan,Feb,Mar,Apr,Mei,Jun,Jul,Agu,Sep,Okt,Nov,Des
+days Minggu,Senin,Selasa,Rabu,Kamis,Jumat,Sabtu
+short-days Min,Sen,Sel,Rab,Kam,Jum,Sab
+hijri Muharam,Safar,Rabiulawal,Rabiulakhir,Jumadilawal,Jumadilakhir,Rajab,Syakban,Ramadan,Syawal,Zulkaidah,Zulhijah
+@it
+months gennaio,febbraio,marzo,aprile,maggio,giugno,luglio,agosto,settembre,ottobre,novembre,dicembre
+short gen,feb,mar,apr,mag,giu,lug,ago,set,ott,nov,dic
+days domenica,lunedì,martedì,mercoledì,giovedì,venerdì,sabato
+short-days dom,lun,mar,mer,gio,ven,sab
+@ms
+months Januari,Februari,Mac,April,Mei,Jun,Julai,Ogos,September,Oktober,November,Disember
+short Jan,Feb,Mac,Apr,Mei,Jun,Jul,Ogo,Sep,Okt,Nov,Dis
+days Ahad,Isnin,Selasa,Rabu,Khamis,Jumaat,Sabtu
+short-days Ahd,Isn,Sel,Rab,Kha,Jum,Sab
+clock PG,PTG
+hijri Muharam,Safar,Rabiulawal,Rabiulakhir,Jamadilawal,Jamadilakhir,Rejab,Syaaban,Ramadan,Syawal,Zulkaedah,Zulhijah
+@nb
+months januar,februar,mars,april,mai,juni,juli,august,september,oktober,november,desember
+short jan.,feb.,mars,apr.,mai,juni,juli,aug.,sep.,okt.,nov.,des.
+days søndag,mandag,tirsdag,onsdag,torsdag,fredag,lørdag
+short-days søn.,man.,tir.,ons.,tor.,fre.,lør.
+clock a.m.,p.m.
+hijri muharram,safar,rabiʻ I,rabiʻ II,jumada I,jumada II,rajab,shaʻban,ramadan,shawwal,dhuʻl-qiʻdah,dhuʻl-hijjah
+@nl
+months januari,februari,maart,april,mei,juni,juli,augustus,september,oktober,november,december
+short jan,feb,mrt,apr,mei,jun,jul,aug,sep,okt,nov,dec
+days zondag,maandag,dinsdag,woensdag,donderdag,vrijdag,zaterdag
+short-days zo,ma,di,wo,do,vr,za
+clock a.m.,p.m.
+hijri Moeharram,Safar,Rabiʻa al awal,Rabiʻa al thani,Joemadʻal awal,Joemadʻal thani,Rajab,Sjaʻaban,Ramadan,Sjawal,Doe al kaʻaba,Doe al hizja
+@pl
+months stycznia,lutego,marca,kwietnia,maja,czerwca,lipca,sierpnia,września,października,listopada,grudnia
+alone styczeń,luty,marzec,kwiecień,maj,czerwiec,lipiec,sierpień,wrzesień,październik,listopad,grudzień
+short sty,lut,mar,kwi,maj,cze,lip,sie,wrz,paź,lis,gru
+days niedziela,poniedziałek,wtorek,środa,czwartek,piątek,sobota
+short-days niedz.,pon.,wt.,śr.,czw.,pt.,sob.
+hijri Muharram,Safar,Rabiʻ I,Rabiʻ II,Dżumada I,Dżumada II,Radżab,Szaban,Ramadan,Szawwal,Zu al-kada,Zu al-hidżdża
+@pt
+months janeiro,fevereiro,março,abril,maio,junho,julho,agosto,setembro,outubro,novembro,dezembro
+short jan.,fev.,mar.,abr.,mai.,jun.,jul.,ago.,set.,out.,nov.,dez.
+days domingo,segunda-feira,terça-feira,quarta-feira,quinta-feira,sexta-feira,sábado
+short-days dom.,seg.,ter.,qua.,qui.,sex.,sáb.
+@ro
+months ianuarie,februarie,martie,aprilie,mai,iunie,iulie,august,septembrie,octombrie,noiembrie,decembrie
+short ian.,feb.,mar.,apr.,mai,iun.,iul.,aug.,sept.,oct.,nov.,dec.
+days duminică,luni,marți,miercuri,joi,vineri,sâmbătă
+short-days dum.,lun.,mar.,mie.,joi,vin.,sâm.
+clock a.m.,p.m.
+@ru
+months января,февраля,марта,апреля,мая,июня,июля,августа,сентября,октября,ноября,декабря
+alone январь,февраль,март,апрель,май,июнь,июль,август,сентябрь,октябрь,ноябрь,декабрь
+short янв.,февр.,мар.,апр.,мая,июн.,июл.,авг.,сент.,окт.,нояб.,дек.
+days воскресенье,понедельник,вторник,среда,четверг,пятница,суббота
+short-days вс,пн,вт,ср,чт,пт,сб
+hijri мухаррам,сафар,раби-уль-авваль,раби-уль-ахир,джумад-уль-авваль,джумад-уль-ахир,раджаб,шаабан,рамадан,шавваль,зуль-каада,зуль-хиджжа
+@sv
+months januari,februari,mars,april,maj,juni,juli,augusti,september,oktober,november,december
+short jan.,feb.,mars,apr.,maj,juni,juli,aug.,sep.,okt.,nov.,dec.
+days söndag,måndag,tisdag,onsdag,torsdag,fredag,lördag
+short-days sön,mån,tis,ons,tors,fre,lör
+clock fm,em
+hijri muharram,safar,rabi’ al-awwal,rabi’ al-akhir,jumada-l-ula,jumada-l-akhira,rajab,sha’ban,ramadan,shawwal,dhu-l-ga’da,dhu-l-hijja
+@th
+months มกราคม,กุมภาพันธ์,มีนาคม,เมษายน,พฤษภาคม,มิถุนายน,กรกฎาคม,สิงหาคม,กันยายน,ตุลาคม,พฤศจิกายน,ธันวาคม
+short ม.ค.,ก.พ.,มี.ค.,เม.ย.,พ.ค.,มิ.ย.,ก.ค.,ส.ค.,ก.ย.,ต.ค.,พ.ย.,ธ.ค.
+days วันอาทิตย์,วันจันทร์,วันอังคาร,วันพุธ,วันพฤหัสบดี,วันศุกร์,วันเสาร์
+short-days อาทิตย์,จันทร์,อังคาร,พุธ,พฤหัส,ศุกร์,เสาร์
+hijri มุฮะร์รอม,ซอฟาร์,รอบี I,รอบี II,จุมาดา I,จุมาดา II,รอจับ,ชะอะบาน,รอมะดอน,เชาวัล,ซุลกิอฺดะฮฺ,ซุลหิจญะฮฺ
+@tr
+months Ocak,Şubat,Mart,Nisan,Mayıs,Haziran,Temmuz,Ağustos,Eylül,Ekim,Kasım,Aralık
+short Oca,Şub,Mar,Nis,May,Haz,Tem,Ağu,Eyl,Eki,Kas,Ara
+days Pazar,Pazartesi,Salı,Çarşamba,Perşembe,Cuma,Cumartesi
+short-days Paz,Pzt,Sal,Çar,Per,Cum,Cmt
+clock ÖÖ,ÖS
+hijri Muharrem,Safer,Rebiülevvel,Rebiülahir,Cemaziyelevvel,Cemaziyelahir,Recep,Şaban,Ramazan,Şevval,Zilkade,Zilhicce
+@uk
+months січня,лютого,березня,квітня,травня,червня,липня,серпня,вересня,жовтня,листопада,грудня
+alone січень,лютий,березень,квітень,травень,червень,липень,серпень,вересень,жовтень,листопад,грудень
+short січ.,лют.,бер.,квіт.,трав.,черв.,лип.,серп.,вер.,жовт.,лист.,груд.
+days неділя,понеділок,вівторок,середа,четвер,пʼятниця,субота
+short-days нд,пн,вт,ср,чт,пт,сб
+clock дп,пп
+hijri мухаррам,сафар,рабі I,рабі II,джумада I,джумада II,раджаб,шаабан,рамадан,даввал,зу-ль-каада,зу-ль-хіджа
+@ur
+months جنوری,فروری,مارچ,اپریل,مئی,جون,جولائی,اگست,ستمبر,اکتوبر,نومبر,دسمبر
+days اتوار,پیر,منگل,بدھ,جمعرات,جمعہ,ہفتہ
+hijri محرم,صفر,ر بیع الاول,ر بیع الثانی,جمادی الاول,جمادی الثانی,رجب,شعبان,رمضان,شوال,ذوالقعدۃ,ذوالحجۃ
+@vi
+months tháng 1,tháng 2,tháng 3,tháng 4,tháng 5,tháng 6,tháng 7,tháng 8,tháng 9,tháng 10,tháng 11,tháng 12
+alone Tháng 1,Tháng 2,Tháng 3,Tháng 4,Tháng 5,Tháng 6,Tháng 7,Tháng 8,Tháng 9,Tháng 10,Tháng 11,Tháng 12
+short thg 1,thg 2,thg 3,thg 4,thg 5,thg 6,thg 7,thg 8,thg 9,thg 10,thg 11,thg 12
+days Chủ Nhật,Thứ Hai,Thứ Ba,Thứ Tư,Thứ Năm,Thứ Sáu,Thứ Bảy
+short-days CN,Thứ 2,Thứ 3,Thứ 4,Thứ 5,Thứ 6,Thứ 7
+clock SA,CH

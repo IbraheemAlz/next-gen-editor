@@ -20,7 +20,7 @@ use crate::parts::endnotes::parse_endnotes_xml;
 use crate::parts::footer::parse_footer_xml;
 use crate::parts::footnotes::parse_footnotes_xml;
 use crate::parts::header::parse_header_xml;
-use crate::parts::numbering::parse_numbering_xml;
+use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::rels::{parse_rels_xml, resolve_target};
 use crate::parts::styles::{StyleTable, parse_styles_xml};
 use crate::style_resolver::StyleResolver;
@@ -511,13 +511,16 @@ fn read_docx_scoped(
     the ONE rule that counts the items and renders their markers (issue
     #803): a second pass over the parsed paragraphs stamps each list
     paragraph's `resolved_marker`. */
-    let numbering = Arc::new(
-        other_entries
-            .iter()
-            .find(|(n, _)| *n == part_names.numbering)
-            .and_then(|(_, b)| parse_numbering_xml(b).ok())
-            .unwrap_or_default(),
-    );
+    let mut numbering = other_entries
+        .iter()
+        .find(|(n, _)| *n == part_names.numbering)
+        .and_then(|(_, b)| parse_numbering_xml(b).ok())
+        .unwrap_or_default();
+    link_list_styles(&mut numbering, &style_table);
+    let numbering = Arc::new(numbering);
+    /* Numbers in words are stamped at the end, when the tree can say what
+    language a paragraph is in (issue #889). */
+    let no_language = |_: &engine::Paragraph| engine::DateLanguage::default();
     if !numbering.num_instances.is_empty() {
         /* `im::Vector` clones cheaply; we collect into a Vec to mutate
         in-place. `resolve_story_markers` only writes the derived
@@ -530,7 +533,7 @@ fn read_docx_scoped(
         and needed take/restore dances for sections + comment_ranges —
         the exact bug class issue #61 patched around). */
         let mut blocks: Vec<_> = document.blocks.iter().cloned().collect();
-        resolve_story_markers(&mut blocks, &numbering);
+        resolve_story_markers(&mut blocks, &numbering, no_language);
         document.blocks = blocks.into_iter().collect();
     }
 
@@ -619,7 +622,7 @@ fn read_docx_scoped(
     let body_media_keys = register_part_media(&other_entries, &part_names.main, &rels, &mut media);
     for (rid, blocks) in headers.iter_mut().chain(footers.iter_mut()) {
         if !numbering.num_instances.is_empty() {
-            resolve_story_markers(blocks, &numbering);
+            resolve_story_markers(blocks, &numbering, no_language);
         }
         if let Some(target) = rels.get(rid.as_str()) {
             let entry = resolve_in_package(&other_entries, &part_names.main, target);
@@ -774,7 +777,7 @@ fn read_docx_scoped(
         let mut stories: HashMap<i32, engine::NoteStory> = HashMap::with_capacity(part.notes.len());
         for mut story in part.notes {
             if !numbering.num_instances.is_empty() {
-                resolve_story_markers(&mut story.body, &numbering);
+                resolve_story_markers(&mut story.body, &numbering, no_language);
             }
             resolve_hyperlinks(&mut story.body, &part_rels);
             stamp_media_keys(&mut story.body, &note_media_keys);
@@ -797,6 +800,7 @@ fn read_docx_scoped(
     let undefined: Vec<u32> = document
         .referenced_num_ids()
         .into_iter()
+        .chain(numbering.style_nums.values().copied())
         .filter(|id| !numbering.num_instances.contains_key(id))
         .collect();
     if !undefined.is_empty() {
@@ -950,6 +954,9 @@ fn read_docx_scoped(
     document.source_package = Some(std::sync::Arc::new(engine::SourcePackage::from_entries(
         other_entries.iter().cloned(),
     )));
+    if document.numbering.has_words() {
+        document.restamp_lists();
+    }
 
     Ok(DocxArchive {
         other_entries,
@@ -1251,6 +1258,30 @@ fn lower_shapes(
     document.media = media;
 }
 
+/// The archive entry the relationship `target` of `source_part` leads to, one
+/// of those that `exists` when any spelling of it does.
+pub(crate) fn media_entry(
+    exists: &dyn Fn(&str) -> bool,
+    source_part: &str,
+    target: &str,
+) -> String {
+    let entry = resolve_part_relative_target(source_part, target);
+    if exists(&entry) {
+        return entry;
+    }
+    /* Issue #353 — a percent-encoded target (`my%20pic.png`) names the
+    decoded entry. */
+    if let Ok(candidates) = target_candidates(source_part, target)
+        && let Some(found) = candidates.into_iter().find(|c| exists(c))
+    {
+        return found;
+    }
+    /* Pre-#188 leniency: a malformed `word/media/…` target written
+    package-relative without its leading slash still resolves. */
+    let legacy = resolve_target(target);
+    if exists(&legacy) { legacy } else { entry }
+}
+
 /// Issue #188 — register every picture relationship of ONE part (`rels`
 /// is that part's own rels table, `source_part` its entry name) into
 /// `media`, keyed by the resolved target entry name, and return the
@@ -1267,23 +1298,7 @@ fn register_part_media(
     let mut keys: HashMap<String, String> = HashMap::new();
     let exists = |name: &str| entries.iter().any(|(n, _)| n == name);
     for (rid, target) in rels {
-        let mut entry = resolve_part_relative_target(source_part, target);
-        /* Issue #353 — a percent-encoded target (`my%20pic.png`) names the
-        decoded entry. */
-        if !exists(&entry)
-            && let Ok(candidates) = target_candidates(source_part, target)
-            && let Some(found) = candidates.into_iter().find(|c| exists(c))
-        {
-            entry = found;
-        }
-        /* Pre-#188 leniency: a malformed `word/media/…` target written
-        package-relative without its leading slash still resolves. */
-        if !exists(&entry) {
-            let legacy = resolve_target(target);
-            if exists(&legacy) {
-                entry = legacy;
-            }
-        }
+        let entry = media_entry(&exists, source_part, target);
         /* Issue #353 — media live in a `media/` directory next to the
         main part, which is `word/media/` unless the main part moved. */
         if !(entry.starts_with("media/") || entry.contains("/media/")) {

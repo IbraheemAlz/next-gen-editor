@@ -6,7 +6,7 @@
 import { For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type MarkupView } from '@nge/core';
 import { createMenu } from './createMenu';
-import './LayoutMenu.css';
+import { Chevron, Icon } from './icons';
 
 const VIEWS: readonly { id: MarkupView; name: string; shows: string }[] = [
     { id: 'ALL_MARKUP', name: 'All Markup', shows: 'Every change marked in the text' },
@@ -35,32 +35,33 @@ export const MarkupViewMenu: Component = () => {
     };
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-review__btn"
+                class="nge-btn"
                 type="button"
                 aria-label={`Markup view: ${current()?.name ?? ''}`}
                 title="How the page shows tracked changes"
                 disabled={state.selection() === undefined}
                 {...menu.trigger}
             >
-                <span>{current()?.name}</span>
-                <span aria-hidden="true">▾</span>
+                <Icon name="markup-view" />
+                <span class="nge-btn__word">{current()?.name}</span>
+                <Chevron />
             </button>
             <Show when={menu.open()}>
-                <ul class="nge-layout-menu__list nge-layout-menu__list--narrow" {...menu.list}>
+                <ul class="nge-menu" {...menu.list}>
                     <For each={VIEWS}>
                         {(view) => (
                             <li role="none">
                                 <button
                                     role="menuitemradio"
                                     aria-checked={state.markupView() === view.id}
-                                    class="nge-layout-menu__item"
+                                    class="nge-menu__item"
                                     type="button"
                                     title={view.shows}
                                     onClick={() => choose(view.id)}
                                 >
-                                    <span>{view.name}</span>
+                                    {view.name}
                                 </button>
                             </li>
                         )}

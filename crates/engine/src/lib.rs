@@ -126,6 +126,7 @@ pub use columns::{
 };
 /// Issue #815 — setting / reading a paragraph's space before / after.
 mod paragraph_spacing;
+pub use paragraph_spacing::ParagraphMeasures;
 mod point_bounds;
 pub use point_bounds::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_POINT_FIELD_TWIPS, MAX_TAB_STOPS,
@@ -247,6 +248,11 @@ mod text_count;
 pub use list_edit::INDENT_STOP_TWIPS;
 #[cfg(test)]
 mod list_edit_tests;
+/// Issues #885 / #886 / #916 — how an item's number looks, where it stands
+/// and whether it shows.
+mod list_look;
+/// Issue #887 — the levels of a list made with a Word list style.
+mod list_style_link;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
 #[cfg(test)]
@@ -258,6 +264,10 @@ mod page_setup;
 #[cfg(test)]
 mod page_setup_tests;
 pub use page_setup::{NoTextArea, PageMargins, PageSetupChange, PaperSize, same_page_length};
+#[cfg(test)]
+mod indent_sides_tests;
+#[cfg(test)]
+mod paper_size_tests;
 #[cfg(test)]
 mod para_border_cascade_tests;
 mod para_change;
@@ -285,6 +295,8 @@ mod range_slice;
 mod range_slice_tests;
 #[cfg(test)]
 mod range_target_tests;
+/// What the recorded changes of properties share.
+mod recorded;
 mod resolve_map;
 #[cfg(test)]
 mod revision_tests;
@@ -297,6 +309,10 @@ pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
 mod review_view_tests;
 mod revisions;
+/// Issue #967 — a tracked change of a section's page setup.
+mod section_change;
+#[cfg(test)]
+mod section_change_tests;
 /// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
@@ -327,9 +343,12 @@ mod style_reset_tests;
 mod link_style;
 #[cfg(test)]
 mod link_tests;
+mod link_typed;
 mod links;
 pub use link_style::LINK_COLOR;
-pub use links::{LinkEdit, LinkScope, ParagraphLink, TOP_OF_DOCUMENT, openable_url};
+pub use links::{
+    LinkEdit, LinkScope, ParagraphLink, TOP_OF_DOCUMENT, is_safe_link_code, openable_url,
+};
 /* Issues #846 / #850 - headings in document order, and bookmarks. */
 mod outline;
 #[cfg(test)]
@@ -383,7 +402,9 @@ pub use nesting::{
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
     path_cell_depth,
 };
-pub use para_change::{FormatReview, ParaPropsChange, ReviewStamp};
+pub use para_change::{FormatReview, ParaPropsChange};
+pub use recorded::ReviewStamp;
+pub use section_change::SectionChange;
 use text_remap::join_at_seam;
 pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
@@ -408,10 +429,13 @@ mod hidden_text;
 pub use hidden_text::{Gaps, HiddenText, SeamSide, VisibleText, visible_pieces};
 /// Issue #782 — the language of DATE / TIME names (tables + resolution).
 pub mod date_language;
+/* Issue #827 — the Hijri, Umm al-Qura and Saka calendars. */
+mod date_calendar;
 /// Issue #856 — shapes, groups, lines and SmartArt as they are painted.
 pub mod drawing;
 /* Issue #881 — which character a document writes in front of its decimals. */
 pub mod decimal_sign;
+pub use date_calendar::DateCalendar;
 pub use date_language::{ArabicMonths, DateLanguage};
 /// Issue #865 — a drop cap made, changed and taken away by command.
 mod drop_cap;
@@ -432,8 +456,11 @@ mod html_hidden;
 mod html_inline;
 /// Issues #970 / #993 — a list across the HTML clipboard.
 mod html_list;
+pub use html_list::definition as list_mark;
+mod html_list_read;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
+pub mod html_object;
 mod html_para;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;
@@ -1283,6 +1310,12 @@ pub struct Section {
     /// Issue #328 — `<w:lnNumType>`; `None` = no line numbering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_numbering: Option<LineNumbering>,
+    /// Issue #967 — see [`SectionProps::change`].
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<SectionChange>>,
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes this section
     /// was read from (see [`SectionProps::source_xml`]).
     #[serde(default, with = "serde_bytes")]
@@ -1445,6 +1478,14 @@ pub struct SectionProps {
     /// Issue #328 — `<w:lnNumType>`; `None` = no line numbering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_numbering: Option<LineNumbering>,
+    /// Issue #967 — `<w:sectPrChange>`: what these properties were before a
+    /// reviewer changed them ([`section_change`]). One level deep, like
+    /// [`ParaProperties::change`].
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<SectionChange>>,
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes these
     /// properties were read from. The `.docx` writer re-emits them
     /// verbatim as long as a re-parse of the bytes still yields these
@@ -1475,6 +1516,7 @@ impl SectionProps {
             endnote_props: self.endnote_props,
             page_borders: self.page_borders,
             line_numbering: self.line_numbering,
+            change: self.change,
             source_xml: self.source_xml,
             gutter_at_top: false,
         }
@@ -1506,6 +1548,7 @@ impl From<&Section> for SectionProps {
             endnote_props: s.endnote_props,
             page_borders: s.page_borders.clone(),
             line_numbering: s.line_numbering,
+            change: s.change.clone(),
             source_xml: s.source_xml.clone(),
         }
     }
@@ -2719,9 +2762,10 @@ impl SourceMarkup {
 
     /// Split for [`Paragraph::split_at`] at byte `at` of a text `old_len`
     /// bytes long. The left half keeps the paragraph identity
-    /// (`w14:paraId` / `w14:textId`); the right half gets the remaining
-    /// attributes (rsids) only. Markers at the split point stay left, but
-    /// for the element of a break that stands there: the character goes right.
+    /// (`w14:paraId` / `w14:textId`) unless all the text is in the right one;
+    /// the other gets the remaining attributes (rsids) only. Markers at the
+    /// split point stay left, but for the element of a break that stands
+    /// there: the character goes right.
     pub fn split_at(
         slot: &Option<Box<Self>>,
         old_len: u32,
@@ -2732,25 +2776,21 @@ impl SourceMarkup {
         };
         text_remap::debug_assert_in_step(m, old_len);
         let valid = m.text_len == old_len;
-        let mut left = Self {
-            text_len: at,
-            attrs: m.attrs.clone(),
-            ppr: m.ppr.clone(),
-            runs: Vec::new(),
-            markers: Vec::new(),
-        };
-        let mut right = Self {
-            text_len: old_len - at,
+        let half = |text_len, keeps_identity: bool| Self {
+            text_len,
             attrs: m
                 .attrs
                 .iter()
-                .filter(|a| !PARAGRAPH_IDENTITY_ATTRS.contains(&a.name.as_str()))
+                .filter(|a| keeps_identity || !PARAGRAPH_IDENTITY_ATTRS.contains(&a.name.as_str()))
                 .cloned()
                 .collect(),
             ppr: m.ppr.clone(),
             runs: Vec::new(),
             markers: Vec::new(),
         };
+        let moves_down = at == 0 && old_len > 0;
+        let mut left = half(at, !moves_down);
+        let mut right = half(old_len - at, moves_down);
         if valid {
             for r in &m.runs {
                 if r.start < at {
@@ -2804,7 +2844,8 @@ impl SourceMarkup {
 
     /// Merge for [`Paragraph::concat`]: the head's attributes and `<w:pPr>`
     /// record survive (the head keeps its paragraph identity); the tail's
-    /// runs and markers shift right by `head_len`.
+    /// runs and markers shift right by `head_len`. The two halves of a run a
+    /// split cut are one again.
     pub fn concat(
         head: &Option<Box<Self>>,
         head_len: u32,
@@ -2838,12 +2879,28 @@ impl SourceMarkup {
         }
         out.runs.extend(h.runs.iter().cloned());
         out.markers.extend(h.markers.iter().cloned());
+        let nothing_between =
+            out.markers.iter().all(|mk| mk.at < head_len) && t.markers.iter().all(|mk| mk.at > 0);
         for r in &t.runs {
-            out.runs.push(SourceRun {
+            let r = SourceRun {
                 start: r.start + head_len,
                 end: r.end + head_len,
                 ..r.clone()
-            });
+            };
+            let halved = |h: &&mut SourceRun| {
+                nothing_between
+                    && h.end == head_len
+                    && r.start == head_len
+                    && SourceRun {
+                        start: h.start,
+                        end: h.end,
+                        ..r.clone()
+                    } == **h
+            };
+            match out.runs.last_mut().filter(halved) {
+                Some(h) => h.end = r.end,
+                None => out.runs.push(r),
+            }
         }
         for mk in &t.markers {
             out.markers.push(SourceMarker {
@@ -4440,6 +4497,15 @@ impl IndentZero {
     }
 }
 
+/// The sides an indent command sets, in points; `None` leaves that side of
+/// every paragraph as it is. `first_line_pt < 0` is a hanging indent.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct IndentPatch {
+    pub start_pt: Option<f32>,
+    pub end_pt: Option<f32>,
+    pub first_line_pt: Option<f32>,
+}
+
 impl Indent {
     pub fn set_start(&mut self, twips: i32) {
         self.start_twips = twips;
@@ -4840,10 +4906,10 @@ pub struct ParaProperties {
     /// encodes unchanged. Issue #378 — one level deep by the model's own
     /// rule (a recorded `<w:pPr>` holds no change record): the reader
     /// reads none inside a recorded one, and a snapshot's decode drops one
-    /// ([`para_change::de_change`]), so the type's recursion never nests.
+    /// ([`recorded::de_change`]), so the type's recursion never nests.
     #[serde(
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "para_change::de_change"
+        deserialize_with = "recorded::de_change"
     )]
     pub change: Option<Box<ParaPropsChange>>,
 }
@@ -6468,11 +6534,19 @@ impl Paragraph {
         text.push_str(&other.text);
         let mut spans = self.spans.clone();
         for run in &other.spans {
-            spans.push(StyleRun {
-                start: run.start + shift,
-                end: run.end + shift,
-                style: run.style.clone(),
-            });
+            let (start, end) = (run.start + shift, run.end + shift);
+            let halved = |h: &&mut StyleRun| {
+                start == shift && h.end == shift && h.start < shift && h.style == run.style
+            };
+            /* The two halves of a span a split cut are one again. */
+            match spans.last_mut().filter(halved) {
+                Some(h) => h.end = end,
+                None => spans.push(StyleRun {
+                    start,
+                    end,
+                    style: run.style.clone(),
+                }),
+            }
         }
         /* FIELDS remap (issue #43): both sides' fields survive, tail's
         shifted right. */
@@ -8846,8 +8920,9 @@ impl DocumentTree {
 
     /// Resolved `<w:footnotePr>` / `<w:endnotePr>` for `kind`: the
     /// section's own overrides over the document-level `settings.xml`
-    /// props over the schema defaults (footnotes: page bottom; endnotes:
-    /// document end; decimal, start 1, continuous).
+    /// props over Word's defaults (footnotes: page bottom, `1`; endnotes:
+    /// document end, `i`; start 1, continuous). A bullet counts in decimal
+    /// (MS-OI29500 §17.11.17, §17.11.18).
     pub fn resolved_note_props(
         &self,
         kind: NoteKind,
@@ -8864,13 +8939,17 @@ impl DocumentTree {
             },
             None => *doc_level,
         };
-        let default_pos = match kind {
-            NoteKind::Footnote => NotePosition::PageBottom,
-            NoteKind::Endnote => NotePosition::DocEnd,
+        let (default_pos, default_format) = match kind {
+            NoteKind::Footnote => (NotePosition::PageBottom, PageNumFormat::Decimal),
+            NoteKind::Endnote => (NotePosition::DocEnd, PageNumFormat::LowerRoman),
+        };
+        let num_format = match merged.num_format.unwrap_or(default_format) {
+            PageNumFormat::Bullet => PageNumFormat::Decimal,
+            format => format,
         };
         ResolvedNoteProps {
             position: merged.position.unwrap_or(default_pos),
-            num_format: merged.num_format.unwrap_or_default(),
+            num_format,
             num_start: merged.num_start.unwrap_or(1).max(1),
             num_restart: merged.num_restart.unwrap_or_default(),
         }
@@ -8895,6 +8974,7 @@ impl DocumentTree {
     ) -> std::collections::HashMap<NoteAnchor, String> {
         let sections = self.effective_sections();
         let refs = self.note_references_under(hidden);
+        let language = self.text_language();
         let mut out = std::collections::HashMap::with_capacity(refs.len());
         for kind in [NoteKind::Footnote, NoteKind::Endnote] {
             let mut counter: Option<u32> = None;
@@ -8917,7 +8997,7 @@ impl DocumentTree {
                 }
                 let n = counter.unwrap_or(1);
                 out.entry(r.anchor)
-                    .or_insert_with(|| props.num_format.render(n));
+                    .or_insert_with(|| props.num_format.render(n, language));
                 counter = Some(n.saturating_add(1));
             }
         }
@@ -9897,6 +9977,9 @@ impl DocumentTree {
             para.props.direction = Some(direction);
             para.direct_overrides.direction = Some(direction);
         })
+        /* A list's number in words is in the paragraph's language, which the
+        direction decides (issue #889). */
+        .map(Self::with_list_markers_refreshed)
     }
 
     /// Index of the marker paragraph that closes the section covering
@@ -9989,7 +10072,13 @@ impl DocumentTree {
         }
         let mut next = doc;
         next.blocks = blocks;
-        next
+        let made = next
+            .paragraph_at_path(&at.path)
+            .and_then(|p| p.fields.iter().position(|f| f.start == start));
+        match made {
+            Some(index) => next.with_field_code_spelled(&at.path, index),
+            None => next,
+        }
     }
 
     /// Issue #782 — the value a field with `instruction` inserted at `at`
@@ -10079,13 +10168,13 @@ impl DocumentTree {
         if let Some(mi) = next_marker {
             let _ = mutate_paragraph_in_top(&mut blocks, &BlockPath::top(mi), |para| {
                 if let Some(props) = &mut para.section_end {
-                    props.section_type = kind;
+                    props.begin_with(kind);
                     props.header_refs = HeaderFooterRefs::default();
                     props.footer_refs = HeaderFooterRefs::default();
                 }
             });
         } else {
-            body_section.section_type = kind;
+            body_section.begin_with(kind);
             body_section.header_refs = HeaderFooterRefs::default();
             body_section.footer_refs = HeaderFooterRefs::default();
         }
@@ -10616,30 +10705,39 @@ impl DocumentTree {
         end_pt: f32,
         first_line_pt: f32,
     ) -> Self {
-        self.try_set_paragraph_indent(start, end, start_pt, end_pt, first_line_pt)
+        let sides = IndentPatch {
+            start_pt: Some(start_pt),
+            end_pt: Some(end_pt),
+            first_line_pt: Some(first_line_pt),
+        };
+        self.try_set_paragraph_indent(start, end, sides)
             .unwrap_or_else(|| self.clone())
     }
 
-    /// Issue #783 — [`Self::set_paragraph_indent`], `None` when every
-    /// paragraph of the range already has exactly this direct indent.
+    /// [`Self::set_paragraph_indent`] for the sides `patch` names: every
+    /// paragraph keeps its own of the others (issue #863). `None` when all of
+    /// them already have exactly this direct indent (issue #783).
     pub fn try_set_paragraph_indent(
         &self,
         start: LogicalPos,
         end: LogicalPos,
-        start_pt: f32,
-        end_pt: f32,
-        first_line_pt: f32,
+        patch: IndentPatch,
     ) -> Option<Self> {
         /* No `.max(0.0)` floor: negative start/end are first-class outdents
         (Bug B — "the grey area"). The Ruler clamps the drag to the page
         edge so the model never receives an outdent larger than the margin. */
+        let twips = |pt: f32| (pt * 20.0).round() as i32;
         let mut want = Indent::default();
-        want.set_start((start_pt * 20.0).round() as i32);
-        want.set_end((end_pt * 20.0).round() as i32);
-        if first_line_pt >= 0.0 {
-            want.set_first_line((first_line_pt * 20.0).round() as i32);
-        } else {
-            want.set_hanging((-first_line_pt * 20.0).round() as i32);
+        if let Some(pt) = patch.start_pt {
+            want.set_start(twips(pt));
+        }
+        if let Some(pt) = patch.end_pt {
+            want.set_end(twips(pt));
+        }
+        match patch.first_line_pt {
+            Some(pt) if pt >= 0.0 => want.set_first_line(twips(pt)),
+            Some(pt) => want.set_hanging(twips(-pt)),
+            None => {}
         }
         let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
@@ -10648,10 +10746,12 @@ impl DocumentTree {
             let style = cascade
                 .para(&self.style_defaults, para.style_id.as_deref())
                 .indent;
-            let new_ind = want.zeros_over(&para.indent_beneath(style));
-            para.props.indent = new_ind;
+            let own = want
+                .over(para.direct_overrides.indent)
+                .zeros_over(&para.indent_beneath(style));
+            para.props.indent = own.over(style);
             /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.indent = new_ind;
+            para.direct_overrides.indent = own;
         })
     }
 
@@ -11075,10 +11175,10 @@ impl DocumentTree {
         if !has_rendered_list_paragraph(self.blocks.iter(), 0) {
             return self;
         }
-        let mut items: Vec<Option<ListItem>> = Vec::new();
+        let mut paragraphs: Vec<&Paragraph> = Vec::new();
         let mut steps = Vec::new();
         visit_rendered_paragraphs(self.blocks.iter(), &mut steps, 0, &mut |_, p| {
-            items.push(p.list_item);
+            paragraphs.push(p);
         });
         /* Two passes so the blocks stay shared on the hot edit path:
         compute the expected stamps immutably, then copy ONLY the
@@ -11086,7 +11186,8 @@ impl DocumentTree {
         a bullet list changes nothing ("•" stays "•"); a numbered-list
         edit touches only the renumbered tail — a blanket `iter_mut()`
         would copy every block of the document on each split/merge/paste. */
-        let expected = numbering::compute_markers(&items, &self.numbering);
+        let expected =
+            numbering::compute_markers(paragraphs, &self.numbering, |p| self.marker_language(p));
         let mut stale: Vec<(BlockPath, Option<String>, Option<Indent>)> = Vec::new();
         let mut k = 0;
         visit_rendered_paragraphs(self.blocks.iter(), &mut steps, 0, &mut |steps, p| {
@@ -11202,7 +11303,9 @@ impl DocumentTree {
         /* Document-wide marker refresh — counters reset at the top
         because the toggled range might appear in the middle. */
         let mut paragraph_refs = rendered_paragraphs_mut(blocks.iter_mut());
-        numbering::resolve_markers_in_place(&mut paragraph_refs, &next_numbering);
+        numbering::resolve_markers_in_place(&mut paragraph_refs, &next_numbering, |p| {
+            self.marker_language(p)
+        });
         let toggled = Self {
             blocks,
             body_section: self.body_section.clone(),
@@ -11296,7 +11399,9 @@ impl DocumentTree {
         /* Document-wide marker refresh — counters reset at the top
         because the changed range might appear in the middle. */
         let mut paragraph_refs = rendered_paragraphs_mut(blocks.iter_mut());
-        numbering::resolve_markers_in_place(&mut paragraph_refs, &self.numbering);
+        numbering::resolve_markers_in_place(&mut paragraph_refs, &self.numbering, |p| {
+            self.marker_language(p)
+        });
         Some(Self {
             blocks,
             body_section: self.body_section.clone(),
@@ -21013,7 +21118,7 @@ mod tests {
                 date: Some(date),
                 ..Default::default()
             };
-            render_date_time_picture(picture, &env)
+            render_date_time_picture(picture, DateCalendar::Gregorian, &env)
         };
         assert_eq!(on("M/d/yyyy", (2026, 7, 5)).as_deref(), Some("7/5/2026"));
         assert_eq!(on("dd MM yy", (2026, 7, 5)).as_deref(), Some("05 07 26"));
@@ -22124,7 +22229,7 @@ mod source_markup_tests {
         let (l, r) = para().split_at(8);
         let joined = l.concat(&r);
         let m = markup(&joined);
-        assert_eq!(ranges(m), vec![(0, 6), (6, 8), (8, 11)]);
+        assert_eq!(ranges(m), vec![(0, 6), (6, 11)], "one run again");
         assert_eq!(
             m.markers.iter().map(|k| k.at).collect::<Vec<_>>(),
             vec![6, 11]

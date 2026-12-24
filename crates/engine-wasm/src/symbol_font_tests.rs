@@ -67,7 +67,12 @@ fn word_symbol_bullets_paint_a_marker_glyph_on_every_level() {
             .as_ref()
             .unwrap_or_else(|| panic!("marker {i}"));
         assert_eq!(marker.text, SYMBOL_BULLET_MARKERS[i], "marker {i}");
-        let ids: Vec<u16> = marker.run.glyphs.iter().map(|g| g.id).collect();
+        let ids: Vec<u16> = marker
+            .line
+            .runs
+            .iter()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.id))
+            .collect();
         assert_eq!(ids, vec![expected_glyph[i]], "marker {i} glyph");
         assert_ne!(ids[0], 0, "marker {i} must paint");
         /* The display list carries it: a one-glyph run at the marker's

@@ -1006,7 +1006,8 @@ async function handleInit(msg: InitMsg): Promise<void> {
                indent (start 36 pt / hanging 18 pt). Two bullet items (the
                second long enough to wrap, pinning the wrapped-lines-hug-
                the-start-indent rule) and two numbered items pin both
-               synthesis kinds. */
+               synthesis kinds. Each range ends INSIDE its last item: one that
+               ends at a paragraph's start does not hold it (issue #901). */
             const pos = (idx: number, offset: number) => ({
                 path: { steps: [{ kind: 'BLOCK', idx }] },
                 offset,
@@ -1043,12 +1044,12 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             await dispatch({
                 type: 'TOGGLE_LIST',
-                range: { start: pos(0, 0), end: pos(1, 0) },
+                range: { start: pos(0, 0), end: pos(1, 1) },
                 kind: 'Bullet',
             } as Command);
             paintEvt = await dispatch({
                 type: 'TOGGLE_LIST',
-                range: { start: pos(2, 0), end: pos(3, 0) },
+                range: { start: pos(2, 0), end: pos(3, 1) },
                 kind: 'Number',
             } as Command);
             break;

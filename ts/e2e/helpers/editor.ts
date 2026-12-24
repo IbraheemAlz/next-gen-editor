@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 /* Shared e2e helpers (issue #310).
  *
@@ -60,12 +60,61 @@ export type RibbonTab =
     | 'Header & Footer'
     | 'Equation';
 
+/** The ribbon fits its tabs and groups into the window in the frame after a
+ *  resize or a change of tab: only then is what is visible in its place. */
+const ribbonFits = (page: Page): Promise<void> =>
+    page.evaluate(
+        () =>
+            new Promise<void>((done) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => done())),
+            ),
+    );
+
 /** Opens the ribbon tab a toolbar control lives on, before a spec clicks the
- *  control. Does nothing in a shell without tabs, or when the tab is open. */
+ *  control. A tab that comes with a selection ("Table") is waited for. */
 export async function openTab(page: Page, name: RibbonTab): Promise<void> {
-    const tab = page.locator('.nge-ribbon').getByRole('tab', { name, exact: true });
-    if ((await tab.count()) === 0) return;
-    if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
+    const tab = page
+        .locator('.nge-ribbon')
+        .getByRole('tab', { name, exact: true, includeHidden: true });
+    if ((await tab.getAttribute('aria-selected')) === 'true') return;
+    await ribbonFits(page);
+    if (await tab.isVisible()) {
+        await tab.click();
+    } else {
+        /* A narrow window: the tabs that do not fit are in a menu. */
+        await page.getByRole('button', { name: 'More tabs' }).click();
+        await page.getByRole('menuitem', { name, exact: true }).click();
+    }
+}
+
+/** A control of the ribbon, within reach: its tab is open, and so is what
+ *  holds it where the window has no room for it (the "…" of its group, or the
+ *  one button the group became). `name` is the whole accessible name, or a
+ *  pattern. The answer still names the control when another tab is open. */
+export async function ribbonTool(
+    page: Page,
+    tab: RibbonTab,
+    name: string | RegExp,
+    role: 'button' | 'combobox' | 'spinbutton' | 'textbox' = 'button',
+): Promise<Locator> {
+    await openTab(page, tab);
+    await ribbonFits(page);
+    /* A folded group may be called like a control in it. */
+    const control = page
+        .getByRole(role, { name, exact: true, includeHidden: true })
+        .and(page.locator(':not(.nge-ribbon__dots, .nge-ribbon__fold)'));
+    const groups = page
+        .getByRole('tabpanel', { name: tab, exact: true, includeHidden: true })
+        .locator('.nge-ribbon__group');
+    const tool = groups.locator(control).first();
+    if (!(await tool.isVisible())) {
+        await groups
+            .filter({ has: control })
+            .locator('.nge-ribbon__dots, .nge-ribbon__fold')
+            .filter({ visible: true })
+            .click();
+    }
+    return tool;
 }
 
 /** Read `.editor-viewport`'s scroll metrics without touching them. */
@@ -129,9 +178,9 @@ export async function viewAtRest(page: Page): Promise<void> {
  *  event into an `EXPAND_LAYOUT`), and reads it back. A document that is
  *  still too short is waited for - the next attempt re-raises the scroll
  *  event that drives the expansion. Resolves with the achieved metrics
- *  (`scrollTop >= target`); on timeout throws with the achieved
- *  `scrollHeight` / `clientHeight`, which tells a still-growing layout from
- *  a document that is too short for `target`. */
+ *  (`scrollTop` is `target`, scrolling up as well as down); on timeout throws
+ *  with the achieved `scrollHeight` / `clientHeight`, which tells a
+ *  still-growing layout from a document that is too short for `target`. */
 export async function scrollViewportTo(
     page: Page,
     target: number,
@@ -153,7 +202,7 @@ export async function scrollViewportTo(
                 clientHeight: v.clientHeight,
             };
         }, target);
-        if (got.scrollTop >= target - 1) return got;
+        if (Math.abs(got.scrollTop - Math.max(0, target)) <= 1) return got;
         if (Date.now() >= deadline) {
             throw new Error(
                 `could not scroll .editor-viewport to ${target}px: reached ${got.scrollTop}px ` +

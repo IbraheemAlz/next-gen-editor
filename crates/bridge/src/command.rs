@@ -1018,9 +1018,8 @@ pub enum Command {
     /// see [`Command::SetPageSetup`]). Where the lines
     /// stand stays each section's own (`w:offsetFrom`, `w:space`); a
     /// section without borders gets Word's 24 pt from the page's edge.
-    /// Pages that have these borders already push no undo step. Refused
-    /// (`ErrorKind::CannotTrackChange`) with review mode on: the engine
-    /// writes no `<w:sectPrChange>` yet.
+    /// Pages that have these borders already push no undo step. Review mode
+    /// records it with the section (issue #967).
     SetPageBorders {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1032,8 +1031,7 @@ pub enum Command {
     /// Issue #865 — Word's Layout > Line Numbers (`<w:sectPr>
     /// <w:lnNumType>`): number the lines of the sections `at` says (issue
     /// #998, see [`Command::SetPageSetup`]), or
-    /// stop (absent `numbering`). Refused with review mode on like
-    /// [`Command::SetPageBorders`].
+    /// stop (absent `numbering`).
     SetLineNumbering {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1174,14 +1172,15 @@ pub enum Command {
     /// paragraph the range spans. All values in points. Negative
     /// `first_line_pt` populates `<w:hanging>`; non-negative
     /// populates `<w:firstLine>` (Word's mutually-exclusive
-    /// semantics — engine handles the swap).
+    /// semantics — engine handles the swap). Issue #863 — an absent side
+    /// stays what each paragraph has.
     SetParagraphIndent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         range: Option<LogicalRange>,
-        start_pt: f32,
-        end_pt: f32,
-        first_line_pt: f32,
+        start_pt: Option<f32>,
+        end_pt: Option<f32>,
+        first_line_pt: Option<f32>,
     },
     /// Sprint 6 (UI Edition) — set line spacing as a multiplier of
     /// single-line height (1.0 = single, 1.5 = one-and-a-half,
@@ -2346,7 +2345,8 @@ pub enum HeaderFooterArea {
 /// date (`M/d/yyyy`, Word's en default). Issue #77 — `Time` the
 /// shell-injected clock (`h:mm am/pm`), `FileName` the document name
 /// the shell opened / will save (`OpenDocument.name`), `Author` the
-/// `docProps/core.xml` creator.
+/// `docProps/core.xml` creator. Issue #827 — `LongDate` today's date with the
+/// month's name, `HijriDate` the same in the Umm al-Qura calendar.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum FieldKind {
@@ -2357,6 +2357,8 @@ pub enum FieldKind {
     Time,
     FileName,
     Author,
+    LongDate,
+    HijriDate,
 }
 
 /// Issue #81 — the `TOC` field switches [`Command::InsertToc`] authors.

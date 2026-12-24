@@ -581,8 +581,9 @@ paths:
 - **One spelling of a counter (issue #825).** `engine::counter_format::spell`
   writes a number in an `ST_NumberFormat` for list markers (`NumFmt::spell`),
   page numbers and note marks (`PageNumFormat::render`): letters repeat past z
-  (`aa`, `bb`), Roman 0 is empty and 4000 is `MMMM`, as Word draws them; a
-  format with no table is decimal. `PageNumFormat` holds every token, so a
+  (`aa`, `bb`), Roman 0 is empty and 4000 is `MMMM`, as Word draws them;
+  every `ST_NumberFormat` has its table or its words (#889,
+  `lists-and-dates.md`). `PageNumFormat` holds every token, so a
   regenerated `<w:pgNumType>` / note `<w:numFmt>` keeps its own. Never a
   second letter / Roman function.
 - **The default paragraph style (issue #556).** `<w:style w:type=
@@ -853,11 +854,12 @@ the writer replays:
   no regeneration and is ALWAYS written from its bytes — never dropped. Text
   boxes are stories
   (`InlineKind::TextBox`, issue #83) and splice through `parts::textbox`.
-- **What a section was is not what it is (issue #865).** `<w:sectPrChange>`
-  holds a whole `<w:sectPr>`, the page setup the section HAD: both section
-  readers step over it and its bytes ride `source_xml` (it used to become the
-  section). No section change is recorded yet (#967). A section the file
-  spelled out stays spelled out: `emit_trailing_sect_pr` never writes the bare
+- **What a section was is not what it is (issues #865 / #967).**
+  `<w:sectPrChange>` holds a whole `<w:sectPr>`, the page setup the section
+  HAD: it is read into `SectionProps::change` (`engine/src/section_change.rs`:
+  one record per section, listed, accepted and rejected like a paragraph's)
+  and is the last child `sect_pr_children` writes. Harness: `tools/roundtrip`
+  steps 285 / 286. A section the file spelled out stays spelled out: `emit_trailing_sect_pr` never writes the bare
   `<w:sectPr/>` in its place.
 - **Page borders, line numbers and drop caps by command (issue #865).** A page
   border is for PAGES (`PageBorderScope`: the document, its first page, all
@@ -1314,7 +1316,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   text box (`Engine::settle_story_after_resolution`, `review_story.rs`).
   `trackedChanges` protection admits text edits and run formatting there
   (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
-  step 85. Open: paragraph-property changes in a story, the pane's Go-to.
+  step 85. Open: paragraph-property changes in a story.
 - **A story edit carries what the stories share, both ways.** The ONE list is
   `DocumentTree::take_shared` (styles, table styles, link styles, lists, theme,
   settings; exhaustive over the document's fields): `story_tree` takes it out
@@ -1402,8 +1404,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `'quoted'` literals); month / day / am-pm names are in the result run's
   language (`engine::DateLanguage`, resolved only by
   `StyleCascade::field_language`: `w:bidi` for Arabic text, else `w:val`,
-  else the document default; digits stay ASCII, a calendar switch keeps the
-  stored result, #782 / #827); a picture whose input is
+  else the document default; digits stay ASCII, `\h` / `\u` / `\s` go
+  through `DateCalendar`, #782 / #827); a picture whose input is
   absent evaluates to `None` — the cached result stands, never a
   half-rendered one. A result splice takes `fields::field_splice_order`
   (disjoint ranges, a nested result goes with the outer one), and the
@@ -1569,10 +1571,9 @@ model's flags (CT_Style order) for a style it builds from the table.
 ## `numbering.xml` is patched, not regenerated (issue #765)
 
 A list edit (`NumberingDefinitions::dirty`) no longer rebuilds the part from
-the model, which holds a level's `start` / `numFmt` / `lvlRestart` / `isLgl` /
-`lvlText` / indents / marker face and nothing else: it dropped `w:lvlJc`,
-`w:suff`, `w:pStyle`, a marker's bold / colour / size, `w:nsid` / `w:tmpl` /
-durable ids, picture bullets. `writer_numbering.rs` `saved_part` re-reads the
+the model, which does not hold everything a level says: it dropped `w:pStyle`,
+`w:nsid` / `w:tmpl` / durable ids, picture bullets. `writer_numbering.rs`
+`saved_part` re-reads the
 SOURCE part and compares: nothing differs → the source bytes; else
 `patched_part`:
 

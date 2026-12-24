@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    BorderStroke, BorderStyle, FloatAnchor, LineHeight, PageNumFormat, SectionProps, TabKind,
-    TableCell, TableRow, TextBoxStory,
+    BodyFragment, BodyPassthrough, BorderStroke, BorderStyle, FloatAnchor, LineHeight,
+    PageNumFormat, SectionProps, TabKind, TableCell, TableRow, TextBoxStory,
 };
 
 fn at(block: u32, offset: u32) -> LogicalPos {
@@ -415,6 +415,55 @@ fn a_line_with_nothing_else_goes_and_a_needed_one_stays_empty() {
     assert_eq!(removed(two).unwrap(), ["[x]", "", "[x]", "end"]);
     let front = vec![number(), t(), Block::Paragraph(line("end"))];
     assert_eq!(removed(front).unwrap(), ["[x]", "end"]);
+}
+
+/// Word keeps the number it puts in inside a content control of its own.
+#[test]
+fn the_wrapper_word_puts_around_a_number_goes_with_it() {
+    let wrapped = |open: Option<u32>, close: Option<u32>, spelled: &str| {
+        let mut p = line(spelled);
+        let mut markup = BodyPassthrough::default();
+        if let Some(id) = open {
+            markup.before.push(BodyFragment::Open {
+                id,
+                open_xml: b"<w:sdt><w:sdtContent>".to_vec(),
+                close_xml: b"</w:sdtContent></w:sdt>".to_vec(),
+            });
+        }
+        if let Some(id) = close {
+            markup.after.push(BodyFragment::Close { id });
+        }
+        p.body_xml = Some(Box::new(markup));
+        Block::Paragraph(p)
+    };
+    /* The markup in front of each block that is left, and behind it. */
+    let ends = |blocks: Vec<Block>| -> Vec<(usize, usize)> {
+        let doc = with_header(blocks).try_remove_page_numbers(None).unwrap();
+        let at = |b: &Block| {
+            b.body_xml()
+                .map_or((0, 0), |m| (m.before.len(), m.after.len()))
+        };
+        doc.headers
+            .values()
+            .next()
+            .unwrap()
+            .iter()
+            .map(at)
+            .collect()
+    };
+    let own = vec![
+        wrapped(Some(1), Some(1), "{PAGE}"),
+        wrapped(None, None, "text"),
+    ];
+    assert_eq!(ends(own), [(0, 0)]);
+    /* Around two paragraphs: the one that stays keeps both ends. */
+    for (first, second) in [("{PAGE}", "text"), ("text", "{PAGE}")] {
+        let both = vec![
+            wrapped(Some(1), None, first),
+            wrapped(None, Some(1), second),
+        ];
+        assert_eq!(ends(both), [(1, 1)], "{first} {second}");
+    }
 }
 
 #[test]

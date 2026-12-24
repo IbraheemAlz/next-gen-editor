@@ -11,11 +11,11 @@
 //! over several paragraphs, a switch it does not know, a page before the
 //! first layout) keeps the cached result.
 
+use crate::ReviewStamp;
 use crate::captions::caption_number;
 use crate::fields::StoryField;
 use crate::nesting::for_each_paragraph_nested;
 use crate::numbering::NumFmt;
-use crate::para_change::ReviewStamp;
 use crate::text_input::is_break;
 use crate::toc::{HeadingLevels, entry_text, entry_text_at};
 use crate::{

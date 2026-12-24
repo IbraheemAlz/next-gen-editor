@@ -219,8 +219,8 @@ fn transplant(name: &[u8], parent: Option<&[u8]>, fields: bool) -> Transplant {
 }
 
 /// Issue #1002 — whether every complex field in `xml` begins and ends there
-/// and is one a paste may bring.
-fn has_whole_fields(xml: &[u8]) -> Option<bool> {
+/// and is one that `may` be brought, by its code.
+pub(crate) fn has_whole_fields(xml: &[u8], may: impl Fn(&str) -> bool) -> Option<bool> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -233,7 +233,7 @@ fn has_whole_fields(xml: &[u8]) -> Option<bool> {
                 let kind = e.try_get_attribute("w:fldCharType").ok()??.value;
                 let ends_code = matches!(&*kind, b"separate" | b"end");
                 if ends_code && let Some(code) = open.last_mut()?.take() {
-                    if !may_be_pasted(code.trim()) {
+                    if !may(code.trim()) {
                         return Some(false);
                     }
                 } else if &*kind == b"separate" {
@@ -261,7 +261,7 @@ fn has_whole_fields(xml: &[u8]) -> Option<bool> {
 }
 
 fn transplanted(xml: &[u8]) -> Option<Vec<u8>> {
-    let fields = has_whole_fields(xml).unwrap_or(false);
+    let fields = has_whole_fields(xml, may_be_pasted).unwrap_or(false);
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
     let mut writer = Writer::new(Vec::with_capacity(xml.len() + 80));

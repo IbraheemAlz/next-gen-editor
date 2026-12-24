@@ -54,6 +54,29 @@ fn text_typed_with_an_enter_in_it_is_one_change() {
     assert!(!back.has_revisions());
 }
 
+/// The paragraph formatting in between is a change of its own and parts
+/// neither.
+#[test]
+fn a_formatted_paragraph_parts_no_change_that_runs_through_it() {
+    let doc = text(["one two"]);
+    let (doc, _) = doc.tracked_insert_multiline(pos(0, 4), "new\nlines ", A, DATE);
+    let review = Some(ReviewStamp {
+        author: A,
+        date: LATER,
+    });
+    let centred = doc.paragraph_command(pos(0, 0), pos(1, 0), review, |d, a, b| {
+        d.try_set_alignment(a, b, Alignment::Center)
+    });
+    let doc = centred.expect("centred");
+    let kinds: Vec<_> = doc
+        .changes()
+        .iter()
+        .map(|c| (c.kind, c.ids.len()))
+        .collect();
+    use RevisionKind::{FormatChange, Insert};
+    assert_eq!(kinds, [(Insert, 3), (FormatChange, 2)]);
+}
+
 #[test]
 fn a_replacement_is_two_changes_and_authors_keep_theirs_apart() {
     let doc = text(["one two three"]);

@@ -52,11 +52,13 @@ const TELEMETRY_SINK_ENTRY = join(HERE, '..', 'tools', 'telemetry-sink', 'run.mj
 const TELEMETRY_SINK_OUT = join(HERE, '..', 'tools', 'telemetry-sink', '.e2e-received.jsonl');
 
 /* Chrome writes a download into the desktop's Downloads folder first and syncs
- * it to the disk, then moves it to Playwright's own folder. Under a busy disk
- * one File > Save took 20 to 60 s that way (2026-12-24: saves timed out in
- * three specs with the code unchanged), and killed runs left their parts in the
- * developer's Downloads. This run's browsers get a Downloads folder in the
- * temporary directory (`xdg-user-dirs`; no effect outside Linux). */
+ * it to the disk, then moves it to Playwright's own folder, on the disk again,
+ * which removes it with the page. Under a busy disk one File > Save took 20 to
+ * 60 s that way (2026-12-24: saves timed out in three specs with the code
+ * unchanged) and closing the page of a test that had saved up to 17 s; killed
+ * runs left their parts in the developer's Downloads. Both are one folder in the
+ * temporary directory for this run's browsers (the first through
+ * `xdg-user-dirs`, on Linux only). */
 const DESKTOP = join(tmpdir(), `nge-e2e-desktop-${process.getuid?.() ?? 0}`);
 const DOWNLOADS = join(DESKTOP, 'downloads');
 mkdirSync(DOWNLOADS, { recursive: true });
@@ -101,6 +103,7 @@ export default defineConfig({
              * download, as in every other browser. A spec about the user's own
              * files brings its own boxes (`e2e/helpers/disk.ts`). */
             args: ['--disable-blink-features=FileSystemAccessLocal'],
+            downloadsPath: DOWNLOADS,
         },
     },
     webServer: [

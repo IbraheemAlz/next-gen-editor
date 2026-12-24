@@ -6,10 +6,24 @@
 //! gap off). An automatic gap (issue #818) that would still win over the
 //! number is switched off beside it, as Word does.
 
+use std::borrow::Cow;
+
 use crate::{
-    BlockPath, DocumentTree, LogicalPos, ParaProperties, Paragraph, PathStep, Spacing,
-    mutate_format_in_top, order_positions,
+    BlockPath, DocumentTree, Indent, LineHeight, LogicalPos, ParaProperties, Paragraph, PathStep,
+    Spacing, mutate_format_in_top, order_positions,
 };
+
+/// Issue #863 — what Word's paragraph boxes show of one paragraph, as it lays
+/// out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParagraphMeasures {
+    /// See [`DocumentTree::paragraph_gaps_at`].
+    pub gaps: Spacing,
+    /// The line spacing in 240ths of a single line; `None` for an exact or a
+    /// least height.
+    pub line: Option<i32>,
+    pub indent: Indent,
+}
 
 /// Points to twips.
 fn twips(pt: f32) -> i32 {
@@ -72,9 +86,33 @@ impl DocumentTree {
         Some(self.gaps_of(path, self.paragraph_at_path(path)?))
     }
 
+    /// What the paragraph boxes show of the paragraph at `path`, read once.
+    pub fn paragraph_measures_at(&self, path: &BlockPath) -> Option<ParagraphMeasures> {
+        let para = self.paragraph_at_path(path)?;
+        let props = self.props_as_laid_out(path, para);
+        Some(ParagraphMeasures {
+            gaps: props.gaps_twips(self.settings.no_html_auto_spacing),
+            line: match props.line_height {
+                None => Some(240),
+                Some(LineHeight::Auto { twips }) => Some(twips),
+                Some(LineHeight::Exact { .. } | LineHeight::AtLeast { .. }) => None,
+            },
+            indent: para.shown_indent(),
+        })
+    }
+
     /// [`Self::paragraph_gaps_at`] for `para`, the paragraph at `path`.
     fn gaps_of(&self, path: &BlockPath, para: &Paragraph) -> Spacing {
-        let no_html_auto = self.settings.no_html_auto_spacing;
+        self.props_as_laid_out(path, para)
+            .gaps_twips(self.settings.no_html_auto_spacing)
+    }
+
+    /// The properties of `para` with its table cell's style layer.
+    fn props_as_laid_out<'a>(
+        &self,
+        path: &BlockPath,
+        para: &'a Paragraph,
+    ) -> Cow<'a, ParaProperties> {
         let in_cell = path
             .steps
             .iter()
@@ -87,9 +125,9 @@ impl DocumentTree {
                 .in_table_cell(Some(&layer))
                 .cell_props(para, &self.style_defaults)
         {
-            return props.gaps_twips(no_html_auto);
+            return Cow::Owned(props);
         }
-        para.props.gaps_twips(no_html_auto)
+        Cow::Borrowed(&para.props)
     }
 }
 

@@ -145,7 +145,7 @@
 .nge-content-control__item:hover,
 .nge-content-control__item:focus-visible {
     background: var(--nge-color-primary);
-    color: #ffffff;
+    color: var(--nge-color-on-primary);
     outline: none;
 }
 
@@ -229,7 +229,7 @@
 
 .nge-content-date__day--chosen {
     background: var(--nge-color-primary);
-    color: #ffffff;
+    color: var(--nge-color-on-primary);
 }
 
 .nge-content-date__step:hover,

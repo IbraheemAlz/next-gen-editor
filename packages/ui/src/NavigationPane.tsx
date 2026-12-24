@@ -41,6 +41,7 @@ import {
     type NavigationTab,
 } from './findSession';
 import { focusEditorInput } from './focus';
+import { Icon } from './icons';
 import {
     areaName,
     countLine,
@@ -660,7 +661,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
     );
 };
 
-/** The toolbar's way to the pane. */
+/** Home > Find: the way to the search box. */
 export const FindButton: Component = () => {
     const session = findSessionOf(useEngine());
     const state = createEditorState();
@@ -674,7 +675,29 @@ export const FindButton: Component = () => {
             disabled={state.selection() === undefined || session() === undefined}
             onClick={() => (open() ? session()?.close() : session()?.open('find'))}
         >
-            Find
+            <Icon name="find" />
+            <span class="nge-btn__word">Find</span>
+        </button>
+    );
+};
+
+/** View > Navigation: the document's headings beside the page. */
+export const NavigationButton: Component = () => {
+    const session = findSessionOf(useEngine());
+    const state = createEditorState();
+    const shown = () => session()?.tab() === 'headings';
+    return (
+        <button
+            class="nge-btn"
+            type="button"
+            title="The headings of the document, to go from one to another"
+            aria-pressed={shown()}
+            data-active={shown()}
+            disabled={state.selection() === undefined || session() === undefined}
+            onClick={() => (shown() ? session()?.close() : session()?.show('headings'))}
+        >
+            <Icon name="navigation" />
+            <span class="nge-btn__word">Navigation</span>
         </button>
     );
 };

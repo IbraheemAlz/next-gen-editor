@@ -8,6 +8,7 @@ use crate::error::WriteNote;
 #[cfg(test)]
 use crate::opc::archive::{DOC_XML, RELS_XML};
 use crate::opc::archive::{DocxArchive, root_attributes};
+use crate::opc::brought::Brought;
 use crate::opc::rows::{
     CONTENT_TYPES_PART, EMPTY_RELS_XML, NewRel, NewType, RelIds, add_content_types,
     add_relationships,
@@ -83,6 +84,7 @@ mod numbering;
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;
+
 use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
 
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
@@ -3313,6 +3315,41 @@ fn emit_inline_object(
     }
 }
 
+/// Issue #968 — `object` as a save of `doc` writes it, in the runs it stands
+/// in, and the addresses of the links in it by the ids they get here. `None`
+/// for a form field without its runs.
+pub(crate) fn object_runs(
+    doc: &DocumentTree,
+    object: &InlineObject,
+) -> Option<(String, Vec<(String, String)>)> {
+    if matches!(object.kind, InlineKind::FormField { .. }) {
+        return form_field_xml(object, false).map(|runs| (runs, Vec::new()));
+    }
+    let _family = FamilyScope::enter(doc_family(doc));
+    let _source = AgainstSourceScope::enter(true);
+    let _inherited = publish_inherited_props(doc, true);
+    let host = Block::Paragraph(Paragraph {
+        text: "\u{FFFC}".into(),
+        inline_objects: vec![object.clone()],
+        ..Default::default()
+    });
+    let mut minted = 0;
+    let (ids, rows) = links::link_ids(
+        &links::regenerated_links([&host], None),
+        &Default::default(),
+        || {
+            minted += 1;
+            format!("nge_link_{minted}")
+        },
+    );
+    let mut out = String::new();
+    emit_inline_object(object, &SpanStyle::default(), None, &mut out, &ids);
+    let addresses = rows
+        .into_iter()
+        .map(|r| (r.id.into_owned(), r.target.into_owned()));
+    Some((out, addresses.collect()))
+}
+
 /// Issue #275 — the runs of a legacy form field, `begin` to `end`, as they
 /// came. Only the element of its code follows the place: `<w:delInstrText>`
 /// in a tracked deletion, `<w:instrText>` anywhere else (§17.16.13).
@@ -4505,6 +4542,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.endnote_props.is_empty()
         || trailing.page_borders.is_some()
         || trailing.line_numbering.is_some()
+        || trailing.change.is_some()
         || !geometry_is_stock_a4(&trailing.geometry);
     /* Issue #865 — a section the file spelled out stays spelled out: taking
     a page border off a stock A4 section used to write `<w:sectPr/>` and with
@@ -4551,7 +4589,11 @@ fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     let spliced = ppr_splice::splice_sect_pr(src, &sect_pr_children(&read), &live)?;
     /* Compared as it is written: a margin typed between two twips reads back
     as the twip it was rounded to. */
-    let again = parse_sect_pr_fragment(spliced.as_bytes(), default_geometry);
+    let mut again = parse_sect_pr_fragment(spliced.as_bytes(), default_geometry);
+    if !same_section_change(again.change.as_deref(), props.change.as_deref()) {
+        return None;
+    }
+    again.change.clone_from(&props.change);
     (sect_pr_children(&again) == live).then_some(Cow::Owned(spliced))
 }
 
@@ -4575,6 +4617,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         endnote_props,
         page_borders,
         line_numbering,
+        change,
         source_xml: _,
     } = a;
     let same = |x: f32, y: f32| x.to_bits() == y.to_bits();
@@ -4636,6 +4679,25 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         && *endnote_props == b.endnote_props
         && *page_borders == b.page_borders
         && same_line_numbering(line_numbering, &b.line_numbering)
+        && same_section_change(change.as_deref(), b.change.as_deref())
+}
+
+/// Whether two records of a section change (issue #967) say the same. The
+/// `w:id` is not asked: what is being written has a token for it
+/// ([`revision_ids`]).
+fn same_section_change(
+    a: Option<&engine::SectionChange>,
+    b: Option<&engine::SectionChange>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.revision.author == b.revision.author
+                && a.revision.date == b.revision.date
+                && same_section_props(&a.before, &b.before)
+        }
+        _ => false,
+    }
 }
 
 /// Issue #328 — `<w:lnNumType>` equality with the distance compared by
@@ -4727,7 +4789,7 @@ impl Drop for FamilyScope {
 /// The family a tree was read in: the `w` URI of its captured root tag,
 /// else of its recorded root attributes; Transitional for an
 /// engine-authored tree.
-fn doc_family(doc: &DocumentTree) -> NsFamily {
+pub(crate) fn doc_family(doc: &DocumentTree) -> NsFamily {
     if doc.document_envelope.is_captured() {
         return crate::schema::family::family_of_root_tag(&doc.document_envelope.root_tag);
     }
@@ -5018,6 +5080,9 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
             push(xml.to_string());
         }
     }
+    if let Some(change) = props.change.as_deref() {
+        push(format_change::sect_change_xml(change));
+    }
     children
 }
 
@@ -5101,13 +5166,8 @@ fn write_docx_raw(
     package relationship ids and content-type defaults, and write from a
     copy of the tree whose image references carry the package ids. */
     let media_plan = crate::media_plan::plan_new_media(&archive.other_entries, doc, names);
-    let renamed_doc;
-    let doc: &DocumentTree = if media_plan.renames.is_empty() {
-        doc
-    } else {
-        renamed_doc = crate::media_plan::rename_image_rel_ids(doc, &media_plan.renames);
-        &renamed_doc
-    };
+    let renamed_doc = media_plan.applied_to(doc);
+    let doc: &DocumentTree = &renamed_doc;
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
     {
         let mut zip = ZipWriter::new(Cursor::new(&mut buf));
@@ -5392,7 +5452,7 @@ fn write_docx_raw(
                 .items
                 .iter()
                 .map(|r| r.id.clone())
-                .chain(media_plan.new_media.iter().map(|m| m.rel_id.clone())),
+                .chain(media_plan.minted_ids()),
         );
         /* Issue #636 — the parts this save creates that the main part
         reaches by relationship TYPE (nothing in the content names their
@@ -5577,42 +5637,42 @@ fn write_docx_raw(
                 }
             }
         }
-        /* Issue #135 — one image `<Relationship>` row per (new picture,
-        referencing part), keyed by the part's rels entry name, plus one
-        `<Default Extension>` per extension the package does not type. */
+        /* Issue #135 — the `<Relationship>` rows of what each story part
+        shows, keyed by the part's rels entry name. */
         let mut media_rels_rows: BTreeMap<String, Vec<NewRel<'_>>> = BTreeMap::new();
-        for m in &media_plan.new_media {
-            for part in &m.parts {
-                use crate::media_plan::StoryPart;
-                let rels_name = match part {
-                    StoryPart::Body => Some(names.main_rels.to_string()),
-                    StoryPart::Header(rid) | StoryPart::Footer(rid) => hf_new_parts
-                        .iter()
-                        .find(|(r, ..)| r == rid)
-                        .map(|(_, part_name, ..)| part_name.clone())
-                        .or_else(|| {
-                            existing_rels.by_id(rid).map(|rel| {
-                                crate::opc::archive::resolve_in_package(
-                                    &archive.other_entries,
-                                    names.main.as_str(),
-                                    &rel.target,
-                                )
-                            })
+        for (part, rows) in &media_plan.rows {
+            use crate::media_plan::StoryPart;
+            let part_name = match part {
+                StoryPart::Body => Some(names.main.clone()),
+                StoryPart::Header(rid) | StoryPart::Footer(rid) => hf_new_parts
+                    .iter()
+                    .find(|(r, ..)| r == rid)
+                    .map(|(_, part_name, ..)| part_name.clone())
+                    .or_else(|| {
+                        existing_rels.by_id(rid).map(|rel| {
+                            crate::opc::archive::resolve_in_package(
+                                &archive.other_entries,
+                                names.main.as_str(),
+                                &rel.target,
+                            )
                         })
-                        .map(|part_name| hf_part_rels_name(&part_name)),
-                    StoryPart::Footnotes => Some(hf_part_rels_name(names.footnotes.as_str())),
-                    StoryPart::Endnotes => Some(hf_part_rels_name(names.endnotes.as_str())),
-                };
-                if let Some(rels_name) = rels_name {
-                    media_rels_rows.entry(rels_name).or_default().push(NewRel {
-                        id: m.rel_id.as_str().into(),
-                        rel_type: fam(crate::media_plan::IMAGE_REL_TYPE),
-                        target: m.target.as_str().into(),
-                        external: false,
-                        named: true,
-                    });
-                }
-            }
+                    }),
+                StoryPart::Footnotes => Some(names.footnotes.clone()),
+                StoryPart::Endnotes => Some(names.endnotes.clone()),
+            };
+            let Some(part_name) = part_name else {
+                continue;
+            };
+            media_rels_rows
+                .entry(hf_part_rels_name(&part_name))
+                .or_default()
+                .extend(rows.iter().map(|row| NewRel {
+                    id: row.id.as_str().into(),
+                    rel_type: fam(&row.rel_type),
+                    target: crate::media_plan::target_from(&part_name, &row.entry).into(),
+                    external: false,
+                    named: true,
+                }));
         }
 
         let mut media_rels_written: Vec<String> = Vec::new();
@@ -5696,13 +5756,8 @@ fn write_docx_raw(
             &main_rows,
         )?;
         let mut type_rows: Vec<NewType<'_>> = Vec::new();
-        /* Issue #135 — one `<Default>` per new picture's extension. */
-        for m in &media_plan.new_media {
-            type_rows.push(NewType::Default {
-                extension: m.extension,
-                content_type: m.default_content_type,
-            });
-        }
+        /* Issue #135 — what the new pictures and charts are. */
+        type_rows.extend(media_plan.parts.iter().map(|p| p.type_row()));
         let new_parts = implicit_parts
             .iter()
             .map(|&(_, part, _, content_type)| (part, content_type))
@@ -5851,9 +5906,9 @@ fn write_docx_raw(
             zip.write_all(&add_relationships(name, EMPTY_RELS_XML.as_bytes(), rows)?)?;
         }
         /* Issue #135 — the new media parts themselves. */
-        for m in &media_plan.new_media {
-            zip.start_file(&m.entry_name, opts)?;
-            zip.write_all(&m.data)?;
+        for part in &media_plan.parts {
+            zip.start_file(&part.entry_name, opts)?;
+            zip.write_all(&part.data)?;
         }
         /* Issue #74 — synthesized settings.xml on a document that never
         had one. */
@@ -5929,14 +5984,16 @@ pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
 }
 
 /// [`build_minimal_docx`] for a fragment of a document: `cut_from` is the
-/// package that document was read from. The lists and the styles the editor
-/// added or changed go into a copy of its `numbering.xml` / `styles.xml`, like
-/// on a save; with nothing to add the fragment gets no such part of its own.
+/// package that document was read from, and what the fragment takes along from
+/// it. The lists and the styles the editor added or changed go into a copy of
+/// its `numbering.xml` / `styles.xml`, like on a save; with nothing to add the
+/// fragment gets no such part of its own.
 pub(crate) fn build_fragment_docx(
     doc: &DocumentTree,
-    cut_from: Option<&engine::SourcePackage>,
+    cut_from: Option<(&engine::SourcePackage, &Brought)>,
 ) -> Result<Vec<u8>, DocxError> {
-    let view = minimal_media_view(doc);
+    let along = cut_from.map(|(_, along)| along);
+    let view = minimal_media_view(doc, along);
     let doc = view.as_ref().unwrap_or(doc);
     let extensions = media_extensions(doc);
     let content_types = build_content_types(&extensions);
@@ -5954,10 +6011,13 @@ pub(crate) fn build_fragment_docx(
     `media_extensions` / `build_doc_rels`. */
     let mut rel_ids: Vec<&String> = doc.media.keys().collect();
     rel_ids.sort_unstable();
-    for rel_id in rel_ids {
+    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
         let blob = &doc.media[rel_id];
         let filename = media_filename(rel_id, &blob.content_type);
         other_entries.push((format!("word/media/{filename}"), blob.data.clone()));
+    }
+    if let Some(along) = along {
+        along.put_into(&mut other_entries, "word/_rels/document.xml.rels")?;
     }
     let archive = DocxArchive {
         other_entries,
@@ -5977,7 +6037,7 @@ pub(crate) fn build_fragment_docx(
     package, so recorded source `<w:pPr>` / `<w:rPr>` bytes (a bare
     `<w:pStyle>`) would lose their meaning: regenerate them. */
     let _source_scope = AgainstSourceScope::enter(false);
-    write_docx_inner(&archive, doc, cut_from)
+    write_docx_inner(&archive, doc, cut_from.map(|(package, _)| package))
 }
 
 /// Issue #188 — [`build_minimal_docx`] declares every picture in the ONE
@@ -5988,10 +6048,13 @@ pub(crate) fn build_fragment_docx(
 /// it is re-keyed first on a copy: every distinct media key gets ONE
 /// relationship id — the first referencing picture's `rel_id` while that
 /// is free, else a minted `nge_media_N` — and every picture is rewritten
-/// to it. Unreferenced path-keyed blobs are dropped (nothing embeds them).
-/// `None` when the tree has no path-keyed media (engine-authored trees,
-/// pre-#188 snapshots): the output stays byte-identical.
-fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
+/// to it. Unreferenced path-keyed blobs are dropped (nothing embeds them); one
+/// the bytes of an object name keeps its name, and is a part the save plans
+/// (`media_plan`) like for any package, and a picture whose id leads to its
+/// part in what comes `along` keeps the id. `None` when the tree has no
+/// path-keyed media (engine-authored trees, pre-#188 snapshots): the output
+/// stays byte-identical.
+fn minimal_media_view(doc: &DocumentTree, along: Option<&Brought>) -> Option<DocumentTree> {
     let path_keyed = |k: &str| k.contains('/');
     let mut out = doc.clone();
     let mut assign: HashMap<String, String> = HashMap::new();
@@ -6000,6 +6063,11 @@ fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
         .keys()
         .filter(|k| !path_keyed(k))
         .cloned()
+        .chain(
+            along
+                .into_iter()
+                .flat_map(|a| a.rows.iter().map(|r| r.id.clone())),
+        )
         .collect();
     let mut changed = doc.media.keys().any(|k| path_keyed(k));
     let mut minted = 0u32;
@@ -6012,7 +6080,10 @@ fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
         if let InlineKind::Image {
             rel_id, media_key, ..
         } = kind
-            && let Some(key) = media_key.take()
+            && let Some(key) = media_key.take_if(|key| {
+                /* It means what it means there. */
+                !along.is_some_and(|a| a.leads(rel_id, key))
+            })
         {
             changed = true;
             let rid = assign.entry(key).or_insert_with(|| {
@@ -6060,15 +6131,19 @@ fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
         return None;
     }
     out.blocks = body.into_iter().collect();
-    out.media = doc
-        .media
-        .iter()
-        .filter_map(|(k, blob)| match assign.get(k) {
-            Some(rid) => Some((rid.clone(), blob.clone())),
-            None if path_keyed(k) => None,
-            None => Some((k.clone(), blob.clone())),
-        })
-        .collect();
+    let named = crate::media_plan::parts_named_in(doc);
+    let mut media = HashMap::with_capacity(doc.media.len());
+    for (k, blob) in doc.media.iter() {
+        if let Some(rid) = assign.get(k) {
+            media.insert(rid.clone(), blob.clone());
+        } else if !path_keyed(k) {
+            media.insert(k.clone(), blob.clone());
+        }
+        if named.contains(k) {
+            media.insert(k.clone(), blob.clone());
+        }
+    }
+    out.media = media.into();
     Some(out)
 }
 
@@ -6109,7 +6184,7 @@ fn media_extensions(doc: &DocumentTree) -> Vec<(&'static str, &'static str)> {
     let mut rel_ids: Vec<&String> = doc.media.keys().collect();
     rel_ids.sort_unstable();
     let mut out: Vec<(&'static str, &'static str)> = Vec::new();
-    for rel_id in rel_ids {
+    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
         let blob = &doc.media[rel_id];
         let ext = media_extension(&blob.content_type);
         let mime: &'static str = match ext {
@@ -6130,7 +6205,7 @@ fn media_extensions(doc: &DocumentTree) -> Vec<(&'static str, &'static str)> {
     out
 }
 
-fn build_content_types(extra_defaults: &[(&'static str, &'static str)]) -> String {
+pub(crate) fn build_content_types(extra_defaults: &[(&'static str, &'static str)]) -> String {
     let mut out = String::with_capacity(512);
     out.push_str(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -6160,7 +6235,7 @@ fn build_doc_rels(doc: &DocumentTree) -> String {
     runs (see `media_extensions`'s doc comment). */
     let mut rel_ids: Vec<&String> = doc.media.keys().collect();
     rel_ids.sort_unstable();
-    for rel_id in rel_ids {
+    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
         let blob = &doc.media[rel_id];
         let filename = media_filename(rel_id, &blob.content_type);
         out.push_str(&format!(
@@ -6173,7 +6248,7 @@ fn build_doc_rels(doc: &DocumentTree) -> String {
     out
 }
 
-const DOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+pub(crate) const DOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"#;
@@ -11379,7 +11454,7 @@ mod tests {
     /// Issue #112 — the trailing `<w:sectPr>` is the source's bytes; issue
     /// #102 — a page setup change writes what changed into them.
     #[test]
-    fn section_source_is_verbatim_until_page_setup_changes() {
+    fn section_source_is_verbatim_but_for_what_page_setup_changes() {
         let xml = word_document(r#"<w:p><w:r><w:t>x</w:t></w:r></w:p>"#);
         let parsed = read_docx(&zip_minimal_docx(&xml, None)).expect("read");
         assert_eq!(

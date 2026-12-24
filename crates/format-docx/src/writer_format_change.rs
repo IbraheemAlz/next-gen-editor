@@ -20,7 +20,6 @@
 //! Word keeps ONE record per run, the formatting before the first tracked
 //! change. The id is a #295 token — FRESH for an engine-made revision — so
 //! every record of a save gets a package-unique id.
-
 //!
 //! Issue #662 — a paragraph-property change made in the editor
 //! (`ParaProperties::change` with no `<w:pPrChange>` riding the pPr grab
@@ -33,8 +32,13 @@
 //! #419 splice of a source `<w:pPr>` — writes it at its rank (the last
 //! child) as a pure insertion, and the reader reads it back into the same
 //! model.
+//!
+//! Issue #967 — a section's is the `<w:sectPrChange>` of its `<w:sectPr>`
+//! ([`sect_change_xml`]).
 
-use engine::{ParaProperties, ParaPropsChange, Paragraph, Revision, RevisionKind, SpanStyle};
+use engine::{
+    ParaProperties, ParaPropsChange, Paragraph, Revision, RevisionKind, SectionChange, SpanStyle,
+};
 
 use super::{fragment_qname, ppr_children, push_escaped_attr, revision_ids, rpr_children};
 
@@ -61,13 +65,10 @@ pub(super) fn with_format_change(mut style: SpanStyle, para: &Paragraph, off: us
     style
 }
 
-/// The `<w:rPrChange>` element of the `FormatChange` revision `rev`: a
-/// #295 id token (FRESH for an engine-made record), `w:author`, `w:date`
-/// and the recorded run properties. Issue #372 — also a paragraph MARK's
-/// (`writer::with_mark_revisions`, the mark `<w:rPr>`'s last child).
-pub(super) fn rpr_change_xml(rev: &Revision) -> String {
-    let mut xml = String::from("<w:rPrChange w:id=\"");
-    xml.push_str(&revision_ids::token(rev.id));
+/// The start tag of the record `name` (CT_TrackChange) of `rev`: a #295 id
+/// token, FRESH for one made here.
+fn open_record(name: &str, rev: &Revision) -> String {
+    let mut xml = format!("<{name} w:id=\"{}", revision_ids::token(rev.id));
     /* `w:author` is required by CT_TrackChange; `w:date` is optional. */
     xml.push_str("\" w:author=\"");
     push_escaped_attr(&rev.author, &mut xml);
@@ -78,6 +79,25 @@ pub(super) fn rpr_change_xml(rev: &Revision) -> String {
         xml.push('"');
     }
     xml.push('>');
+    xml
+}
+
+/// Issue #967 — the `<w:sectPrChange>` of `change`: the section it was,
+/// without references to headers and footers (CT_SectPrBase has none, and the
+/// record holds none).
+pub(super) fn sect_change_xml(change: &SectionChange) -> String {
+    let mut xml = open_record("w:sectPrChange", &change.revision);
+    super::emit_sect_pr(&change.before, &mut xml);
+    xml.push_str("</w:sectPrChange>");
+    xml
+}
+
+/// The `<w:rPrChange>` element of the `FormatChange` revision `rev`: a
+/// #295 id token (FRESH for an engine-made record), `w:author`, `w:date`
+/// and the recorded run properties. Issue #372 — also a paragraph MARK's
+/// (`writer::with_mark_revisions`, the mark `<w:rPr>`'s last child).
+pub(super) fn rpr_change_xml(rev: &Revision) -> String {
+    let mut xml = open_record("w:rPrChange", rev);
     push_original_rpr(rev.prev_attrs.as_ref(), &mut xml);
     xml.push_str("</w:rPrChange>");
     xml
@@ -125,18 +145,7 @@ pub(super) fn with_props_change(
 /// recorded paragraph properties. An empty record is `<w:pPr/>`: the
 /// element is required.
 fn ppr_change_xml(change: &ParaPropsChange) -> String {
-    let rev = &change.revision;
-    let mut xml = String::from("<w:pPrChange w:id=\"");
-    xml.push_str(&revision_ids::token(rev.id));
-    xml.push_str("\" w:author=\"");
-    push_escaped_attr(&rev.author, &mut xml);
-    xml.push('"');
-    if !rev.date.is_empty() {
-        xml.push_str(" w:date=\"");
-        push_escaped_attr(&rev.date, &mut xml);
-        xml.push('"');
-    }
-    xml.push('>');
+    let mut xml = open_record("w:pPrChange", &change.revision);
     /* CT_PPrBase: a recorded `<w:pPr>` holds no change record, no mark
     `<w:rPr>` and no `<w:sectPr>`. */
     let mut recorded = change.props.clone();

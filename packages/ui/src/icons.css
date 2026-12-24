@@ -1,0 +1,22 @@
+/* One icon style for the whole shelf: a line in the text's colour. */
+.nge-icon {
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+/* A picture of a reading direction (an indent, a list, undo) turns round with
+   the shell. */
+[dir="rtl"] .nge-icon--mirror {
+    transform: scaleX(-1);
+}
+
+/* The arrow of a button that opens a menu. */
+.nge-icon--chevron {
+    margin-inline: -2px;
+    color: var(--nge-color-text-muted);
+    stroke-width: 2;
+}

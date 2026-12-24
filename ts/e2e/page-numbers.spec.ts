@@ -2,7 +2,14 @@ import { test, expect, type Page } from '@playwright/test';
 import { documentXml, storedDocx } from './helpers/docx';
 import { boot, openTab, settle } from './helpers/editor';
 import { pdfPagePieces } from './helpers/pdf-text';
-import { openThroughFileMenu, partXml, saveThroughFileMenu, setTracking } from './helpers/review';
+import {
+    decide,
+    openThroughFileMenu,
+    partXml,
+    reviewRows,
+    saveThroughFileMenu,
+    setTracking,
+} from './helpers/review';
 
 /* Issue #1050 — Insert > Page Numbers through real clicks and keys. What the
  * pages show is read from the exported PDF: the numbers are laid out per page,
@@ -122,7 +129,7 @@ test('Page Number Settings: Roman numbers from a first page of its own', async (
     expect(await pages(page)).toEqual(['A1', 'B2', 'C3']);
 });
 
-test('the menu works by keys, and waits while changes are tracked', async ({ page }) => {
+test('the menu works by keys; while changes are tracked only the settings do', async ({ page }) => {
     await start(page);
     const menu = await openMenu(page);
     await expect(item(menu, 'Header, left')).toBeFocused();
@@ -136,7 +143,21 @@ test('the menu works by keys, and waits while changes are tracked', async ({ pag
     await openTab(page, 'Review');
     await setTracking(page, true);
     await openTab(page, 'Insert');
-    const button = page.getByRole('button', { name: /^Page Numbers/ });
-    await expect(button).toBeDisabled();
-    await expect(button).toHaveAttribute('title', /track/i);
+    const tracked = await openMenu(page);
+    for (const name of ['Header, left', 'Footer, right', 'Remove Page Numbers']) {
+        await expect(item(tracked, name)).toBeDisabled();
+        await expect(item(tracked, name)).toHaveAttribute('title', /track/i);
+    }
+    /* How the pages count is the section's, which is recorded (#967). */
+    await expect(item(tracked, 'Page Number Settings...')).toBeFocused();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Page Number Settings' });
+    await dialog.getByLabel('Number format').selectOption({ label: 'i, ii, iii, …' });
+    await dialog.getByRole('button', { name: 'OK' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await pages(page)).toEqual(['Ai', 'Bii', 'Ciii']);
+    await expect(reviewRows(page)).toHaveCount(1);
+    await decide(reviewRows(page).first(), 'Reject');
+    await expect(reviewRows(page)).toHaveCount(0);
+    expect(await pages(page)).toEqual(['A1', 'B2', 'C3']);
 });

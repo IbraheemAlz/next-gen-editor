@@ -53,6 +53,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
+mod block_paths;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
 mod break_commands;
@@ -79,12 +80,14 @@ mod hidden_view;
 mod incremental_layout;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
+mod list_marker;
 /// Issue #964 — where a command that names no place acts.
 mod live_place;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
 mod missing_glyphs;
+mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
@@ -150,6 +153,8 @@ mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #893 — a typed address becomes a link.
+mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
 use undo_burst::OpenBurst;
@@ -1264,6 +1269,23 @@ enum StoryTarget {
 }
 
 impl StoryTarget {
+    /// The part of the package this story is written in: the ids in its
+    /// markup are the ids of that part.
+    fn package_part(&self) -> format_docx::StoryPart {
+        use format_docx::StoryPart;
+        match self {
+            /* A text box is part of the paragraph it stands in; only the body
+            has boxes that can be entered. */
+            StoryTarget::Body | StoryTarget::TextBox { .. } => StoryPart::Body,
+            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
+            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
+            StoryTarget::Note { kind, .. } => match kind {
+                engine::NoteKind::Footnote => StoryPart::Footnotes,
+                engine::NoteKind::Endnote => StoryPart::Endnotes,
+            },
+        }
+    }
+
     /// The story this target edits (`None` for the body), as the engine
     /// addresses it — what a story transaction reads and writes back
     /// (`DocumentTree::story_blocks` / `with_story_blocks`). Two targets
@@ -2270,6 +2292,11 @@ struct RevisionOut {
     /// length); address it by `revision_id`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     para_props: bool,
+    /// What a `format` change is about when that is neither text nor a
+    /// paragraph: `section` (issue #967; `path` = its last block). Address it
+    /// by `revision_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    formatted: Option<&'static str>,
     /// Issue #304 — the revision's stable id
     /// (`DocumentTree::revision_entries`): what `AcceptRevision` /
     /// `RejectRevision` take as `revision_id`. Unique per row, unchanged
@@ -2336,7 +2363,13 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 _ => None,
             };
             let para_props = matches!(e.at.slot, engine::RevisionSlot::Props);
-            let (start, end) = if mark {
+            let formatted = match e.at.slot {
+                engine::RevisionSlot::Section | engine::RevisionSlot::BodySection => {
+                    Some("section")
+                }
+                _ => None,
+            };
+            let (start, end) = if mark || formatted.is_some() {
                 let end = e.paragraph.map_or(0, |p| p.text.len() as u32);
                 (end, end)
             } else if para_props {
@@ -2357,6 +2390,7 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 mark,
                 row,
                 para_props,
+                formatted,
                 revision_id: e.id,
                 path: engine_to_bridge_path(e.at.path.clone()),
                 depth,
@@ -4097,6 +4131,9 @@ struct StyleContext<'a> {
     para_defaults: &'a engine::ParaProperties,
     /// Issue #857 — what the document hides.
     hidden: engine::HiddenText<'a>,
+    /// Issues #885 / #886 — the document's lists: how a level sets its
+    /// number and what tab stops it brings ([`Self::list_level`]).
+    lists: Option<&'a engine::numbering::NumberingDefinitions>,
     /// Issue #859 — the document's charts, by part name.
     charts: Option<&'a engine::chart::ChartTable>,
     /// Issue #882 — the paragraphs are those of a table cell
@@ -4117,6 +4154,7 @@ impl<'a> StyleContext<'a> {
             table_cell: false,
             cascade: doc.style_cascade(),
             hidden: doc.hidden_text(),
+            lists: Some(&doc.numbering),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
             note_self_mark: None,
@@ -5125,10 +5163,10 @@ fn layout_note_paragraph_with_composition(
         indent_end_px: ind_e,
         first_line_indent_px: ind_fl,
         hanging_indent_px: ind_h,
-        marker_text: para.resolved_marker.clone(),
+        marker_text: list_marker::list_marker(para, cfg, scale, sctx, base_direction),
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &infos,
-        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
+        tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: None,
@@ -5216,12 +5254,13 @@ fn build_note_bodies(
 fn page_restart_note_markers(
     base: &HashMap<engine::NoteAnchor, String>,
     rules: &HashMap<engine::NoteAnchor, (u32, engine::PageNumFormat)>,
+    language: engine::DateLanguage,
     pages: &[PageBox],
 ) -> HashMap<engine::NoteAnchor, String> {
     let mut out = base.clone();
     for (anchor, n) in layout::page_note_ordinals(pages, |a| rules.get(&a).map(|r| r.0)) {
         if let Some((_, fmt)) = rules.get(&anchor) {
-            out.insert(anchor, fmt.render(n));
+            out.insert(anchor, fmt.render(n, language));
         }
     }
     out
@@ -5309,7 +5348,6 @@ struct DropCapCarry {
     /// alignment has nothing to move.
     indent: f32,
     frame: ParagraphBox,
-    path: EngineBlockPath,
 }
 
 impl DropCapCarry {
@@ -5895,10 +5933,10 @@ fn lay_out_header_footer_box(
                     indent_end_px: ind_e,
                     first_line_indent_px: ind_fl,
                     hanging_indent_px: ind_h,
-                    marker_text: para.resolved_marker.clone(),
+                    marker_text: list_marker::list_marker(para, cfg, scale, sctx, base_direction),
                     px_size_for_marker: cfg.px_size * scale,
                     inline_objects: &inline_infos,
-                    tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
+                    tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
                     default_tab_px: sctx.default_tab_px(scale),
                     font_line,
                     hyphenation: None,
@@ -5996,56 +6034,6 @@ fn scaled_paginator_geometry(section: &engine::Section, scale: f32) -> Paginator
         header_offset: geom.header_offset * scale,
         footer_offset: geom.footer_offset * scale,
         exact: section.exact_margins(),
-    }
-}
-
-/// Phase 6 — sync `page_paths` with the paginator's pages after one
-/// `push_block`, so `page_paths[i][j]` is the engine path of
-/// `pages[i].blocks[j]` (`page_paths.last()` is the in-progress page).
-///
-/// Issue #95 — rebuilt EXACTLY from the paginator's block lists rather
-/// than predicted from the page-count delta. A push can place fragments
-/// of the pushed block on the in-progress page and on every page it
-/// emits, but it can also MOVE earlier blocks: a keep-with-next chain
-/// travels to the next page with its follower (issue #87), so the old
-/// in-progress page loses its tail blocks and the next page opens with
-/// them. The in-progress page's surviving blocks are a prefix of what
-/// it held (a chain is drained from the end); every block the push
-/// placed is either a fragment of the pushed block or a relocated chain
-/// paragraph, recognised by its `source_paragraph_id` in `para_paths`
-/// (every body paragraph is registered there before it is pushed).
-fn attach_block_paths(
-    paginator: &Paginator,
-    prev_emitted: usize,
-    page_paths: &mut Vec<Vec<EngineBlockPath>>,
-    path: &EngineBlockPath,
-    para_paths: &std::collections::HashMap<u32, EngineBlockPath>,
-) {
-    let emitted = paginator.emitted_pages();
-    let blocks_of = |pi: usize| -> &[LayoutBlock] {
-        emitted
-            .get(pi)
-            .map_or(paginator.current_blocks(), |p| p.blocks.as_slice())
-    };
-    let path_of = |b: &LayoutBlock| -> EngineBlockPath {
-        match b {
-            LayoutBlock::Paragraph(p) => para_paths
-                .get(&p.source_paragraph_id)
-                .cloned()
-                .unwrap_or_else(|| path.clone()),
-            LayoutBlock::Table(_) => path.clone(),
-        }
-    };
-    /* Pages flushed outside a block push (trailing endnotes) carry no
-    body paths; pad so index `prev_emitted` is the old in-progress page. */
-    page_paths.resize_with(prev_emitted + 1, Vec::new);
-    let old_blocks = blocks_of(prev_emitted);
-    let old = &mut page_paths[prev_emitted];
-    old.truncate(old_blocks.len());
-    let kept = old.len();
-    old.extend(old_blocks[kept..].iter().map(path_of));
-    for pi in prev_emitted + 1..=emitted.len() {
-        page_paths.push(blocks_of(pi).iter().map(path_of).collect());
     }
 }
 
@@ -6298,12 +6286,16 @@ fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, 
 /// takes the document's sign along (issue #881), and one that is the only
 /// stop of a table cell's paragraph leads its lines (issue #882). Sorted
 /// ascending by position. The paragraph cache key hashes the answer.
+///
+/// Issue #885 — the stops of `para`'s text: its own and those of the list
+/// level it is in ([`engine::Paragraph::tab_stops_with`]).
 fn tab_stops_to_layout_px(
-    stops: &[engine::TabStop],
+    para: &engine::Paragraph,
     scale: f32,
     sctx: StyleContext,
 ) -> Vec<layout::paragraph::TabStopPx> {
-    let mut out: Vec<layout::paragraph::TabStopPx> = stops
+    let mut out: Vec<layout::paragraph::TabStopPx> = para
+        .tab_stops_with(sctx.list_level(para))
         .iter()
         .filter_map(|s| {
             let engine::TabStop {
@@ -7806,10 +7798,10 @@ fn with_paragraph_config<R>(
         indent_end_px: ind_e,
         first_line_indent_px: ind_fl,
         hanging_indent_px: ind_h,
-        marker_text: para.resolved_marker.clone(),
+        marker_text: list_marker::list_marker(para, cfg, scale, sctx, base_direction),
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &inline_infos,
-        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
+        tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
@@ -8351,17 +8343,18 @@ fn collect_paragraph_line_geom(
     a float shares it). */
     let claim_top = para_y - frame.claim.0;
     let claim_bottom = para_y + para_box.size.height + frame.claim.1;
-    let first_row = para_box
-        .lines
+    /* Issue #885 — a number alone on its line holds no caret: the text
+    below it owns that line. */
+    let text_lines = para_box.text_lines();
+    let first_row = text_lines
         .iter()
         .map(|l| l.origin.y)
         .fold(f32::INFINITY, f32::min);
-    let last_row = para_box
-        .lines
+    let last_row = text_lines
         .iter()
         .map(|l| l.origin.y + l.height)
         .fold(f32::NEG_INFINITY, f32::max);
-    for line in &para_box.lines {
+    for line in text_lines {
         let line_x = para_x + line.origin.x;
         let line_y = para_y + line.origin.y;
         let line_bottom = line_y + line.height;
@@ -10751,7 +10744,13 @@ fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
 }
 
 /// Append a non-empty `[s, e)` slice of `text` as an accessibility run.
-fn push_run(runs: &mut Vec<A11yRun>, text: &str, s: u32, e: u32, style: SpanStyle) {
+fn push_run(
+    runs: &mut Vec<A11yRun>,
+    text: &str,
+    (s, e): (u32, u32),
+    style: SpanStyle,
+    link: Option<bridge::A11yLink>,
+) {
     if s < e {
         runs.push(A11yRun {
             /* Issue #730 — a run in a symbol font reads as the characters
@@ -10770,6 +10769,7 @@ fn push_run(runs: &mut Vec<A11yRun>, text: &str, s: u32, e: u32, style: SpanStyl
                 .is_visible(),
             note_ref: None,
             object: None,
+            link,
         });
     }
 }
@@ -10802,14 +10802,22 @@ fn a11y_runs(
     };
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
-    let push = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
-        /* Issue #857 — hidden text is not read out. */
-        if sctx.is_some_and(|c| c.hidden.hides(&style)) {
-            return;
-        }
+    let links = para.links();
+    let push_piece = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
+        /* Issue #892 — the pieces end where links do. */
+        let link = links
+            .iter()
+            .find(|l| l.start <= s && s < l.end)
+            .map(a11y_delta::a11y_link);
         let mut cursor = s;
         for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
-            push_run(runs, &para.text, cursor, m.at, style.clone());
+            push_run(
+                runs,
+                &para.text,
+                (cursor, m.at),
+                style.clone(),
+                link.clone(),
+            );
             runs.push(A11yRun {
                 text: m.text.clone(),
                 bold: style.bold.unwrap_or(false),
@@ -10820,11 +10828,26 @@ fn a11y_runs(
                     .is_visible(),
                 note_ref: m.note_ref.clone(),
                 object: m.object.clone(),
+                link: link.clone(),
             });
             let stood_for = para.text[m.at as usize..].chars().next();
             cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
         }
-        push_run(runs, &para.text, cursor, e, style);
+        push_run(runs, &para.text, (cursor, e), style, link);
+    };
+    let push = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
+        /* Issue #857 — hidden text is not read out. */
+        if sctx.is_some_and(|c| c.hidden.hides(&style)) {
+            return;
+        }
+        let mut edges = vec![s, e];
+        let inside = |at: &u32| s < *at && *at < e;
+        edges.extend(links.iter().flat_map(|l| [l.start, l.end]).filter(inside));
+        edges.sort_unstable();
+        edges.dedup();
+        for w in edges.windows(2) {
+            push_piece(runs, w[0], w[1], style.clone());
+        }
     };
     let gap = effective(None);
     let mut cursor = 0_u32;
@@ -11198,7 +11221,7 @@ fn push_a11y_paragraph(
         /* Issue #628 — a heading by its outline level or style; issue
         #758 — a list item with the marker the page shows. */
         heading: dirs.headings.level(p),
-        list: a11y_delta::a11y_list_item(p),
+        list: a11y_delta::a11y_list_item(p, hidden),
         runs: a11y_runs(
             p,
             &a11y_inline_marks(p, scope, path, dirs.charts),
@@ -11631,6 +11654,22 @@ impl Engine {
         the gates, the line-hint reset, the caret reveal and the error
         attribution all see the resolved command. */
         let cmd = self.resolve_tab_key(cmd);
+        /* Issue #893 — a keystroke that ends an address makes it a link, in
+        a step of its own. */
+        let address = self.address_ended_by(&cmd);
+        let revision = self.undo.revision();
+        let evt = self.apply_one(cmd).await;
+        match address {
+            Some(address) if self.undo.revision() != revision => {
+                self.link_typed_address(address, evt)
+            }
+            _ => evt,
+        }
+    }
+
+    /// One command with the bookkeeping every command gets (undo carets,
+    /// bursts, revision, reveal).
+    async fn apply_one(&mut self, cmd: Command) -> Event {
         let seq_before = self.mutation_seq;
         let revision_before = self.undo.revision();
         /* Issue #387 — classified once, in `bridge::meta`. */
@@ -11701,18 +11740,25 @@ impl Engine {
         before the bump above lands, so stamp the revision the command
         actually left the document at. Issue #387 — and whether the
         shell should scroll the caret it reports into view. */
+        if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
+            *reveal_caret = reveals_caret;
+        }
+        self.stamp_revisions(&mut evt);
+        evt
+    }
+
+    /// Issue #260 — the revision `evt` reports is the one the document is at
+    /// now.
+    fn stamp_revisions(&self, evt: &mut Event) {
         if let Event::SelectionChanged {
             document_revision,
             page_revision,
-            reveal_caret,
             ..
-        } = &mut evt
+        } = evt
         {
             *document_revision = self.mutation_seq;
             *page_revision = self.page_revision();
-            *reveal_caret = reveals_caret;
         }
-        evt
     }
 
     /// Epic #555 row 35 — the session before `cmd`, for the undo step it
@@ -12074,8 +12120,10 @@ impl Engine {
                     byte): the same table as typed text. */
                     let text = decode_text_file(&bytes);
                     let text = engine::text_input::sanitize_input_text_lossy(&text);
+                    let mut warnings = Vec::new();
                     let doc = if matches!(format, DocFormat::Html) {
                         let parsed = engine::html::from_html_document(&text);
+                        warnings = read_report::pictures_not_loaded_warnings(&parsed.skipped);
                         if parsed.blocks.is_empty() {
                             DocumentTree::from_text("")
                         } else {
@@ -12093,7 +12141,7 @@ impl Engine {
                     } else {
                         DocumentTree::from_paragraphs(plain_text_paragraphs(&text))
                     };
-                    self.open_synthesized_document(doc, defaults)
+                    self.open_synthesized_document(doc, defaults, warnings)
                 }
                 DocFormat::Pdf => Event::error_kind(
                     bridge::ErrorKind::UnsupportedHere,
@@ -12566,9 +12614,14 @@ impl Engine {
                 start_pt,
                 end_pt,
                 first_line_pt,
-            } => self.over_selection(range, |e, r| {
-                e.do_set_paragraph_indent(r, start_pt, end_pt, first_line_pt)
-            }),
+            } => {
+                let sides = engine::IndentPatch {
+                    start_pt,
+                    end_pt,
+                    first_line_pt,
+                };
+                self.over_selection(range, |e, r| e.do_set_paragraph_indent(r, sides))
+            }
             Command::SetTabStops { range, stops } => {
                 self.over_selection(range, |e, r| e.do_set_tab_stops(r, stops))
             }
@@ -14470,7 +14523,12 @@ impl Engine {
                 layout::DegradeReason::NoteRestartCap,
                 |stamp| match wrap_converged(Some(stamp)) {
                     Ok(b) => {
-                        let observed = page_restart_note_markers(&base, &restart_rules, &b.0);
+                        let observed = page_restart_note_markers(
+                            &base,
+                            &restart_rules,
+                            doc.text_language(),
+                            &b.0,
+                        );
                         last = Some(b);
                         observed
                     }
@@ -14496,7 +14554,12 @@ impl Engine {
         let frame_markers = if restart_rules.is_empty() {
             doc.note_markers()
         } else {
-            page_restart_note_markers(&doc.note_markers(), &restart_rules, &built.0)
+            page_restart_note_markers(
+                &doc.note_markers(),
+                &restart_rules,
+                doc.text_language(),
+                &built.0,
+            )
         };
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
@@ -14716,6 +14779,8 @@ impl Engine {
                 .map(|id| (engine::NoteAnchor { kind: *kind, id }, c)),
             _ => None,
         };
+        let separators =
+            note_separators::of_document(&doc, &font_stack, &cfg, scale, sctx, &mut cache);
         /* The width of the table the live paginator draws from. */
         let mut note_width = sections
             .first()
@@ -14739,14 +14804,8 @@ impl Engine {
             blocks: std::cell::RefCell::new(HashMap::new()),
         };
         let mut paginator: Option<Paginator> = None;
-        let mut page_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
-        /* Issue #95 — `source_paragraph_id` → engine path of every body
-        paragraph pushed so far (see `attach_block_paths`). */
-        let mut para_paths: std::collections::HashMap<u32, EngineBlockPath> =
-            std::collections::HashMap::new();
-        /* Track the page index at the start of the current paginator's
-        accumulated `cur_blocks` so we know where to attach paths emitted
-        by `push_block` (paginator may emit prior pages first). */
+        /* Issue #95 — whose paragraphs the ids are. */
+        let mut block_paths = block_paths::BlockPaths::default();
         let mut emitted_pages: Vec<PageBox> = Vec::new();
         let mut emitted_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
         /* Issue #927 — what the last of them counts as
@@ -14840,8 +14899,7 @@ impl Engine {
             ($placed:expr) => {
                 &mut incremental_layout::Flow {
                     paginator: &mut paginator,
-                    page_paths: &mut page_paths,
-                    para_paths: &mut para_paths,
+                    block_paths: &mut block_paths,
                     emitted_pages: &mut emitted_pages,
                     emitted_paths: &mut emitted_paths,
                     number_in_front: &mut number_in_front,
@@ -14883,11 +14941,7 @@ impl Engine {
                 let (mut pages, notes, number) = p.finish_counted();
                 number_in_front = number;
                 degradations.extend(notes.into_iter().map(bridge_degradation));
-                let consume = pages.len();
                 emitted_pages.append(&mut pages);
-                let mut paths_taken: Vec<Vec<EngineBlockPath>> = std::mem::take(&mut page_paths);
-                paths_taken.resize_with(consume, Vec::new);
-                emitted_paths.append(&mut paths_taken);
             }
             /* Issues #74 / #876 — an even / odd page section on the wrong
             side, or (in a two-sided document) a restarted number of the
@@ -14920,6 +14974,7 @@ impl Engine {
                 let nominal = sections.get(sect_idx - 1).map_or(geom.margins, |s| {
                     scaled_paginator_geometry(s, scale).margins
                 });
+                blank_sheets.push(emitted_pages.len());
                 emitted_pages.push(PageBox {
                     size: filler_geom.0,
                     margins: nominal.for_page(incoming, doc.settings.mirror_margins),
@@ -14936,8 +14991,6 @@ impl Engine {
                     floats: Vec::new(),
                     decor: Default::default(),
                 });
-                blank_sheets.push(emitted_paths.len());
-                emitted_paths.push(Vec::new());
             }
             /* Phase 6b — resolve header / footer text the parser stashed
             on `doc.headers` / `doc.footers` (keyed by `r:id`) into laid-
@@ -14999,14 +15052,9 @@ impl Engine {
                 let pag = paginator
                     .as_mut()
                     .expect("continuous: paginator must exist");
-                /* L2.3 (#8) — column balance pass. Runs BEFORE
-                `set_section_cursor` / `set_columns` so the prior
-                multi-column section's column descriptor is still
-                installed on the paginator. The pass redistributes
-                the prior section's `cur_blocks` so all columns end
-                near the average height and updates `cur_y` to the
-                deepest column's bottom edge — the new section's
-                first block then lands cleanly below that edge. */
+                /* L2.3 (#8) — the section in front ends on this page: its
+                columns become even, before the new section's take over,
+                which starts below the deepest of them. */
                 pag.balance_current_section_columns();
                 pag.set_section_cursor(geom);
                 pag.set_section_bands(headers, footers, section.title_pg);
@@ -15081,6 +15129,7 @@ impl Engine {
                         id: e.id,
                     })
                 }))
+                .with_note_separators(separators)
                 .with_note_bodies(note_bodies)
                 .with_continuation_notice(continuation_notice)
                 /* Issue #43 / #77 — DATE / TIME / FILENAME / AUTHOR
@@ -15104,8 +15153,6 @@ impl Engine {
                         .position,
                 );
                 paginator = Some(pag);
-                page_paths.clear();
-                page_paths.push(Vec::new());
             }
 
             /* Issue #857 — the section's hidden paragraphs take no part in
@@ -15219,18 +15266,11 @@ impl Engine {
                             sctx,
                             &mut cache,
                         );
+                        block_paths.begin(next_para_id, block_idx);
                         assign_source_ids_table(&mut tb, &mut next_para_id);
                         placed = Some(block_idx);
-                        let prev_pages_in_pag = pag.page_count_emitted();
                         pag.push_block(LayoutBlock::Table(tb), 0.0, 0.0);
                         after_keep_next = false;
-                        attach_block_paths(
-                            pag,
-                            prev_pages_in_pag,
-                            &mut page_paths,
-                            &para_path,
-                            &para_paths,
-                        );
                         processed_blocks += 1;
                     }
                     engine::Block::Paragraph(para) => {
@@ -15313,8 +15353,7 @@ impl Engine {
                                 composition_base_direction(&preview_base, &c.text, &cfg, sctx);
                             let (ind_s, ind_e, ind_fl, ind_h) =
                                 effective_layout_indents(para, scale);
-                            let tab_stops_px =
-                                tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx);
+                            let tab_stops_px = tab_stops_to_layout_px(para, scale, sctx);
                             let (lh_px, lh_exact, font_line) = paragraph_line_rule(
                                 &preview_base,
                                 &cfg,
@@ -15341,7 +15380,13 @@ impl Engine {
                                     indent_end_px: ind_e,
                                     first_line_indent_px: ind_fl,
                                     hanging_indent_px: ind_h,
-                                    marker_text: para.resolved_marker.clone(),
+                                    marker_text: list_marker::list_marker(
+                                        para,
+                                        &cfg,
+                                        scale,
+                                        sctx,
+                                        base_direction,
+                                    ),
                                     px_size_for_marker: cfg.px_size * scale,
                                     inline_objects: &[],
                                     tab_stops_px: &tab_stops_px,
@@ -15396,23 +15441,14 @@ impl Engine {
                             before the paragraph is one before its cap. */
                             c.frame.flow.page_break_before |= para.props.page_break_before;
                             paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
-                            let prev_pages_in_pag = pag.page_count_emitted();
-                            let cap_path = c.path.clone();
                             cap_bottom = c.bottom_in_text(&probe, &font_stack);
                             let mut frame = c.into_frame(&probe, &font_stack);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                             pag.push_block(LayoutBlock::Paragraph(frame), before_px, 0.0);
-                            attach_block_paths(
-                                pag,
-                                prev_pages_in_pag,
-                                &mut page_paths,
-                                &cap_path,
-                                &para_paths,
-                            );
                             before_px = 0.0;
                         }
                         para_box.source_paragraph_id = next_para_id;
-                        para_paths.insert(next_para_id, para_path.clone());
+                        block_paths.begin(next_para_id, block_idx);
                         next_para_id += 1;
                         /* Phase 2 audit (gap D.1) — propagate complex-field
                         overlays so the paginator can re-evaluate PAGE /
@@ -15472,7 +15508,6 @@ impl Engine {
                                     start + first - hang
                                 },
                                 frame: para_box,
-                                path: para_path.clone(),
                             });
                             /* The cull never stops between the frame and
                             its anchor (it would drop the cap). */
@@ -15490,17 +15525,9 @@ impl Engine {
                         /* Issue #865 — a letter taller than its text: what
                         follows begins below it. */
                         let room = cap_bottom.map_or(0.0, |b| b - para_box.size.height);
-                        let prev_pages_in_pag = pag.page_count_emitted();
                         let gaps = (before_px, after_px.max(room));
                         let laid = preview_text.as_deref();
                         column_breaks::push(pag, para, laid, para_box, gaps, sctx);
-                        attach_block_paths(
-                            pag,
-                            prev_pages_in_pag,
-                            &mut page_paths,
-                            &para_path,
-                            &para_paths,
-                        );
                         processed_blocks += 1;
                     }
                 }
@@ -15572,12 +15599,9 @@ impl Engine {
         if let Some(p) = paginator.take() {
             let (mut pages, notes) = p.finish_with_notes();
             degradations.extend(notes.into_iter().map(bridge_degradation));
-            let consume = pages.len();
             emitted_pages.append(&mut pages);
-            let mut paths_taken: Vec<Vec<EngineBlockPath>> = std::mem::take(&mut page_paths);
-            paths_taken.resize_with(consume, Vec::new);
-            emitted_paths.append(&mut paths_taken);
         }
+        block_paths.follow(&emitted_pages, &mut emitted_paths);
 
         /* Issue #922 — what is left to do is done for the pages laid out
         just now; the others have it behind them. */
@@ -16646,8 +16670,9 @@ impl Engine {
             second: self.render_clock.and_then(|(_, _, s)| s),
             document_name: self.document_name.clone(),
             author: self.undo.current().settings.author.clone(),
-            /* Issue #782 — per field: `FieldEnv::with_language`. */
-            language: engine::DateLanguage::default(),
+            /* The document's, for a page number in words (issue #889); a
+            date field has its own: `FieldEnv::with_language` (#782). */
+            language: self.undo.current().text_language(),
         }
     }
 
@@ -18764,6 +18789,7 @@ impl Engine {
             is_tracking_changes: self.tracking_changes,
             undo_depth: self.undo.depth(),
             list_ilvl: self.list_ilvl_for_caret(&shown),
+            list_kind: self.list_kind_over(&start, &end),
             paragraph_borders: self.paragraph_borders_for_caret(&shown),
             editing_story: self.bridge_story_ref(),
             field_code_view: self.field_code_view,
@@ -19383,9 +19409,27 @@ impl Engine {
         document_base_direction(self.undo.current(), self.layout_base_direction())
     }
 
+    /// Issue #863 — `SelectionChanged.list_kind`: what a list key would take
+    /// away.
+    fn list_kind_over(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Option<bridge::ListKind> {
+        use engine::numbering::ListSynthesisKind as Kind;
+        self.with_selection_doc(|d| {
+            d.shown_list_kind(&self.format_targets_in(d, start, end))
+                .map(|kind| match kind {
+                    Kind::Bullet => bridge::ListKind::Bullet,
+                    Kind::Number => bridge::ListKind::Number,
+                })
+        })
+    }
+
     /// Issue #815 — the space before / after the paragraphs the range
     /// reaches (the ones a paragraph command over it changes: a cell
-    /// rectangle's, any depth) — each `None` where they differ.
+    /// rectangle's, any depth), their line spacing and indents — each
+    /// `None` where they differ.
     fn paragraph_spacing_over(
         &self,
         start: &BridgeLogicalPos,
@@ -19393,23 +19437,32 @@ impl Engine {
     ) -> bridge::BridgeParagraphSpacing {
         let doc = &self.selection_doc();
         let paths = self.formatted_paragraphs_in(doc, start, end);
-        let mut gaps = paths.iter().filter_map(|p| doc.paragraph_gaps_at(p));
-        let Some(first) = gaps.next() else {
-            return bridge::BridgeParagraphSpacing::default();
-        };
-        let (mut before, mut after) = (Some(first.before_twips), Some(first.after_twips));
-        for g in gaps {
-            before = before.filter(|v| *v == g.before_twips);
-            after = after.filter(|v| *v == g.after_twips);
-            if before.is_none() && after.is_none() {
+        let pt = |twips: i32| Some(twips as f32 / 20.0);
+        let mut each = paths.iter().filter_map(|path| {
+            let shown = doc.paragraph_measures_at(path)?;
+            Some(bridge::BridgeParagraphSpacing {
+                before_pt: pt(shown.gaps.before_twips),
+                after_pt: pt(shown.gaps.after_twips),
+                line: shown.line.map(|twips| twips as f32 / 240.0),
+                start_pt: pt(shown.indent.start_twips),
+                end_pt: pt(shown.indent.end_twips),
+            })
+        });
+        let mut shared = each.next().unwrap_or_default();
+        for next in each {
+            let same = |a: Option<f32>, b: Option<f32>| a.filter(|_| a == b);
+            shared = bridge::BridgeParagraphSpacing {
+                before_pt: same(shared.before_pt, next.before_pt),
+                after_pt: same(shared.after_pt, next.after_pt),
+                line: same(shared.line, next.line),
+                start_pt: same(shared.start_pt, next.start_pt),
+                end_pt: same(shared.end_pt, next.end_pt),
+            };
+            if shared == bridge::BridgeParagraphSpacing::default() {
                 break;
             }
         }
-        let pt = |twips: i32| twips as f32 / 20.0;
-        bridge::BridgeParagraphSpacing {
-            before_pt: before.map(pt),
-            after_pt: after.map(pt),
-        }
+        shared
     }
 
     /// Tri-state paragraph direction across the selection: `Some(dir)`
@@ -21260,7 +21313,7 @@ impl Engine {
             .try_set_section_title_pg_at(pos, enabled);
         /* Issue #812 — already so: no step, and the open story stays as it
         is (no role can have flipped). */
-        if !self.undo.push_if_changed(doc) {
+        if !self.push_sections(doc) {
             return self.selection_changed();
         }
         self.invalidate_layout_snapshot();
@@ -21500,6 +21553,8 @@ impl Engine {
             bridge::FieldKind::Time => ("TIME \\@ \"h:mm am/pm\"", "12:00 am"),
             bridge::FieldKind::FileName => ("FILENAME", "Document1"),
             bridge::FieldKind::Author => ("AUTHOR", self.review_author.as_str()),
+            bridge::FieldKind::LongDate => ("DATE \\@ \"d MMMM yyyy\"", "1/1/2026"),
+            bridge::FieldKind::HijriDate => ("DATE \\u \\@ \"d MMMM yyyy\"", "1/1/1448"),
         };
         let cached = story
             .as_ref()
@@ -23082,12 +23137,18 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
+        let source = self.undo.current();
+        /* Issue #968 — a shape, a chart, a text box, a form field as the
+        `.docx` markup of the story they stand in. */
+        let from = self.active_story.package_part();
+        let objects = format_docx::ObjectCopier::new(source, &from);
         let engine::html::ClipboardHtml { html, media } =
-            engine::html::to_clipboard_html(&block_slice, self.undo.current());
+            engine::html::to_clipboard_html_with(&block_slice, source, &objects);
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
-        let own_html = doc
-            .slice_with_hidden(&targets, &block_slice)
-            .map(|whole| engine::html::to_clipboard_html(&whole, self.undo.current()).html);
+        let own_html = doc.slice_with_hidden(&targets, &block_slice).map(|whole| {
+            let objects = objects.with_hidden_text();
+            engine::html::to_clipboard_html_with(&whole, source, &objects).html
+        });
         let media = media
             .into_iter()
             .map(|(key, blob)| bridge::ClipboardMedia {
@@ -23110,10 +23171,9 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let source = self.undo.current();
             let fragment_doc = source.clipboard_fragment(block_slice);
-            let source_package = source.source_package.clone();
-            format_docx::build_clipboard_fragment_docx(&fragment_doc, source_package.as_deref())
+            let package = source.source_package.as_deref();
+            format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -23265,9 +23325,11 @@ impl Engine {
         let (blocks_in, mut adopted) = {
             let doc = self.undo.current();
             let room = doc.text_area_at(&to_engine_pos(at.clone()).path);
+            let objects = format_docx::ObjectPaster::new(doc);
             let mut target = engine::html::HtmlTarget::new(doc)
                 .with_text_width(room.width_twips())
-                .with_formula_reader(format_docx::pasted_formula);
+                .with_formula_reader(format_docx::pasted_formula)
+                .with_object_reader(&objects);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
@@ -23303,6 +23365,11 @@ impl Engine {
         still free in `base`. The numbering is the current tree's plus
         the lists the fragment needed (a deletion changes no definition). */
         base.media.extend(adopted.media);
+        if !adopted.charts.is_empty() {
+            let mut charts = base.charts.as_deref().cloned().unwrap_or_default();
+            charts.extend(adopted.charts);
+            base.charts = Some(std::sync::Arc::new(charts));
+        }
         if let Some(numbering) = adopted.numbering {
             base.numbering = numbering;
         }
@@ -23683,14 +23750,10 @@ impl Engine {
     fn do_set_paragraph_indent(
         &mut self,
         range: BridgeLogicalRange,
-        start_pt: f32,
-        end_pt: f32,
-        first_line_pt: f32,
+        sides: engine::IndentPatch,
     ) -> Event {
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| {
-            d.try_set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
-        };
+        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_indent(s, e, sides);
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
@@ -24120,7 +24183,7 @@ impl Engine {
     /// caches are keyed by content and width: a new width misses, undo hits
     /// again).
     fn commit_page_setup(&mut self, new_doc: Option<DocumentTree>) -> Event {
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_sections(new_doc) {
             return self.selection_changed();
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -24128,6 +24191,16 @@ impl Engine {
             return *e;
         }
         self.selection_changed()
+    }
+
+    /// Make `new_doc` the document, if there is one: a command that changes
+    /// sections made it of the current one. Review mode records what each
+    /// section was (issue #967). Returns whether there was one.
+    fn push_sections(&mut self, new_doc: Option<DocumentTree>) -> bool {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let settled = new_doc.map(|d| d.settle_section_changes(self.undo.current(), review));
+        self.undo.push_if_changed(settled)
     }
 
     /// Issue #51 / #338 / #339 — install `doc` as a brand-new document:
@@ -24209,8 +24282,9 @@ impl Engine {
         &mut self,
         doc: DocumentTree,
         defaults: Option<DocumentDefaults>,
+        warnings: Vec<bridge::ReadWarning>,
     ) -> Event {
-        self.open_built_document(in_word_2013_mode(doc), defaults, true, true, Vec::new())
+        self.open_built_document(in_word_2013_mode(doc), defaults, true, true, warnings)
     }
 
     /// [`Self::open_synthesized_document`]'s body. `host_page_setup`:
@@ -26798,6 +26872,7 @@ mod tests {
                 underline: false,
                 note_ref: None,
                 object: None,
+                link: None,
             }],
         })
     }
@@ -27493,6 +27568,7 @@ mod tests {
                 Box::leak(Box::default()),
                 Box::leak(Box::default()),
             ),
+            lists: None,
             run_defaults: Box::leak(Box::default()),
             note_markers: None,
             note_self_mark: None,
@@ -27539,6 +27615,7 @@ mod tests {
                 &run_defaults,
                 Box::leak(Box::default()),
             ),
+            lists: None,
             run_defaults: &run_defaults,
             note_markers: None,
             note_self_mark: None,
@@ -27615,6 +27692,7 @@ mod tests {
                 Box::leak(Box::new(run_defaults.clone())),
                 Box::leak(Box::default()),
             ),
+            lists: None,
             run_defaults: Box::leak(Box::new(run_defaults.clone())),
             note_markers: None,
             note_self_mark: None,
@@ -27816,7 +27894,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("\u{2022}".to_string()),
+            marker_text: Some("\u{2022}".into()),
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -27827,12 +27905,12 @@ mod tests {
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert!(
-            (marker.origin.x - 18.0).abs() < 0.01,
+            (marker.line.origin.x - 18.0).abs() < 0.01,
             "marker leading edge sits at start - hanging: got {}",
-            marker.origin.x
+            marker.line.origin.x
         );
         assert!(
-            marker.run.glyphs.iter().any(|g| g.id != 0),
+            marker.line.runs[0].glyphs.iter().any(|g| g.id != 0),
             "bullet must map to a real glyph"
         );
         assert!(
@@ -27842,12 +27920,12 @@ mod tests {
         );
     }
 
-    /// Issue #50 review follow-up — a marker WIDER than the hanging gutter
-    /// ("viii." deep in a roman list) must shift away from the text instead
-    /// of bleeding under the first glyph; the text lines stay pinned at the
-    /// start indent.
+    /// Issues #50 / #885 — a marker WIDER than the hanging gutter ("viii."
+    /// deep in a roman list) starts where every number of the list does and
+    /// takes its text to the next tab stop, as in Word; it never bleeds
+    /// under the first glyph.
     #[test]
-    fn oversized_marker_shifts_out_of_the_text_zone() {
+    fn oversized_marker_takes_its_text_to_the_next_stop() {
         let stack = test_font_stack();
         let text = "item";
         let spans = [full_span(text.len() as u32)];
@@ -27864,7 +27942,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("viii.".to_string()),
+            marker_text: Some("viii.".into()),
             px_size_for_marker: 16.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -27875,19 +27953,19 @@ mod tests {
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert!(
-            marker.width > 18.0,
+            marker.line.width > 18.0,
             "precondition: this marker must overflow the 18 px gutter (got {})",
-            marker.width
+            marker.line.width
         );
         assert!(
-            marker.origin.x + marker.width <= 36.0 - 16.0 * 0.125 + 0.01,
-            "marker trailing edge must clear the text start: origin {} width {}",
-            marker.origin.x,
-            marker.width
+            (marker.line.origin.x - 18.0).abs() < 0.01,
+            "it starts where every number of the list does: got {}",
+            marker.line.origin.x
         );
         assert!(
-            (para.lines[0].origin.x - 36.0).abs() < 0.01,
-            "text stays pinned at the start indent"
+            (para.lines[0].origin.x - 72.0).abs() < 0.01,
+            "the text goes on to the next automatic stop: got {}",
+            para.lines[0].origin.x
         );
     }
 
@@ -27914,7 +27992,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("\u{2022}".to_string()),
+            marker_text: Some("\u{2022}".into()),
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -27924,13 +28002,13 @@ mod tests {
             breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
-        let trailing_edge = marker.origin.x + marker.width;
+        let trailing_edge = marker.line.origin.x + marker.line.width;
         assert!(
             (trailing_edge - (300.0 - 18.0)).abs() < 0.01,
             "marker leading (right) edge sits at max_width - (start - hanging): got {trailing_edge}"
         );
         assert!(
-            marker.origin.x + marker.width <= 300.0,
+            marker.line.origin.x + marker.line.width <= 300.0,
             "marker must stay inside the paragraph box"
         );
         /* Issue #778 — and clear of the text: the line ends `start` from
@@ -27942,9 +28020,9 @@ mod tests {
             "the RTL text is indented from the right: ends at {text_right}"
         );
         assert!(
-            marker.origin.x >= text_right,
+            marker.line.origin.x >= text_right,
             "the marker ({}) must not overlap the text (ends {text_right})",
-            marker.origin.x
+            marker.line.origin.x
         );
     }
 
@@ -27999,7 +28077,7 @@ mod tests {
                 indent_end_px: 36.0,
                 first_line_indent_px: 0.0,
                 hanging_indent_px: 18.0,
-                marker_text: Some(bullet.to_string()),
+                marker_text: Some(bullet.to_string().into()),
                 px_size_for_marker: 12.0,
                 inline_objects: &[],
                 tab_stops_px: &[],
@@ -28010,12 +28088,12 @@ mod tests {
             });
             let marker = para.marker.as_ref().expect("marker box");
             assert!(
-                marker.run.glyphs.iter().any(|g| g.id != 0),
+                marker.line.runs[0].glyphs.iter().any(|g| g.id != 0),
                 "RTL bullet U+{:04X} must map to a real glyph, not .notdef",
                 bullet as u32
             );
             assert_eq!(
-                marker.run.font, "test-latin",
+                marker.line.runs[0].font, "test-latin",
                 "the marker must swap to the covering Latin face for U+{:04X}",
                 bullet as u32
             );
@@ -28064,7 +28142,7 @@ mod tests {
             indent_end_px: 36.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("\u{2022}".to_string()),
+            marker_text: Some("\u{2022}".into()),
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -28075,10 +28153,10 @@ mod tests {
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert_eq!(
-            marker.run.font, "test-arabic",
+            marker.line.runs[0].font, "test-arabic",
             "a covered marker must stay on the direction-derived face"
         );
-        assert!(marker.run.glyphs.iter().any(|g| g.id != 0));
+        assert!(marker.line.runs[0].glyphs.iter().any(|g| g.id != 0));
     }
 
     /// Issue #50 — `effective_layout_indents`: the numbering level's
@@ -29632,12 +29710,9 @@ mod tests {
         assert!(matches!(direct, Event::Error { .. }));
     }
 
-    /// Issue #180(b) — `attach_block_paths` rebuilds `page_paths` from the
-    /// paginator's emitted pages (issue #95) and PADS any page a trailing
-    /// document-end endnote flushes on its own with an empty `Vec` (the
-    /// endnote band lives in `PageBox::endnotes`, outside `page.blocks`,
-    /// so a body-less page legitimately has zero paths) — nothing
-    /// exercised that directly. A single oversized endnote forces several
+    /// Issue #180(b) — the paths are read off the finished pages (issue #95),
+    /// and a page a trailing document-end endnote flushes on its own has none
+    /// (the endnote band lives in `PageBox::endnotes`, outside `page.blocks`). A single oversized endnote forces several
     /// endnote-only pages past the body; every page must still carry a
     /// path-per-block (`page_paths.len() == pages.len()` in lockstep,
     /// none missing, none extra) and a hit-test on the LAST page must
@@ -29689,8 +29764,7 @@ mod tests {
         assert_eq!(
             page_paths.len(),
             pages.len(),
-            "every page must have a path-list entry — none missing from the \
-             trailing-endnote pad"
+            "every page has a path-list entry"
         );
         for (pi, page) in pages.iter().enumerate() {
             assert_eq!(
@@ -37208,6 +37282,7 @@ fn pictures_not_pasted(
                 PictureSkip::WebAddress => bridge::PictureSkipReason::WebAddress,
                 PictureSkip::LinkedFile => bridge::PictureSkipReason::LinkedFile,
                 PictureSkip::NoData => bridge::PictureSkipReason::NoData,
+                PictureSkip::Drawing => bridge::PictureSkipReason::Drawing,
             },
             count,
         })
@@ -37246,10 +37321,21 @@ mod clipboard_hidden_tests;
 /// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_field_tests;
+/// Issues #933 / #950 — the `.docx` flavour is a document of its own
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_fragment_tests;
 /// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_media_tests;
+/// Issue #968 — shapes, charts, text boxes and form fields cross the
+/// clipboard whole (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_object_tests;
+/// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod open_html_tests;
 /// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -37292,6 +37378,11 @@ mod page_marks_tests;
 /// Issue #860 — the commands that set them (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_marks_command_tests;
+
+/// Issue #863 — page numbers, one-sided indents and what the ribbon shows of
+/// the selection (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod ribbon_command_tests;
 
 /// Issues #860 / #1007 — the same commands over a real package or a layout.
 #[cfg(test)]
@@ -37378,6 +37469,9 @@ mod paragraph_border_tests;
 /// read-back.
 #[cfg(test)]
 mod page_setup_layout_tests;
+/// Issue #863 — Layout > Size (`SetPageSetup.paper`), page and file.
+#[cfg(test)]
+mod paper_size_tests;
 /* Issues #998 / #974 - the sections a page setup command is for. */
 #[cfg(test)]
 mod page_setup_scope_tests;
@@ -37523,6 +37617,14 @@ mod word_layout_tests;
 /// Issue #1003 — sections that share a page.
 #[cfg(test)]
 mod shared_page_tests;
+
+/// Issue #1056 — the columns of a section that ends on its page.
+#[cfg(test)]
+mod balanced_columns_tests;
+
+/// Issue #928 — the separator over a page's notes.
+#[cfg(test)]
+mod note_separator_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]
@@ -38798,6 +38900,14 @@ mod hidden_view_tests;
 #[cfg(test)]
 mod composition_style_tests;
 
+/// Issue #893 — typed addresses become links.
+#[cfg(test)]
+mod typed_links_tests;
+
+/// Issue #892 — links in the screen-reader mirror.
+#[cfg(test)]
+mod a11y_link_tests;
+
 /// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
 #[cfg(test)]
 mod undo_burst_tests;
@@ -38857,6 +38967,14 @@ mod field_cell_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod field_clock_tests;
 
+/// Issues #827 / #828 — the date of an Arabic document.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod date_calendar_field_tests;
+
+/// Issue #889 — numbers in words: which language they are in.
+#[cfg(test)]
+mod counter_language_tests;
+
 /// Issue #858 — formulas: drawn, one step for the caret, kept in the PDF, the
 /// clipboard and the accessibility tree.
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -38904,6 +39022,10 @@ mod object_selection_tests;
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]
 mod review_record_tests;
+
+/// ... of a command that changes sections (issue #967).
+#[cfg(test)]
+mod review_section_tests;
 
 /// Issue #922 — random documents for the equality tests of the shortcuts.
 #[cfg(test)]

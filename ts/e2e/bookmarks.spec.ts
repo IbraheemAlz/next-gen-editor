@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, documentText, settle } from './helpers/editor';
+import { boot, burst, documentText, ribbonTool, settle } from './helpers/editor';
 import { RED, clickRect, images, insertPng, waitForImages } from './helpers/images';
 import { expectNoMessage, toast } from './helpers/messages';
 
@@ -43,8 +43,7 @@ const expectNames = (page: Page, names: string[]) =>
     expect(dialog(page).locator('option')).toHaveText(names);
 
 async function openDialog(page: Page): Promise<void> {
-    await page.getByRole('button', { name: 'References', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Bookmark…' }).click();
+    await (await ribbonTool(page, 'Insert', 'Bookmark')).click();
     await expect(dialog(page)).toBeVisible();
 }
 

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, setClock, settle } from './helpers/editor';
+import { boot, documentText, openTab, ribbonTool, setClock, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 
 /* Issue #695 — a DATE field's `\@` picture through the REAL UI: the Field
@@ -45,13 +45,14 @@ test('a DATE field with names, seconds and a quoted literal renders on F9 and sa
     await settle(page);
 
     /* Insert ▸ Date from the Field menu. */
-    await page.getByRole('button', { name: /^Field$/ }).click();
+    await (await ribbonTool(page, 'Insert', 'Field')).click();
     await page.getByRole('menuitem', { name: 'Date', exact: true }).click();
     await expect.poll(() => firstParagraph(page)).toBe('Due: 11/27/2026');
 
     /* The caret sits right after the new field: the chip addresses it. */
     const chip = page.locator('.nge-fields__chip');
     await expect(chip).toContainText('DATE');
+    await openTab(page, 'References');
     await chip.getByRole('button', { name: 'Edit code' }).click();
     const code = page.getByRole('dialog', { name: 'Field code' }).getByRole('textbox');
     await code.fill(`DATE \\@ "dddd, d MMMM yyyy 'at' h:mm:ss am/pm"`);

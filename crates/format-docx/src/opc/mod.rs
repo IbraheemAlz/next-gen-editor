@@ -11,6 +11,7 @@
 //! the one way a save adds a row to either (issue #636).
 
 pub mod archive;
+pub(crate) mod brought;
 pub mod cfb;
 pub mod content_types;
 pub mod limits;
@@ -20,3 +21,22 @@ pub mod relationships;
 pub(crate) mod rows;
 pub mod splice;
 pub(crate) mod well_formed;
+
+use crate::error::DocxError;
+use std::io::{Cursor, Write};
+use zip::write::{SimpleFileOptions, ZipWriter};
+
+/// `entries` as a package.
+pub(crate) fn zipped(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, DocxError> {
+    let mut buf = Vec::with_capacity(entries.iter().map(|(_, data)| data.len() / 2).sum());
+    let mut zip = ZipWriter::new(Cursor::new(&mut buf));
+    let deflated = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(0o644);
+    for (name, data) in entries {
+        zip.start_file(name, deflated)?;
+        zip.write_all(data)?;
+    }
+    zip.finish()?;
+    Ok(buf)
+}

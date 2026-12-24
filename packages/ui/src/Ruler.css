@@ -8,16 +8,12 @@
 .nge-ruler {
     position: relative;
     height: 24px;
-    background: var(--nge-color-bg, #fff);
-    border-bottom: 1px solid var(--nge-color-border, #ddd);
+    background: var(--nge-color-surface, #f8fafc);
     /* The strip is pinned (in TSX) to the measured paper card and may run
      * wider than the ruler or scroll off the left when the page is zoomed
-     * or panned — clip it horizontally so it mirrors the page sliding
-     * under a fixed ruler frame (Google Docs / Word). `overflow-y` stays
-     * visible so the major-tick inch labels (which sit just above the
-     * strip) are not clipped. */
-    overflow-x: hidden;
-    overflow-y: visible;
+     * or panned — clip it so it mirrors the page sliding under a fixed
+     * ruler frame (Google Docs / Word). */
+    overflow: hidden;
     user-select: none;
     font-family: var(--nge-font-system, system-ui, sans-serif);
     font-size: 10px;
@@ -40,6 +36,7 @@
     position: absolute;
     top: 0;
     bottom: 0;
+    background: var(--nge-color-bg, #fff);
     touch-action: none;
     cursor: crosshair;
 }
@@ -52,13 +49,13 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    background: var(--nge-color-surface-muted, rgba(0, 0, 0, 0.05));
+    background: var(--nge-color-desk);
     pointer-events: none;
 }
 
 .nge-ruler__tick {
     position: absolute;
-    top: 50%;
+    top: calc(50% - 2px);
     width: 1px;
     height: 4px;
     background: var(--nge-color-text-muted, #999);
@@ -67,17 +64,21 @@
 }
 
 .nge-ruler__tick[data-major='true'] {
-    height: 10px;
-    top: calc(50% - 5px);
-    background: var(--nge-color-text, #333);
+    height: 8px;
+    top: calc(50% - 4px);
+}
+
+/* As in Word the number stands in the place of its tick. */
+.nge-ruler__tick:has(> .nge-ruler__tick-label) {
+    background: none;
 }
 
 .nge-ruler__tick-label {
     position: absolute;
-    top: -14px;
+    top: 50%;
     left: 50%;
-    transform: translateX(-50%);
-    font-size: 9px;
+    transform: translate(-50%, -50%);
+    font-size: 10px;
     color: var(--nge-color-text-muted, #666);
     white-space: nowrap;
     pointer-events: none;

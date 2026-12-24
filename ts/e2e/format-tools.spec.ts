@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, settle } from './helpers/editor';
+import { boot, burst, ribbonTool, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { pageCard } from './helpers/bands';
 import { block, caretRectsAt, client, drag, inCell, openDocx, p, tbl, type Step } from './helpers/tables';
@@ -236,12 +236,12 @@ test('Shift+F3 goes round and the menu sets a case', async ({ page }) => {
         ['Sentence case.', 'Plain words here'],
         ['lowercase', 'plain words here'],
     ] as const) {
-        await tool(page, 'Change case').click();
+        await (await ribbonTool(page, 'Home', 'Change case')).click();
         await page.getByRole('menuitem', { name: item, exact: true }).click();
         expect(await shown()).toBe(text);
     }
     /* By keyboard: the menu opens on the trigger and Enter takes a row. */
-    await tool(page, 'Change case').focus();
+    await (await ribbonTool(page, 'Home', 'Change case')).focus();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');

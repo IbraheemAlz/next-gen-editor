@@ -360,9 +360,9 @@ fn formatting() -> Vec<Command> {
         },
         Command::SetParagraphIndent {
             range: None,
-            start_pt: 36.0,
-            end_pt: 0.0,
-            first_line_pt: 0.0,
+            start_pt: Some(36.0),
+            end_pt: None,
+            first_line_pt: None,
         },
         Command::SetLineSpacing {
             range: None,

@@ -22,6 +22,10 @@ use crate::html_field;
 use crate::html_hidden::displayed;
 pub use crate::html_inline::{InlineWriter, push_inline};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
+use crate::html_list_read::{
+    FragmentList, FragmentLists, InItem, ItemTag, ListElement, ListTag, Wanted,
+};
+use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
 use crate::html_para::{MsoList, declared_direction, implied_mark};
 use crate::html_reader::{Source, read_html};
 use crate::html_run::push_mark;
@@ -34,10 +38,10 @@ use crate::media::{
     DataUriRefusal, MAX_CLIPBOARD_MEDIA_BYTES, check_image_data_uri, embeddable_image_type,
     media_fingerprint, mint_media_key,
 };
-use crate::numbering::NumberingDefinitions;
+use crate::numbering::{NumFmt, NumberingDefinitions};
 use crate::{
-    Block, FontFamily, ImageBlob, InlineKind, InlineObject, ListItem, Paragraph, SpanStyle, Table,
-    TextDirection,
+    Block, FontFamily, ImageBlob, Indent, InlineKind, InlineObject, ListItem, Paragraph, SpanStyle,
+    Table, TextDirection,
 };
 
 /// On the line break a copy ends with: it stands for an empty paragraph, the
@@ -492,7 +496,9 @@ impl InlineWriter for Writer<'_> {
     }
 
     fn field(&self, field: &crate::Field) -> Option<String> {
-        html_field::attributes(field)
+        let mut tag = html_field::attributes(field)?;
+        tag.push_str(&self.objects.form(field));
+        Some(tag)
     }
 
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
@@ -528,7 +534,13 @@ pub fn safe_link_target(target: &str) -> Option<&str> {
 }
 
 fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) {
+    /* Issue #968 — with the object itself, for a paste of our own. */
+    let carried = html_object::travels_whole(&obj.kind) && w.objects.open(obj, &mut w.budget, out);
     match &obj.kind {
+        /* A shape, a chart, a diagram: what it says. */
+        InlineKind::Image { rel_id, .. } if rel_id.is_empty() => {
+            html_object::push_shown_text(obj, w.source, out);
+        }
         InlineKind::Image {
             rel_id,
             width_emu,
@@ -601,20 +613,8 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
             own on the clipboard. */
         }
         InlineKind::TextBox { story, .. } => {
-            /* Issue #83 — a text box copies as its story text in an
-            inline-block frame (not a paste target: text boxes are
-            authored through `InsertTextBox`). */
-            out.push_str("<span data-nge-text-box=\"1\">");
-            let mut lines = 0;
-            crate::nesting::for_each_paragraph_nested(&story.body, &mut |_, p| {
-                if lines > 0 {
-                    out.push_str("<br>");
-                }
-                lines += 1;
-                let text = p.text.replace('\u{FFFC}', "");
-                push_text(&text, 0, text.len(), out);
-            });
-            out.push_str("</span>");
+            /* Issue #83 — a text box copies as its story text. */
+            html_object::push_story_text(&story.body, &mut 0, out);
         }
         InlineKind::Symbol { font, char } => {
             /* Issue #357 — a symbol copies as its Unicode equivalent (a
@@ -641,6 +641,9 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
         belongs to the pages, not to the text that is copied. */
         InlineKind::HorizontalLine(l) => out.push_str(&l.to_html()),
         InlineKind::Watermark(_) => {}
+    }
+    if carried {
+        out.push_str("</span>");
     }
 }
 
@@ -767,8 +770,27 @@ pub struct ClipboardHtml {
 /// bulleted (`<ul>`) or numbered (`<ol>`) and which paragraphs are
 /// headings (`<h1>`…`<h6>`).
 pub fn to_clipboard_html(blocks: &[Block], source: &crate::DocumentTree) -> ClipboardHtml {
+    clipboard_html(blocks, source, None)
+}
+
+/// Issue #968 — [`to_clipboard_html`] with `objects` to write what HTML has no
+/// element for.
+pub fn to_clipboard_html_with(
+    blocks: &[Block],
+    source: &crate::DocumentTree,
+    objects: &dyn ObjectWriter,
+) -> ClipboardHtml {
+    clipboard_html(blocks, source, Some(objects))
+}
+
+fn clipboard_html(
+    blocks: &[Block],
+    source: &crate::DocumentTree,
+    objects: Option<&dyn ObjectWriter>,
+) -> ClipboardHtml {
     let mut w = Writer {
         source: Some(source),
+        objects: Objects::new(objects),
         embed: true,
         budget: MAX_CLIPBOARD_MEDIA_BYTES,
         embedded: Vec::new(),
@@ -808,6 +830,8 @@ struct Writer<'a> {
     /// `None` writes pointers only (the pre-#579 `src=""` form), lists
     /// as `<ul>` and no heading elements.
     source: Option<&'a crate::DocumentTree>,
+    /// The objects HTML has no element for (issue #968).
+    objects: Objects<'a>,
     /// Embed picture bytes (the clipboard writer).
     embed: bool,
     /// Picture bytes the payload may still embed.
@@ -843,6 +867,7 @@ impl Writer<'_> {
     fn pointers_only() -> Self {
         Writer {
             source: None,
+            objects: Objects::new(None),
             embed: false,
             budget: 0,
             embedded: Vec::new(),
@@ -940,12 +965,11 @@ pub(crate) fn extract_attr(body: &str, name: &str) -> Option<String> {
     attr(body, name).map(std::borrow::Cow::into_owned)
 }
 
-/// Issue #749 — the kind of every Word list level the fragment's `<style>`
-/// sheets declare: `(list, level) -> bulleted?` from `@list l0:level1 {
-/// mso-level-number-format: bullet; … }`. A level the sheet does not
-/// declare (or declares without a number format: Word's default is
-/// decimal) is numbered.
-fn mso_list_kinds(sheets: &[&str]) -> HashMap<(u32, u8), bool> {
+/// Issue #749 — the number format of every Word list level the fragment's
+/// `<style>` sheets declare: `(list, level) -> format` from `@list l0:level1
+/// { mso-level-number-format: alpha-lower; … }`; `None` for one that has no
+/// name here. A level the sheet does not declare is numbered.
+fn mso_list_kinds(sheets: &[&str]) -> HashMap<(u32, u8), Option<NumFmt>> {
     let mut kinds = HashMap::new();
     for css in sheets {
         read_list_rules(css, &mut kinds);
@@ -954,7 +978,7 @@ fn mso_list_kinds(sheets: &[&str]) -> HashMap<(u32, u8), bool> {
 }
 
 /// [`mso_list_kinds`] over one style sheet's text.
-fn read_list_rules(css: &str, kinds: &mut HashMap<(u32, u8), bool>) {
+fn read_list_rules(css: &str, kinds: &mut HashMap<(u32, u8), Option<NumFmt>>) {
     let mut rest = css;
     while let Some(at) = find_ci(rest, "@list") {
         rest = &rest[at + "@list".len()..];
@@ -980,13 +1004,23 @@ fn read_list_rules(css: &str, kinds: &mut HashMap<(u32, u8), bool>) {
         ) else {
             continue;
         };
-        let bullet = block.split(';').any(|decl| {
-            decl.split_once(':').is_some_and(|(k, v)| {
-                k.trim().eq_ignore_ascii_case("mso-level-number-format")
-                    && matches!(v.trim().to_ascii_lowercase().as_str(), "bullet" | "image")
-            })
+        let format = block.split(';').find_map(|decl| {
+            let (k, v) = decl.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("mso-level-number-format")
+                .then(|| v.trim().to_ascii_lowercase())
         });
-        kinds.insert((list, level), bullet);
+        /* Word leaves its default, decimal, out. */
+        let format = match format.as_deref() {
+            None | Some("arabic") => Some(NumFmt::Decimal),
+            Some("bullet" | "image") => Some(NumFmt::Bullet),
+            Some("alpha-lower") => Some(NumFmt::LowerLetter),
+            Some("alpha-upper") => Some(NumFmt::UpperLetter),
+            Some("roman-lower") => Some(NumFmt::LowerRoman),
+            Some("roman-upper") => Some(NumFmt::UpperRoman),
+            Some(_) => None,
+        };
+        kinds.insert((list, level), format);
     }
 }
 
@@ -1015,14 +1049,14 @@ pub(crate) fn find_ci(hay: &str, needle: &str) -> Option<usize> {
 /// target — and, when its `data-nge-media-fp` says which blob, that very
 /// one; otherwise it is dropped rather than left as a picture with no
 /// bytes (or painted as another one).
-struct HtmlMedia<'a> {
+pub(crate) struct HtmlMedia<'a> {
     /// The target's media; `None` resolves keys only (no `data:` decode).
     existing: Option<&'a HashMap<String, ImageBlob>>,
     /// Blobs this parse registered, under their new keys, in document
     /// order (one entry per distinct picture).
-    added: Vec<(String, ImageBlob)>,
+    pub(crate) added: Vec<(String, ImageBlob)>,
     /// Issue #616 — every `<img>` that resolved to no picture, and why.
-    skipped: Vec<PictureSkip>,
+    pub(crate) skipped: Vec<PictureSkip>,
 }
 
 impl<'a> HtmlMedia<'a> {
@@ -1064,6 +1098,11 @@ impl<'a> HtmlMedia<'a> {
         self.skipped
             .push(picture_skip(body, src.as_deref(), refusal));
         None
+    }
+
+    /// Whether `key` is taken.
+    pub(crate) fn holds(&self, key: &str) -> bool {
+        self.blob(key).is_some()
     }
 
     /// The blob `key` names here.
@@ -1154,7 +1193,12 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
 /// pointers only and makes no list paragraphs (there is no numbering to
 /// name).
 pub struct HtmlTarget<'a> {
-    media: HtmlMedia<'a>,
+    pub(crate) media: HtmlMedia<'a>,
+    /// Issue #968 — what reads an object our own copy carries; `None`: its
+    /// text is pasted.
+    pub(crate) objects: Option<&'a dyn ObjectReader>,
+    /// What the charts among them say, by the names of their parts.
+    pub(crate) charts: Vec<(String, Arc<crate::chart::ChartSpec>)>,
     /// Issue #858 — what reads a formula our own copy carries; `None`: its
     /// linear text is pasted.
     formulas: Option<crate::html_math::FormulaReader>,
@@ -1165,35 +1209,17 @@ pub struct HtmlTarget<'a> {
     /// The text's width where the fragment lands, in twips, when the
     /// caller knows it ([`Self::with_text_width`]).
     room: Option<i32>,
-    /// `(fragment list, ordered) -> target numId`, one per fragment list.
-    lists: HashMap<(FragmentList, bool), u32>,
-    /// Issue #970 — the numIds the fragment says how to recognise: is it
-    /// this document's list of that number? One the fragment only numbers
-    /// (an older copy) is taken as before.
-    own_lists: HashMap<u32, bool>,
-    /// A list adoption added a definition to `numbering`.
-    numbering_grew: bool,
-    /// Issue #749 — the fragment's Word list levels and their kinds
-    /// ([`mso_list_kinds`]: `(list, level) -> bulleted?`).
-    mso_lists: HashMap<(u32, u8), bool>,
+    /// The fragment's lists there.
+    lists: FragmentLists,
+    /// Issue #749 — the number formats of the fragment's Word list levels
+    /// ([`mso_list_kinds`]).
+    mso_lists: HashMap<(u32, u8), Option<NumFmt>>,
     /// Issue #801 — the target with the built-in character styles the
     /// fragment needs.
     styled: Option<crate::DocumentTree>,
     /// Issue #801 — each character style the fragment names: the target's id
     /// for it, `None` where the target knows no such style.
     character_styles: HashMap<String, Option<String>>,
-}
-
-/// Issue #749 — which list of the FRAGMENT a list item belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum FragmentList {
-    /// A `<ul>` / `<ol>` that names none.
-    Unnamed,
-    /// `data-nge-list`: a numId of the document it was copied from (our
-    /// own clipboard) — kept where the target defines it alike.
-    Own(u32),
-    /// Word's `mso-list: l<list> … lfo<lfo>` — names nothing in the target.
-    Word { list: u32, lfo: u32 },
 }
 
 /// Issue #616 — why a picture of an adopted fragment did not come across
@@ -1222,6 +1248,9 @@ pub enum PictureSkip {
     /// No picture data at all: no `src` and a media key that names no
     /// picture here (or another one).
     NoData,
+    /// Issue #968 — not a picture but a drawing, a chart, a text box or a
+    /// form field, which could not come along: its text stands for it.
+    Drawing,
 }
 
 /// What [`HtmlTarget::finish`] hands back for the target document.
@@ -1230,6 +1259,9 @@ pub struct HtmlAdoption {
     /// The blobs to add to the target's media map, keyed as the parsed
     /// pictures name them (issue #579).
     pub media: Vec<(String, ImageBlob)>,
+    /// Issue #968 — what the charts among them say
+    /// ([`crate::DocumentTree::charts`]).
+    pub charts: Vec<(String, Arc<crate::chart::ChartSpec>)>,
     /// The target's numbering with the lists the fragment needed — `None`
     /// when it needed none the target lacked.
     pub numbering: Option<Arc<NumberingDefinitions>>,
@@ -1259,6 +1291,12 @@ impl<'a> HtmlTarget<'a> {
         self
     }
 
+    /// Issue #968 — read the objects a copy of ours carries through `reader`.
+    pub fn with_object_reader(mut self, reader: &'a dyn ObjectReader) -> Self {
+        self.objects = Some(reader);
+        self
+    }
+
     /// The fragment lands in text `twips` wide: a table that asks for no
     /// width is that wide, one that asks for a part of it gets that part.
     pub fn with_text_width(mut self, twips: Option<i32>) -> Self {
@@ -1282,13 +1320,13 @@ impl<'a> HtmlTarget<'a> {
                 added: Vec::new(),
                 skipped: Vec::new(),
             },
+            objects: None,
+            charts: Vec::new(),
             formulas: None,
             doc: None,
             numbering: None,
             room: None,
-            lists: HashMap::new(),
-            own_lists: HashMap::new(),
-            numbering_grew: false,
+            lists: FragmentLists::default(),
             mso_lists: HashMap::new(),
             styled: None,
             character_styles: HashMap::new(),
@@ -1308,7 +1346,8 @@ impl<'a> HtmlTarget<'a> {
         skipped.sort();
         HtmlAdoption {
             media: self.media.added,
-            numbering: self.numbering.filter(|_| self.numbering_grew),
+            charts: self.charts,
+            numbering: self.numbering.filter(|_| self.lists.grew()),
             styled: self.styled,
             skipped,
         }
@@ -1325,25 +1364,34 @@ impl<'a> HtmlTarget<'a> {
     }
 
     /// The object of our own copy that the element of the tag `body` stands
-    /// for: a formula (issue #858) or a symbol. `None`: its content is all
-    /// there is.
-    pub(crate) fn own_object(&self, body: &str) -> Option<InlineObject> {
+    /// for: a formula (issue #858), or one HTML has no element for (issue
+    /// #968). `None`: its content is all there is.
+    pub(crate) fn own_object(&mut self, body: &str) -> Option<InlineObject> {
         if !body.contains("data-nge-") {
             return None;
         }
         if let Some(payload) = attr(body, crate::html_math::PAYLOAD) {
             return crate::html_math::pasted_formula(&payload, self.formulas?);
         }
-        None
+        self.carried_object(body)
     }
 
-    /// Whether the fragment's style sheet says that the list level has
-    /// bullets.
-    pub(crate) fn is_mso_bullet(&self, list: MsoList) -> bool {
-        self.mso_lists
-            .get(&(list.list, list.level))
-            .copied()
-            .unwrap_or(false)
+    /// What a paragraph of the list `mso` asks for (issue #749): the level is
+    /// Word's (1-based), the format its style sheet's.
+    pub(crate) fn word_item(&self, mso: MsoList) -> Wanted {
+        let format = self.mso_lists.get(&(mso.list, mso.level));
+        let format = format.cloned().flatten();
+        let ordered = format != Some(NumFmt::Bullet);
+        Wanted {
+            source: FragmentList::Word {
+                list: mso.list,
+                lfo: mso.lfo,
+            },
+            ordered,
+            level: mso.level - 1,
+            format: format.filter(|_| ordered),
+            number: None,
+        }
     }
 
     /// What text in the paragraph style and the character style named has
@@ -1359,81 +1407,101 @@ impl<'a> HtmlTarget<'a> {
         doc.resolve_text_style(style, Some(&named))
     }
 
-    /// Issue #970 — a list element of the fragment says how to recognise
-    /// the list `num_id` it was copied from (its first element does).
-    pub(crate) fn note_list_id(&mut self, num_id: u32, body: &str) {
-        if let Some(doc) = self.doc
+    /// The list element that the tag `name` (`ul`, `ol`, `li`, …) + `body`,
+    /// declaring `css`, opens inside the list `outer`. Issue #970 — the first
+    /// element of a list of ours says how to recognise the list it was copied
+    /// from.
+    pub(crate) fn list_element(
+        &mut self,
+        name: &str,
+        body: &str,
+        css: &str,
+        outer: Option<&mut ListTag>,
+    ) -> ListElement {
+        if name == "li" {
+            return ListElement::Item(ItemTag::open(body, css, outer));
+        }
+        let list = self.lists.open(name, body, css, outer.as_deref());
+        if let Some(num_id) = list.source()
+            && let Some(doc) = self.doc
             && let Some(id) = extract_attr(body, "data-nge-list-id")
         {
-            self.own_lists
+            self.lists
+                .own
                 .entry(num_id)
                 .or_insert_with(|| crate::html_list::is_same_list(doc, num_id, &id));
         }
+        ListElement::List(list)
     }
 
-    /// The target list item for an item of an `ordered` (`<ol>`) or
-    /// bulleted list at `level`, whose fragment list is `source`; `style`
-    /// is the item's paragraph style.
+    /// Make `p`, a paragraph of the open `item` of `list`, what it is there
+    /// ([`InItem`]).
+    pub(crate) fn place_in_item(
+        &mut self,
+        p: &mut Paragraph,
+        (list, item): (&mut ListTag, &mut ItemTag),
+    ) {
+        match item.place() {
+            InItem::First => {
+                let place =
+                    Wanted::of(list, item).and_then(|want| self.list_item(&want, Some(list), p));
+                item.placed(place);
+                self.cascade(p, place);
+            }
+            InItem::Under(item) => {
+                self.cascade(p, None);
+                self.indent_under(p, item);
+            }
+            InItem::Text => self.cascade(p, None),
+        }
+    }
+
+    /// The target list item for `p`, an item of the open element `list` that
+    /// asks for `want` ([`FragmentLists::join`]).
     ///
     /// Issue #970 — a list of another document is a list of its own here,
     /// except where the item's style binds one: a numbered heading pasted
     /// into a document whose headings are numbered is the next of those.
     pub(crate) fn list_item(
         &mut self,
-        ordered: bool,
-        level: u8,
-        source: FragmentList,
-        style: Option<&str>,
+        want: &Wanted,
+        list: Option<&mut ListTag>,
+        p: &Paragraph,
     ) -> Option<ListItem> {
         let numbering = self.numbering.as_mut()?;
-        let same_kind = |numbering: &NumberingDefinitions, id: u32| {
-            numbering.level_for(id, level).is_some_and(|lvl| {
-                matches!(lvl.num_fmt, crate::numbering::NumFmt::Bullet) != ordered
-            })
-        };
-        let own = match source {
-            FragmentList::Own(id) if self.own_lists.get(&id).copied().unwrap_or(true) => Some(id),
-            _ => None,
-        };
-        if own.is_none()
-            && source != FragmentList::Unnamed
+        let style = p.style_id.as_deref();
+        if !matches!(want.source, FragmentList::Element(_))
+            && self.lists.known(want.source).is_none()
             && let Some(doc) = self.doc.filter(|_| style.is_some())
             && let Some(bound) = doc
                 .style_cascade()
                 .para(&doc.style_defaults, style)
                 .list_binding()
-            && same_kind(numbering, bound.num_id)
+            && numbering.is_numbered(bound.num_id, want.level) == Some(want.ordered)
         {
             return Some(ListItem {
                 num_id: bound.num_id,
-                ilvl: level.min(8),
+                ilvl: want.level,
             });
         }
-        let key = (source, ordered);
-        let num_id = match self.lists.get(&key) {
-            Some(&id) => id,
-            None => {
-                let id = match own.filter(|&id| same_kind(numbering, id)) {
-                    Some(id) => id,
-                    None => {
-                        let before = numbering.num_instances.len();
-                        let id = Arc::make_mut(numbering).start_new_list(if ordered {
-                            crate::numbering::ListSynthesisKind::Number
-                        } else {
-                            crate::numbering::ListSynthesisKind::Bullet
-                        });
-                        self.numbering_grew |= numbering.num_instances.len() != before;
-                        id
-                    }
-                };
-                self.lists.insert(key, id);
-                id
-            }
-        };
-        Some(ListItem {
-            num_id,
-            ilvl: level.min(8),
-        })
+        Some(self.lists.join(numbering, want, list))
+    }
+
+    /// Issue #888 — `p`, a further paragraph of the list item `item`, starts
+    /// where the item's text does.
+    fn indent_under(&self, p: &mut Paragraph, item: ListItem) {
+        let numbering = self.numbering.as_ref();
+        if let Some(doc) = self.doc
+            && let Some(level) = numbering.and_then(|n| n.level_for(item.num_id, item.ilvl))
+        {
+            let cascade = doc.style_cascade();
+            let style = cascade.para(&doc.style_defaults, p.style_id.as_deref());
+            let mut indent = Indent::default();
+            indent.set_start(level.indent.start_twips);
+            indent.set_first_line(0);
+            p.direct_overrides.indent = indent.zeros_over(&style.indent);
+            cascade.recompute(p, &doc.style_defaults);
+        }
     }
 
     /// The target's id for the character style `id` of the fragment, its
@@ -1479,6 +1547,14 @@ impl<'a> HtmlTarget<'a> {
                 }
             }
             None => p.list_item = list,
+        }
+    }
+
+    /// Issue #968 — `p`, read from a file format, formatted by the target's
+    /// styles; its list is its own.
+    pub(crate) fn restyle(&self, p: &mut Paragraph) {
+        if let Some(doc) = self.doc {
+            doc.style_cascade().recompute(p, &doc.style_defaults);
         }
     }
 }
