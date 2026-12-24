@@ -27,6 +27,7 @@ import {
     selectImage,
     selectionViewForPointer,
 } from '../state/engine-store';
+import { createEdgeScroll, seenHeight, viewOf } from './edge-scroll';
 import { createFinger } from './finger';
 import { grabSelected } from '../state/object-grab';
 import { storyMatches, storyOfImage } from './image-keys';
@@ -38,6 +39,9 @@ import { createTextDragPointer } from './text-drag-pointer';
 /** Pointer travel (CSS px) past which a press and its release are a drag, not
  *  a click. */
 const CLICK_SLOP_PX = 4;
+
+/** Where a pointer is, in the window. */
+type ClientPoint = Pick<MouseEvent, 'clientX' | 'clientY'>;
 
 /** A press that can take hold of an object: a finger scrolls the page, and a tap
  *  is over before it says what it was (issue #1137). */
@@ -60,10 +64,10 @@ export function attachPointer(
     client: EngineClient,
     pageIdx: number = 0,
 ): () => void {
-    /* The pointer that marks text; `lostpointercapture` ends it however it
-       ends (issue #1137: a browser that takes a pointer away sends no
-       `pointerup`). */
-    let dragging: number | undefined;
+    /* The press whose pointer marks text, where that pointer is, and the place
+       it marked to last; `lostpointercapture` ends it however it ends (issue
+       #1137: a browser that takes a pointer away sends no `pointerup`). */
+    let marking: { press: PointerEvent; at: PointerEvent; to?: string } | undefined;
     /* Issue #847 — the Format Painter paints what a text press selected,
        once it is released. */
     const painter = formatPainterFor(client);
@@ -90,7 +94,7 @@ export function attachPointer(
        the page's top-left). `HIT_TEST_IN_PAGE` adds the page's real
        accumulated top offset engine-side. A drag leaves the page: its
        place is `dragPlace`. */
-    const toLocal = (e: PointerEvent | MouseEvent): Point => {
+    const toLocal = (e: ClientPoint): Point => {
         const r = canvas.getBoundingClientRect();
         const dpr = deviceRatio();
         return {
@@ -104,7 +108,7 @@ export function attachPointer(
        from THAT page's corner. The cards are centred over each other, so a
        landscape page begins further left than a portrait one. A header, a
        note, a text box is on its page alone. */
-    const dragPlace = (e: MouseEvent): { page: number; at: Point } => {
+    const dragPlace = (e: ClientPoint): { page: number; at: Point } => {
         if (activeStoryForKeys()) return { page: pageIdx, at: toLocal(e) };
         let card = canvas.closest<HTMLElement>('.editor-page');
         let box = canvas.getBoundingClientRect();
@@ -137,7 +141,7 @@ export function attachPointer(
             enginePageTopDevice(page) ?? page * (PAGE_H_PT + PAGE_GAP_PT) * paintScale();
         return { x: at.x, y: at.y + pageOffsetY };
     };
-    const toGlobal = (e: PointerEvent | MouseEvent): Point => inDocument(pageIdx, toLocal(e));
+    const toGlobal = (e: ClientPoint): Point => inDocument(pageIdx, toLocal(e));
 
     /* Issue #53 — single-hop caret placement, posted SYNCHRONOUSLY (no
        await between the pointer event and the dispatch). The engine
@@ -185,26 +189,60 @@ export function attachPointer(
        shift-click enters the queue behind it and replaces the EXTENDED
        selection. The old HIT_TEST_IN_PAGE → (await) → EXTEND_SELECTION
        let that keystroke execute against the pre-extension selection. */
-    const extendTo = (e: MouseEvent): void => {
-        void client
+    const extendTo = (e: ClientPoint): Promise<unknown> =>
+        client
             .dispatch({ type: 'EXTEND_SELECTION_TO_POINT', ...dragPlace(e) })
             .catch((err: unknown) => {
                 console.error('extendSelection failed', err);
             });
-    };
 
     /* Issue #598 — select whole units from the one under `from` to the
        one under the pointer, single-hop and posted synchronously like
        extendTo. The command knows one page, whose top both heights count
        from; sideways the engine takes a place as counted from the page it is
        on. */
-    const selectUnits = (unit: SelectionUnit, from: Point, e: MouseEvent): void => {
+    const selectUnits = (unit: SelectionUnit, from: Point, e: ClientPoint): Promise<unknown> => {
         const to = { x: dragPlace(e).at.x, y: toLocal(e).y };
-        void client
+        return client
             .dispatch({ type: 'SELECT_UNITS_IN_PAGE', page: pageIdx, from, to, unit })
             .catch((err: unknown) => {
                 console.error('selectUnits failed', err);
             });
+    };
+
+    /* A drag from a press in the text marks up to its pointer, asked once for
+       each place. Issue #1448 — held at the edge of the view it scrolls, and
+       marks what comes under the pointer. */
+    const view = viewOf(canvas);
+    const mark = (): Promise<unknown> | undefined => {
+        if (!marking) return undefined;
+        const { clientX, clientY } = marking.at;
+        const e = { clientX, clientY: seenHeight(clientY, view.ends()) };
+        const to = JSON.stringify(dragPlace(e));
+        if (to === marking.to) return undefined;
+        marking.to = to;
+        return unitGesture ? selectUnits(unitGesture.unit, unitGesture.from, e) : extendTo(e);
+    };
+    const edge = createEdgeScroll(view, mark);
+    const beginMarking = (press: PointerEvent): void => {
+        marking = { press, at: press };
+        document.addEventListener('keydown', onEscape, true);
+        window.addEventListener('blur', edge.stop);
+    };
+    const endMarking = (): void => {
+        marking = undefined;
+        edge.stop();
+        document.removeEventListener('keydown', onEscape, true);
+        window.removeEventListener('blur', edge.stop);
+    };
+    /* Escape ends the drag, or the next move would scroll on. What is marked
+       stays marked, and the brush of the Format Painter is put down. */
+    const onEscape = (e: KeyboardEvent): void => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        painter.cancel();
+        endMarking();
     };
 
     /* Issue #44 — a press on a picture selects it (showing resize handles)
@@ -377,7 +415,7 @@ export function attachPointer(
         }
         if (!pressPage(e, takesText(e) ? e : undefined)) return;
         canvas.setPointerCapture(e.pointerId);
-        if (!textDrag.holds(e)) dragging = e.pointerId;
+        if (!textDrag.holds(e)) beginMarking(e);
     };
 
     /** The press of the first button, or a tap: whether it is in the text, so
@@ -455,7 +493,7 @@ export function attachPointer(
            put, caret jumps to the hit position) instead of resetting
            it. UX_BEHAVIOR_SPEC §IV.7. */
         if (e.shiftKey) {
-            extendTo(e);
+            void extendTo(e);
             return true;
         }
         if (holding) textDrag.press(holding);
@@ -472,22 +510,17 @@ export function attachPointer(
         if (tables.holds(e)) {
             if ((e.buttons & 1) === 0) return tables.cancel();
             const onLine = tables.move(e);
-            if (onLine && pressPage(onLine)) dragging = e.pointerId;
+            if (onLine && pressPage(onLine)) beginMarking(onLine);
         }
-        if (dragging !== e.pointerId) {
-            if (dragging === undefined && e.buttons === 0) showHold(e);
+        if (marking?.press.pointerId !== e.pointerId) {
+            if (!marking && e.buttons === 0) showHold(e);
             return;
         }
         /* Let go of where the page did not hear it. */
-        if ((e.buttons & 1) === 0) {
-            dragging = undefined;
-            return;
-        }
-        if (unitGesture) {
-            selectUnits(unitGesture.unit, unitGesture.from, e);
-            return;
-        }
-        extendTo(e);
+        if ((e.buttons & 1) === 0) return endMarking();
+        marking.at = e;
+        void mark();
+        edge.follow(e, marking.press.clientY);
     };
 
     /* Phase 3 (#39) — what a double-click does where it lands (the Word
@@ -536,16 +569,16 @@ export function attachPointer(
         const held = e.detail > 1 ? textDrag.giveBack() : undefined;
         if (held) {
             pressText(held);
-            dragging = held.pointerId;
+            beginMarking(held);
         }
-        if (e.button !== 0 || e.shiftKey || dragging === undefined) return;
+        if (e.button !== 0 || e.shiftKey || !marking) return;
         const unit: SelectionUnit | undefined =
             e.detail === 2 ? 'Word' : e.detail === 3 ? 'Paragraph' : undefined;
         if (unit === undefined) return;
         if (unit === 'Word' && doubleClickRoute(e).kind !== 'word') return;
         const from = toLocal(e);
         unitGesture = { unit, from };
-        selectUnits(unit, from, e);
+        void selectUnits(unit, from, e);
     };
 
     const onPointerUp = (e: PointerEvent): void => {
@@ -553,12 +586,12 @@ export function attachPointer(
         /* Issue #1175 — a press on a line that moved none is one like any
            other. */
         const onLine = tables.holds(e) ? tables.up(e) : undefined;
-        if (onLine && pressPage(onLine)) dragging = e.pointerId;
+        if (onLine && pressPage(onLine)) beginMarking(onLine);
         /* Issue #1239 — nor is one on the selected text: the caret goes there. */
         const onText = textDrag.holds(e) ? textDrag.up(e) : undefined;
         if (onText) pressText(onText);
-        const selectedText = dragging === e.pointerId;
-        if (selectedText) dragging = undefined;
+        const selectedText = marking?.press.pointerId === e.pointerId;
+        if (selectedText) endMarking();
         if (canvas.hasPointerCapture(e.pointerId)) {
             canvas.releasePointerCapture(e.pointerId);
         }
@@ -570,7 +603,7 @@ export function attachPointer(
         finger.end(e);
         if (tables.holds(e)) tables.cancel();
         if (textDrag.holds(e)) textDrag.cancel();
-        if (dragging === e.pointerId) dragging = undefined;
+        if (marking?.press.pointerId === e.pointerId) endMarking();
     };
 
     const onDblClick = (e: MouseEvent): void => {
@@ -685,6 +718,7 @@ export function attachPointer(
         canvas.removeEventListener('pointerleave', tables.leave);
         tables.detach();
         textDrag.cancel();
+        endMarking();
         canvas.removeEventListener('lostpointercapture', onPointerLost);
         canvas.removeEventListener('touchend', onTouchEnd);
         canvas.removeEventListener('contextmenu', onContextMenu);

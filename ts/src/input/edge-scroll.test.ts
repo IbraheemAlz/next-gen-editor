@@ -7,6 +7,7 @@ import {
     TOP_SPEED,
     createEdgeScroll,
     edgeSpeed,
+    seenHeight,
     type Ends,
 } from './edge-scroll';
 
@@ -61,6 +62,12 @@ describe('the speed at the edge of the view (issue #1448)', () => {
         expect(edgeSpeed(40, 8, low)).toBeGreaterThan(0);
         expect(edgeSpeed(-40, 8, low)).toBeLessThan(0);
     });
+});
+
+it('a pointer beyond the view marks up to its edge', () => {
+    expect(seenHeight(MIDDLE, VIEW)).toBe(MIDDLE);
+    expect(seenHeight(VIEW.bottom + 200, VIEW)).toBe(VIEW.bottom - 1);
+    expect(seenHeight(-200, VIEW)).toBe(VIEW.top);
 });
 
 /** A view with frames turned by hand, held far below: 2,400 px a second. */

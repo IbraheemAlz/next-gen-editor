@@ -35,6 +35,11 @@ export function edgeSpeed(y: number, from: number, { top, bottom }: Ends): numbe
     return below > 0 ? speed : -speed;
 }
 
+/** The height at which a pointer beyond the view counts for what it marks: at
+ *  the edge, or lines nobody sees would be marked. */
+export const seenHeight = (y: number, { top, bottom }: Ends): number =>
+    Math.min(Math.max(y, top), bottom - 1);
+
 /** What scrolls. */
 export interface View {
     ends(): Ends;

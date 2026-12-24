@@ -4,12 +4,14 @@
  *
  * What a press is says `text-drag.ts`. The move is ONE command, sent when the
  * button comes up (`DROP_SELECTION`: one undo step, or a refusal that changed
- * nothing); until then the engine is only asked where a caret would stand. */
+ * nothing); until then the engine is only asked where a caret would stand. Held
+ * at the edge of the view, the text scrolls it (`edge-scroll.ts`). */
 import { createSignal } from 'solid-js';
 import { onApple } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
 import type { Point, Rect } from '../engine/types';
 import { deviceRatio } from '../state/engine-store';
+import { createEdgeScroll, viewOf } from './edge-scroll';
 import { copies, createTextDrag, type TextDrag } from './text-drag';
 
 const [dropCaret, setDropCaret] = createSignal<Rect | undefined>(undefined, {
@@ -53,7 +55,11 @@ export function createTextDragPointer(
 ): TextDragPointer {
     let hold: { press: PointerEvent; drag: TextDrag } | undefined;
     let last: PointerEvent | undefined;
+    /* As the last event told of them, the pointer's or the key's own. */
+    let keys: { ctrlKey: boolean; altKey: boolean } = { ctrlKey: false, altKey: false };
     let asking = false;
+    /* The place the line was last asked for. */
+    let asked: string | undefined;
 
     /** Where the text would go: nowhere beside the pages' own area, nor on the
      *  selection itself. */
@@ -68,44 +74,51 @@ export function createTextDragPointer(
         return inside && !selectedAt(place) ? place : undefined;
     };
 
-    const show = (e: PointerEvent, keys: { ctrlKey: boolean; altKey: boolean }): void => {
-        const to = target(e);
+    /** What letting go would do here; answers when the line stands there. */
+    const show = (): Promise<void> | undefined => {
+        const to = last && target(last);
         const copy = copies(keys, onApple());
         canvas.classList.toggle(MOVES, to !== undefined && !copy);
         canvas.classList.toggle(COPIES, to !== undefined && copy);
         canvas.classList.toggle(NOWHERE, to === undefined);
-        if (!to) setDropCaret(undefined);
-        else void ask();
+        if (to) return ask();
+        asked = undefined;
+        setDropCaret(undefined);
+        return undefined;
     };
-    /* One question at a time; its answer asks again if the pointer moved. */
+    /* One question at a time. Behind its answer another place may lie under the
+       pointer: it moved, or the page did. */
     const ask = async (): Promise<void> => {
-        if (asking) return;
+        const to = last && target(last);
+        const place = JSON.stringify(to);
+        if (asking || !to || place === asked) return;
         asking = true;
-        for (let of: PointerEvent | undefined; hold && last && of !== last; ) {
-            of = last;
-            const to = target(of);
-            const evt =
-                to &&
-                (await client.dispatch({ type: 'HIT_TEST_IN_PAGE', ...to }).catch(() => undefined));
-            if (hold?.drag.state() !== 'dragged' || !last || !target(last)) break;
-            const caret = evt?.type === 'HIT_RESULT' ? evt.caret : undefined;
-            const dpr = deviceRatio();
-            setDropCaret(
-                caret && {
-                    x: caret.x / dpr,
-                    y: caret.y / dpr,
-                    w: caret.w / dpr,
-                    h: caret.h / dpr,
-                },
-            );
-        }
+        asked = place;
+        const evt = await client
+            .dispatch({ type: 'HIT_TEST_IN_PAGE', ...to })
+            .catch(() => undefined);
         asking = false;
+        if (hold?.drag.state() !== 'dragged' || !last || !target(last)) return;
+        const caret = evt?.type === 'HIT_RESULT' ? evt.caret : undefined;
+        const dpr = deviceRatio();
+        setDropCaret(
+            caret && {
+                x: caret.x / dpr,
+                y: caret.y / dpr,
+                w: caret.w / dpr,
+                h: caret.h / dpr,
+            },
+        );
+        void ask();
     };
+    const edge = createEdgeScroll(viewOf(canvas), show);
 
     const drop = (): PointerEvent | undefined => {
         const press = hold?.press;
         hold = undefined;
         last = undefined;
+        asked = undefined;
+        edge.stop();
         setDropCaret(undefined);
         canvas.classList.remove(MOVES, COPIES, NOWHERE);
         document.removeEventListener('keydown', onKey, true);
@@ -123,8 +136,9 @@ export function createTextDragPointer(
         if (hold?.drag.state() !== 'dragged') return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (e.type === 'keydown' && e.key === 'Escape') cancel();
-        else if (last) show(last, e);
+        if (e.type === 'keydown' && e.key === 'Escape') return cancel();
+        keys = e;
+        void show();
     };
 
     return {
@@ -144,9 +158,11 @@ export function createTextDragPointer(
                 e.clientX >= window.innerWidth ||
                 e.clientY >= window.innerHeight;
             if (state === 'over' || (state === 'dragged' && gone)) return cancel();
-            if (state !== 'dragged') return;
+            if (!hold || state !== 'dragged') return;
             last = e;
-            show(e, e);
+            keys = e;
+            void show();
+            edge.follow(e, hold.press.clientY);
         },
         up: (e) => {
             const dragged = hold?.drag.state() === 'dragged';
