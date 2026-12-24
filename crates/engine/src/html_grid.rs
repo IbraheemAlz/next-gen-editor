@@ -11,7 +11,7 @@
 
 use crate::html::{HtmlTarget, css_background_color, css_color_value, css_length_to_twips};
 use crate::html_css::{declarations, value_of};
-use crate::html_para::{CssAlign, ParaLook};
+use crate::html_para::{CssAlign, Dir, ParaLook};
 use crate::html_reader::Look;
 use crate::html_tags::{attr, raw_attr};
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
@@ -25,8 +25,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 const MAX_COLS: usize = crate::MAX_TABLE_COLS as usize;
-/// Cells that only stand under a merge or fill a gap, in one paste: a few
-/// bytes of markup ask for a row of them.
+/// Cells that only stand under a merge or fill a gap, in one paste and the
+/// notes it brings: a few bytes of markup ask for a row of them.
 const MAX_FILLED: usize = 1 << 16;
 const WHITE: [u8; 4] = [255; 4];
 
@@ -203,10 +203,9 @@ impl TableBuild {
         css: &str,
         looks: (Look, ParaLook),
         side: Option<CssAlign>,
-        fill: Fill,
         target: &HtmlTarget<'_>,
     ) -> Self {
-        let rtl = looks.1.dir.flatten() == Some(TextDirection::Rtl);
+        let rtl = looks.1.dir == Some(Dir::To(TextDirection::Rtl));
         let mut props = TableProperties {
             bidi_visual: rtl,
             width: Width::declared(body, css).map(Width::model),
@@ -265,7 +264,7 @@ impl TableBuild {
             spans: Vec::new(),
             wide: 0,
             cell: None,
-            fill,
+            fill: target.fill.clone(),
             room: target.text_width(),
         }
     }

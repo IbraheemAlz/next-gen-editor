@@ -38,7 +38,7 @@ export function editShortcut(e: EditKeyEvent): EditShortcut | undefined {
        Match Style). */
     if (code === 'KeyV' && e.shiftKey && (chord === 'ctrl' || e.metaKey)) return 'paste-plain';
     if (chord === 'ctrl') {
-        if (code === 'KeyY') return 'redo';
+        if (code === 'KeyY' && !e.shiftKey) return 'redo';
         if (code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo';
         if (code === 'KeyA' && !e.shiftKey) return 'select-all';
         if (code === 'KeyK' && !e.shiftKey) return 'link';

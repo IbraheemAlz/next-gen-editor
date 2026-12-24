@@ -10,8 +10,8 @@
 use crate::ground::Ground;
 use kurbo::{Affine, Point, Rect};
 use layout::{
-    BorderUnits, DrawingBox, DrawingItem, FloatLayer, InlinePicture, LayoutBlock, NoteBand,
-    PageBox, ParagraphBox, PathItem, PatternBudget, TableBox,
+    BorderUnits, DrawingBox, DrawingItem, FloatLayer, InlinePicture, LayoutBlock, Mark, MarkSheet,
+    NoteBand, PageBox, ParagraphBox, PathItem, PatternBudget, TableBox,
 };
 use peniko::{Brush, Color};
 use std::sync::Arc;
@@ -204,6 +204,16 @@ pub const PAGE_GAP_PT: f32 = 48.0;
 /// single `DisplayList`. Pages stack vertically with `gap` pt of empty
 /// space between them; absolute Y inside a page = `page_top + content_y`.
 pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
+    build_marked_scene(pages, gap, &[])
+}
+
+/// Issue #1261 — [`build_document_scene`] with the formatting marks of each
+/// page (`marks[i]` for `pages[i]`; a page without a sheet shows none).
+pub fn build_marked_scene<'a>(
+    pages: &'a [PageBox],
+    gap: f32,
+    marks: &'a [MarkSheet<'a>],
+) -> DisplayList {
     let mut cmds: Vec<DisplayCmd> = Vec::new();
     let mut degraded = Vec::new();
     let mut top = 0.0_f32;
@@ -233,7 +243,9 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         /* Issue #647 — border widths scale with the page (zoom × device
         pixel ratio), like the text beside them. */
         let patterns = PatternBudget::page();
-        let units = BorderUnits::screen(page.scale).within(&patterns);
+        let units = BorderUnits::screen(page.scale)
+            .within(&patterns)
+            .with_marks(marks.get(index));
         let paint_floats = |layer: FloatLayer, cmds: &mut Vec<DisplayCmd>| {
             paint_layer(&page.floats, layer, (0.0, top), units, cmds);
         };
@@ -355,7 +367,7 @@ fn paint_note_band(
     cmds: &mut Vec<DisplayCmd>,
 ) {
     let band_top = page_top + band.y;
-    if let Some((x, y, w, h)) = band.separator_rule(page) {
+    for (x, y, w, h) in band.separator_rules(page) {
         cmds.push(DisplayCmd::FillRect {
             rect: Rect::new(
                 x as f64,
@@ -492,6 +504,8 @@ fn paint_drawing(
                     ground: Ground::unknown(),
                     ..Host::default()
                 };
+                /* The words of a picture: no caret goes there. */
+                let units = units.with_marks(None);
                 under_transform(t.transform, x, y, cmds, |dx, dy, cmds| {
                     paint_blocks(&t.blocks, dx, dy, host, units, cmds);
                 });
@@ -964,10 +978,10 @@ fn paint_line(
         /* Phase 7 — in-line pictures and drawings are emitted in
         line with the run loop so the pen stays in sync, ahead of
         the run's own glyphs (collected apart below). */
-        /* Issue #80 — note markers are real superscript glyphs
-        now (shaped by `layout::paragraph::shape_note_marker`
-        into their own run with a raised baseline), so they
-        paint through the ordinary glyph path below. */
+        /* Issue #80 — note markers are real glyphs now (shaped by
+        `layout::paragraph::shape_note_marker` into a run of
+        their own), so they paint through the ordinary glyph
+        path below. */
         for glyph in &run.glyphs {
             /* Issue #69 — a FLOATING object's sentinel reserves no
             width and paints nothing in the line: the object itself
@@ -1085,7 +1099,8 @@ fn paint_line(
         /* Decoration strokes — thin `FillRect`s drawn over the glyphs.
         Y positions are px-size-relative approximations (Backlog #1):
         the underline sits just below the baseline, the strikethrough
-        is centred ~one quarter em above it (≈ x-height / 2). */
+        is centred ~one quarter em above the run's own (≈ x-height / 2),
+        so it goes through raised letters too (issue #1208). */
         let underline_visible = run.attrs.underline.is_visible();
         if (underline_visible || run.attrs.strike) && run_x1 > run_x0 {
             let thickness = |px: f64| (px * 0.06).max(1.0);
@@ -1117,7 +1132,7 @@ fn paint_line(
                 under(cmds, run_x0, run_x1, baseline + px * 0.10, px);
             }
             if run.attrs.strike {
-                through(cmds, run_x0, run_x1, baseline - px * 0.25, px);
+                through(cmds, run_x0, run_x1, run_baseline - px * 0.25, px);
             }
         }
     }
@@ -1146,6 +1161,16 @@ fn paint_paragraph(
             rect: Rect::new(x0, y0, x1, y1),
             paint: paint.clone(),
         }));
+    }
+    /* Issue #1261 — the formatting marks, over the letters. */
+    if let Some(marks) = units.marks {
+        marks.paint(para, (base_x, base_y), &mut |mark| match mark {
+            Mark::Path(item) => cmds.push(DisplayCmd::DrawPath {
+                item: Arc::new(item),
+                at: Point::ORIGIN,
+            }),
+            Mark::Name(line, at) => paint_line(&line, at, ground, units, cmds),
+        });
     }
 }
 

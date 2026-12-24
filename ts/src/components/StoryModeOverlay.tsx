@@ -21,7 +21,7 @@
  * and its line can be taller than the margin.
  */
 import { Show } from 'solid-js';
-import { bandOf, type Band } from '@nge/core';
+import { bandOf, t, type Band } from '@nge/core';
 import type { EngineStore } from '../state/engine-store';
 
 export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number }) {
@@ -77,8 +77,9 @@ export function StoryModeOverlay(props: { store: EngineStore; pageIdx: number })
                     }
                 >
                     <span class="story-band__chip">
-                        {chipLabel(band(), story())} — double-click the body or press Esc to
-                        finish
+                        {t('{band} — double-click the body or press Esc to finish', {
+                            band: chipLabel(band(), story()),
+                        })}
                     </span>
                 </div>
             </Show>
@@ -94,11 +95,19 @@ function chipLabel(
     story: { role?: string; linked?: boolean } | undefined,
 ): string {
     if (!base || !story) return '';
-    const role =
+    const header = base === 'Header';
+    const band = t(
         story.role === 'First'
-            ? `First Page ${base}`
+            ? header
+                ? 'First Page Header'
+                : 'First Page Footer'
             : story.role === 'Even'
-              ? `Even Page ${base}`
-              : base;
-    return story.linked ? `${role} (same as previous)` : role;
+              ? header
+                  ? 'Even Page Header'
+                  : 'Even Page Footer'
+              : header
+                ? 'Header'
+                : 'Footer',
+    );
+    return story.linked ? t('{band} (same as previous)', { band }) : band;
 }

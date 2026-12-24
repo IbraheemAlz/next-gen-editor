@@ -11,10 +11,11 @@
  * - a command that starts a new document (`new_document`: the boot seed,
  *   an opened / loaded file, a closed document) leaves the engine equal
  *   to its source: clean;
- * - a `SAVE_DOCX`, or a `SAVE_DOCUMENT` in the `docx` format (what File ->
- *   Save and Ctrl+S send), that answered `DOCUMENT_SAVED` makes it clean
- *   again. An HTML / plain-text `SAVE_DOCUMENT` is an export, not a save of
- *   the document, and a PDF export is its own command: neither cleans;
+ * - a `SAVE_DOCX`, or a `SAVE_DOCUMENT` as one of Word's own files (what
+ *   File -> Save and Ctrl+S send; a template or a file with macros too, issue
+ *   #1193), that answered `DOCUMENT_SAVED` makes it clean again. An HTML /
+ *   plain-text `SAVE_DOCUMENT` is an export, not a save of the document, and a
+ *   PDF export is its own command: neither cleans;
  * - any other accepted command makes it dirty exactly when the ENGINE says
  *   the document changed (issue #742): `documentChanged` is whether the
  *   engine's own revision (`Engine::document_mutation_seq`, the counter
@@ -55,13 +56,14 @@
  * the browser's own box may have been cancelled. `CleanMark.download` keeps
  * that doubt, so that a document replaced in this state is set aside first. */
 import { commandMeta } from '@nge/core/command-meta';
+import { isWordFormat } from '@nge/core/word-files';
 import type { Command, Event } from './types';
 
-/** Whether `cmd`'s reply `evt` saved the document as a `.docx`. */
-function savedDocx(cmd: Command, evt: Event): boolean {
+/** Whether `cmd`'s reply `evt` saved the document, as a file of Word's. */
+function savedDocument(cmd: Command, evt: Event): boolean {
     if (evt.type !== 'DOCUMENT_SAVED') return false;
     if (cmd.type === 'SAVE_DOCX') return true;
-    return cmd.type === 'SAVE_DOCUMENT' && cmd.format === 'docx';
+    return cmd.type === 'SAVE_DOCUMENT' && isWordFormat(cmd.format);
 }
 
 export function nextCleanState(
@@ -72,7 +74,7 @@ export function nextCleanState(
 ): boolean {
     if (evt.type === 'ERROR') return clean;
     if (cmd.type === 'SAVE_DOCX' || cmd.type === 'SAVE_DOCUMENT') {
-        return savedDocx(cmd, evt) ? true : clean;
+        return savedDocument(cmd, evt) ? true : clean;
     }
     const meta = commandMeta(cmd.type);
     if (meta.new_document) return true;
@@ -112,7 +114,7 @@ export function foldReply(
 ): CleanMark {
     /* What the save itself moved (a DATE field it brought up to date) is in its
        bytes. */
-    if (savedDocx(cmd, evt)) {
+    if (savedDocument(cmd, evt)) {
         return forFile === undefined
             ? { ...mark, clean: true }
             : { ...mark, handedOut: mark.handedOut ?? forFile };

@@ -24,6 +24,7 @@ mod cuts_meet_tests;
 pub mod decor;
 pub mod drawing;
 pub mod floats;
+pub mod format_marks;
 #[cfg(test)]
 mod fragment_layout_tests;
 mod glyph_fallback;
@@ -85,9 +86,10 @@ pub use boxes::{
     FloatAnchorRef, FloatBox, FloatGlyph, FloatLayer, FloatOffsetPx, FloatSpec, FloatWrap, FontId,
     FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen,
     LineSegment, LiveText, MAX_TABLE_LAYOUT_DEPTH, MarkerBox, NoteBand, PageBorderBox, PageBox,
-    PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, ReadsAs, ReviewMarks,
-    Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox, TableCellBox,
-    TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
+    PageColumn, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, ReadsAs,
+    ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
+    TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
+    stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
 pub use cell_diagonal::CellDiagonal;
@@ -100,16 +102,17 @@ pub use drawing::{
 };
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
+pub use format_marks::{BreakKind, BreakNames, Mark, MarkSheet, ParagraphSource};
 pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;
 pub use missing_text::{MissingStyle, MissingText, note_unseen_text, take_missing_text, text_face};
-pub use note_separator::{NOTE_RULE_RISE_PT, NoteSeparator, NoteSeparators};
+pub use note_separator::{NoteSeparator, NoteSeparators, note_rule_rise};
 pub use page::{A4Page, Margins};
 pub use paginate::{
     FOOTNOTE_SEPARATOR_HEIGHT_PT, FlowPoint, HeaderBands, HeaderRole, NoteBody,
-    PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_ordinals,
-    renumber_paragraphs, split_paragraph_at_line, stamp_page_count,
+    PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_order,
+    page_note_ordinals, renumber_paragraphs, split_paragraph_at_line, stamp_page_count,
 };
 pub use para_border::{
     BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, ParagraphFill, join_stacked,

@@ -5,9 +5,9 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
-    Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize,
-    PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
-    ThemeColor, UnderlineStyle, VerticalScript,
+    Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode, LogicalPos,
+    LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
+    RendererDowngrade, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
 use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
@@ -846,12 +846,23 @@ pub enum Command {
     /// displays the First-role band (blank until one is authored).
     SetTitlePage {
         enabled: bool,
+        /// Issue #750 — with a header or footer open, the band its page
+        /// shows after the switch. Only the layout can tell: absent from a
+        /// live dispatch, filled in by the event log, as in
+        /// [`Command::EnterHeaderFooter`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Issue #74 — document-wide `<w:evenAndOddHeaders/>` toggle
     /// (settings.xml). Even-NUMBERED pages then display Even-role
     /// bands (blank until authored).
     SetEvenOddHeaders {
         enabled: bool,
+        /// As in [`Command::SetTitlePage`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Issue #43 — author a dynamic field at `at` (body paragraph or
     /// header/footer story; rejected with `Event::Error` inside table
@@ -1460,8 +1471,12 @@ pub enum Command {
     ///   inserts a tab character inside an item's text, also after a
     ///   Shift+Enter line break), Shift+Tab → `ChangeListLevel { delta:
     ///   -1 }`;
-    /// - otherwise Tab → `InsertText "\t"` at the caret (replacing a
-    ///   selection); Shift+Tab does nothing and answers the selection.
+    /// - otherwise, a selection over several paragraphs, or over one whole
+    ///   one: `FormatSelection { IndentMore | IndentLess }` (issue #1109:
+    ///   the paragraphs move, their text stays);
+    /// - otherwise Tab → `InsertText "\t"` at the caret (replacing the part
+    ///   of one paragraph that is selected); Shift+Tab does nothing and
+    ///   answers the selection.
     ///
     /// Replies what the resolved command replies.
     TabKey {
@@ -1579,22 +1594,26 @@ pub enum Command {
     /// engine's LIVE selection: Clear All Formatting (the toolbar), Ctrl+Space
     /// (characters) and Ctrl+Q (paragraphs). The rules (what goes, what
     /// stays, when a paragraph is included) are `engine::ClearScope`'s. A
-    /// bare caret: `All` / `Paragraph` act on its paragraph, `Character`
-    /// arms the next text typed. One undo step; nothing changed, none.
+    /// bare caret (issue #905): `Paragraph` resets its paragraph, `All`
+    /// also clears the word it touches, `Character` changes no text; behind
+    /// `All` and `Character` the next text typed is plain. One undo step;
+    /// nothing changed, none.
     /// Replies `SelectionChanged`; no selection is a typed `Event::Error`.
     ClearFormatting {
         scope: ClearFormattingScope,
     },
     /// Issue #847 — the Format Painter's pick-up (Ctrl+Alt+C): remember the
-    /// formatting of the live selection, or of the text a bare caret would
-    /// type (`engine::CopiedFormat`). Changes no document. Kept by the
-    /// engine (logged, and in every snapshot, so a recovery still has it)
-    /// until the next one or a new document. Replies `SelectionChanged`.
+    /// formatting of the live selection, or of a bare caret's paragraph and
+    /// the text typed there (`engine::CopiedFormat`). Changes no document.
+    /// Kept by the engine (logged, and in every snapshot, so a recovery
+    /// still has it) until the next one or a new document. Replies
+    /// `SelectionChanged`.
     CopyFormatting,
     /// Issue #847 — paint the copied formatting onto the live selection
     /// (the painter's drop, Ctrl+Alt+V); a bare caret paints the word it
-    /// stands in or touches. One undo step; nothing copied, or nothing
-    /// changed: none. Replies `SelectionChanged`.
+    /// stands in or touches, and its paragraph when one was copied. One
+    /// undo step; nothing copied, or nothing changed: none. Replies
+    /// `SelectionChanged`.
     PasteFormatting,
     /// Issue #847 — Change Case on the live selection, or on the word a bare
     /// caret stands in (`engine::LetterCase`). One undo step; formatting,
@@ -2019,10 +2038,11 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
-    /// Issue #167 — Escape: one step outwards. From the text of a text box to
-    /// the box as an object ([`crate::SelectionKind::Object`], in the story
-    /// it stands in); from a selected object to the caret in front of it; from
-    /// a header or footer to the body, from a note behind its reference. In
+    /// Issue #167 — Escape: one step outwards. From an equation to the text
+    /// behind it; from the text of a text box to the box as an object
+    /// ([`crate::SelectionKind::Object`], in the story it stands in); from a
+    /// selected object to the caret in front of it; from a header or footer
+    /// to the body; from a note behind its reference, the view with it. In
     /// the body's text nothing happens. The engine says which: its selection
     /// is the live one.
     StepOut,
@@ -2077,6 +2097,47 @@ pub enum Command {
         scale: Option<f32>,
         /// Pale, so that the text on it can be read.
         washout: bool,
+    },
+    /// Issues #1221 / #1223 — give the list of every selected item the format
+    /// `format`: a marker for the level of the outermost selected item, or
+    /// markers for all levels. A bare caret changes the whole list, a
+    /// selection its items alone, which leave for a list of their own; no
+    /// other list changes, one over the same definition included. These items
+    /// and a paragraph in no list join the neighbouring list that shows this
+    /// format already, else a new one ([`Command::ToggleList`]'s rule). One
+    /// undo step, none when all of it is so already. Refused with
+    /// `InvalidArgument`: an unknown number format, a marker that is empty or
+    /// longer than Word's 31 characters, a `%1` in the text around the number.
+    SetListFormat {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
+        format: ListFormat,
+    },
+    /// Issue #1221 — the format of the list the caret is in, for the menus
+    /// that offer them. A pure read; replies [`crate::Event::Numbering`].
+    GetNumbering,
+    /// Issue #1224 — number the headings, `1`, `1.1`, `1.1.1`, or take their
+    /// numbers off (`numbers` absent). The heading STYLES get them, so every
+    /// heading has its own, one made later too, and a change is no tracked
+    /// one, as with [`Command::ModifyStyle`]. One undo step, none when it is so
+    /// already. A word longer than Word's level text, or with a `%1` in it, is
+    /// refused with `InvalidArgument`.
+    SetHeadingNumbers {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        numbers: Option<HeadingNumbers>,
+    },
+    /// Issue #1261 — the formatting marks (a dot in every space, the end of a
+    /// paragraph, the name of a break) on the pages of the screen or off
+    /// them. They are paint: no letter moves, and nothing of it is in the
+    /// document, its file or an export. The shell tells every engine anew.
+    /// Answers `SelectionChanged`.
+    SetFormattingMarks {
+        enabled: bool,
+        /// What the page calls the breaks, in the language of the shell.
+        #[serde(default)]
+        names: FormattingMarkNames,
     },
 }
 
@@ -2258,7 +2319,8 @@ pub enum LinkAddress {
     Place { place: DocumentPlace },
 }
 
-/// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
+/// Issue #708 — the band a [`Command::EnterHeaderFooter`], or a switch of
+/// the open band's kind of page ([`Command::SetTitlePage`]), resolved to:
 /// the top-level block that owns the page's section (any block of the
 /// section) and the page's slot role. Layout-free input for the replay.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
@@ -2568,6 +2630,87 @@ pub enum ListNumbering {
     /// definition, or both bulleted / both decimal): the item and the rest
     /// of its list are rebound to that list's numId.
     Continue,
+    /// Issue #1222 — as `Restart`, with the number `value` at the item, 0 to
+    /// 32767; any other is refused with `OutOfRange`.
+    StartAt { value: u32 },
+}
+
+/// Issue #1224 — how the headings number themselves
+/// ([`Command::SetHeadingNumbers`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct HeadingNumbers {
+    /// What stands in front of the number of a Heading 1, `Chapter`; empty for
+    /// nothing. The deeper ones have none.
+    #[serde(default)]
+    pub word: String,
+    /// In the digits Arabic text is written with, `١`.
+    #[serde(default)]
+    pub arabic_digits: bool,
+}
+
+/// Issue #1224 — what the headings show ([`crate::Event::Numbering`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum HeadingNumbering {
+    /// No numbers.
+    #[default]
+    Off,
+    /// Those [`Command::SetHeadingNumbers`] gives.
+    Own { numbers: HeadingNumbers },
+    /// Numbers of the document's own.
+    Other,
+}
+
+/// Issue #1221 — a list format: what [`Command::SetListFormat`] gives, and
+/// what [`crate::Event::Numbering`] says the caret's item has.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ListFormat {
+    /// The same sign in front of every item.
+    Bullet { text: String },
+    /// `before`, the item's number, `after`: `(1)`.
+    Number {
+        /// A `w:numFmt` value (`decimal`, `arabicAlpha`), or `custom` for the
+        /// one `pattern` says.
+        format: String,
+        /// A `w:format` pattern, its first numbers: `١, ٢, ٣, ...`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        pattern: Option<String>,
+        before: String,
+        after: String,
+    },
+    /// The markers of all nine levels.
+    Levels { scheme: ListScheme },
+}
+
+/// Issue #1221 — a format of the document's lists ([`crate::Event::Numbering`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ListFormatInUse {
+    pub format: ListFormat,
+    /// What its first three items show.
+    pub first: Vec<String>,
+}
+
+/// Issue #1223 — the markers of a list's levels, by its first three.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ListScheme {
+    /// `1.` `1.1.` `1.1.1.`
+    Outline,
+    /// `1)` `a)` `i)`
+    Brackets,
+    /// `❖` `➢` `▪`
+    Signs,
+    /// `١.` `١.١.` `١.١.١.`
+    ArabicOutline,
+    /// `١)` `أ)` `(١)`
+    Arabic,
 }
 
 /// Sprint 4 (UI Edition) — page orientation enum for

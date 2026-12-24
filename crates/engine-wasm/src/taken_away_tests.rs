@@ -2,6 +2,8 @@
 //! once every change is accepted: struck text is on no flavour, in no story.
 //! In Original it reads like that view.
 
+use super::floating_delete_tests::with_a_text_box;
+use super::floating_steps_tests::press;
 use super::review_record_tests::{A4, done, open, p, track};
 use super::*;
 use crate::story_tab_tests::{apply, engine_with};
@@ -434,4 +436,28 @@ fn a_page_or_a_text_made_of_the_document_has_no_struck_text() {
     }
     view(&mut e, MarkupView::Original);
     assert_eq!(both(&mut e), made(Command::RejectAllRevisions));
+}
+
+/// A floating object between the letters stays (issue #1105) and their struck
+/// text with it; the next copy has all of the paragraph.
+#[test]
+fn letters_around_a_floating_object_leave_it_and_their_struck_text() {
+    let copies = |accept: bool| {
+        let mut e = open(&with_a_text_box());
+        track(&mut e, true);
+        select(&mut e, bpos_top(1, 0), bpos_top(1, 4));
+        press(&mut e, true, false);
+        if accept {
+            done(apply(&mut e, Command::AcceptAllRevisions));
+        }
+        let end = if accept { 11 } else { 15 };
+        select(&mut e, bpos_top(1, 0), bpos_top(1, end));
+        let letters = copied(&mut e);
+        select(&mut e, bpos_top(0, 0), bpos_top(2, 5));
+        [letters, copied(&mut e)]
+    };
+    let [letters, whole] = copies(false);
+    assert_eq!(letters.plain, "Head two");
+    assert_eq!(whole.plain, "Before\nHead two\nAfter");
+    assert_eq!([letters, whole], copies(true));
 }

@@ -9,6 +9,7 @@
 import { createMemo, type Component } from 'solid-js';
 import { Dialog } from './Dialog';
 import { conflictWords, type ConflictAnswer, type FileConflict } from './fileConflict';
+import { t } from './language';
 import './FileConflictDialog.css';
 
 export interface FileConflictDialogProps {
@@ -27,7 +28,7 @@ export const FileConflictDialog: Component<FileConflictDialogProps> = (props) =>
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={() => props.onAnswer('cancel')}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button class="nge-btn" type="button" onClick={() => props.onAnswer('replace')}>
                         {words()?.replace}

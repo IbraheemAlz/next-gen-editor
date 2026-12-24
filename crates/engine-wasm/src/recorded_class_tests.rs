@@ -59,6 +59,11 @@ const SAMPLES: &[(At, &str)] = &[
     (ITEM, r#""CHANGE_LIST_LEVEL","delta":1"#),
     (ITEM, r#""SET_LIST_NUMBERING","mode":"Restart""#),
     (
+        ITEM,
+        r#""SET_LIST_FORMAT","format":{"type":"NUMBER","format":"upperLetter","before":"",
+           "after":")"}"#,
+    ),
+    (
         INTRO,
         r#""INSERT_IMAGE","fit":"FitWidth","image":{"bytes":[137,80,78,71,13,10,26,10],
            "mime":"image/png","width":40,"height":30}"#,

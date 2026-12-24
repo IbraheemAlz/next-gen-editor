@@ -779,10 +779,12 @@ impl Engine {
                 media: Vec::new(),
                 range: None,
                 own_html: None,
+                cut_html: None,
             };
         };
         let source = self.undo.current();
-        self.clipboard_payload(source, part.linear_text(), blocks, None, None, include_docx)
+        let text = part.linear_text();
+        self.clipboard_payload(source, text, blocks, None, None, include_docx, false)
     }
 
     /* ---- what the shell is told ---- */

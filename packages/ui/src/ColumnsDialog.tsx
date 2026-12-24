@@ -41,6 +41,7 @@ import {
 } from './columnsModel';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
+import { t } from './language';
 import { ColumnsIcon } from './layoutIcons';
 import { measureLabel } from './measure';
 import { MeasureField } from './MeasureField';
@@ -114,7 +115,9 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
         const n = input.value === '' ? Number.NaN : Number(input.value);
         if (n !== count()) {
             if (Number.isInteger(n) && n >= 1 && n <= mostColumns()) edit(setCount(draft(), n));
-            else refuse(`Enter a number of columns from 1 to ${mostColumns()}.`);
+            else {
+                refuse(t('Enter a number of columns from 1 to {most}.', { most: mostColumns() }));
+            }
         }
         input.value = String(count());
     };
@@ -126,14 +129,21 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
         });
     /** Equal columns are edited through the first row. */
     const locked = (index: number) => draft().equal && index > 0;
-    const rangeText = (what: string, limits: Limits) =>
-        `Enter the column ${what} from ${measureLabel(limits.min, 'in')} to ${measureLabel(limits.max, 'in')}`;
+    const rangeText = (what: 'width' | 'spacing', limits: Limits) =>
+        t(
+            what === 'width'
+                ? 'Enter the column width from {min} to {max}'
+                : 'Enter the column spacing from {min} to {max}',
+            { min: measureLabel(limits.min, 'in'), max: measureLabel(limits.max, 'in') },
+        );
     /** Why a field is closed, or what an open one takes. */
     const fieldTitle = (what: 'width' | 'spacing', index: number, limits: Limits) => {
         if (index >= count()) return undefined;
-        if (locked(index)) return 'Equal column width is on: change the first column';
-        if (what === 'width' && count() < 2) return 'One column fills the text area';
-        if (what === 'spacing' && index === count() - 1) return 'Nothing follows the last column';
+        if (locked(index)) return t('Equal column width is on: change the first column');
+        if (what === 'width' && count() < 2) return t('One column fills the text area');
+        if (what === 'spacing' && index === count() - 1) {
+            return t('Nothing follows the last column');
+        }
         return rangeText(what, limits);
     };
 
@@ -155,13 +165,13 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Columns"
+            title={t('Columns')}
             onClose={props.onClose}
             size="sm"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -172,7 +182,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                         onPointerDown={newPress}
                         onKeyDown={newPress}
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }
@@ -189,7 +199,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
             >
                 <div>
                     <div class="nge-form__sublabel" id={`${id}-presets`}>
-                        Presets
+                        {t('Presets')}
                     </div>
                     <div
                         class="nge-columns__presets"
@@ -209,14 +219,17 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                                         title={
                                             fits()
                                                 ? undefined
-                                                : `The text area is too narrow for ${p.count} columns`
+                                                : t(
+                                                      'The text area is too narrow for {n} columns',
+                                                      { n: p.count },
+                                                  )
                                         }
                                         onClick={() =>
                                             edit(applyPreset(draft(), p.id, { rtl: rtl() }))
                                         }
                                     >
                                         <ColumnsIcon columns={p.id} size={36} />
-                                        <span>{p.label}</span>
+                                        <span>{t(p.label)}</span>
                                     </button>
                                 );
                             }}
@@ -226,7 +239,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
 
                 <div class="nge-columns__count">
                     <label class="nge-form__label" for={`${id}-count`}>
-                        Number of columns
+                        {t('Number of columns')}
                     </label>
                     <input
                         id={`${id}-count`}
@@ -236,7 +249,9 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                         max={Math.max(count(), mostColumns())}
                         step={1}
                         value={count()}
-                        title={`Enter the number of columns from 1 to ${mostColumns()}`}
+                        title={t('Enter the number of columns from 1 to {most}', {
+                            most: mostColumns(),
+                        })}
                         onChange={(e) => onCount(e.currentTarget)}
                         /* The browser picks where Tab goes BEFORE it reports
                            the change, and one column has no field to edit:
@@ -249,15 +264,15 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
 
                 <div>
                     <div class="nge-form__sublabel" id={`${id}-table`}>
-                        Width and spacing (in)
+                        {t('Width and spacing (in)')}
                     </div>
                     <div class="nge-columns__scroll">
                         <table class="nge-columns__table" aria-labelledby={`${id}-table`}>
                             <thead>
                                 <tr>
-                                    <th scope="col">Column number</th>
-                                    <th scope="col">Width</th>
-                                    <th scope="col">Spacing</th>
+                                    <th scope="col">{t('Column number')}</th>
+                                    <th scope="col">{t('Width')}</th>
+                                    <th scope="col">{t('Spacing')}</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -269,7 +284,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                                             <th scope="row">{i + 1}</th>
                                             <td>
                                                 <MeasureField
-                                                    label={`Width of column ${i + 1}`}
+                                                    label={t('Width of column {n}', { n: i + 1 })}
                                                     title={fieldTitle('width', i, widthLimits(draft()))}
                                                     value={row()?.width}
                                                     unit="in"
@@ -287,7 +302,9 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                                             </td>
                                             <td>
                                                 <MeasureField
-                                                    label={`Spacing after column ${i + 1}`}
+                                                    label={t('Spacing after column {n}', {
+                                                        n: i + 1,
+                                                    })}
                                                     title={fieldTitle('spacing', i, spaceLimits(draft()))}
                                                     value={row()?.space}
                                                     unit="in"
@@ -319,7 +336,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                             disabled={count() < 2}
                             onChange={(e) => edit(setEqual(draft(), e.currentTarget.checked))}
                         />
-                        <span>Equal column width</span>
+                        <span>{t('Equal column width')}</span>
                     </label>
                     <label class="nge-columns__check">
                         <input
@@ -327,7 +344,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                             checked={draft().separator}
                             onChange={(e) => edit(setSeparator(draft(), e.currentTarget.checked))}
                         />
-                        <span>Line between</span>
+                        <span>{t('Line between')}</span>
                     </label>
                 </div>
 

@@ -1,13 +1,18 @@
-import { createRoot } from 'solid-js';
-import { describe, expect, it, vi } from 'vitest';
+import { createRoot, createSignal, type Accessor } from 'solid-js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Event, RevisionSnapshot } from '@nge/core';
-import { createDocumentRows, createRowsInFlight } from './documentRows';
+import {
+    SETTLE_MS,
+    createDocumentRows,
+    createKeptList,
+    createRowsInFlight,
+} from './documentRows';
 
 /* Issue #960 - a pane's rows are those of the document in the window. */
 
 const row = (revision_id: number) => ({ revision_id }) as RevisionSnapshot;
 
-function rig() {
+function rig(shown?: Accessor<boolean>) {
     const asked: { answer(rows: RevisionSnapshot[]): void; fail(e: Error): void }[] = [];
     const listeners = new Set<(e: Event) => void>();
     const engine = {
@@ -19,14 +24,15 @@ function rig() {
             new Promise<RevisionSnapshot[]>((answer, fail) => asked.push({ answer, fail })),
     };
     const { list, dispose } = createRoot((dispose) => ({
-        list: createDocumentRows(engine, 'revisionsSnapshot'),
+        list: createDocumentRows(engine, 'revisionsSnapshot', shown),
         dispose,
     }));
     return {
         list,
         dispose,
         asked,
-        emit: (type: string) => [...listeners].forEach((fn) => fn({ type } as Event)),
+        emit: (type: string, more: object = {}) =>
+            [...listeners].forEach((fn) => fn({ type, ...more } as Event)),
         listeners,
     };
 }
@@ -56,8 +62,6 @@ describe('createDocumentRows', () => {
         const r = rig();
         r.asked[0]!.answer([row(1)]);
         await vi.waitFor(() => expect(r.list.rows()).toHaveLength(1));
-        r.emit('SELECTION_CHANGED');
-        expect(r.asked, 'which edits matter is the pane’s').toHaveLength(1);
         const again = r.list.refresh();
         expect(r.list.rows()).toHaveLength(1);
         r.asked[1]!.answer([row(1), row(2)]);
@@ -86,6 +90,122 @@ describe('createDocumentRows', () => {
         expect(r.listeners.size).toBe(1);
         r.dispose();
         expect(r.listeners.size).toBe(0);
+    });
+});
+
+/* Issue #1168 - a list is a walk over the document, so the keys do not ask. */
+describe('when the rows are asked for', () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+    const rest = () => vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+    it('once for ten edits, when they pause', async () => {
+        const r = rig();
+        r.asked[0]!.answer([]);
+        for (let seq = 1; seq <= 10; seq += 1) {
+            r.emit('SELECTION_CHANGED', { document_revision: seq });
+            r.emit('PAINTED', { mutation_seq: seq });
+        }
+        await vi.advanceTimersByTimeAsync(SETTLE_MS - 1);
+        expect(r.asked).toHaveLength(1);
+        await rest();
+        expect(r.asked).toHaveLength(2);
+    });
+
+    it('not for what leaves the document as it is', async () => {
+        const r = rig();
+        r.emit('PAINTED', { mutation_seq: 1 });
+        await rest();
+        const before = r.asked.length;
+        r.emit('SELECTION_CHANGED', { document_revision: 1 });
+        r.emit('PAINTED', { mutation_seq: 1 });
+        r.emit('ACCESSIBILITY_TREE_DELTA');
+        await rest();
+        expect(r.asked).toHaveLength(before);
+    });
+
+    it('one question at a time, and one more for all that came meanwhile', async () => {
+        const r = rig();
+        const settled = vi.fn();
+        void r.list.refresh().then(settled);
+        void r.list.refresh();
+        expect(r.asked).toHaveLength(1);
+        r.asked[0]!.answer([row(1)]);
+        await rest();
+        expect(r.asked).toHaveLength(2);
+        expect(settled, 'the first answer is older than the wish').not.toHaveBeenCalled();
+        r.asked[1]!.answer([row(1), row(2)]);
+        await rest();
+        expect(settled).toHaveBeenCalled();
+        expect(r.asked).toHaveLength(2);
+        expect(r.list.rows()).toHaveLength(2);
+    });
+
+    it('not while nobody sees them, and at once when somebody does', async () => {
+        const [shown, show] = createSignal(false);
+        const r = rig(shown);
+        r.emit('DOCUMENT_LOADED');
+        r.emit('PAINTED', { mutation_seq: 1 });
+        await rest();
+        expect(r.asked).toHaveLength(0);
+        show(true);
+        expect(r.asked).toHaveLength(1);
+        r.asked[0]!.answer([row(1)]);
+        await rest();
+        expect(r.list.rows()).toHaveLength(1);
+
+        show(false);
+        r.emit('PAINTED', { mutation_seq: 2 });
+        expect(r.list.rows(), 'no longer those of the document').toBeUndefined();
+        await rest();
+        expect(r.asked).toHaveLength(1);
+    });
+
+    it('says from the edit to the answer that they are old', async () => {
+        const r = rig();
+        r.asked[0]!.answer([]);
+        await rest();
+        expect(r.list.stale()).toBe(false);
+        r.emit('PAINTED', { mutation_seq: 1 });
+        expect(r.list.stale()).toBe(true);
+        await rest();
+        expect(r.list.stale(), 'asked').toBe(true);
+        r.asked[1]!.answer([]);
+        await rest();
+        expect(r.list.stale()).toBe(false);
+    });
+
+    it('not after the pane is gone', async () => {
+        const r = rig();
+        r.emit('PAINTED', { mutation_seq: 1 });
+        r.dispose();
+        await rest();
+        expect(r.asked).toHaveLength(1);
+    });
+});
+
+describe('createKeptList', () => {
+    interface Card {
+        id: number;
+        text: string;
+    }
+
+    it('keeps the object of a row that is still there, with what is new in it', () => {
+        const [rows, setRows] = createSignal<Card[] | undefined>([
+            { id: 1, text: 'one' },
+            { id: 2, text: 'two' },
+        ]);
+        const list = createRoot(() => createKeptList(rows));
+        const [one, two] = list()!;
+        setRows([
+            { id: 0, text: 'new' },
+            { id: 2, text: 'two, edited' },
+        ]);
+        expect(list()!.map((card) => card.text)).toEqual(['new', 'two, edited']);
+        expect(list()![1]).toBe(two);
+        expect(list()).not.toContain(one);
+        setRows(undefined);
+        expect(list()).toBeUndefined();
     });
 });
 

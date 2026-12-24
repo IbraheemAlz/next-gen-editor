@@ -34,7 +34,7 @@ fn a_link_to_a_table_a_row_or_a_cell_has_its_place() {
     every_link_has_one_place(&html);
     for (name, text) in [("T1", "one"), ("R2", "three"), ("C2", "four")] {
         assert!(
-            html.contains(&format!("<a id=\"{name}\"></a>{text}")),
+            html.contains(&format!("<span id=\"{name}\"></span>{text}")),
             "{name}: {html}"
         );
     }
@@ -85,7 +85,7 @@ fn every_story_of_the_file_has_its_places() {
         ("B3", "four"),
     ] {
         assert!(
-            html.contains(&format!("<a id=\"{name}\"></a>{text}")),
+            html.contains(&format!("<span id=\"{name}\"></span>{text}")),
             "{name}: {html}"
         );
     }

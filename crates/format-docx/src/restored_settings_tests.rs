@@ -1,11 +1,11 @@
 use super::*;
 use crate::reader::read_docx;
 use crate::test_fixtures::{
-    LOOK_NORMAL_TABLE, LOOK_STYLE, PAGE_COLOR, page_marks_docx, rich_numbering_docx, settings_docx,
-    style_tab_stops_docx, styled_look_body, table_look_docx,
+    LOOK_NORMAL_TABLE, LOOK_STYLE, PAGE_COLOR, docx_with_styles, page_marks_docx,
+    rich_numbering_docx, settings_docx, style_tab_stops_docx, styled_look_body, table_look_docx,
 };
 use crate::writer::save_docx;
-use engine::{BlockPath, LogicalPos};
+use engine::{BlockPath, LinkEdit, LinkScope, LogicalPos};
 
 /// `docx` as opened, and as a snapshot of version `format` brings it back
 /// whose build did not know what `forget` clears.
@@ -181,6 +181,81 @@ fn an_older_sessions_table_styles_are_completed() {
     }
 }
 
+/// Issue #1182 — styles as a session of an older build brings them back:
+/// without the other half of a linked style, `<w:rtl/>`, hidden text and
+/// spacing, with a highlight in the shading's place, and without any character
+/// style. The first link of the session adds a style, and with it every style
+/// that differs from the file's was written anew.
+#[test]
+fn an_older_sessions_styles_are_the_files() {
+    let styles = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:spacing w:val="4"/><w:kern w:val="2"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
+<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:link w:val="Heading1Char"/><w:rPr><w:b/><w:color w:val="0F4761" w:themeColor="accent1"/></w:rPr></w:style>
+<w:style w:type="character" w:customStyle="1" w:styleId="Heading1Char"><w:name w:val="Heading 1 Char"/><w:link w:val="Heading1"/><w:rPr><w:b/><w:color w:val="0F4761" w:themeColor="accent1"/></w:rPr></w:style>
+<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="C00000"/><w:u w:val="double"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Quote2"><w:name w:val="Marked"/><w:rPr><w:vanish w:val="0"/><w:spacing w:val="20"/><w:highlight w:val="yellow"/><w:rtl/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Both"><w:name w:val="Both"/><w:rPr><w:highlight w:val="cyan"/><w:shd w:val="clear" w:color="auto" w:fill="FFEE00"/></w:rPr></w:style>"#;
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Quote2"/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>"#;
+    let docx = docx_with_styles(body, styles);
+    let doc = read_docx(&docx).expect("read").document;
+    let mut old = doc.clone();
+    old.char_styles = Default::default();
+    let forget = |run: &mut SpanStyle| {
+        run.bg_color = run.bg_color.or(run.highlight.take());
+        run.rtl = None;
+        run.vanish = None;
+        run.advanced = Default::default();
+    };
+    forget(&mut old.style_run_defaults);
+    for style in old.styles.values_mut() {
+        style.link = None;
+        forget(&mut style.run);
+    }
+    assert_ne!(old.styles, doc.styles);
+    let mut history = [old.clone(), old];
+    complete_restored_settings(&mut history, engine::snapshot::FORMAT_VERSION);
+    let linked = |d: &DocumentTree| {
+        let scope = LinkScope::Text {
+            path: BlockPath::top(1),
+            lo: 0,
+            hi: 4,
+        };
+        let edit = LinkEdit {
+            address: Some("https://example.org/"),
+            ..LinkEdit::default()
+        };
+        let (doc, _) = d.try_set_link(&scope, edit, None).expect("a link");
+        save_docx(&doc).expect("save")
+    };
+    for old in &history {
+        assert_eq!(old.styles, doc.styles);
+        assert_eq!(old.char_styles, doc.char_styles);
+        assert_eq!(old.style_run_defaults, doc.style_run_defaults);
+        let name = "word/styles.xml";
+        assert!(part(&linked(old), name) == part(&docx, name), "{name}");
+    }
+}
+
+/// Issue #1182 — what the session changed in a style stays changed.
+#[test]
+fn a_style_the_session_changed_stays_changed() {
+    let styles = r#"<w:style w:type="paragraph" w:styleId="Marked"><w:name w:val="Marked"/><w:rPr><w:b/><w:highlight w:val="yellow"/><w:rtl/></w:rPr></w:style>"#;
+    let docx = docx_with_styles("<w:p/>", styles);
+    let doc = read_docx(&docx).expect("read").document;
+    let patch = SpanStyle {
+        bold: Some(false),
+        rtl: Some(false),
+        ..SpanStyle::default().with_color_behind(Some([0, 0, 0, 0]))
+    };
+    let changed = doc.modify_style("Marked", None, Some(patch), None, Some("Mine".into()));
+    assert_ne!(changed.styles, doc.styles);
+    let mut history = [doc.clone(), changed.clone()];
+    complete_restored_settings(&mut history, engine::snapshot::FORMAT_VERSION);
+    assert_eq!(history[0].styles, doc.styles);
+    assert_eq!(history[1].styles, changed.styles);
+}
+
 /// Issue #1073 — a session of a build that did not read the tab stops of a
 /// style: they come from the file, for the paragraphs in the style as well,
 /// in the header and in the notes too.
@@ -247,4 +322,31 @@ fn the_settings_part_is_found_by_its_relationship() {
     assert_eq!(PartNames::settings_name(&get), "doc/conf/my settings.xml");
     assert_eq!(PartNames::settings_name(&|_| None), "word/settings.xml");
     assert_eq!(PartNames::numbering_name(&get), "doc/numbering.xml");
+}
+
+/// Issue #1115 — older builds drew every mark of a note small and raised, and
+/// said so nowhere: their marks get Word's style, in a file and without one.
+/// Since then such a mark stands on the line.
+#[test]
+fn an_older_sessions_note_marks_stay_small() {
+    let at = LogicalPos {
+        path: BlockPath::top(0),
+        offset: 0,
+    };
+    let file = settings_docx("<w:p><w:r><w:t>word</w:t></w:r></w:p>", "", "", "");
+    let file = read_docx(&file).expect("read").document;
+    for doc in [file, DocumentTree::from_text("word")] {
+        let (doc, _) = doc.insert_note_at(at.clone(), engine::NoteKind::Footnote);
+        let mut plain = doc.nth_paragraph(0).expect("the text").clone();
+        plain.spans.clear();
+        for (format, raised) in [(5, true), (engine::snapshot::FORMAT_VERSION, false)] {
+            let mut older = doc.clone();
+            older.blocks.set(0, engine::Block::Paragraph(plain.clone()));
+            let mut history = vec![older];
+            complete_restored_settings(&mut history, format);
+            let mark = history[0].nth_paragraph(0).expect("the text").style_at(0);
+            let style = raised.then_some("FootnoteReference");
+            assert_eq!(mark.char_style.as_deref(), style, "format {format}");
+        }
+    }
 }

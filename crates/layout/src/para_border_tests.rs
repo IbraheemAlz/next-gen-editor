@@ -70,6 +70,7 @@ fn bare(lines: usize, id: u32) -> ParagraphBox {
         keep_next: false,
         flow: ParaFlow::default(),
         review_mark: None,
+        source: None,
     }
 }
 

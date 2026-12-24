@@ -8,6 +8,7 @@ import { createEditorCommands, createEditorState } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { oneAtATime } from './oneAtATime';
 import { protectionGate } from './protectionGate';
 import './References.css';
@@ -34,7 +35,7 @@ export const FiguresDialog: Component<FiguresDialogProps> = (props) => {
         setLabel(used[0] ?? '');
         setMessage(
             used.length === 0
-                ? 'No captions yet. Add one with References > Caption.'
+                ? t('No captions yet. Add one with References > Caption.')
                 : '',
         );
     };
@@ -65,22 +66,22 @@ export const FiguresDialog: Component<FiguresDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Table of figures"
+            title={t('Table of figures')}
             onClose={close}
             size="sm"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
                         type="submit"
                         form={`${id}-form`}
                         disabled={gate.locked() || label() === ''}
-                        title={gate.title('Insert the table; F9 updates it')}
+                        title={gate.title(t('Insert the table; F9 updates it'))}
                     >
-                        Insert
+                        {t('Insert')}
                     </button>
                 </>
             }
@@ -95,7 +96,7 @@ export const FiguresDialog: Component<FiguresDialogProps> = (props) => {
                 }}
             >
                 <label class="nge-refs__field">
-                    <span class="nge-form__label">Captions</span>
+                    <span class="nge-form__label">{t('Captions')}</span>
                     <select
                         class="nge-form__input"
                         autofocus
@@ -118,7 +119,7 @@ export const FiguresDialog: Component<FiguresDialogProps> = (props) => {
                         checked={withNumber()}
                         onChange={(e) => setWithNumber(e.currentTarget.checked)}
                     />
-                    Include label and number
+                    {t('Include label and number')}
                 </label>
                 <p class="nge-form__message" id={`${id}-message`} role="status">
                     {message()}

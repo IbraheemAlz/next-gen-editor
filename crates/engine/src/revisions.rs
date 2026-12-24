@@ -19,17 +19,18 @@
 //! (issues #250 / #252 / #253).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::nesting::{MAX_TABLE_NESTING, for_each_paragraph_nested};
 use crate::resolve_map::{BlockFate, ResolveMap, StoryMap};
 use crate::revision_refs::RevisionPick;
-use crate::stories::StoryRef;
+use crate::stories::{StoryRef, push_story};
 use crate::text_remap::TextEdit;
 use crate::whole_fields::{Place, pieces_inside, take_out_of_body};
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, FieldSpan, Paragraph, PathStep, Revision,
-    RevisionKind, SpanStyle, StyleRun, Table, bump_last_block_index, delete_block_at_path,
-    envelope, mutate_paragraph_in_top, parent_container_len, replace_block_in_top,
+    RevisionKind, Table, bump_last_block_index, delete_block_at_path, envelope,
+    mutate_paragraph_in_top, parent_container_len, replace_block_in_top,
 };
 
 impl DocumentTree {
@@ -44,38 +45,6 @@ impl DocumentTree {
                 .stories()
                 .iter()
                 .any(|(_, blocks)| blocks_have_revisions(blocks))
-    }
-
-    /// [`Self::has_revisions`] of what an edit made of `before`, a document
-    /// without any: only what the two do not share is read (issue #1071).
-    pub fn has_revisions_since(&self, before: &Self) -> bool {
-        let beside = self.headers.same(&before.headers)
-            && self.footers.same(&before.footers)
-            && self.footnote_stories.same(&before.footnote_stories)
-            && self.endnote_stories.same(&before.endnote_stories);
-        if !beside {
-            return self.has_revisions();
-        }
-        let (now, was) = self.blocks.changed_since(&before.blocks);
-        let mut blocks = self.blocks.part(now.clone());
-        if now.len() == was.len() {
-            for (i, old) in before.blocks.range(was).enumerate() {
-                if let (Some(Block::Table(t)), Block::Table(old)) = (blocks.get(i), old) {
-                    let (rows, _) = t.rows.changed_since(&old.rows);
-                    let rows = t.rows.part(rows);
-                    blocks.set(i, Block::Table(Table { rows, ..t.clone() }));
-                }
-            }
-        }
-        /* With the notes: one may have become part of the text. */
-        let changed = Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            ..Self::default()
-        };
-        changed.has_revisions()
     }
 
     /// Issue #262 — accept (`accept == true`) or reject every tracked
@@ -818,6 +787,32 @@ fn blocks_have_revisions(blocks: &[&Block]) -> bool {
     any || blocks.iter().any(|b| block_has_table_revisions(b))
 }
 
+/// How many paragraphs, rows or tables `block` is that carry a tracked change
+/// ([`crate::ChangeTally`]): a body has one where one of its blocks has.
+pub(crate) fn changes_in(block: &Block) -> u32 {
+    let Block::Table(t) = block else {
+        return u32::from(block_has_revisions(block));
+    };
+    let changed = t.rows.iter_shared().filter(|row| {
+        let mut rows = crate::Vector::new();
+        rows.push_shared(Arc::clone(row));
+        block_has_revisions(&Block::Table(Table {
+            rows,
+            ..Table::default()
+        }))
+    });
+    changed.count() as u32 + u32::from(t.props.change.is_some())
+}
+
+/// Whether `block`, or a text box in it, carries a tracked change.
+pub(crate) fn block_has_revisions(block: &Block) -> bool {
+    let mut stories = Vec::new();
+    push_story(StoryRef::body(), vec![block], &mut stories);
+    stories
+        .iter()
+        .any(|(_, blocks)| blocks_have_revisions(blocks))
+}
+
 /// Issues #365 / #660 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]
 /// levels — issue #440) a table with a tracked change of its own, of a row
 /// or of a cell.
@@ -905,8 +900,9 @@ pub(crate) fn resolve_text_revisions(
     }
     for r in revs.iter().filter(|r| r.kind == RevisionKind::FormatChange) {
         if !accept {
+            /* Equal neighbours join again: a run is cut as it was. */
             if let Some(prev) = &r.prev_attrs {
-                restyle(para, r.start, r.end, prev);
+                *para = para.set_style(r.start, r.end, prev.clone());
             }
         } else {
             drop_format_change_records(para, r.start, r.end);
@@ -1021,44 +1017,6 @@ fn drop_format_change_records(para: &mut Paragraph, s: u32, e: u32) {
     if s < e && recorded {
         *para = para.restyle_with(s, e, |style| style.for_typing());
     }
-}
-
-/// Give bytes `[s, e)` of `para` the style `style` (a rejected
-/// formatting change restores the recorded one).
-pub(crate) fn restyle(para: &mut Paragraph, s: u32, e: u32, style: &SpanStyle) {
-    let (s, e) = (para.snap_offset(s), para.snap_offset(e));
-    if s >= e {
-        return;
-    }
-    let mut spans = Vec::with_capacity(para.spans.len() + 2);
-    for r in &para.spans {
-        if r.end <= s || r.start >= e {
-            spans.push(r.clone());
-            continue;
-        }
-        if r.start < s {
-            spans.push(StyleRun {
-                end: s,
-                ..r.clone()
-            });
-        }
-        if r.end > e {
-            spans.push(StyleRun {
-                start: e,
-                ..r.clone()
-            });
-        }
-    }
-    if *style != SpanStyle::default() {
-        spans.push(StyleRun {
-            start: s,
-            end: e,
-            style: style.clone(),
-        });
-    }
-    crate::sort::by_key(&mut spans, |r| r.start);
-    para.spans = spans;
-    para.dirty = true;
 }
 
 /// The moves one resolution pass resolved: whether any, and their

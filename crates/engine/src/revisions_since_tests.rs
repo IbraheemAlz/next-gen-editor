@@ -1,5 +1,5 @@
 //! Issue #1071 — whether an edit brought a tracked change is read off what it
-//! changed.
+//! changed ([`ChangeTally`]).
 
 use super::*;
 
@@ -54,11 +54,18 @@ fn document() -> DocumentTree {
     }
 }
 
+/// [`ChangeTally::holds`] of a document that was `before`.
+fn since(before: &DocumentTree, doc: &DocumentTree) -> bool {
+    let mut tally = ChangeTally::default();
+    tally.holds(before);
+    tally.holds(doc)
+}
+
 /// Every way a change can come in, asked both ways.
 #[test]
 fn a_change_is_seen_wherever_it_comes_in() {
     let before = document();
-    assert!(!before.has_revisions() && !before.has_revisions_since(&before));
+    assert!(!before.has_revisions() && !since(&before, &before));
     let tracked = |b: &mut Block| *b = paragraph("new", true);
     type Edit = Box<dyn Fn(&mut DocumentTree)>;
     let in_row = |row: usize| -> Edit {
@@ -85,6 +92,18 @@ fn a_change_is_seen_wherever_it_comes_in() {
             Box::new(|d| {
                 if let Some(Block::Table(t)) = d.blocks.get_mut(1) {
                     t.rows[3].props.revisions.push(insertion());
+                }
+            }),
+        ),
+        (
+            "the table itself",
+            Box::new(|d| {
+                if let Some(Block::Table(t)) = d.blocks.get_mut(1) {
+                    t.props.change = Some(Box::new(PropsChange {
+                        revision: insertion(),
+                        before: Default::default(),
+                        grid: Vec::new(),
+                    }));
                 }
             }),
         ),
@@ -122,16 +141,13 @@ fn a_change_is_seen_wherever_it_comes_in() {
     for (what, edit) in edits {
         let mut after = before.clone();
         edit(&mut after);
-        assert_eq!(
-            after.has_revisions_since(&before),
-            after.has_revisions(),
-            "{what}"
-        );
+        assert_eq!(since(&before, &after), after.has_revisions(), "{what}");
+        assert!(!since(&after, &before), "{what}, undone");
     }
     let mut plain = before.clone();
     if let Some(Block::Table(t)) = plain.blocks.get_mut(1) {
         t.rows[5].cells[0].blocks[0] = paragraph("typed", false);
         t.rows.remove(7);
     }
-    assert!(!plain.has_revisions_since(&before));
+    assert!(!since(&before, &plain));
 }
