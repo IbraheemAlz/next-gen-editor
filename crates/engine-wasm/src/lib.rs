@@ -3977,18 +3977,25 @@ fn lay_text_box_frame(
 /// text table: append the story's paragraph texts to `texts` and stamp
 /// the frame's laid-out paragraphs (cells included) with their indices
 /// (`base` = the table's length before `texts`), in the same walk order;
-/// then every nested box, depth-first.
-fn stamp_text_box_texts(tb: &mut layout::TextBoxFrame, base: usize, texts: &mut Vec<String>) {
+/// then every nested box, depth-first. `read_story` gets every story as its
+/// texts join.
+fn stamp_text_box_texts(
+    tb: &mut layout::TextBoxFrame,
+    base: usize,
+    texts: &mut Vec<String>,
+    read_story: &mut dyn FnMut(&[engine::Block]),
+) {
     let next = (base + texts.len()) as u32;
     let mut story_texts: Vec<&str> = Vec::new();
     for b in &tb.source.story.body {
         walk_block_texts(b, &mut story_texts);
     }
     texts.extend(story_texts.into_iter().map(str::to_string));
+    read_story(&tb.source.story.body);
     stamp_block_texts(&mut tb.blocks, next);
     for f in tb.floats.iter_mut() {
         if let Some(inner) = f.text_box.as_deref_mut() {
-            stamp_text_box_texts(inner, base, texts);
+            stamp_text_box_texts(inner, base, texts, read_story);
         }
     }
 }
@@ -16073,9 +16080,7 @@ impl Engine {
         let mut para_texts: Vec<&str> = Vec::new();
         /* Issue #360 — the semantic side table (headings → outline,
         hyperlinks + bookmarks → link annotations) is indexed like
-        `para_texts`: every walk below runs beside the matching
-        `walk_block_texts`; stories that carry no semantics (header /
-        footer bands, text boxes) are padded with defaults. */
+        `para_texts`: every story below joins both. */
         let mut semantics = format_pdf::PdfSemantics {
             metadata: pdf_semantics::document_metadata(doc),
             ..Default::default()
@@ -16083,14 +16088,24 @@ impl Engine {
         let hidden = doc.hidden_text();
         for b in doc.blocks.iter() {
             walk_block_texts(b, &mut para_texts);
-            pdf_semantics::walk_block_semantics(
+        }
+        pdf_semantics::walk_story_semantics(
+            doc,
+            &hidden,
+            &doc.blocks,
+            pdf_semantics::Story::Body,
+            &mut semantics.paragraphs,
+        );
+        /* Issue #1017 — a link in a header, a footer or a text box is one. */
+        let aside = |blocks: &[engine::Block], out: &mut Vec<_>| {
+            pdf_semantics::walk_story_semantics(
                 doc,
                 &hidden,
-                b,
-                pdf_semantics::Story::Body,
-                &mut semantics.paragraphs,
+                blocks,
+                pdf_semantics::Story::Aside,
+                out,
             );
-        }
+        };
         /* Issue #71 — band paragraphs join the SAME table: per
         referenced part (headers rid-sorted, then footers — the
         deterministic `for_each_referenced_story` order) append the
@@ -16104,6 +16119,7 @@ impl Engine {
             for b in blocks {
                 walk_block_texts(b, &mut para_texts);
             }
+            aside(blocks, &mut semantics.paragraphs);
         });
         for page in pages.iter_mut() {
             for is_header in [true, false] {
@@ -16157,21 +16173,10 @@ impl Engine {
                     }
                     _ => continue,
                 }
-                /* Issue #360 — header / footer entries (artifacts, no
-                semantics) pad the side table up to this story's base. */
-                semantics
-                    .paragraphs
-                    .resize_with(para_texts.len(), Default::default);
                 for b in &story.body {
                     walk_block_texts(b, &mut para_texts);
-                    pdf_semantics::walk_block_semantics(
-                        doc,
-                        &hidden,
-                        b,
-                        pdf_semantics::Story::Note,
-                        &mut semantics.paragraphs,
-                    );
                 }
+                aside(&story.body, &mut semantics.paragraphs);
             }
         }
         let notice_len = doc
@@ -16245,11 +16250,14 @@ impl Engine {
         for page in pages.iter_mut() {
             for f in page.floats.iter_mut() {
                 if let Some(tb) = f.text_box.as_deref_mut() {
-                    stamp_text_box_texts(tb, para_texts.len(), &mut tb_texts);
+                    stamp_text_box_texts(tb, para_texts.len(), &mut tb_texts, &mut |story| {
+                        aside(story, &mut semantics.paragraphs);
+                    });
                 }
             }
         }
         para_texts.extend(tb_texts.iter().map(String::as_str));
+        debug_assert_eq!(semantics.paragraphs.len(), para_texts.len());
         let mut bytes: Vec<u8> = Vec::new();
         /* Issue #121 — images embed from the document's media parts. A
         skipped image (missing / Tier-3 format / corrupt) is a note on the
@@ -37473,6 +37481,9 @@ mod page_setup_scope_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;
+
+#[cfg(test)]
+mod pdf_link_tests;
 /// Issue #460 — uneven `<w:cols>`, the line between and RTL sections, end
 /// to end.
 #[cfg(test)]

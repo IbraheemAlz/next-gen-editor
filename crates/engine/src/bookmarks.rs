@@ -449,10 +449,16 @@ impl Paragraph {
     }
 }
 
+/// The bookmarks of one story, in document order, hidden ones included. One
+/// in front of a table, a row or a cell starts at the first paragraph of it.
+pub fn bookmarks_of<'a>(story: impl IntoIterator<Item = &'a Block>) -> Vec<BookmarkRange> {
+    pair(Walk::over(story, 0))
+}
+
 impl DocumentTree {
-    /// The bookmarks of the body, in document order, hidden ones included.
+    /// The bookmarks of the body ([`bookmarks_of`]).
     pub fn bookmarks(&self) -> Vec<BookmarkRange> {
-        pair(Walk::over(self.blocks.iter(), 0))
+        bookmarks_of(self.blocks.iter())
     }
 
     /// The bookmarks of the whole document, story by story
@@ -461,7 +467,7 @@ impl DocumentTree {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for (story, blocks) in self.stories() {
-            for b in pair(Walk::over(blocks, 0)) {
+            for b in bookmarks_of(blocks) {
                 if seen.insert(b.name.clone()) {
                     out.push((story.clone(), b));
                 }
