@@ -17,6 +17,7 @@
 //! geometry is untouched.
 
 use crate::boxes::{LineBox, ParagraphBox, Size};
+use engine::NoteAnchor;
 use std::ops::Range;
 
 /// Lays out body paragraph text for the paginator at a column width.
@@ -34,6 +35,17 @@ pub trait ColumnReflow {
         range: Range<usize>,
         width: f32,
     ) -> Option<ParagraphBox>;
+
+    /// The same of paragraph `block` of a note (issue #235).
+    fn relayout_note(
+        &self,
+        _note: NoteAnchor,
+        _block: u32,
+        _range: Range<usize>,
+        _width: f32,
+    ) -> Option<ParagraphBox> {
+        None
+    }
 }
 
 /// The source bytes one line covers: its first run's start to its last
@@ -75,11 +87,21 @@ pub fn refit_fragment(
     width: f32,
     reflow: &dyn ColumnReflow,
 ) -> Option<ParagraphBox> {
-    if fragment.source_paragraph_id == ParagraphBox::NO_SOURCE_ID {
+    let id = fragment.source_paragraph_id;
+    if id == ParagraphBox::NO_SOURCE_ID {
         return None;
     }
+    refit_with(fragment, width, |range| reflow.relayout(id, range, width))
+}
+
+/// [`refit_fragment`] where `lay` lays the bytes of the fragment out.
+pub(crate) fn refit_with(
+    fragment: &ParagraphBox,
+    width: f32,
+    lay: impl FnOnce(Range<usize>) -> Option<ParagraphBox>,
+) -> Option<ParagraphBox> {
     let range = fragment_range(fragment)?;
-    let fresh = reflow.relayout(fragment.source_paragraph_id, range.clone(), width)?;
+    let fresh = lay(range.clone())?;
     if fresh.lines.is_empty() || fragment_range(&fresh) != Some(range) {
         return None;
     }

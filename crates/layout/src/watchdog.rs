@@ -738,6 +738,10 @@ pub fn geometry_fingerprint(pages: &[PageBox]) -> u64 {
                 }
             }
         }
+        /* Issue #935 — what lies over the page colour, like a drawing. */
+        if let Some(fill) = &page.decor.fill {
+            (0x935_u64, fill.key).hash(&mut h);
+        }
         /* Issue #328 — page borders and line numbers join ONLY when
         present, so every earlier pinned value is unchanged. */
         if !page.decor.is_empty() {

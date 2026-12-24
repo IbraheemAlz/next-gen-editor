@@ -136,6 +136,12 @@ pub enum DisplayCmd {
     PushClip {
         rect: Rect,
     },
+    /// Issue #869 — the same for the inside of a path, placed like the one of
+    /// a [`Self::DrawPath`]; closed by a [`Self::PopClip`] too.
+    PushClipPath {
+        item: Arc<PathItem>,
+        at: Point,
+    },
     PopClip,
     PushTransform(Affine),
     PopTransform,
@@ -242,6 +248,10 @@ pub fn build_marked_scene<'a>(
             paint_layer(&page.floats, layer, (0.0, top), units, cmds);
         };
 
+        /* Issue #935 — what the document has over its page colour. */
+        if let Some(fill) = page.decor.fill.as_deref() {
+            paint_drawing(fill, 0.0, top, units, &mut cmds);
+        }
         /* Issue #1009 — the header and the footer whole, then the body:
         `FloatLayer`. */
         paint_floats(FloatLayer::BandBehind, &mut cmds);
@@ -492,7 +502,15 @@ fn paint_drawing(
                     f64::from(y + y1),
                 ),
             }),
+            DrawingItem::ClipPath(path) => cmds.push(DisplayCmd::PushClipPath {
+                item: path.clone(),
+                at,
+            }),
             DrawingItem::Unclip => cmds.push(DisplayCmd::PopClip),
+            DrawingItem::Shadow(fills) => cmds.extend(fills.iter().map(|fill| {
+                let item = fill.clone();
+                DisplayCmd::DrawPath { item, at }
+            })),
         }
     }
 }

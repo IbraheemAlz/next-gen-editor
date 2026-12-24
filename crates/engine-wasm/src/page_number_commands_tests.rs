@@ -192,6 +192,7 @@ fn how_a_section_counts_is_recorded_with_the_section() {
     let numbering = Command::SetPageNumbering {
         format: "lowerRoman".into(),
         start_at: None,
+        chapter: None,
     };
     let evt = apply(&mut e, numbering);
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
@@ -227,6 +228,7 @@ fn a_section_counts_the_way_that_was_chosen() {
     let numbering = |format: &str, start_at| Command::SetPageNumbering {
         format: format.into(),
         start_at,
+        chapter: None,
     };
     let counted = |e: &Engine| {
         let g = e

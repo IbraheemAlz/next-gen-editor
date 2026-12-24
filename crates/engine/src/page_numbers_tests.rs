@@ -127,7 +127,7 @@ fn pages(doc: &DocumentTree, role: HeaderFooterRole) -> Vec<(Vec<String>, Vec<St
     let refs = resolve_hf_inheritance(&doc.effective_sections());
     refs.iter()
         .map(|(h, f)| {
-            let of = |rid: Option<&str>, parts: &HashMap<String, Vec<Block>>| {
+            let of = |rid: Option<&str>, parts: &crate::Parts<String, Vec<Block>>| {
                 rid.map(|r| shown(&parts[r])).unwrap_or_default()
             };
             (
@@ -513,6 +513,7 @@ fn text_box(at: u32, body: Vec<Block>) -> InlineObject {
         anchor: Some(Box::new(FloatAnchor::default())),
         source_xml: None,
         drawing: None,
+        look: None,
     }
 }
 
@@ -637,6 +638,7 @@ fn a_section_counts_its_pages_as_told() {
     let roman = PageNumType {
         start: Some(3),
         format: PageNumFormat::LowerRoman,
+        chapter: None,
     };
     let next = doc.try_set_page_numbering_at(at(1, 0), roman).unwrap();
     let of = |d: &DocumentTree| -> Vec<PageNumType> {

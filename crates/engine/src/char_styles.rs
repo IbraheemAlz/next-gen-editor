@@ -425,7 +425,7 @@ impl DocumentTree {
         let plain = format!("{name} Char");
         let name = std::iter::once(plain.clone())
             .chain((1u32..).map(|n| format!("{plain}{n}")))
-            .find(|name| !self.style_named(name))
+            .find(|name| !self.style_named(name, None))
             .unwrap_or(plain);
         self.char_styles.insert(
             half.clone(),

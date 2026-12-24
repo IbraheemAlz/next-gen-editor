@@ -624,6 +624,7 @@ impl<'a> Walk<'a> {
             anchor: anchor.map(Box::new),
             source_xml: None,
             drawing: drawing.map(Arc::new),
+            look: None,
         });
         self.put(build, OBJECT, props)
     }

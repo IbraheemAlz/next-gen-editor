@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { NoteNumbering } from '@nge/core';
 import { ARABIC_DIGITS } from './listFormats';
 import {
+    NO_NOTES,
+    noteConversions,
+    noteCounts,
     noteFormats,
     noteNumbering,
     noteOptionsDraft,
@@ -88,5 +91,20 @@ describe('the options of footnotes and endnotes (#1339)', () => {
         for (const none of ['', '0', '1.5', '16384', 'iv']) {
             expect(start(none), none).toHaveProperty('refusal');
         }
+    });
+});
+
+describe('the three ways to convert all notes (#1340)', () => {
+    const possible = (kinds: ('Footnote' | 'Endnote' | 'Caption' | 'Heading')[]) =>
+        noteConversions(noteCounts(kinds.map((kind) => ({ kind }))))
+            .filter((way) => way.possible)
+            .map((way) => way.id);
+
+    it('are open where there are notes to do it with', () => {
+        expect(possible(['Heading', 'Footnote', 'Caption'])).toEqual(['Footnotes']);
+        expect(possible(['Endnote', 'Endnote'])).toEqual(['Endnotes']);
+        expect(possible(['Endnote', 'Footnote'])).toEqual(['Footnotes', 'Endnotes', 'All']);
+        expect(possible(['Heading'])).toEqual([]);
+        expect(noteConversions(NO_NOTES)).toHaveLength(3);
     });
 });

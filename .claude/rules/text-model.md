@@ -48,7 +48,10 @@ paths:
 - **An edited style is on the page at once, in every story (#966):** `with_styles_applied` folds the new table into body,
   bands, notes and the text of objects (not DrawingML text, `TextBoxStory::unstyled`); a new home of paragraphs joins it. No
   part is marked as changed: only `styles.xml` is written.
-  "Edit style" sends only what was touched (`undefined` = as it is), hidden text and character spacing too (#917).
+- **"Edit style" opens with what the style shows, the styles it is based on included (#1348):** `GetStyleProperties`
+  (`style_report.rs`), nothing of its own beside the caret's and the Paragraph dialog's read-back. `styleForm.ts` sends what
+  differs from that, both sets of a run, the effects and the paragraph in one `ModifyStyle`; `engine/src/style_change.rs`
+  leaves a paragraph setting to the style beneath where that says the same. OK without a change writes nothing.
 - **Which style a built-in id names has ONE answer, `DocumentTree::style_answering_to` (#844):** the id itself, else the
   style with Word's English name (`heading 1` under `berschrift1`), for `Normal` the default style. A gallery row says it
   (`builtin_id`): a label or a key asks for that, never for the row's id.
@@ -70,8 +73,12 @@ paths:
   such a letter to the slot of the text. `SpanStyle::formatted_with` writes it into the typed copy AND the `<w:lang>`
   of the grab bag; the writer spells no language of its own. The list (`LanguageList.tsx`) shows what the engine says.
 - **What a selection does not agree on is one walk, `mixed_look.rs`.** `attrs_mixed` compares what each run SHOWS (the
-  toolbar), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a write to a slot reaches them all, so
-  the Font dialog leaves such a value empty and sends it only when the user says one (`fontSlots.ts`).
+  toolbar; scale, spacing and position too, #1344), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a
+  write to a slot reaches them all, so the Font dialog leaves such a value empty and sends it only when the user says one,
+  the first letter's own too (`fontSlots.ts`, `fontEffects.ts`).
+- **One OK is one step to undo (#1345).** Values for both script sets go in ONE `ApplyFormattingPatches`: a list of patches,
+  each laid over the ones before it, refused as a whole, one record in review mode. A font named there or in the ribbon is
+  the text's at once and its file comes behind (`registry.bringFont`, #1349); only Drop Cap waits for it, to measure.
 - **One palette, and the engine knows its colours (#938).** `GetThemeColors` gives the ten columns and six rows of the
   DOCUMENT's theme (`engine/src/theme_palette.rs`: the shades are Word's tint / shade steps, picked by the colour's
   lightness; Office's theme for a document without one). `@nge/ui` `ColorPalette` is the one component that shows them
@@ -95,7 +102,7 @@ paths:
   `NewStyle` / `UpdateStyle`). Property by property (`UNITS`; a test holds the table to `SpanStyle`: a new field gets a row): of
   the characters what all the text a reader sees agrees on, of the paragraph all it says itself. Language, script direction,
   hidden text and the highlight are no look and stay with the text; "Update" leaves the paragraph's direction out too. What is
-  only read (kerning, ligatures) gets no row: a definition could not say it, and page and file would part.
+  only read (kerning, ligatures) gets no row: a definition cannot say ligatures, and page and file would part.
   - **The text the look is from looks the same afterwards, to the letter** (`settled`): what the style gives goes from the text,
     what it cannot give here stays (bold in a style of bold text switches it off, a table's style may lie between). All other
     text of an updated style follows it.
@@ -108,6 +115,10 @@ paths:
   - A paragraph that comes into a style hands it the formatting of ALL its text, so locked content anywhere in it refuses the
     command (`Engine::styled_targets`, asked by `control_gate`); a character style and an update of the style it is in already
     are about the selected text alone.
+  - A style goes (`DeleteStyle`, `style_family.rs`, #1300) with everything that names it: text, marks, recorded changes, the
+    level of a list, `basedOn`, `next`; each takes the style it was based on, the text keeps what it says itself, and the writer
+    cuts out a style the document has no more. Both halves of a linked style go. Word's own stay (`is_own_style`). Every change
+    of a definition passes `settled_change`: no style is based on itself or on one of its heirs, no name is taken twice.
   - In the menu each row has a list of its own (`StyleRow`: "…", right click, forward arrow), opened UNDER the row: the menu
     scrolls and would cut off one beside it. A new thing to do with a style is an item there.
 

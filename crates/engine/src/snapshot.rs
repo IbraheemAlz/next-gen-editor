@@ -76,6 +76,10 @@
 //!   (`NoteProps::num_pattern`) and a command that changes how notes are
 //!   numbered. Older builds read a pattern as 1, 2, 3 and kept its bytes: the
 //!   same function reads the numbering back from them.
+//! * **v9** (issue #935) — a gradient or picture over the page colour
+//!   (`DocumentSettings::page_fill`). An older snapshot keeps it in the bytes in
+//!   front of the body alone, and the writer would take it for one that was
+//!   taken away since: the same function reads it back from them.
 //!
 //! ## Untrusted input — declared lengths are checked first (issue #422)
 //!
@@ -119,7 +123,7 @@ use serde::{Serialize, Serializer};
 /// MessagePack decoder as if it were a document.
 pub const MAGIC: [u8; 4] = *b"NGES";
 /// Format version this build writes.
-pub const FORMAT_VERSION: u8 = 8;
+pub const FORMAT_VERSION: u8 = 9;
 /// Oldest format version this build can still read.
 pub const MIN_SUPPORTED_VERSION: u8 = 1;
 /// Bytes preceding the payload: `MAGIC` + the version byte.
@@ -1397,7 +1401,7 @@ mod tests {
         for (k, v) in styles.into_iter().rev() {
             b.styles.insert(k, v);
         }
-        let headers: Vec<_> = b.headers.drain().collect();
+        let headers: Vec<_> = std::mem::take(&mut b.headers).into_iter().collect();
         for (k, v) in headers.into_iter().rev() {
             b.headers.insert(k, v);
         }

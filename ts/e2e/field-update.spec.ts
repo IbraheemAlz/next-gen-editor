@@ -14,6 +14,9 @@ import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
  *    replay had no clock and kept the old cached text);
  *  - #126: a page number can be inserted in a table cell, and F9 / a save
  *    give it the cell's page.
+ *  - #1350: correcting a shown date starts from what the page shows, and a
+ *    replay writes the same one;
+ *  - #1351: F9 makes a date one again that Enter has cut.
  *
  * The page's `Date` is faked (`setClock`), which is where the clock comes
  * from. `__dispatch` only sets up (documents, caret) and reads back. */
@@ -224,6 +227,54 @@ test('an F9 replayed after a crash stamps the time the live F9 did (#751)', asyn
     /* And the recovered engine has a live clock again. */
     await pressF9(page);
     await expect.poll(() => documentText(page)).toBe('At 2:00:00 pm');
+});
+
+/** `Riyadh, ` and a date that was stored on 1 May 2026, the caret behind its
+ *  day, on 24 December 2026. */
+async function inTheDay(page: Page): Promise<void> {
+    await boot(page);
+    await setClock(page, [2026, 12, 24], [9, 5, 0]);
+    const text = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
+    const date = `<w:fldSimple w:instr=" DATE \\@ &quot;dd/MM/yyyy&quot; ">${text('01/05/2026')}</w:fldSimple>`;
+    await openDocx(page, `<w:p>${text('Riyadh, ')}${date}${text(' is it.')}</w:p>`);
+    await caretAt(page, top(0, 10));
+    await page.locator('textarea').first().focus();
+}
+
+test('a date of an earlier day corrected by hand starts from the one on the page, behind a crash too (#1350)', async ({
+    page,
+}) => {
+    test.setTimeout(60_000);
+    await inTheDay(page);
+    for (const key of ['Backspace', 'Backspace', '2', '3']) await page.keyboard.press(key);
+    await settle(page);
+    expect(await documentText(page)).toBe('Riyadh, 23/12/2026 is it.');
+
+    /* On another day the next key costs the worker its life: the recovery
+       writes every key where it went. */
+    await setClock(page, [2027, 1, 2], [9, 5, 0]);
+    await caretAt(page, top(0, 10));
+    await page.evaluate(() => (window as any).__engineClient.armTrap(1));
+    await page.locator('textarea').first().focus();
+    await page.keyboard.press('!');
+    await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
+        timeout: 30_000,
+    });
+    await expect.poll(() => documentText(page)).toBe('Riyadh, 23!/12/2026 is it.');
+});
+
+test('F9 on a date that Enter has cut into two lines makes it one again (#1351)', async ({
+    page,
+}) => {
+    await inTheDay(page);
+    await page.keyboard.press('Enter');
+    await settle(page);
+    expect(await documentText(page)).toBe('Riyadh, 24\n/12/2026 is it.');
+    await caretAt(page, top(1, 3));
+    await pressF9(page);
+    await expect.poll(() => documentText(page)).toBe('Riyadh, 24/12/2026 is it.');
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => documentText(page)).toBe('Riyadh, 24\n/12/2026 is it.');
 });
 
 /** Page 1: a paragraph. Page 2: a one-row table, `Page ` in its first cell. */

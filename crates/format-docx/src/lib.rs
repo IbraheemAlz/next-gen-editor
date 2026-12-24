@@ -18,6 +18,8 @@
 
 #[cfg(test)]
 mod builtin_table_styles_tests;
+#[cfg(test)]
+mod chapter_page_tests;
 pub mod chart_edit;
 mod clipboard;
 pub mod error;
@@ -26,6 +28,7 @@ pub mod error;
 mod external_picture_tests;
 mod gone_parts;
 mod media_plan;
+mod moved_notes;
 pub mod new_shape;
 #[cfg(test)]
 mod new_shape_tests;
@@ -83,6 +86,9 @@ mod shading_tests;
 mod signature_tests;
 #[cfg(test)]
 mod tab_stop_tests;
+/// Issue #185 - a table beside which text runs.
+#[cfg(test)]
+mod table_position_tests;
 #[doc(hidden)]
 pub mod test_fixtures;
 #[cfg(test)]

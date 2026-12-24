@@ -12,15 +12,18 @@
     display: none;
 }
 
-/* The words begin at the side the interface begins at: `start` is the side
-   their own direction begins at. */
+/* They begin at the side the interface begins at: `start` is the side their
+   own direction begins at. */
+.nge-kept-document__name,
 .nge-kept-document__words,
 .nge-kept-document__none {
     text-align: var(--nge-text-start, left);
     overflow-wrap: anywhere;
 }
 
-.nge-kept-document__words {
+/* The first of them is what the document is known by. */
+.nge-kept-document__name,
+.nge-kept-document__words:first-child {
     font-weight: 600;
 }
 

@@ -17,7 +17,9 @@
 //! The same holds for a tracked change of a section (issue #967), for its
 //! vertical alignment (issue #1080) and for the pattern its notes are numbered
 //! by (issue #1339): the bytes of the section kept them, and a model without
-//! them means that they were decided, or set to the top, or to 1, 2, 3.
+//! them means that they were decided, or set to the top, or to 1, 2, 3. And for
+//! the gradient or picture over the page colour (issue #935), in the bytes in
+//! front of `<w:body>`.
 //!
 //! So does what a table style says about margins, places and rows (issue
 //! #726): without it the text of a recovered session's tables would stand on
@@ -26,6 +28,8 @@
 //! And what any other style says about its text (issue #1182): the next change
 //! of one style compares them all with the file's.
 
+use crate::media_plan::Package;
+use crate::opc::archive::part_media_keys;
 use crate::opc::part_names::PartNames;
 use crate::page_background;
 use crate::parts::document::{parse_recorded_sect_pr, parse_sect_pr_fragment};
@@ -35,6 +39,7 @@ use crate::parts::styles::{StyleDef, StyleKind, StyleTable, parse_styles_xml};
 use engine::builtin_table_styles::builtin_table_style;
 use engine::numbering::{AbstractNum, LvlDef, NumberingDefinitions};
 use engine::{DocumentSettings, DocumentTree, PageGeometry, SectionProps, SpanStyle};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The first snapshot format that records the page colour.
@@ -51,6 +56,9 @@ const RECORDS_NOTE_MARKS: u8 = 6;
 
 /// The first one that records how notes are numbered as this build reads it.
 const RECORDS_NOTE_NUMBERING: u8 = 8;
+
+/// The first one that records what lies over the page colour.
+const RECORDS_PAGE_FILL: u8 = 9;
 
 /// Give every entry of a restored undo history, its source package attached,
 /// the settings its snapshot lacks. `format` is the version the snapshot was
@@ -76,6 +84,14 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         complete_lists(history, lists);
     }
     let knows_color = format >= RECORDS_PAGE_COLOR;
+    let pictures = match package.as_deref() {
+        Some(source) if format < RECORDS_PAGE_FILL => {
+            let parts = source.entries.iter();
+            let parts = Package::new(parts.map(|e| (e.name.as_str(), e.data.as_slice())));
+            part_media_keys(&parts, &PartNames::main_name(&get))
+        }
+        _ => HashMap::new(),
+    };
     for doc in history {
         complete_table_styles(doc, &styles);
         complete_text_styles(doc, &styles);
@@ -99,6 +115,9 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         if !knows_color && doc.settings.page_color.is_none() {
             doc.settings.page_color =
                 page_background::read_color(&doc.document_envelope.root_to_body);
+        }
+        if format < RECORDS_PAGE_FILL {
+            doc.settings.page_fill = page_background::restored_fill(doc, &pictures);
         }
         let page = doc.settings.default_page_size.geometry();
         doc.complete_sections(|section| complete_section(section, page, format));
@@ -208,6 +227,8 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
         consecutive_hyphen_limit,
         do_not_hyphenate_caps,
         protection,
+        footnote_separators,
+        endnote_separators,
         /* A command, or the review switch, changes these: what the snapshot
         says stands ("off" is an answer). */
         even_and_odd_headers: _,
@@ -237,6 +258,8 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
     if s.protection.is_none() {
         s.protection.clone_from(protection);
     }
+    s.footnote_separators.named.clone_from(footnote_separators);
+    s.endnote_separators.named.clone_from(endnote_separators);
 }
 
 /// What no command changes in a list definition and its levels, taken from

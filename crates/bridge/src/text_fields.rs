@@ -302,6 +302,21 @@ impl TextSlots for TextAttrsPatch {
     }
 }
 
+/// `ApplyFormattingPatches.patches` (issue #1345).
+impl TextSlots for Vec<TextAttrsPatch> {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        for patch in self {
+            patch.visit_text(path, class, f)?;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 impl TextSlots for BridgeSpanStylePatch {
     fn visit_text(
         &mut self,
@@ -342,11 +357,15 @@ impl TextSlots for BridgeStyleProperties {
             based_on,
             clear_based_on: _,
             display_name,
+            complex_script,
+            paragraph: _,
+            next,
         } = self;
-        if let Some(run) = run_props {
+        for run in [run_props, complex_script].into_iter().flatten() {
             run.visit_text("properties.run_props", TextClass::Nested, f)?;
         }
         based_on.visit_text("properties.based_on", TextClass::Line, f)?;
+        next.visit_text("properties.next", TextClass::Line, f)?;
         display_name.visit_text("properties.display_name", TextClass::Line, f)
     }
 }
@@ -462,6 +481,21 @@ impl TextSlots for ImageBlob {
             height: _,
         } = self;
         mime.visit_text("image.mime", TextClass::Line, f)
+    }
+}
+
+/// `SetPictureWatermark.image` (issue #1347).
+impl TextSlots for Option<ImageBlob> {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            Some(image) => image.visit_text(path, class, f),
+            None => ControlFlow::Continue(()),
+        }
     }
 }
 

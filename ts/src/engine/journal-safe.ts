@@ -104,8 +104,9 @@ export function journalEntry(
     }
 }
 
-/** A command in the journal, and when it recorded something. */
-type Row = Command & { recorded_at?: string };
+/** A command in the journal, when it recorded something, and the clock of an
+ *  edit that read it. */
+type Row = Command & { recorded_at?: string; read_clock?: Command };
 
 /** The row of `cmd`, which recorded something at `time` (`Engine.review_clock`;
  *  `undefined`: nothing). One command stays one row: both sides count them
@@ -116,9 +117,22 @@ export function recordedAt(cmd: Command, time: string | undefined): Command {
     return row;
 }
 
+/** Issue #1350 - the row of an edit that put today's date into the document
+ *  (`Engine.read_clock`): the clock that was in force, which it brought not
+ *  itself (`clockFor`). `undefined`: it read none. */
+export function readAt(cmd: Command, clock: Command | undefined): Command {
+    if (clock === undefined) return cmd;
+    const row: Row = { ...cmd, read_clock: clock };
+    return row;
+}
+
 /** What a replay runs for the row `cmd`. */
 export function replayOf(cmd: Command): Command[] {
-    const { recorded_at: date, ...own } = cmd as Row;
-    if (date === undefined) return [cmd];
-    return [{ type: 'SET_REVIEW_IDENTITY', author: '', date, next_only: true }, own as Command];
+    const { recorded_at: date, read_clock: clock, ...own } = cmd as Row;
+    if (date === undefined && clock === undefined) return [cmd];
+    const before: Command[] = clock === undefined ? [] : [clock];
+    if (date !== undefined) {
+        before.push({ type: 'SET_REVIEW_IDENTITY', author: '', date, next_only: true });
+    }
+    return [...before, own as Command];
 }

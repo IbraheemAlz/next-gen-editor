@@ -1,6 +1,7 @@
 //! What the characters of a selection do not agree on: the toolbar's blank
-//! boxes and undecided buttons (`AttrsMixed`, issues #773 / #857) and, issue
-//! #430, the Font dialog's, script slot by script slot (`BridgeSlotMixed`).
+//! boxes and undecided buttons (`AttrsMixed`, issues #773 / #857), the Font
+//! dialog's scale, spacing and position (the same, issue #1344) and, issue
+//! #430, its sections, script slot by script slot (`BridgeSlotMixed`).
 
 use super::*;
 
@@ -60,8 +61,9 @@ impl Slot {
 /// What was read so far: of the text that shows, or of the hidden text.
 #[derive(Default)]
 struct Seen {
-    /// The first run's toggles and its underline.
-    first: Option<(RangeFlags, engine::UnderlineStyle)>,
+    /// The first run's toggles, its underline, and its scale, spacing and
+    /// position.
+    first: Option<(RangeFlags, engine::UnderlineStyle, bridge::TextEffects)>,
     mixed: bridge::AttrsMixed,
     /// Latin and complex-script: of the runs whose text shows the slot, of all.
     shown: [Slot; 2],
@@ -75,7 +77,8 @@ impl Seen {
         let shows = usize::from(full.forces_complex_script());
         let flags = RangeFlags::of(&full.clone().shown_set());
         let line = full.underline.unwrap_or(engine::UnderlineStyle::None);
-        let (first, first_line) = *self.first.get_or_insert((flags, line));
+        let effects = text_effects::of(full);
+        let (first, first_line, first_effects) = *self.first.get_or_insert((flags, line, effects));
         let part = |on: fn(&RangeFlags) -> bool| on(&first) != on(&flags);
         let also = |to: &mut Option<bool>, on: fn(&RangeFlags) -> bool| {
             if part(on) {
@@ -91,6 +94,15 @@ impl Seen {
         also(&mut mixed.subscript, |f| f.subscript);
         also(&mut mixed.caps, |f| f.caps);
         also(&mut mixed.small_caps, |f| f.small_caps);
+        /* Issue #1344 — text that says nothing has 100 % and 0 pt. */
+        let differs = |to: &mut Option<bool>, of: fn(&bridge::TextEffects) -> f32| {
+            if of(&first_effects) != of(&effects) {
+                *to = Some(true);
+            }
+        };
+        differs(&mut mixed.scale, |e| e.scale_pct);
+        differs(&mut mixed.spacing, |e| e.spacing_pt);
+        differs(&mut mixed.position, |e| e.position_pt);
         self.shown[shows].read(&faces[shows]);
         let slot = [engine::LangSlot::Latin, engine::LangSlot::ComplexScript][shows];
         let language = full.lang.as_deref().and_then(|l| l.of(slot));

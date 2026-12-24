@@ -336,6 +336,7 @@ fn no_match_contains_an_object_or_a_live_field() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     assert_eq!(in_para(&p, &q("onetwo")).len(), 0);
     assert_eq!(in_para(&p, &q("one")), ["one"]);

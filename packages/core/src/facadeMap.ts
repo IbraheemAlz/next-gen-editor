@@ -118,6 +118,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_PICTURE_WATERMARK: 'setPictureWatermark',
     GET_CHART: 'getChart',
     SET_CHART: 'setChart',
+    INSERT_CHART: 'insertChart',
     INSERT_HORIZONTAL_LINE: 'insertHorizontalLine',
     INSERT_PAGE_NUMBERS: 'insertPageNumbers',
     REMOVE_PAGE_NUMBERS: 'removePageNumbers',
@@ -127,9 +128,13 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_IMAGE_ALT_TEXT: 'setImageAltText',
     SET_SHAPE_LOOK: 'setShapeLook',
     INSERT_SHAPE: 'insertShape',
+    GET_TABLE_FRAMES: 'internal', // pointer pipeline
+    MOVE_TABLE_LINE: 'internal', // pointer pipeline
+    SELECT_TABLE_LINES: 'internal', // pointer pipeline
     INSERT_EQUATION: 'insertEquation',
     SET_EQUATION_LAYOUT: 'setEquationLayout',
     GO_TO_NOTE: 'goToNote',
+    CONVERT_NOTES: 'convertNotes',
     DELETE_TABLE: 'deleteTable',
     INSERT_ROW: 'insertRow',
     DELETE_ROW: 'deleteRow',
@@ -230,6 +235,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SORT_TABLE: 'sortTable',
     DELETE_TABLE_SELECTION: 'deleteTableSelection',
     SORT_PARAGRAPHS: 'sortParagraphs',
+    MOVE_PARAGRAPHS: 'moveParagraphs',
     GET_TEXT_FIELDS: 'getTextFields',
     EDIT_COMMENT: 'editComment',
     CONVERT_TEXT_TO_TABLE: 'convertTextToTable',
@@ -256,6 +262,12 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     PROTECT_DOCUMENT: 'protectDocument',
     /* ---- Screen reader support (#1322) ---------------------------------- */
     SET_CARET_READING: 'setCaretReading',
+    /* ---- The Font dialog (#1345) ---------------------------------------- */
+    APPLY_FORMATTING_PATCHES: 'setSlotFormats',
+    /* ---- Change Picture (#1237) ----------------------------------------- */
+    REPLACE_PICTURE: 'replacePicture',
+    GET_STYLE_PROPERTIES: 'getStyleProperties', // the dialog that edits a style (#1348)
+    DELETE_STYLE: 'deleteStyle', // #1300
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -296,6 +308,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setFontFamily: ['APPLY_FORMATTING'],
         setFontSize: ['APPLY_FORMATTING'],
         setSlotFormat: ['APPLY_FORMATTING'],
+        setSlotFormats: ['APPLY_FORMATTING_PATCHES'],
         setColor: ['APPLY_FORMATTING'],
         setTextThemeColor: ['SET_TEXT_THEME_COLOR'],
         setHighlight: ['APPLY_FORMATTING'],
@@ -334,6 +347,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setPictureWatermark: ['SET_PICTURE_WATERMARK'],
         getChart: ['GET_CHART'],
         setChart: ['SET_CHART'],
+        insertChart: ['INSERT_CHART'],
         insertHorizontalLine: ['INSERT_HORIZONTAL_LINE'],
         insertPageNumbers: ['INSERT_PAGE_NUMBERS'],
         removePageNumbers: ['REMOVE_PAGE_NUMBERS'],
@@ -401,6 +415,8 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         toggleTrackChanges: ['TOGGLE_TRACK_CHANGES'],
         setReviewIdentity: ['SET_REVIEW_IDENTITY'],
         setCaretReading: ['SET_CARET_READING'],
+        replacePicture: ['REPLACE_PICTURE'],
+        getStyleProperties: ['GET_STYLE_PROPERTIES'],
         snapshot: ['SNAPSHOT'],
         acceptRevision: ['ACCEPT_REVISION'],
         rejectRevision: ['REJECT_REVISION'],
@@ -414,6 +430,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         applyStyle: ['APPLY_STYLE'],
         applyCharacterStyle: ['APPLY_CHARACTER_STYLE'],
         modifyStyle: ['MODIFY_STYLE'],
+        deleteStyle: ['DELETE_STYLE'],
         getStyleGallery: ['GET_STYLE_GALLERY'],
         getThemeColors: ['GET_THEME_COLORS'],
         getTableProperties: ['GET_TABLE_PROPERTIES'],
@@ -424,6 +441,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         sortTable: ['SORT_TABLE'],
         deleteTableSelection: ['DELETE_TABLE_SELECTION'],
         sortParagraphs: ['SORT_PARAGRAPHS'],
+        moveParagraphs: ['MOVE_PARAGRAPHS'],
         getTextFields: ['GET_TEXT_FIELDS'],
         convertTextToTable: ['CONVERT_TEXT_TO_TABLE'],
         convertTableToText: ['CONVERT_TABLE_TO_TEXT'],
@@ -457,6 +475,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         pasteHtml: ['PASTE_HTML'],
         raw: 'raw',
         goToNote: ['GO_TO_NOTE'],
+        convertNotes: ['CONVERT_NOTES'],
         newStyle: ['NEW_STYLE'],
         updateStyle: ['UPDATE_STYLE'],
         getParagraphProperties: ['GET_PARAGRAPH_PROPERTIES'],

@@ -139,6 +139,7 @@ fn a_picture_a_break_and_a_space_are_named() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     let doc = text(["\u{fffc}\u{c} end"]);
     let doc = with_first(doc, |p| p.inline_objects.push(picture));

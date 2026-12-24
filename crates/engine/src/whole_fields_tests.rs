@@ -302,6 +302,7 @@ fn with_box(story: Vec<Block>) -> Block {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     host
 }

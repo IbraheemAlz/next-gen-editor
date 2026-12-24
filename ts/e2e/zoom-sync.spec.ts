@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { ribbonTool, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 
 /* Issue #52 — what shows the zoom mirrors the ENGINE's
    (`SELECTION_CHANGED.zoom`), never a signal of its own: the control in the
@@ -63,6 +63,23 @@ test('the status bar and the View tab show the engine zoom, whichever changed it
     await expectZoom(page, '1');
 });
 
+/* The engine answers a zoom once the pages are laid out at it, and the clicks
+   that came before that answer all asked for the same one. */
+test('every click on + and - is a step, however quickly they come (#1366)', async ({ page }) => {
+    await boot(page);
+    const click = (name: string, times: number): Promise<void> =>
+        page
+            .locator('.nge-zoom')
+            .getByRole('button', { name })
+            .evaluate((button, n) => {
+                for (let i = 0; i < n; i++) (button as HTMLButtonElement).click();
+            }, times);
+    await click('Zoom in', 8);
+    await expectZoom(page, '1.8');
+    await click('Zoom out', 3);
+    await expectZoom(page, '1.5');
+});
+
 /* Issue #231 — `SET_ZOOM` / `SET_DEVICE_SCALE` repaint (a fresh
    `page_tops` / `page_heights` / `document_height`) without mutating
    the document, so the worker's `document_mutation_seq` gate never fired
@@ -71,10 +88,7 @@ test('the status bar and the View tab show the engine zoom, whichever changed it
    below run with ZERO edits in between the `SET_ZOOM` and the assertion —
    that's the bug: everything must already be correct. */
 test('zoom rescales page geometry and the caret overlay before any edit', async ({ page }) => {
-    await page.goto('/');
-    await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-        timeout: 15_000,
-    });
+    await boot(page);
 
     /* Caret overlay height at 100 % — a real DOM element positioned in
        absolute CSS px (`CaretOverlay.tsx`) — since #280 the page card
@@ -139,13 +153,6 @@ const boxOf = (page: Page, selector: string): Promise<Box | null> =>
     }, selector);
 
 const PAGE0 = '.editor-page[data-page-index="0"]';
-
-async function boot(page: Page): Promise<void> {
-    await page.goto('/');
-    await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-        timeout: 15_000,
-    });
-}
 
 async function setZoom(page: Page, z: number): Promise<void> {
     await page.evaluate((scale) => (window as any).__dispatch({ type: 'SET_ZOOM', scale }), z);

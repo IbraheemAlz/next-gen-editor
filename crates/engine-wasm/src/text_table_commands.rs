@@ -17,7 +17,7 @@ fn separator(s: TextSeparator) -> engine::TextSeparator {
 }
 
 /// `what` was to be done to them, in words.
-fn refused(command: &str, what: &str, why: RunRefusal) -> Event {
+pub(super) fn refused(command: &str, what: &str, why: RunRefusal) -> Event {
     let (kind, text) = match why {
         RunRefusal::Table => (
             ErrorKind::UnsupportedHere,
@@ -43,7 +43,7 @@ fn refused(command: &str, what: &str, why: RunRefusal) -> Event {
     Event::error_kind(kind, format!("{command}: {text}"))
 }
 
-fn not_converted(command: &str, why: ConvertRefusal) -> Event {
+pub(super) fn not_converted(command: &str, why: ConvertRefusal) -> Event {
     let (kind, text) = match why {
         ConvertRefusal::Run(why) => return refused(command, "converted", why),
         ConvertRefusal::Separator => (
@@ -71,7 +71,7 @@ fn not_converted(command: &str, why: ConvertRefusal) -> Event {
 
 impl Engine {
     /// The tree the selection addresses and the paragraphs it reaches there.
-    fn selected_run(&self) -> Option<(DocumentTree, ParagraphRun)> {
+    pub(super) fn selected_run(&self) -> Option<(DocumentTree, ParagraphRun)> {
         let selection = self.selection.as_ref()?;
         let doc = self.selection_doc();
         let at = |pos: &BridgeLogicalPos| to_engine_pos(clamp_pos(&doc, pos.clone()));

@@ -5,7 +5,7 @@
 
 use crate::error::DocxError;
 use crate::error::WriteNote;
-use crate::gone_parts::{GoneParts, Rewritten};
+use crate::gone_parts::{Before, GoneParts, Rewritten};
 #[cfg(test)]
 use crate::opc::archive::RELS_XML;
 use crate::opc::archive::{DOC_XML, DocxArchive, root_attributes};
@@ -943,7 +943,7 @@ fn emit_paragraph_style(id: &str, def: &engine::ParagraphStyle, out: &mut String
     /* Issue #451 — the style's list binding (`List Bullet`, a numbered
     heading) is its `<w:numPr>`, in schema order with the rest. */
     emit_ppr(&def.para, None, def.para.list_item, None, None, out);
-    emit_rpr(&def.run, out);
+    emit_style_rpr(&def.run, out);
     out.push_str("</w:style>");
 }
 
@@ -962,8 +962,23 @@ fn emit_character_style(def: &CharacterStyle, out: &mut String) {
         },
         out,
     );
-    emit_rpr(&def.run, out);
+    emit_style_rpr(&def.run, out);
     out.push_str("</w:style>");
+}
+
+/// The `<w:rPr>` of a style. A run brings the bytes of what is only read of it
+/// along; a style keeps none, so its kerning is written from what was read
+/// (issue #912: the styles of a `.doc`).
+fn emit_style_rpr(run: &SpanStyle, out: &mut String) {
+    let mut run = run.clone();
+    let kept = engine::GrabBag::fragments_of(&run.grab_bag);
+    if let Some(from) = run.typography.kern_from_half_pt
+        && !kept.iter().any(|f| fragment_qname(f) == b"w:kern")
+    {
+        let kern = format!("<w:kern w:val=\"{from}\"/>");
+        engine::GrabBag::push_into(&mut run.grab_bag, kern.into_bytes());
+    }
+    emit_rpr(&run, out);
 }
 
 /// What a `<w:style>` says before its properties.
@@ -3374,6 +3389,9 @@ fn emit_inline_object(
         let changed = own_link.and_then(|(row, address)| engine::with_link_row(&xml, row, address));
         changed.unwrap_or_else(|| xml.into_owned())
     };
+    /* Issue #1237 — another file took the place of the one the bytes name. */
+    let swapped = crate::schema::picture_swap::naming_its_file(obj);
+    let obj = swapped.as_ref().unwrap_or(obj);
     match &obj.kind {
         /* Issue #83 — a text box re-emits its container: verbatim when
         clean, story-regenerated when dirty, synthesized when engine-
@@ -3487,6 +3505,7 @@ fn emit_inline_object(
             let doc_pr = linked(obj.doc_pr_xml());
             let doc_pr = fam(&doc_pr);
             let size = (*width_emu, *height_emu);
+            let shown = (framing, obj.look.as_deref());
             let start = out.len();
             match obj.anchor.as_deref() {
                 /* Issue #69 — a floating picture is a `<wp:anchor>` run. */
@@ -3495,9 +3514,9 @@ fn emit_inline_object(
                         doc_pr_xml: Some(doc_pr.into_owned()),
                         ..anchor.clone()
                     };
-                    emit_anchored_image_drawing(rel_id, size, framing, &anchor, style, out);
+                    emit_anchored_image_drawing(rel_id, size, shown, &anchor, style, out);
                 }
-                None => emit_image_drawing(rel_id, size, framing, &doc_pr, style, out),
+                None => emit_image_drawing(rel_id, size, shown, &doc_pr, style, out),
             }
             drawing_ids::mint(obj, out, start);
         }
@@ -3645,6 +3664,9 @@ fn object_leaf_xml(obj: &InlineObject) -> Option<String> {
     Some(out)
 }
 
+/// How a picture lies in its frame, and [`InlineObject::look`].
+type ShownPicture<'a> = (&'a engine::ImageFraming, Option<&'a engine::drawing::Shape>);
+
 /// Emit the DrawingML inline-picture run for an image. Element order
 /// matches Microsoft Word's own output exactly — the OOXML schema is
 /// CT_Inline-strict: `extent` precedes `effectExtent` precedes `docPr`
@@ -3654,7 +3676,7 @@ fn object_leaf_xml(obj: &InlineObject) -> Option<String> {
 fn emit_image_drawing(
     rel_id: &str,
     (width_emu, height_emu): (i64, i64),
-    framing: &engine::ImageFraming,
+    shown: ShownPicture<'_>,
     doc_pr: &str,
     style: &SpanStyle,
     out: &mut String,
@@ -3671,9 +3693,9 @@ fn emit_image_drawing(
          <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>"
     ));
     /* Issue #191 — what a rotated picture reaches past its extent. */
-    emit_effect_extent(framing.effect_extent_emu(cx, cy), out);
+    emit_effect_extent(shown.0.effect_extent_emu(cx, cy), out);
     out.push_str(doc_pr);
-    emit_pic_graphic(rel_id, cx, cy, framing, out);
+    emit_pic_graphic(rel_id, cx, cy, shown, out);
     out.push_str("</wp:inline></w:drawing></w:r>");
 }
 
@@ -3686,7 +3708,7 @@ fn emit_image_drawing(
 fn emit_anchored_image_drawing(
     rel_id: &str,
     (width_emu, height_emu): (i64, i64),
-    framing: &engine::ImageFraming,
+    shown: ShownPicture<'_>,
     anchor: &engine::FloatAnchor,
     style: &SpanStyle,
     out: &mut String,
@@ -3696,8 +3718,8 @@ fn emit_anchored_image_drawing(
     out.push_str("<w:r>");
     emit_rpr(style, out);
     out.push_str("<w:drawing>");
-    emit_anchor_open(anchor, cx, cy, framing.effect_extent_emu(cx, cy), out);
-    emit_pic_graphic(rel_id, cx, cy, framing, out);
+    emit_anchor_open(anchor, cx, cy, shown.0.effect_extent_emu(cx, cy), out);
+    emit_pic_graphic(rel_id, cx, cy, shown, out);
     out.push_str("</wp:anchor></w:drawing></w:r>");
 }
 
@@ -3705,12 +3727,12 @@ fn emit_anchored_image_drawing(
 /// the inline and anchored emitters. Byte-identical to the Phase 7 inline
 /// output (the visual-diff / round-trip fixtures pin it) for an upright,
 /// uncropped picture; issue #191 — else with its `<a:srcRect>` and the
-/// attributes of its `<a:xfrm>`.
+/// attributes of its `<a:xfrm>`; issue #869 — with its look, when it has one.
 fn emit_pic_graphic(
     rel_id: &str,
     cx: i64,
     cy: i64,
-    framing: &engine::ImageFraming,
+    (framing, look): ShownPicture<'_>,
     out: &mut String,
 ) {
     let graphic_data_uri = fam("http://schemas.openxmlformats.org/drawingml/2006/picture");
@@ -3729,6 +3751,7 @@ fn emit_pic_graphic(
     } else {
         "/>"
     };
+    let look = drawing::look_xml(look);
     out.push_str(&format!(
         "<wp:cNvGraphicFramePr/>\
          <a:graphic>\
@@ -3741,8 +3764,7 @@ fn emit_pic_graphic(
          </pic:blipFill>\
          <pic:spPr>\
          <a:xfrm{turn}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
-         <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>\
-         </pic:spPr>\
+         {look}</pic:spPr>\
          </pic:pic>\
          </a:graphicData>\
          </a:graphic>"
@@ -5159,9 +5181,10 @@ fn mint_root(part: Vec<u8>) -> Vec<u8> {
     crate::schema::family::root_tag_to_family(part, WRITE_FAMILY.with(|f| f.get()))
 }
 
-/// Audit gap A.M11 — emit `<w:pgNumType w:start w:fmt/>`. Skips entirely
-/// when both fields are at their defaults (no `start` override, decimal
-/// format) to keep the trailing sectPr lean for plain documents.
+/// Audit gap A.M11 — emit `<w:pgNumType w:start w:fmt/>`, with the chapter in
+/// front of the number (issue #1194). Skips entirely when all of it is at its
+/// defaults (no `start` override, decimal format) to keep the trailing sectPr
+/// lean for plain documents.
 fn emit_pg_num_type(p: engine::PageNumType, out: &mut String) {
     if p == engine::PageNumType::default() {
         return;
@@ -5172,6 +5195,12 @@ fn emit_pg_num_type(p: engine::PageNumType, out: &mut String) {
     }
     if p.format != engine::PageNumFormat::Decimal {
         out.push_str(&format!(" w:fmt=\"{}\"", p.format.token()));
+    }
+    if let Some(engine::InChapter { level, separator }) = p.chapter {
+        out.push_str(&format!(" w:chapStyle=\"{level}\""));
+        if separator != engine::ChapterSeparator::Hyphen {
+            out.push_str(&format!(" w:chapSep=\"{}\"", separator.token()));
+        }
     }
     out.push_str("/>");
 }
@@ -5434,6 +5463,27 @@ fn write_docx_raw(
     doc: &DocumentTree,
     cut_from: Option<&engine::SourcePackage>,
 ) -> Result<Vec<u8>, DocxError> {
+    /* Issue #1340 — a note of the other kind now brings its rows along. */
+    let Some(moved) = crate::moved_notes::plan(archive, doc)? else {
+        return write_docx_parts(archive, doc, cut_from, Vec::new());
+    };
+    let archive = DocxArchive {
+        other_entries: moved.entries,
+        document: DocumentTree::default(),
+        document_root_attrs: archive.document_root_attrs.clone(),
+        warnings: Vec::new(),
+        part_names: archive.part_names.clone(),
+    };
+    write_docx_parts(&archive, &moved.doc, cut_from, moved.shown)
+}
+
+/// `shown`: parts the notes lead to, which nothing in `archive` may lead to.
+fn write_docx_parts(
+    archive: &DocxArchive,
+    doc: &DocumentTree,
+    cut_from: Option<&engine::SourcePackage>,
+    shown: Vec<String>,
+) -> Result<Vec<u8>, DocxError> {
     let names = &archive.part_names;
     let settings_part = archive
         .other_entries
@@ -5519,26 +5569,6 @@ fn write_docx_raw(
                 || styles_bytes.is_some()
                 || doc.style_defaults == look_without_part.0,
         );
-        /* Issues #74 / #354 — the settings toggles the engine owns
-        (`evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`) are
-        patched into `word/settings.xml` IN PLACE, and only those whose
-        live value differs from what the source part reads as (a full
-        regenerate would drop every unmodeled sibling — zoom, proofState,
-        compat; an unchanged flag keeps the part byte-identical). A
-        minimal part is synthesized only when the archive never had one
-        and the document has something to say in it. */
-        let existing_settings = archive
-            .other_entries
-            .iter()
-            .find(|(n, _)| n == names.settings.as_str());
-        let settings_already_present = existing_settings.is_some();
-        let notes = [&doc.footnote_props, &doc.endnote_props];
-        let settings_bytes: Option<Vec<u8>> = match existing_settings {
-            Some((_, xml)) => settings_patch::patch_settings_xml(xml, &doc.settings, notes),
-            None => settings_patch::build_settings_xml(&doc.settings, notes)
-                .map(|xml| fam(&xml).into_owned().into_bytes()),
-        };
-        let synth_settings = !settings_already_present && settings_bytes.is_some();
         /* Issue #80 — regenerate a note part when the engine touched a
         story (`notes_dirty` flips on add / edit / remove, `NoteStory::dirty`
         per entry), when a note lost its last reference (issue #1117) OR when
@@ -5591,9 +5621,27 @@ fn write_docx_raw(
                 .flat_map(|(_, s)| links::regenerated_links(&s.body, None))
                 .collect::<Vec<_>>();
             let ids = part_rels.link_ids(entry, &regenerated, &archive.other_entries)?;
+            /* Issue #1340 — and what a note of the other part uses is bound
+            as that one binds it. */
+            let other = match kind.other() {
+                engine::NoteKind::Footnote => &names.footnotes,
+                engine::NoteKind::Endnote => &names.endnotes,
+            };
+            let mut others = archive.other_entries.iter();
+            let other = match others.find(|(n, _)| n == other) {
+                Some((_, bytes)) => root_attributes(bytes),
+                None => doc.part_root_attrs.get(other).cloned().unwrap_or_default(),
+            };
+            let known: [&RootAttrs; 2] = [&other, &archive.document_root_attrs];
             Ok((
                 present,
-                Some(build_notes_xml(kind, doc, &written, &ids, &root_attrs)),
+                Some(build_notes_xml(
+                    kind,
+                    doc,
+                    &written,
+                    &ids,
+                    (&root_attrs, &known),
+                )),
             ))
         };
         let (footnotes_present, mut footnotes_bytes) = notes_plan(
@@ -5606,6 +5654,40 @@ fn write_docx_raw(
             names.endnotes.as_str(),
             doc.notes_dirty.endnotes,
         )?;
+        /* Issues #74 / #354 — the settings toggles the engine owns
+        (`evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`) are
+        patched into `word/settings.xml` IN PLACE, and only those whose
+        live value differs from what the source part reads as (a full
+        regenerate would drop every unmodeled sibling — zoom, proofState,
+        compat; an unchanged flag keeps the part byte-identical). A
+        minimal part is synthesized only when the archive never had one
+        and the document has something to say in it. */
+        let existing_settings = archive
+            .other_entries
+            .iter()
+            .find(|(n, _)| n == names.settings.as_str());
+        let settings_already_present = existing_settings.is_some();
+        let notes = [&doc.footnote_props, &doc.endnote_props];
+        /* Issue #1263 — Word takes a separator of the notes part only when
+        the settings name it: the ones this save puts there. */
+        let added = [
+            (engine::NoteKind::Footnote, &footnotes_bytes),
+            (engine::NoteKind::Endnote, &endnotes_bytes),
+        ]
+        .map(|(kind, part)| match part {
+            Some(_) => own_separators(kind, doc)
+                .iter()
+                .map(|(id, _)| *id)
+                .collect(),
+            None => Vec::new(),
+        });
+        let added = [&added[0][..], &added[1][..]];
+        let settings_bytes: Option<Vec<u8>> = match existing_settings {
+            Some((_, xml)) => settings_patch::patch_settings_xml(xml, &doc.settings, notes, added),
+            None => settings_patch::build_settings_xml(&doc.settings, notes, added)
+                .map(|xml| fam(&xml).into_owned().into_bytes()),
+        };
+        let synth_settings = !settings_already_present && settings_bytes.is_some();
         let synth_footnotes = !footnotes_present && footnotes_bytes.is_some();
         let synth_endnotes = !endnotes_present && endnotes_bytes.is_some();
         let mut comment_parts = comments::plan(archive, doc, &mut part_rels)?;
@@ -5943,7 +6025,7 @@ fn write_docx_raw(
             let mut entries = archive.other_entries.iter();
             entries.find(|(n, _)| n == part).map(|(_, b)| b.as_slice())
         };
-        let rewritten: Vec<Rewritten<'_>> = [
+        let mut rewritten: Vec<Rewritten<'_>> = [
             (&names.footnotes, &footnotes_bytes),
             (&names.endnotes, &endnotes_bytes),
         ]
@@ -5951,16 +6033,47 @@ fn write_docx_raw(
         .filter_map(|(part, written)| {
             Some(Rewritten {
                 part,
-                source: source_of(part)?,
+                before: Before::In(source_of(part)?),
                 written: written.as_deref()?,
             })
         })
         .collect();
+        /* Issue #1237 — and so does the file another picture took the place
+        of. */
+        let replaced = crate::media_plan::replaced_files(doc);
+        let replaced: Vec<_> = replaced
+            .iter()
+            .filter_map(|(part, files)| {
+                use crate::media_plan::StoryPart;
+                Some(match part {
+                    StoryPart::Body => (names.main.clone(), files),
+                    StoryPart::Header(rid) | StoryPart::Footer(rid) => {
+                        let target = &existing_rels.by_id(rid)?.target;
+                        let (parts, main) = (&archive.other_entries, names.main.as_str());
+                        let part = crate::opc::archive::resolve_in_package(parts, main, target);
+                        (part, files)
+                    }
+                    /* All that their parts name no more goes already. */
+                    StoryPart::Footnotes | StoryPart::Endnotes => return None,
+                })
+            })
+            .collect();
+        rewritten.extend(replaced.iter().filter_map(|(part, files)| {
+            let written = match *part == names.main {
+                true => &doc_xml,
+                false => hf_replacements.get(part)?,
+            };
+            Some(Rewritten {
+                part,
+                before: Before::Only(files),
+                written,
+            })
+        }));
         let gone = GoneParts::plan(
             &archive.other_entries,
             names,
             &rewritten,
-            &media_plan,
+            media_plan.entries().chain(shown).collect(),
             &mut part_rels.replaced,
             &|rels| media_rels_rows.contains_key(rels),
         )?;
@@ -5999,9 +6112,10 @@ fn write_docx_raw(
                     named: true,
                 }),
         );
+        let main_rels_left = part_rels.replaced.remove(names.main_rels.as_str());
         let main_rels = add_relationships(
             &names.main_rels,
-            rels_entry.unwrap_or(EMPTY_RELS_XML.as_bytes()),
+            (main_rels_left.as_deref().or(rels_entry)).unwrap_or(EMPTY_RELS_XML.as_bytes()),
             &main_rows,
         )?;
         let mut type_rows: Vec<NewType<'_>> = Vec::new();
@@ -6484,22 +6598,23 @@ fn build_hf_xml(
 /// paragraphs still ride their own `source_xml`. Normal notes no body
 /// reference addresses any more are dropped — Word would otherwise show
 /// orphaned notes — while the special separator stories always survive;
-/// a part synthesized from scratch gets Word's two stock separators.
+/// a part synthesized from scratch gets Word's two stock separators
+/// ([`own_separators`]), on the side its first note put them (issue #1269).
 ///
 /// `written` is [`written_notes`], `link_ids` the note part's own link ids
-/// (issue #285).
+/// (issue #285). The root gets `root_attrs`, and what its notes use besides
+/// from the roots in `known`.
 fn build_notes_xml(
     kind: engine::NoteKind,
     doc: &DocumentTree,
     written: &[(i32, &engine::NoteStory)],
     link_ids: &LinkIds,
-    root_attrs: &[(String, String)],
+    (root_attrs, known): (&[(String, String)], &[&RootAttrs]),
 ) -> Vec<u8> {
     let (root, entry) = match kind {
         engine::NoteKind::Footnote => ("w:footnotes", "w:footnote"),
         engine::NoteKind::Endnote => ("w:endnotes", "w:endnote"),
     };
-    let stories = doc.note_stories(kind);
     let bodies = || written.iter().flat_map(|(_, s)| &s.body);
     let has_text_box = written
         .iter()
@@ -6529,20 +6644,14 @@ fn build_notes_xml(
     let extra = extra_root_attrs(&out, root_attrs);
     out.push_str(&extra);
     out.push('>');
-    let has_separator = stories
-        .values()
-        .any(|s| s.note_type == engine::NoteType::Separator);
-    let has_continuation = stories
-        .values()
-        .any(|s| s.note_type == engine::NoteType::ContinuationSeparator);
-    if !has_separator {
+    let bidi = match doc.settings.separators(kind).on_the_right {
+        true => "<w:bidi/>",
+        false => "",
+    };
+    let notes_from = out.len();
+    for (id, line) in own_separators(kind, doc) {
         out.push_str(&format!(
-            "<{entry} w:type=\"separator\" w:id=\"-1\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:separator/></w:r></w:p></{entry}>"
-        ));
-    }
-    if !has_continuation {
-        out.push_str(&format!(
-            "<{entry} w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:continuationSeparator/></w:r></w:p></{entry}>"
+            "<{entry} w:type=\"{line}\" w:id=\"{id}\"><w:p><w:pPr>{bidi}<w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:{line}/></w:r></w:p></{entry}>"
         ));
     }
     for &(id, story) in written {
@@ -6566,10 +6675,42 @@ fn build_notes_xml(
         out.push_str(entry);
         out.push('>');
     }
+    let tag = out[..notes_from].rfind("<w:").unwrap_or(0);
+    let bound = roots::complete(
+        &out.as_bytes()[tag..notes_from],
+        &out[notes_from..],
+        false,
+        known,
+    );
+    out.replace_range(tag..notes_from, &bound);
     out.push_str("</");
     out.push_str(root);
     out.push('>');
     out.into_bytes()
+}
+
+/// The separators a notes part gets from us because the document has no story
+/// for them, as `(w:id, element)`: in Word's files they are -1 and 0, here
+/// another number where a note has theirs.
+fn own_separators(kind: engine::NoteKind, doc: &DocumentTree) -> Vec<(i32, &'static str)> {
+    let stories = doc.note_stories(kind);
+    let mut taken: std::collections::HashSet<i32> = stories.keys().copied().collect();
+    [
+        (engine::NoteType::Separator, -1, "separator"),
+        (
+            engine::NoteType::ContinuationSeparator,
+            0,
+            "continuationSeparator",
+        ),
+    ]
+    .into_iter()
+    .filter(|(line, ..)| !stories.values().any(|s| s.note_type == *line))
+    .map(|(_, usual, element)| {
+        let mut ids = std::iter::once(usual).chain((i32::MIN..-1).rev());
+        let id = ids.find(|id| taken.insert(*id)).unwrap_or(usual);
+        (id, element)
+    })
+    .collect()
 }
 
 /// The notes of `kind` a regenerated note part holds, in ascending `w:id`
@@ -9896,6 +10037,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             hyperlinks: Vec::new(),
             revisions: Vec::new(),
@@ -9966,6 +10108,7 @@ mod tests {
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }
@@ -10458,7 +10601,7 @@ mod tests {
         };
         let patch = |xml: &str, on: bool| {
             let none = engine::NoteProps::default();
-            settings_patch::patch_settings_xml(xml.as_bytes(), &even_odd(on), [&none; 2])
+            settings_patch::patch_settings_xml(xml.as_bytes(), &even_odd(on), [&none; 2], [&[]; 2])
                 .map(|b| String::from_utf8(b).unwrap())
         };
         /* Bare element removal. */
@@ -12489,3 +12632,7 @@ mod note_tests;
 #[cfg(test)]
 #[path = "writer_own_values_tests.rs"]
 mod own_values_tests;
+/// Issues #1263 / #1269 — the separators over the notes.
+#[cfg(test)]
+#[path = "separator_name_tests.rs"]
+mod separator_name_tests;

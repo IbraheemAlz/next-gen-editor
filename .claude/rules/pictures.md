@@ -41,6 +41,11 @@ paths:
   journal carries them (`place`). Not in a note (as in Word): `ImageRect.can_float`.
 - **The tools stand on the ribbon's Picture / Shape tab** (`PictureTabTools.tsx`, no props: `pictureToolsFor`), and
   ONE button stands at the object, "Layout options". Whatever is pressed but `[data-nge-crop]` ends a crop first.
+- **Another file in the place of a picture is `ReplacePicture`** (#1237, `engine/src/picture_replace.rs`): what somebody did
+  with the picture stays (place, wrap, turn, link, title, border, width), what belongs to the old file goes (proportions,
+  crop, description, the file itself). `InlineObject::can_change_picture` / `ImageRect.can_replace` say whose place can be
+  taken: a picture's, and the frame's of a linked one. The object keeps its bytes, which name the old file until the
+  writer puts the new one there (`schema/picture_swap.rs`): what else those bytes say of a file belongs into its list.
 - **Putting pictures in is typing** (`picture_insert.rs`): `InsertImage` without `at` goes where the ENGINE's caret
   is, in place of a selection, in any story, recorded in review mode; `more` = further ones, one step for all.
   Too many or too heavy: refused as a whole (`MAX_PICTURES`, `MAX_DOCUMENT_PICTURES`).
@@ -73,6 +78,14 @@ paths:
   PNG copy (TIFF), what a WMF / EMF draws, else a light frame that names the format. The last two are a
   `layout::DrawingBox`, so page and PDF show the same; the document keeps the file. `bitmaps(key, blob)` names what the
   worker decodes: the key, or `<key>#<n>` for a bitmap inside a metafile; the PDF makes those itself (`bitmap_file`).
+- **How a picture looks is what its `<pic:spPr>` says (#1338, #869, #942):** `InlineObject::look`, a `Shape` read by the
+  reader of shapes, a read-only view like `drawing`; `None` for a plain picture. `ShapeContext::shown_picture`
+  (`engine-wasm/src/picture_look.rs`) is the one door from there to the page: shadow, what lies behind, the picture cut to
+  its outline, the border AROUND it (measured: 40 pt and 12 pt of border are 64 pt), as a drawing in the picture's own
+  turn. The picture keeps its size; the line of text gives the border no room yet (#1276). HTML reads the same look
+  (`border_of`; `corners_of` for the shapes CSS knows). A new wrap, size or crop leaves the look alone (roundtrip 268d).
+  An `<a:fillRect>` is read as a crop (`schema::drawing::stretched`); a new crop takes its place. The canvas puts a cut
+  picture together beside the page (`canvas2d_cut.rs`): the clip of a worker's canvas has no smooth edge.
 - **A metafile is played (`layout::metafile`):** `wmf.rs` and `emf.rs` read the records, `canvas.rs` is the ONE device
   behind both (mapping, pens, clip) and keeps marks in the file's own units; `played_metafile.rs` sizes them and sets the
   words in our faces, as long as the file says. A record that is not understood is skipped, a record's bytes end with the

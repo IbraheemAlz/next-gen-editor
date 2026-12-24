@@ -190,10 +190,13 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
         // Verbatim source markup for the writer.
         source_xml: _,
         drawing,
+        look,
     } = io;
     at.hash(h);
-    /* Issue #856 — everything it paints is lowered onto the glyph. */
+    /* Issue #856 — everything it paints is lowered onto the glyph; so is
+    what a picture is shown in (#1338). */
     drawing.hash(h);
+    look.hash(h);
     match kind {
         engine::InlineKind::Image {
             rel_id,
@@ -546,10 +549,8 @@ pub(crate) fn paragraph_layout_key(
         hash_run(style, &sctx, &run_base, &mut h);
     }
 
-    /* Issue #69 (and #44) — inline objects are layout inputs. Undo / redo
-    / recover swap whole trees WITHOUT the explicit `layout_cache.clear()`
-    the resize / move commands do, so the key itself must see every one of
-    them. */
+    /* Issue #69 (and #44) — inline objects are layout inputs, every one of
+    them: no command clears the cache when it changes one. */
     (inline_objects.len() as u64).hash(&mut h);
     for io in inline_objects {
         hash_inline_object(io, &mut h);

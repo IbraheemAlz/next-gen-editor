@@ -101,6 +101,23 @@ fn ppr_change_and_rename_touch_one_child_each() {
     );
 }
 
+/// Issue #1300 — a style the document deleted is cut out, wherever the source
+/// has it; nothing else moves.
+#[test]
+fn a_deleted_style_is_cut_out() {
+    let archive = open();
+    let mut doc = archive.document.clone();
+    doc.styles.remove("Quote2").expect("the fixture has it");
+    doc.styles_dirty = true;
+    let (bytes, out) = save_styles(&archive, &doc);
+    let head = r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Quote2">"#;
+    let (before, rest) = STYLES_PATCH_XML.split_once(head).expect("its start");
+    let (_, after) = rest.split_once("</w:style>").expect("its end");
+    assert_eq!(out, format!("{before}{after}"));
+    let back = read_docx(&bytes).expect("re-read").document;
+    assert!(!back.styles.contains_key("Quote2"));
+}
+
 /// A style the source does not have is appended before `</w:styles>`;
 /// nothing else moves.
 #[test]

@@ -324,6 +324,9 @@ fn on_characters() -> Vec<Value> {
         json!({"type": "TOGGLE_FORMATTING", "attr": "Italic"}),
         json!({"type": "APPLY_FORMATTING", "range": null, "attrs": attrs(json!({"font_size": 20.0}))}),
         json!({"type": "APPLY_FORMATTING", "range": null, "attrs": attrs(json!({"color": red()}))}),
+        json!({"type": "APPLY_FORMATTING_PATCHES", "patches": [
+            attrs(json!({"font_size": 20.0, "font_slot": "Latin"})),
+            attrs(json!({"font_size": 22.0, "font_slot": "ComplexScript"}))]}),
         json!({"type": "SET_TEXT_THEME_COLOR", "color": {"slot": "Accent1", "shade": 0}}),
         json!({"type": "APPLY_CHARACTER_STYLE", "range": null, "style_id": "Strong"}),
         json!({"type": "CHANGE_CASE", "to": "Upper"}),
@@ -368,6 +371,8 @@ fn on_paragraphs(at: Place) -> Vec<Value> {
         json!({"type": "FORMAT_SELECTION", "op": "SpacingDouble"}),
         json!({"type": "SORT_PARAGRAPHS", "keys": [{"kind": "Text", "descending": true}],
                "separator": {"kind": "PARAGRAPH"}, "header": false}),
+        json!({"type": "MOVE_PARAGRAPHS", "up": true}),
+        json!({"type": "MOVE_PARAGRAPHS", "up": false}),
         json!({"type": "SET_PARAGRAPH_PROPERTIES",
                "patch": {"set": {"outline_level": 2}, "from_style": []}}),
         json!({"type": "CONVERT_TEXT_TO_TABLE", "separator": {"kind": "COMMA"}, "columns": 2}),
@@ -424,6 +429,8 @@ fn put_in(at: Place) -> Vec<Value> {
         json!({"type": "INSERT_FIELD", "kind": "Page"}),
         json!({"type": "INSERT_TABLE_AT_CARET", "rows": 2, "cols": 2}),
         json!({"type": "INSERT_SHAPE", "shape": "ellipse", "width_emu": 914400, "height_emu": 457200}),
+        json!({"type": "INSERT_CHART", "data": {"kind": "line", "labels": false, "categories": ["A", "B"],
+               "series": [{"name": "S", "values": [1.0, 2.0]}]}}),
         json!({"type": "INSERT_REFERENCE", "bookmark": "Place", "content": "Text", "link": true}),
         json!({"type": "SET_LINK", "target": link, "text": null}),
         picture(),
@@ -485,6 +492,10 @@ fn on_table(block: u32, row: u32, col: u32) -> Vec<Value> {
         json!({"type": "DISTRIBUTE_TABLE", "table_path": t, "axis": "Rows", "from": row, "to": next_row}),
         json!({"type": "DISTRIBUTE_TABLE", "table_path": t, "axis": "Columns", "from": col, "to": next_col}),
         json!({"type": "AUTO_FIT_TABLE", "table_path": t, "mode": "Window"}),
+        json!({"type": "MOVE_TABLE_LINE", "table_path": t, "line": {"kind": "BEHIND_COLUMN", "col": col},
+               "by": 200, "measured": [2000, 2000, 2000]}),
+        json!({"type": "MOVE_TABLE_LINE", "table_path": t, "line": {"kind": "UNDER_ROW", "row": row},
+               "by": 200, "measured": [400]}),
         json!({"type": "SORT_TABLE", "table_path": t, "from": row, "to": next_row, "header": false,
                "keys": [{"column": col, "kind": "Text", "descending": true}]}),
         patch(json!({"alignment": "Center"})),
@@ -522,12 +533,19 @@ fn on_picture(at: Place) -> Vec<Value> {
         ..Default::default()
     })
     .expect("a framing");
+    let another_picture = json!({
+        "bytes": format_pdf::test_images::png_rgba(2, 2, &[9; 16]),
+        "mime": "image/png",
+        "width": 2,
+        "height": 2,
+    });
     vec![
         json!({"type": "RESIZE_IMAGE", "path": path, "at": at.from, "width_emu": 99999, "height_emu": 99999}),
         json!({"type": "MOVE_IMAGE", "path": path, "at": at.from, "offset_h_emu": 9, "offset_v_emu": 9}),
         json!({"type": "SET_IMAGE_WRAP", "path": path, "at": at.from, "wrap": "square"}),
         json!({"type": "SET_IMAGE_FRAMING", "path": path, "at": at.from, "framing": framing}),
         json!({"type": "SET_IMAGE_ALT_TEXT", "path": path, "at": at.from, "text": "A picture"}),
+        json!({"type": "REPLACE_PICTURE", "path": path, "at": at.from, "image": another_picture}),
         json!({"type": "SET_SHAPE_LOOK", "path": path, "at": at.from, "look": {"fill": {"kind": "none"}}}),
         json!({"type": "SET_CHART", "path": path, "at": at.from, "data": {"categories": [], "series": []}}),
     ]
@@ -903,7 +921,15 @@ fn a_picture_in_locked_content_is_not_changed() {
         }
         let after = saved(&mut e);
         assert_ne!(after, source, "{id}");
-        assert_eq!(sdt_bytes(&after, id), sdt_bytes(&source, id), "{id}");
+        /* The number of its file aside: it moves up when that of a picture in
+        front of it goes. */
+        let kept = |xml: &str| {
+            let control = sdt_bytes(xml, id).expect("the control");
+            let (before, file) = control.split_once("r:embed=\"").expect("the picture");
+            let (_, behind) = file.split_once('"').expect("its file");
+            format!("{before}{behind}")
+        };
+        assert_eq!(kept(&after), kept(&source), "{id}");
     }
 }
 

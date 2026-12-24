@@ -109,6 +109,12 @@ fn table_touches(cmd: &Command) -> Option<(&BridgeBlockPath, Vec<TableTouch>)> {
             TableAxis::Columns => (table_path, T::Widths),
         },
         C::AutoFitTable { table_path, .. } => (table_path, T::Widths),
+        C::MoveTableLine {
+            table_path, line, ..
+        } => match line {
+            bridge::TableLine::BehindColumn { .. } => (table_path, T::Widths),
+            bridge::TableLine::UnderRow { row } => (table_path, T::Rows(*row, *row)),
+        },
         C::SortTable {
             table_path,
             from,
@@ -421,6 +427,9 @@ impl Engine {
             path, at, story, ..
         }
         | Command::SetImageAltText {
+            path, at, story, ..
+        }
+        | Command::ReplacePicture {
             path, at, story, ..
         }
         | Command::SetShapeLook {

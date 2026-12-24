@@ -7,12 +7,13 @@
 //! what the run's own text shows, and Word's `mso-bidi-…` / `mso-ansi-…` the
 //! other half where it differs.
 
+use crate::clearing_break::BreakClear;
 use crate::html::{
     color_to_hex, css_background_color, css_color_value, css_font_family, css_font_size_pt,
     push_attr, twips_to_css_pt,
 };
 use crate::html_css::declarations;
-use crate::html_text::push_text;
+use crate::html_text::push_text_clearing;
 use crate::text_ground::{AUTOMATIC, highlight_color, highlight_name};
 use crate::{DocumentTheme, FontFamily, SpanStyle, UnderlineStyle, VertAlign, html_char_style};
 
@@ -30,6 +31,9 @@ pub struct WrittenRun<'a> {
     pub page: bool,
     /// Issue #1060 — the theme its colours name.
     pub theme: Option<&'a DocumentTheme>,
+    /// Issue #1352 — the line breaks of its paragraph that clear a side of the
+    /// page.
+    pub clears: &'a [(u32, BreakClear)],
 }
 
 /// A declaration list being written.
@@ -298,6 +302,7 @@ pub(crate) fn css_look(s: &SpanStyle, text: &str, theme: Option<&DocumentTheme>)
         own: None,
         page: false,
         theme,
+        clears: &[],
     };
     declared_look(run, text)
 }
@@ -310,6 +315,7 @@ pub(crate) fn page_look(s: &SpanStyle, theme: Option<&DocumentTheme>) -> String 
         own: None,
         page: true,
         theme,
+        clears: &[],
     };
     declared_look(run, "")
 }
@@ -376,7 +382,9 @@ pub fn push_run(text: &str, (lo, hi): (usize, usize), run: WrittenRun<'_>, out: 
     let Some(piece) = text.get(lo..hi).filter(|p| !p.is_empty()) else {
         return;
     };
-    wrap(run, piece, out, |out| push_text(text, lo, hi, out));
+    wrap(run, piece, out, |out| {
+        push_text_clearing(text, (lo, hi), run.clears, out);
+    });
 }
 
 /// The look of a paragraph's mark as Word writes it: an `<o:p>` in the

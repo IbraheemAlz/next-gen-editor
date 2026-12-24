@@ -6,8 +6,8 @@ import {
     effectsSeed,
     FIRST_SPACING_PT,
     NO_EFFECTS,
-    UNTOUCHED_EFFECTS,
     withWay,
+    type EffectsDraft,
 } from './fontEffects';
 
 const attrs = (effects: TextAttrs['effects']): TextAttrs => ({ effects }) as TextAttrs;
@@ -55,18 +55,63 @@ describe('the Font dialog effects', () => {
         expect(withWay({ way: 'more', by: 4 }, 'less', 1)).toEqual({ way: 'less', by: 4 });
     });
 
-    /* Issue #917 - "Edit style" opens with nothing said and sends what is. */
-    it('leaves alone what "Edit style" does not touch', () => {
-        const patch = (now: object) =>
-            effectsPatch(UNTOUCHED_EFFECTS, { ...UNTOUCHED_EFFECTS, ...now });
+    /* Issue #917 - a character style may say nothing of any of them. */
+    it('leaves alone what a style does not say', () => {
+        const silent: EffectsDraft = {
+            hidden: 'mixed',
+            scale: undefined,
+            spacing: undefined,
+            position: undefined,
+        };
+        const patch = (now: object) => effectsPatch(silent, { ...silent, ...now });
         expect(patch({})).toBeUndefined();
         expect(patch({ hidden: false })).toEqual({ hidden: false });
         expect(patch({ scale: 100 })).toEqual({ scale_pct: 100 });
         const spacing = withWay(undefined, 'more', FIRST_SPACING_PT);
         expect(patch({ spacing })).toEqual({ spacing_pt: 1 });
         expect(patch({ position: withWay(undefined, 'normal', 3) })).toEqual({ position_pt: 0 });
-        expect(effectsProblem(UNTOUCHED_EFFECTS)).toBeNull();
-        expect(effectsProblem({ ...UNTOUCHED_EFFECTS, scale: 601 })).toContain('Scale');
+        expect(effectsProblem(silent)).toBeNull();
+        expect(effectsProblem({ ...silent, scale: 601 })).toContain('Scale');
+    });
+
+    /* Issue #1344 - what the text does not agree on is an empty box. */
+    it('opens empty where the text differs, and every value is a choice', () => {
+        const flags = { scale: true, spacing: true, position: true } as AttrsMixed;
+        const first = attrs({ hidden: false, scale_pct: 100, spacing_pt: 0, position_pt: 3 });
+        const seed = effectsSeed(first, flags);
+        expect(seed).toEqual({
+            hidden: false,
+            scale: undefined,
+            spacing: undefined,
+            position: undefined,
+        });
+        expect(effectsPatch(seed, seed)).toBeUndefined();
+        expect(effectsProblem(seed, seed)).toBeNull();
+        /* The first letter's own values too. */
+        const normal = {
+            ...seed,
+            scale: 100,
+            spacing: withWay(seed.spacing, 'normal', 1),
+            position: { way: 'more', by: 3 } as const,
+        };
+        expect(effectsPatch(seed, normal)).toEqual({
+            scale_pct: 100,
+            spacing_pt: 0,
+            position_pt: 3,
+        });
+        /* A number typed into the empty box and taken back says nothing. */
+        const emptied = { ...seed, scale: Number.NaN };
+        expect(effectsPatch(seed, emptied)).toBeUndefined();
+        expect(effectsProblem(emptied, seed)).toBeNull();
+        expect(effectsProblem(emptied, NO_EFFECTS)).toContain('Scale');
+        /* One differs, the others are shown. */
+        const some = effectsSeed(first, { scale: true } as AttrsMixed);
+        expect(some).toEqual({
+            hidden: false,
+            scale: undefined,
+            spacing: { way: 'normal', by: 0 },
+            position: { way: 'more', by: 3 },
+        });
     });
 
     it('refuses what Word refuses', () => {

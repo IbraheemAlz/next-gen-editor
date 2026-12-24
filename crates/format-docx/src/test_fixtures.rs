@@ -1699,6 +1699,11 @@ Word's horizontal lines. */
 mod page_marks;
 pub use page_marks::*;
 
+/* Issue #935 — a gradient, a picture or a texture over the page colour. */
+#[path = "test_fixtures_page_fill.rs"]
+mod page_fill;
+pub use page_fill::*;
+
 /* Issue #859 — charts. */
 #[path = "test_fixtures_chart.rs"]
 mod chart;

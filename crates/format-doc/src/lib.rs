@@ -56,6 +56,8 @@ mod borders;
 #[cfg(test)]
 mod bounds_tests;
 mod budget;
+#[cfg(test)]
+mod chapter_page_tests;
 mod cp1252;
 mod crypt;
 #[cfg(test)]
