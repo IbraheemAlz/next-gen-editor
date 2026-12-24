@@ -233,6 +233,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_TEXT_THEME_COLOR: 'setTextThemeColor',
     /* ---- The file's password (#445) ------------------------------------- */
     SET_DOCUMENT_PASSWORD: 'setDocumentPassword',
+    NEW_STYLE: 'newStyle',
+    UPDATE_STYLE: 'updateStyle',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host

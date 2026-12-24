@@ -65,7 +65,7 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
                 const evt = await cmd.getStyleGallery();
                 if (evt.type !== 'STYLE_GALLERY') return;
                 choose(evt.part_of_paragraph ? 'Character' : 'Paragraph');
-                const styles = [...evt.paragraph_styles, ...evt.character_styles];
+                const styles = [...evt.paragraph_styles, ...(evt.character_styles ?? [])];
                 setName(proposedName(styles.map((style) => style.name)));
                 nameBox?.select();
             },
