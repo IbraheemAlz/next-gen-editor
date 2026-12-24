@@ -109,7 +109,9 @@ discipline.
     unit-tested) - and is put back after the zoom's repaint, told by the
     page geometry on `PAINTED` (a zoom repaint keeps `PAINTED.version`), then
     once more a frame later; a chain of requests shares one anchor until
-    the last zoom asked for has painted. `SET_ZOOM` is a `VIEW` command
+    the last zoom asked for has painted. A time limit on a paint counts from
+    the engine's REPLY (#1112): it lays the pages out before it answers.
+    `SET_ZOOM` is a `VIEW` command
     (`reveals_caret: false`), so the #387 / #557 caret reveal never fires
     for a zoom. e2e: `ts/e2e/zoom-anchor.spec.ts`.
   - `src/pageWidth.ts` — issue #737: `createEditorState().pageWidthAt100()`
