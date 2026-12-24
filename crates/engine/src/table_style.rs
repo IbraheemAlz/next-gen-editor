@@ -20,10 +20,11 @@
 //! own `<w:tcPr>` (shading, `<w:tcBorders>`) and the paragraphs' / runs'
 //! direct formatting sit on top.
 //!
-//! Nothing here is ever written: the model keeps only what the source
-//! said, so inherited conditional formatting is never materialised and
-//! the writer stays byte-neutral (`styles.xml` rides the source package
-//! verbatim, `<w:tblLook>` the table's grab bag).
+//! Inherited conditional formatting is never materialised: the model
+//! keeps what the source said and the writer stays byte-neutral. What the
+//! user changes is the reference — `<w:tblStyle>`, `<w:tblLook>` — and, on
+//! the first use of a built-in style, its definition
+//! ([`crate::builtin_table_styles`], issue #864).
 //!
 //! Word-compat rules (clean-room behaviour notes, `plans/cleanroom/
 //! PRD_ONLYOFFICE.md` "Conditional bands"; Microsoft's [MS-OI29500]
@@ -146,10 +147,11 @@ impl RegionSet {
 
 /// `<w:tblLook>` (§17.4.56): which conditional parts of the table's
 /// style apply. Read from either form — the `w:val` hex bitmask and the
-/// ISO 29500 attributes (an attribute wins over the mask). Read-only: the
-/// element rides the table's grab bag verbatim (the `<w:widowControl>` /
-/// `<w:outlineLvl>` pattern), so the writer never spells it from here; a
-/// pasted table mints that bag element itself ([`Self::to_ooxml`]).
+/// ISO 29500 attributes (an attribute wins over the mask). The element
+/// rides the table's grab bag verbatim (the `<w:widowControl>` /
+/// `<w:outlineLvl>` pattern); a changed style option
+/// ([`TableProperties::set_look`]) and a pasted table mint that bag
+/// element ([`Self::to_ooxml`]), nothing else spells it.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[serde(default)]
 pub struct TableLook {

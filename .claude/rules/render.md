@@ -523,6 +523,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
   towards their content (`GridRole::Yields`). Only a fixed-layout host
   narrower than a nested word is overflowed (words are never broken, #7).
   A page-level table keeps its grid as a hard floor (#820).
+- **Stated widths decide an autofit table (issues #625 / #864,
+  `engine-wasm/src/table_widths.rs`).** As soon as `<w:tblW>` or any
+  `<w:tcW>` says something, the columns are what the cells ask (never
+  narrower than their longest word, measured as formatted), `auto` cells
+  follow their content, and the table is as wide as `<w:tblW>` asks, else as
+  its columns together when each asks for a width; it is not stretched to the
+  margins otherwise. A surplus or shortage goes to the columns that asked for
+  nothing first. A table that states nothing keeps the older solve. Both
+  properties are layout inputs of the #379 table key.
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
   `pBdr` borders, `shd` shading and the tracked-mark pilcrow colour are
   not inputs of the TEXT layout, so `paragraph_layout_key` leaves them out
