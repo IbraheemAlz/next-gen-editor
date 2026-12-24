@@ -641,6 +641,8 @@ fn build_table(rows: Vec<RowIn>) -> Table {
             row_band_size: None,
             col_band_size: None,
             cell_spacing: spacing,
+            /* The place of a table beside the text is not read (#185). */
+            position: None,
         },
         rows: out_rows.into(),
         /* Built by the importer: no source bytes to replay. */

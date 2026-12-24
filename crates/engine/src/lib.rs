@@ -540,6 +540,9 @@ mod table_insert;
 pub use table_insert::TableSeed;
 mod table_paste;
 pub use table_paste::copied_cells;
+/// Issue #185 — the place of a table beside which text runs.
+mod table_position;
+pub use table_position::{TableAnchor, TableOffset, TablePosition, TextDistance};
 /// Issue #924 — what the cells say about the widths of the grid columns.
 mod table_columns;
 /// Issue #986 — the grid columns a row skips.
@@ -7635,6 +7638,11 @@ pub struct TableProperties {
     pub row_band_size: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub col_band_size: Option<u32>,
+    /// Issue #185 — `<w:tblpPr>` with `<w:tblOverlap>`: the table stands
+    /// beside the text. Read-only like [`Self::look`]: the elements ride the
+    /// grab bag. `None`: it stands in the flow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<TablePosition>,
     /// Issue #877 — `<w:tblCellSpacing>`: the space every cell keeps around
     /// its own box (its fill and its four lines), so two cells stand twice
     /// that apart. A row may say otherwise ([`RowProperties::cell_spacing`]).
