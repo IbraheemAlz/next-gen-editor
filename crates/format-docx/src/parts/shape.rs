@@ -140,7 +140,10 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
                 ..
             }
         );
-    let Some(source) = source.filter(|s| maybe_external || may_hold_a_shape(s)) else {
+    let is_picture = matches!(&io.kind, InlineKind::Image { rel_id, .. } if !rel_id.is_empty());
+    let Some(source) = source
+        .filter(|s| maybe_external || may_hold_a_shape(s) || (is_picture && may_have_a_look(s)))
+    else {
         return;
     };
     let top = parse(source);
@@ -150,19 +153,22 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
     story into every `<w:txbxContent>` of its object.) */
     let stories = texts(object);
     let text_box = matches!(io.kind, InlineKind::TextBox { .. }) && stories.len() == 1;
+    let reader = Reader {
+        scope,
+        source,
+        text_box,
+    };
     let lowered = if object.is("drawing") {
-        Reader {
-            scope,
-            source,
-            text_box,
-        }
-        .drawing(object)
+        reader.drawing(object)
     } else {
         shape_vml::lower(object, source, scope, types, text_box)
     };
     let Some(mut lowered) = lowered else {
+        let look = is_picture.then(|| reader.look(object)).flatten();
         if maybe_external && let Some(file) = external_file(object, scope) {
             show_as_external(io, file.clone());
+        } else {
+            io.look = look.map(Arc::new);
         }
         return;
     };
@@ -330,6 +336,21 @@ fn may_hold_a_shape(source: &[u8]) -> bool {
     MARKS.iter().any(|m| has(m)) || has(b"<w:object")
 }
 
+/// Issue #1338 — the same for a picture that is more than its file: a border,
+/// something behind it, another outline than its rectangle, a shadow.
+fn may_have_a_look(source: &[u8]) -> bool {
+    const MARKS: [&[u8]; 6] = [
+        b":ln",
+        b":style",
+        b":solidFill",
+        b":gradFill",
+        b":custGeom",
+        b":outerShdw",
+    ];
+    let has = |mark: &[u8]| source.windows(mark.len()).any(|w| w == mark);
+    MARKS.iter().any(|m| has(m)) || (has(b":prstGeom") && !has(b"prst=\"rect\""))
+}
+
 /// `true` when a text box looks exactly like the rectangle the text-box
 /// painter draws on its own, as large as the object.
 pub fn is_plain_box(drawing: &Drawing, story: &TextBoxStory) -> bool {
@@ -353,13 +374,15 @@ pub fn is_plain_box(drawing: &Drawing, story: &TextBoxStory) -> bool {
             width_emu,
             paint: ShapeFill::Solid(color),
             dash,
+            stripes,
             ..
-        }) if dash.is_empty() => Some((*color, *width_emu)),
+        }) if dash.is_empty() && stripes.is_one() => Some((*color, *width_emu)),
         Some(_) => return false,
     };
     shape.geometry.is_rect()
         && shape.frame.rotation == 0
         && shape.text_color.is_none()
+        && shape.shadow.is_none()
         && fill == story.fill
         && outline == story.outline.map(|o| (o.color, o.width_emu))
 }
@@ -607,6 +630,19 @@ impl Reader<'_> {
         }
     }
 
+    /// Issue #1338 — [`InlineObject::look`] of the picture in `object`.
+    fn look(&self, object: &Node) -> Option<Shape> {
+        let place = object.child("inline").or_else(|| object.child("anchor"))?;
+        let pic = place.at(&["graphic", "graphicData", "pic"])?;
+        let mut look = Shape {
+            text: None,
+            text_color: None,
+            ..self.shape(pic, ShapeFrame::default(), None)
+        };
+        look.repair_bounds();
+        (look != Shape::default()).then_some(look)
+    }
+
     /// One `<wps:wsp>`, `<a:sp>`, `<dsp:sp>`, `<wps:cxnSp>` or `<pic:pic>`
     /// standing at `frame`.
     fn shape(&self, sp: &Node, frame: ShapeFrame, group: Option<&ShapeFill>) -> Shape {
@@ -621,6 +657,7 @@ impl Reader<'_> {
             geometry: props.map(geometry).unwrap_or_default(),
             fill,
             line,
+            shadow: props.and_then(|p| theme.shadow(p)),
             text: if own_story { None } else { self.text(sp) },
             text_color: reference("fontRef").and_then(|r| theme.color(r, None)),
             own_story,
@@ -903,3 +940,7 @@ pub(crate) fn font_scale(body: &Node) -> f64 {
 #[cfg(test)]
 #[path = "shape_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "picture_look_tests.rs"]
+mod look_tests;

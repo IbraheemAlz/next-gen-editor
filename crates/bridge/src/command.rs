@@ -16,7 +16,8 @@ use crate::review::{ChangeTarget, MarkupView};
 use crate::shape::{ShapeLookPatch, ShapePreset};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
-    TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
+    TableColumnsPatch, TableLine, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth,
+    TextSeparator,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -2366,6 +2367,49 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         passed: bool,
+    },
+    /// Issue #947 — Insert > Chart: a new chart that shows `data`, in the line
+    /// of the engine's caret, in place of what is selected, with a workbook in
+    /// the document that says the same. A column chart where `data` names no
+    /// kind. In every story a picture goes into; one undo step; recorded in
+    /// review mode. It is selected then: `SetChart`, `ResizeImage` … take
+    /// over. Refused with `OutOfRange` for more than a chart holds.
+    InsertChart {
+        data: ChartData,
+    },
+    /// Issue #1175 — the tables on page `page` (0-based) of the text that is
+    /// being edited, for the pointer: its lines and its rows and columns.
+    /// Answers [`crate::Event::TableFrames`].
+    GetTableFrames {
+        page: u32,
+    },
+    /// Issue #1175 — a line of the table at `table_path` was dragged by `by`
+    /// twips, in reading direction or down. A line between two columns gives
+    /// one what it takes from the other, the last one makes the last column
+    /// and the table wider or narrower, the line under a row makes the row
+    /// higher or lower. No column gets narrower than its longest word (in a
+    /// fixed table: than a letter needs), no row lower than its text. One undo
+    /// step, none when nothing moves. `measured`: what the engine read off the
+    /// page (the columns' widths, or the row's height, in twips); only its own
+    /// journal fills it.
+    MoveTableLine {
+        table_path: BlockPath,
+        line: TableLine,
+        by: i32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        measured: Vec<i32>,
+    },
+    /// Issue #1175 — the rows or columns `from` to `to` of the table at
+    /// `table_path`, picked beside it with the pointer, are the selection:
+    /// whole cells, whatever is merged into them included. Either end may be
+    /// the greater one, and one past the table's last is the last. All rows
+    /// are the whole table. Replies [`crate::Event::SelectionChanged`].
+    SelectTableLines {
+        table_path: BlockPath,
+        axis: crate::TableAxis,
+        from: u32,
+        to: u32,
     },
     /// Issue #1240 — the selected paragraphs go past the block above (`up`) or
     /// below them, in the body, a cell or a story; with the selection inside a

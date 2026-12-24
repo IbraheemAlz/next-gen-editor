@@ -10,7 +10,7 @@ use super::*;
 const ROWS: u32 = 120;
 const COLS: u32 = 3;
 
-fn apply(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn apply(e: &mut Engine, cmd: Command) -> Event {
     use std::task::{Context, Poll, Waker};
     let mut cx = Context::from_waker(Waker::noop());
     let mut answer = Box::pin(e.apply(cmd));
@@ -82,7 +82,7 @@ fn place(pos: &BridgeLogicalPos) -> Option<(u32, u32)> {
 }
 
 /// The selection a reply says, and the caret's rectangle.
-fn selected(
+pub(super) fn selected(
     evt: Event,
 ) -> (
     BridgeLogicalRange,
@@ -102,7 +102,7 @@ fn selected(
     }
 }
 
-fn park(e: &mut Engine, pos: BridgeLogicalPos) -> BridgeRect {
+pub(super) fn park(e: &mut Engine, pos: BridgeLogicalPos) -> BridgeRect {
     let range = BridgeLogicalRange {
         start: pos.clone(),
         end: pos.clone(),
@@ -110,7 +110,7 @@ fn park(e: &mut Engine, pos: BridgeLogicalPos) -> BridgeRect {
     selected(apply(e, Command::SetSelection { range, caret: pos })).3
 }
 
-fn step(e: &mut Engine, direction: MoveDirection) -> BridgeLogicalPos {
+pub(super) fn step(e: &mut Engine, direction: MoveDirection) -> BridgeLogicalPos {
     let cmd = Command::MoveCaret {
         direction,
         extend: false,

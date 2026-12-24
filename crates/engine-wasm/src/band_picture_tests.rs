@@ -84,6 +84,7 @@ fn part_with_pictures(doc: &mut DocumentTree, label: &str, top_emu: i64) -> Vec<
             })),
             source_xml: None,
             drawing: None,
+            look: None,
         });
     }
     doc.media = part.media.clone();

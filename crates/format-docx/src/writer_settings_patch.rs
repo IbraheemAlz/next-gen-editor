@@ -25,8 +25,9 @@
 //!   Word drops the element).
 //!
 //! How the notes are numbered (`<w:footnotePr>` / `<w:endnotePr>`, issue
-//! #1339) goes by the same comparison, child by child: which stories are the
-//! separators stays what the source says.
+//! #1339) goes by the same comparison, child by child. The separators this
+//! save adds to a notes part are named there too, or Word draws its own (issue
+//! #1263); one the file brought along and does not name stays without a name.
 //!
 //! A package without a settings part gets one ([`build_settings_xml`])
 //! only when the document has something to say in it: a toggle that is on,
@@ -37,7 +38,7 @@
 //! relationship the way it adds every other part it mints.
 
 use super::part_edit::{Child, Edit, scan};
-use crate::parts::footnotes::{emit_note_pr, note_pr_children};
+use crate::parts::footnotes::note_pr_children;
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
 use engine::{DocumentProtection, DocumentSettings, NoteProps};
 
@@ -191,9 +192,23 @@ const TOGGLES: [Toggle; 5] = [
 /// The elements that say how the footnotes and the endnotes are numbered.
 const NOTE_PROPS: [&str; 2] = ["w:footnotePr", "w:endnotePr"];
 
+/// The elements of `<w:footnotePr>` / `<w:endnotePr>` (`qname`) that name the
+/// separators `ids`: the last ones in it.
+fn separator_names(qname: &str, ids: &[i32]) -> String {
+    let story = qname.trim_end_matches("Pr");
+    let named = ids.iter().map(|id| format!("<{story} w:id=\"{id}\"/>"));
+    named.collect()
+}
+
 /// The `<w:footnotePr>` / `<w:endnotePr>` element `xml`, which reads as
-/// `source`, made to say `live`.
-fn patch_note_pr(xml: &[u8], qname: &str, source: &NoteProps, live: &NoteProps) -> Option<String> {
+/// `source`, made to say `live`, with `names` ([`separator_names`]) at its end.
+fn patch_note_pr(
+    xml: &[u8],
+    qname: &str,
+    source: &NoteProps,
+    live: &NoteProps,
+    names: String,
+) -> Option<String> {
     let layout = scan(xml, qname.as_bytes())?;
     let place = |child: &Child| match child.qname.as_slice() {
         b"w:pos" => 0,
@@ -212,11 +227,15 @@ fn patch_note_pr(xml: &[u8], qname: &str, source: &NoteProps, live: &NoteProps) 
             edits.extend(old.map(|c| Edit::replace(c, String::new())));
         }
     }
+    if !names.is_empty() {
+        edits.push(layout.insert_after(layout.children.len().checked_sub(1), names));
+    }
     String::from_utf8(layout.apply(xml, edits)?).ok()
 }
 
-/// Issue #354 — the patched `settings.xml` for the live `settings` and the
-/// live `notes` (the footnotes', then the endnotes'), or
+/// Issue #354 — the patched `settings.xml` for the live `settings`, the
+/// live `notes` and the `separators` this save adds (the footnotes', then the
+/// endnotes'), or
 /// `None` when every owned setting still reads as the source part says
 /// (the passthrough keeps the bytes) or the part cannot be patched (it
 /// is then kept as it is — the reader saw the same unreadable part).
@@ -224,6 +243,7 @@ pub(super) fn patch_settings_xml(
     xml: &[u8],
     settings: &DocumentSettings,
     notes: [&NoteProps; 2],
+    separators: [&[i32]; 2],
 ) -> Option<Vec<u8>> {
     let source = parse_settings_xml(xml).ok()?;
     /* What stands in the part from now on: an element, or nothing. */
@@ -241,7 +261,13 @@ pub(super) fn patch_settings_xml(
         changed.push((PROTECTION, element.map(|p| protection_xml(p, strict))));
     }
     let sources = [&source.footnote_props, &source.endnote_props];
-    if changed.is_empty() && notes == sources {
+    let named = [&source.footnote_separators, &source.endnote_separators];
+    let unnamed = [0, 1].map(|kind| {
+        let ids = separators[kind].iter().copied();
+        let ids: Vec<i32> = ids.filter(|id| !named[kind].contains(id)).collect();
+        separator_names(NOTE_PROPS[kind], &ids)
+    });
+    if changed.is_empty() && notes == sources && unnamed.iter().all(String::is_empty) {
         return None;
     }
     let layout = scan(xml, b"w:settings")?;
@@ -266,8 +292,9 @@ pub(super) fn patch_settings_xml(
         );
         edits.extend(element.map(|element| insert(qname, element)));
     }
-    for (qname, (live, source)) in NOTE_PROPS.into_iter().zip(notes.into_iter().zip(sources)) {
-        if live == source {
+    for (kind, names) in unnamed.into_iter().enumerate() {
+        let (qname, live, source) = (NOTE_PROPS[kind], notes[kind], sources[kind]);
+        if live == source && names.is_empty() {
             continue;
         }
         /* Of several the reader takes the last. */
@@ -275,16 +302,22 @@ pub(super) fn patch_settings_xml(
         edits.push(match children.rfind(|c| c.qname == qname.as_bytes()) {
             Some(child) => {
                 let element = xml.get(child.start..child.end)?;
-                Edit::replace(child, patch_note_pr(element, qname, source, live)?)
+                Edit::replace(child, patch_note_pr(element, qname, source, live, names)?)
             }
-            None => {
-                let mut element = String::new();
-                emit_note_pr(qname, live, &mut element);
-                insert(qname, element)
-            }
+            None => insert(qname, note_pr(qname, live, &names)),
         });
     }
     layout.apply(xml, edits)
+}
+
+/// A `<w:footnotePr>` / `<w:endnotePr>` of the settings; empty when it has
+/// nothing to say.
+fn note_pr(qname: &str, props: &NoteProps, names: &str) -> String {
+    if names.is_empty() && props.is_empty() {
+        return String::new();
+    }
+    let children = note_pr_children(props).concat();
+    format!("<{qname}>{children}{names}</{qname}>")
 }
 
 const PROTECTION: &str = "w:documentProtection";
@@ -342,8 +375,8 @@ fn protection_xml(protection: &DocumentProtection, strict: bool) -> String {
 /// carrying every owned toggle that is on and every other setting the tree
 /// holds: its protection (issue #447), what the document's tab stops go by (its own `<w:defaultTabStop>`
 /// and `<w:decimalSymbol>`, issues #639 / #881), its hyphenation, how it
-/// numbers its notes (`notes`: the footnotes', then the endnotes') and what
-/// it is laid out by (issue #1001: one that names no mode opens in Word as a
+/// numbers its notes (`notes`: the footnotes', then the endnotes'), the
+/// `separators` this save gives them and what it is laid out by (issue #1001: one that names no mode opens in Word as a
 /// Word 2007 document). So a document whose package was lost in a crash
 /// recovery, or that never had one (an imported `.doc`, issue #873), is saved
 /// as it lays out. In schema order; `None` when there is nothing to say (no
@@ -352,6 +385,7 @@ fn protection_xml(protection: &DocumentProtection, strict: bool) -> String {
 pub(super) fn build_settings_xml(
     settings: &DocumentSettings,
     notes: [&NoteProps; 2],
+    separators: [&[i32]; 2],
 ) -> Option<String> {
     let mut children: Vec<(&str, String)> = TOGGLES
         .iter()
@@ -387,12 +421,10 @@ pub(super) fn build_settings_xml(
         super::push_escaped_attr(&sign.to_string(), &mut val);
         children.push((qname, format!("<{qname} w:val=\"{val}\"/>")));
     }
-    for (qname, props) in NOTE_PROPS.into_iter().zip(notes) {
-        if !props.is_empty() {
-            let mut xml = String::new();
-            emit_note_pr(qname, props, &mut xml);
-            children.push((qname, xml));
-        }
+    for (kind, qname) in NOTE_PROPS.into_iter().enumerate() {
+        let names = separator_names(qname, separators[kind]);
+        let xml = note_pr(qname, notes[kind], &names);
+        children.extend((!xml.is_empty()).then_some((qname, xml)));
     }
     let compat = compat_children(settings);
     if !compat.is_empty() {

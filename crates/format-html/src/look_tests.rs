@@ -3,6 +3,7 @@
 //! `ts/e2e/html-export.spec.ts`'s part.
 
 use crate::{to_html, to_html_fragment};
+use engine::drawing::{Shape, ShapeFill, ShapeLine};
 use engine::{
     Alignment, AutoSpacing, Block, BorderStroke, BorderStyle, CellBorders, DocumentTree,
     FloatAlign, FloatAnchor, FloatOffset, FontFamily, HPosition, Indent, InlineKind, InlineObject,
@@ -359,6 +360,7 @@ fn a_look_is_shown_in_a_cell_a_note_and_a_box() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     let title = |text: &str| Block::Paragraph(para(&doc, "Title", text, ParaProperties::default()));
     let mut host = para(
@@ -581,8 +583,15 @@ fn the_page_has_its_colour() {
 /// Issue #1089.
 #[test]
 fn a_picture_stands_beside_the_text_with_its_border() {
-    let line = "<w:drawing><pic:spPr><a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"C00000\"/>\
-                </a:solidFill></a:ln></pic:spPr></w:drawing>";
+    let line = ShapeLine {
+        width_emu: 19_050,
+        paint: ShapeFill::Solid([0xC0, 0, 0, 255]),
+        ..ShapeLine::default()
+    };
+    let look = Shape {
+        line: Some(line),
+        ..Shape::default()
+    };
     let anchor = FloatAnchor {
         wrap: WrapKind::Square,
         position_h: HPosition {
@@ -602,8 +611,9 @@ fn a_picture_stands_beside_the_text_with_its_border() {
             framing: Default::default(),
         },
         anchor: Some(Box::new(anchor)),
-        source_xml: Some(line.into()),
+        source_xml: None,
         drawing: None,
+        look: Some(look.into()),
     };
     let exported = |picture: &InlineObject| {
         let paragraph = Paragraph {
@@ -631,7 +641,7 @@ fn a_picture_stands_beside_the_text_with_its_border() {
         body: vec![Block::Paragraph(Paragraph::default())],
         ..TextBoxStory::default()
     };
-    picture.source_xml = None;
+    picture.look = None;
     picture.kind = InlineKind::TextBox {
         width_emu: 952_500,
         height_emu: 95_250,

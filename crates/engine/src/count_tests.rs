@@ -25,6 +25,7 @@ fn image(at: u32, rel: &str) -> InlineObject {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     }
 }
 

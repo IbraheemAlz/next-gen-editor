@@ -35,6 +35,7 @@ fn object(at: u32, kind: InlineKind) -> InlineObject {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     }
 }
 

@@ -37,6 +37,46 @@ paths:
 - **Saving.** A child of `tblPr` / `trPr` / `tcPr` that becomes modelled is added to `ct_tbl::*_child_is_modeled` AND written through `PrChildren`; a set the user changed keeps the source bytes of its other lines (`adopt_container`).
 - **On the clipboard** (`engine/src/html_table.rs`) what a table says itself and what its style gave it travel apart (`data-nge-…` keys, `style-…` ones): a paste that knows the style states only the first. The columns a row skips are Word's placeholder cells.
 
+- **The pointer at a table (#1175).** Where its lines are says the engine, `GET_TABLE_FRAMES { page }`
+  (`engine-wasm/src/table_frames.rs`): the boxes of that page alone, a table in a cell behind its host, only of the text
+  being edited. The shell asks once per page and layout, when the pointer moves there (`ts/src/state/table-frames.ts`),
+  never per move and never behind a key. What is under the pointer is decided in `table-lines.ts` beside it (pure).
+  - A press ON a line decides nothing (`ts/src/input/table-pointer.ts` keeps it): across the line it drags, along it it
+    marks text from where it came down, let go it is the press it would have been. One command when the button comes up.
+  - A line between two columns gives one what it takes from the other, the last one changes the table's width, both as in
+    Word for the web (`engine/src/table_lines.rs`). Then every cell states its width; AutoFit stays as it was, so a
+    column that fits its contents stops at its longest word, which a trial layout says (`column_drag`). A row is never
+    lower than its text. The sizes come off the page: journalled resolved.
+  - A heading shown again names the real row: its lines move it, but it is no row to pick. A row that a page cuts has no
+    line to drag under any of its parts: its rest is as high as its text, whatever height is stated (#1357).
+  - A drag is formatting like any other: recorded in review mode (`apply_table_format`). Where the document may not be
+    changed (protection, the Original view) no line is there for the pointer (`TableFrames.fixed`); picking always works.
+  - `SELECT_TABLE_LINES` is about the stored document, rows a review view hides included; `to` past the end is the end. It
+    states the rectangle itself: where rows skip columns, the two corners would say less.
+  - A picture or a text box over the table and the brush of the Format Painter come first, a finger scrolls. No lines in a
+    text box and in turned cells (#1358). e2e: `table-mouse.spec.ts`.
+
+## Tables beside the text (#185)
+
+A table with `<w:tblpPr>` (`TableProperties::position`, a read-only view: the bytes stay in the grab bag) stands where the
+file puts it, whole on one page, and the text runs around it as around a picture.
+
+- **It belongs to the paragraph BEHIND it (§17.4.57).** The body's loop hands it to the paginator with that paragraph's id
+  (`stand_beside`); it waits (`paginate/side_tables.rs`, part of a `FlowPoint`) until the page on which the paragraph begins
+  is closed, and is then a block of that page right in front of it. So painting, clicks, PDF, mirror and fields need no rule
+  for it. Never put one into `page.floats` as well: it would be painted twice.
+- **`PageDecor::beside` says which blocks they are** and what each takes from the text; `wrap::objects` gives them to the
+  wrap loop with the floats. A walk that asks what stands above or below a block leaves them out (`page_hit_claims`).
+- **What cannot stand beside text is in the flow, box for box as before:** the ONE list is the head of `engine-wasm`
+  `floating_table.rs` (#1364). One the wrap loop cannot hold still goes there too (`WrapCutout::TABLES_IN_FLOW`).
+- One measured from its paragraph goes to the next page with it when it ends below the text; one measured from the page or
+  its margins stays on the sheet. A table of the flow begins below it. `w:jc` and `w:tblInd` do not move it.
+- **Keys:** Up and Down go from the text into it only where the sticky x is over it, and through it to its end
+  (`LineColumn::beside`); Left and Right follow the document.
+- What decides about it reaches past its own block (its paragraph can be several blocks further on): such a table ends no
+  neighbour's search in `incremental_layout.rs` (`holds`).
+- Not measured in Word: #1364 lists what.
+
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
 - **Insert Table goes where the ENGINE's caret is (issues #600 / #754 / #771 / #779 / #759, oracle epic #733).** The toolbar sends `Command::InsertTableAtCaret { rows, cols }` (no position: the shell's mirror lagged a click); `InsertTable { at }` stays the explicit block-position form. `DocumentTree::insert_table_at_caret` (`engine/src/table_insert.rs`): a caret inside a paragraph's text splits it around the table, at a paragraph's start the table goes above it, at its end (an empty paragraph included — Google Docs keeps it, owner rule) below it; a section-ending paragraph keeps the table in its section. Every new table's grid divides `text_area_at` (the section column, or the cell a nested table lands in — never the old 6 765-twip constant), its paragraphs take a `TableSeed` (the insertion point's typing formatting on their marks; a right-to-left insertion paragraph by the layout's resolved direction → `<w:bidiVisual/>` + `<w:bidi/>` cells), and a cell minted into an existing table (Tab row, Insert Row / Column, split) takes the seed of its donor cell's end (`TableSeed::like_cell_end`, inside `cell_formatted_like`). Enter at the very start of the first cell of a table with no paragraph in front of it in its container inserts an empty paragraph above the table (`paragraph_above_leading_table`, hooked in `do_split_paragraph`). Native: `table_insert_tests.rs`, `insert_table_at_caret_tests.rs`; e2e: `insert-table-at-caret.spec.ts` (`burst` `{ click }` pins the click-then-toolbar race).

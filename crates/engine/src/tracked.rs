@@ -1232,8 +1232,11 @@ impl DocumentTree {
             that now follows the table. */
             (true, Some(p)) => {
                 let end = LogicalPos::new(path_at(idx - 1), p.text.len() as u32);
-                self.tracked_split_paragraph(end, author, date)
-                    .insert_table_seeded(path_at(idx), rows, cols, seed)
+                let mut out = self
+                    .tracked_split_paragraph(end, author, date)
+                    .insert_table_seeded(path_at(idx), rows, cols, seed);
+                out.keep_ends_with_text(self, &path_at(idx - 1), &path_at(idx + 1));
+                out
             }
             (true, None) => {
                 /* No paragraph in front: the escape paragraph is new

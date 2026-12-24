@@ -5,20 +5,21 @@
 
 use crate::boxes::{Point, Size};
 use crate::drawing::{DrawingImage, DrawingItem};
-use crate::shape_geometry::{PathFill, outline};
+use crate::shape_geometry::{OutlinePath, PathFill, outline};
+use crate::shape_shadow::shadow;
 use crate::vector::{
     GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,
     VectorStroke, normalized_stops,
 };
 use engine::drawing::{
-    ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, OnResize, Shape, ShapeFill,
-    ShapeFrame, ShapeLine, ShapeLineCap, ShapeLineJoin, Turns,
+    ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, LineStripes, OnResize,
+    Shape, ShapeFill, ShapeFrame, ShapeGeometry, ShapeLine, ShapeLineCap, ShapeLineJoin, Turns,
 };
 use std::borrow::Cow;
 use std::sync::Arc;
 
 /// The line a width of zero asks for: as thin as can be drawn (¼ pt).
-const HAIRLINE_EMU: i64 = 3_175;
+pub(crate) const HAIRLINE_EMU: i64 = 3_175;
 
 /// The narrowest line an arrow head still grows with (2 pt): thinner lines
 /// all carry the head of this one.
@@ -115,19 +116,26 @@ pub fn paint_shape(shape: &Shape, px: f64) -> ShapePaint {
         frame.height_emu as f64,
         px,
     );
-    let mut items = Vec::new();
+    let mut items: Vec<DrawingItem> = shadow(shape, px).into_iter().collect();
     if let ShapeFill::Picture { key, crop } = &shape.fill {
-        items.push(DrawingItem::Image(DrawingImage {
+        let image = DrawingItem::Image(DrawingImage {
             media_key: key.clone(),
             rect: [0.0, 0.0, size.width, size.height],
             crop: *crop,
             transform,
             washout: false,
-        }));
+        });
+        match inside(&shape.geometry, &out.paths, transform) {
+            Some(cut) => items.extend([DrawingItem::ClipPath(cut), image, DrawingItem::Unclip]),
+            None => items.push(image),
+        }
     }
     let fill = paint(&shape.fill, size);
     let stroke = shape.line.as_ref().and_then(|l| stroke(l, size, px));
-    let mut push = |path: VectorPath, fill: Option<VectorPaint>, stroke: Option<VectorStroke>| {
+    let mut push_at = |path: VectorPath,
+                       fill: Option<VectorPaint>,
+                       stroke: Option<VectorStroke>,
+                       transform: Transform| {
         let item = PathItem {
             path,
             fill,
@@ -140,9 +148,27 @@ pub fn paint_shape(shape: &Shape, px: f64) -> ShapePaint {
             items.push(DrawingItem::Path(Arc::new(item)));
         }
     };
-    for p in out.paths {
+    let stripes = shape.line.as_ref().map(|l| stripes(shape, l, px));
+    for (i, p) in out.paths.into_iter().enumerate() {
         let fill = fill.as_ref().and_then(|f| lit(f, p.fill));
         let stroke = stroke.as_ref().filter(|_| p.stroke);
+        if let (Some(s), Some(stripes)) = (stroke, &stripes)
+            && !stripes.is_empty()
+            && is_closed(p.path.segs())
+        {
+            push_at(p.path, fill, None, transform);
+            for stripe in stripes {
+                let own = VectorStroke {
+                    width: s.width * stripe.share,
+                    ..s.clone()
+                };
+                if let Some(path) = stripe.paths.get(i) {
+                    push_at(path.clone(), None, Some(own), stripe.place.then(transform));
+                }
+            }
+            continue;
+        }
+        let mut push = |path, fill, stroke| push_at(path, fill, stroke, transform);
         let heads = match (stroke, shape.line.as_ref()) {
             (Some(s), Some(line)) => arrow_heads(&p.path, line, s.width, px),
             _ => None,
@@ -184,6 +210,89 @@ pub fn paint_shape(shape: &Shape, px: f64) -> ShapePaint {
     }
 }
 
+/// Issue #869 — what the picture that fills a shape is cut to: the faces of its
+/// outline. `None` for a rectangle, and for an outline without a face (a
+/// line): the picture shows whole.
+fn inside(
+    geometry: &ShapeGeometry,
+    paths: &[OutlinePath],
+    transform: Transform,
+) -> Option<Arc<PathItem>> {
+    if matches!(geometry, ShapeGeometry::Preset { name, .. } if name == "rect") {
+        return None;
+    }
+    let (path, count) = faces(paths);
+    (!path.is_empty()).then(|| {
+        Arc::new(PathItem {
+            path,
+            fill: None,
+            /* Faces that lie over each other are one inside. */
+            even_odd: count == 1,
+            stroke: None,
+            transform,
+        })
+    })
+}
+
+/// The faces of an outline in one path, and how many there are.
+pub(crate) fn faces(paths: &[OutlinePath]) -> (VectorPath, usize) {
+    let mut path = VectorPath::new();
+    let mut count = 0;
+    for face in paths.iter().filter(|p| p.fill != PathFill::None) {
+        path.append(&face.path);
+        count += 1;
+    }
+    (path, count)
+}
+
+/// One of the lines that share the width of a compound one.
+struct Stripe {
+    /// The paths of the outline it follows, one for each of the shape's.
+    paths: Vec<VectorPath>,
+    /// From that outline's box into the shape's.
+    place: Transform,
+    /// Its own part of the width.
+    share: f32,
+}
+
+/// Issue #1338 — the lines of a compound one (`<a:ln cmpd>`), each along the
+/// outline of a box as much larger or smaller as it lies outside or inside the
+/// middle. None for a single line. The standard names the kinds, not how wide
+/// their parts are: these are shares of the whole, not measured in Word.
+fn stripes(shape: &Shape, line: &ShapeLine, px: f64) -> Vec<Stripe> {
+    /* How far outside the middle, how wide. */
+    let lines: &[(f64, f32)] = match line.stripes {
+        LineStripes::One => &[],
+        LineStripes::Double => &[(1.0 / 3.0, 1.0 / 3.0), (-1.0 / 3.0, 1.0 / 3.0)],
+        LineStripes::ThickThin => &[(0.2, 0.6), (-0.4, 0.2)],
+        LineStripes::ThinThick => &[(0.4, 0.2), (-0.2, 0.6)],
+        LineStripes::Triple => &[
+            (5.0 / 12.0, 1.0 / 6.0),
+            (0.0, 1.0 / 3.0),
+            (-5.0 / 12.0, 1.0 / 6.0),
+        ],
+    };
+    let (w, h) = (shape.frame.width_emu as f64, shape.frame.height_emu as f64);
+    lines
+        .iter()
+        .map(|&(outside, share)| {
+            let by = outside * line.width_emu.max(HAIRLINE_EMU) as f64;
+            let side = |v: f64| (v + 2.0 * by).max(0.0);
+            let around = outline(&shape.geometry, side(w), side(h), px);
+            Stripe {
+                paths: around.paths.into_iter().map(|p| p.path).collect(),
+                place: Transform::translate((-by * px) as f32, (-by * px) as f32),
+                share,
+            }
+        })
+        .collect()
+}
+
+/// `true` when every line of the path comes back to where it began.
+fn is_closed(segs: &[PathSeg]) -> bool {
+    subpaths(segs).all(|sub| matches!(sub.last(), Some(PathSeg::Close)))
+}
+
 /// The centre of a frame in the drawing's space, px.
 fn transform_centre(f: &ShapeFrame, px: f64) -> Point {
     Point {
@@ -194,7 +303,7 @@ fn transform_centre(f: &ShapeFrame, px: f64) -> Point {
 
 /// From the frame's own box (top-left corner at 0, 0) into the drawing:
 /// mirrored, then turned about its centre.
-fn frame_transform(f: &ShapeFrame, px: f64) -> Transform {
+pub(crate) fn frame_transform(f: &ShapeFrame, px: f64) -> Transform {
     let framing = f.framing();
     if framing.is_upright() {
         return Transform::translate((f.x_emu as f64 * px) as f32, (f.y_emu as f64 * px) as f32);
@@ -585,3 +694,7 @@ fn head_path(end: ArrowHead, tip: Point, dir: Point, unit: f32, width: f32) -> H
 #[cfg(test)]
 #[path = "shape_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "shape_look_tests.rs"]
+mod look_tests;

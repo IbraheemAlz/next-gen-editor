@@ -60,10 +60,23 @@ impl Engine {
             path: at.path,
             offset: placed,
         };
-        let tree = self.recorded_insertion(tree, &doc, &front, OBJECT_LEN);
+        self.commit_new_object(tree, &doc, front, said)
+    }
+
+    /// `tree` is `before`, the document or the story that is edited, with a
+    /// new object at `front`: recorded in review mode, one undo step, and the
+    /// object is selected.
+    pub(super) fn commit_new_object(
+        &mut self,
+        tree: DocumentTree,
+        before: &DocumentTree,
+        front: BridgeLogicalPos,
+        said: &str,
+    ) -> Event {
+        let tree = self.recorded_insertion(tree, before, &front, OBJECT_LEN);
         let tree = shown_insertion(tree, &front, OBJECT_LEN);
         let behind = BridgeLogicalPos {
-            offset: placed + OBJECT_LEN as u32,
+            offset: front.offset + OBJECT_LEN as u32,
             ..front
         };
         let edited = match self.active_story.part() {

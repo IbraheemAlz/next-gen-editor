@@ -44,12 +44,15 @@ pub struct SettingsPart {
     /// w:name="compatibilityMode">`.
     pub compatibility_mode: Option<u32>,
     /// Issue #80 — document-level `<w:footnotePr>` (position, number
-    /// format / start / restart). The `<w:footnote w:id>` separator
-    /// references inside it are not modelled (the stories carry their
-    /// own `w:type`).
+    /// format / start / restart).
     pub footnote_props: engine::NoteProps,
     /// Issue #80 — document-level `<w:endnotePr>`.
     pub endnote_props: engine::NoteProps,
+    /// Issue #1263 — the `<w:footnote w:id>` in `<w:footnotePr>`: the stories
+    /// of the notes part that are the separators.
+    pub footnote_separators: Vec<i32>,
+    /// The `<w:endnote w:id>` in `<w:endnotePr>`.
+    pub endnote_separators: Vec<i32>,
     /// Issue #355 — `<w:themeFontLang>`: the languages whose scripts pick
     /// the theme's supplemental `<a:font script>` entries.
     pub theme_font_lang: engine::ThemeFontLang,
@@ -71,6 +74,9 @@ pub struct SettingsPart {
     pub remove_personal_information: bool,
     pub remove_date_and_time: bool,
 }
+
+/// The schema allows three (CT_FtnDocProps, CT_EdnDocProps).
+const MAX_NAMED_SEPARATORS: usize = 8;
 
 /// Issue #345 — lift `<w:documentProtection>`'s attributes (both the
 /// transitional `w:hash` / `w:salt` / `w:cryptSpinCount` /
@@ -177,12 +183,26 @@ pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
                 note_scope = None;
             }
             Event::Empty(e) | Event::Start(e) if note_scope.is_some() => {
-                let props = match note_scope {
-                    Some(engine::NoteKind::Footnote) => &mut out.footnote_props,
-                    _ => &mut out.endnote_props,
+                let (props, named, separator): (_, _, &[u8]) = match note_scope {
+                    Some(engine::NoteKind::Footnote) => (
+                        &mut out.footnote_props,
+                        &mut out.footnote_separators,
+                        b"w:footnote",
+                    ),
+                    _ => (
+                        &mut out.endnote_props,
+                        &mut out.endnote_separators,
+                        b"w:endnote",
+                    ),
                 };
                 let name = e.name();
-                crate::parts::footnotes::apply_note_pr_child(name.as_ref(), &e, props);
+                if name.as_ref() != separator {
+                    crate::parts::footnotes::apply_note_pr_child(name.as_ref(), &e, props);
+                } else if named.len() < MAX_NAMED_SEPARATORS {
+                    let id = e.attributes().flatten().find(|a| a.key.as_ref() == b"w:id");
+                    let id = id.and_then(|a| a.unescape_value().ok()?.trim().parse::<i32>().ok());
+                    named.extend(id);
+                }
             }
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:defaultTabStop" => {
                 /* Issue #407 — `ST_TwipsMeasure` through the measure
