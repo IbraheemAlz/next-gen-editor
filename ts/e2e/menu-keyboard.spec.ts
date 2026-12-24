@@ -187,11 +187,13 @@ test('#682 Styles menu: keyboard-only, active item first, Enter applies, Escape 
     await expect(normal).toHaveAttribute('aria-checked', 'true');
 
     /* Issue #658 — the seeded document defines no style: the menu offers
-       Word's latent built-ins (Normal, Heading 1-3, Title, Subtitle, then
-       Heading 4-9 under "More styles"), which carry no edit button until
-       applying one materializes it (#785), so ArrowDown goes style to
-       style (the style / edit-button order of a document's own styles is
-       covered by style-gallery.spec.ts). */
+       Word's latent built-ins (Normal, No Spacing, Heading 1-3, Title,
+       Subtitle, then Heading 4-9 under "More styles"), which carry no edit
+       button until applying one materializes it (#785), so ArrowDown goes
+       style to style (the style / edit-button order of a document's own
+       styles is covered by style-gallery.spec.ts). */
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitemradio', { name: 'No Spacing' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
     const h1 = page.getByRole('menuitemradio', { name: 'Heading 1' });
     await expect(h1).toBeFocused();
