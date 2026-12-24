@@ -87,6 +87,26 @@ paths:
   table style, a paragraph style and a character style toggle each other (`char_styles::over_level_below`); an explicit off in a
   style leaves the value below, one `basedOn` chain does not toggle itself, docDefaults' on stays, the run's own is absolute.
 
+- **A style of one's own (#1298 / #1299) is made from the LOOK of the text, never from its runs** (`engine/src/own_styles.rs`,
+  `NewStyle` / `UpdateStyle`). Property by property (`UNITS`; a test holds the table to `SpanStyle`: a new field gets a row): of
+  the characters what all the text a reader sees agrees on, of the paragraph all it says itself. Language, script direction,
+  hidden text and the highlight are no look and stay with the text; "Update" leaves the paragraph's direction out too. What is
+  only read (kerning, ligatures) gets no row: a definition could not say it, and page and file would part.
+  - **The text the look is from looks the same afterwards, to the letter** (`settled`): what the style gives goes from the text,
+    what it cannot give here stays (bold in a style of bold text switches it off, a table's style may lie between). All other
+    text of an updated style follows it.
+  - The id is the Latin letters and digits of the name, else `Style1`, free over ALL tables, the opened file and what text names;
+    a name Word has for a style of its own is taken, whatever its case. The writer marks such a style `w:customStyle`.
+  - Only the text's change is recorded in review mode. A definition changed in a header or a note reaches the body
+    (`with_story_edit` compares the style tables).
+  - The first paragraph a reader sees of the selection is the one the style is made from; a bare caret is its paragraph, for a
+    character style its word, and counts what is armed for typing.
+  - A paragraph that comes into a style hands it the formatting of ALL its text, so locked content anywhere in it refuses the
+    command (`Engine::styled_targets`, asked by `control_gate`); a character style and an update of the style it is in already
+    are about the selected text alone.
+  - In the menu each row has a list of its own (`StyleRow`: "…", right click, forward arrow), opened UNDER the row: the menu
+    scrolls and would cut off one beside it. A new thing to do with a style is an item there.
+
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
 - **Hidden text (`<w:vanish/>`) is not there for the reader and never lost unseen (issue #857).** WHICH bytes are hidden is ONE rule, `engine::HiddenText` (`engine/src/hidden_text.rs`, over the text-style cascade: a paragraph, character or table style can hide text, a run can show itself again), and the text a reader sees is `VisibleText` (both offset maps). Whoever shows, counts or hands out text goes through it: layout (`.claude/rules/render.md`), the a11y mirror, `to_plain_text` (the word count DOES count hidden words, #788), both clipboard flavours and the HTML export (`DocumentTree::without_hidden_text`), the PDF, the TOC, note numbering. A new reader of `Paragraph::text` whose result a user sees or takes away (Find and Replace: `find::SeenParagraph`) must do the same. In the editor every logical step (arrows, words, Backspace / Delete, selection ends) walks `hidden_view::CaretWalk`, never `p.text`: hidden text beside a character is crossed with it, a wholly hidden paragraph is no stop, a delete removes exactly what was seen (hidden text BETWEEN deleted visible text goes with it, at the selection's edge it stays — Word). Text put beside hidden text shows: a new text door calls `shown_insertion` (in the model `DocumentTree::with_shown_text`; or `shown_split`; `paste_lines` shows its lines itself), else what the user types inherits `vanish` and disappears. Whether a caret stands at the start or end of its paragraph is asked of `VisibleText::{at_start, past_hidden_tail}`, never `offset == 0` or `== text.len()`: an arrow or a click stores it beside the hidden text. HTML from elsewhere (issue #981, `engine/src/html_hidden.rs`, before anything reads the markup): what its page does not display (`display:none`, the `hidden` attribute) stays out as a whole, Word's `display:none;mso-hide:all` comes in as hidden text. The Font dialog's Hidden box is `TextAttrsPatch.effects` (`engine-wasm/src/text_effects.rs`); a selection across hidden text reads `AttrsMixed.hidden`, and clearing the box brings it back. That box is the only tool that reads hidden text: the toolbar's look and its mixed states, the toggles and the Format Painter read what of the selection shows (`Engine::first_shown`, `attrs_mixed_over`, `range_flags`, `copy_formatting`), unless nothing else is selected. Whether a run HAS a toggle is one question for the buttons and for a press, `RangeFlags::of`, over the cascade with the table's style; each button that switches has its own field in `AttrsMixed` (#308). Not built yet: a "Show hidden text" view (#910) and Word's join of a paragraph whose mark alone is hidden with the next one (#911). e2e: `hidden-text.spec.ts`; native: `hidden_text_tests.rs`, `hidden_view_tests.rs`, `text_effects_tests.rs`.

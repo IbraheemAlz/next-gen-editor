@@ -8,11 +8,11 @@
  * edge stays exactly as each paragraph has it. An Apply without an edit sends
  * nothing.
  */
-import { createEffect, createSignal, type Component } from 'solid-js';
+import { createEffect, createUniqueId, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createBorderDraft } from './borderDraft';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { t } from './language';
 import { ParagraphBorderEditor } from './ParagraphBorderEditor';
 
@@ -31,26 +31,18 @@ export const ParagraphBordersDialog: Component<ParagraphBordersDialogProps> = (
         state.paragraphBorders,
         state.paragraphBordersMixed,
     );
-    const [error, setError] = createSignal<string | null>(null);
+    const formId = createUniqueId();
+    const answer = createAnswer(() => props.onClose());
 
     createEffect(() => {
-        if (props.open) setError(null);
+        if (props.open) answer.say('');
     });
 
-    const apply = async () => {
+    const apply = () => {
         const edit = draft.edit();
-        try {
-            if (edit) {
-                const evt = await cmd.setParagraphBorders(edit.borders, undefined, edit.edges);
-                if (evt.type === 'ERROR') {
-                    setError(refusalText(evt));
-                    return;
-                }
-            }
-            props.onClose();
-        } catch (e) {
-            setError(String(e));
-        }
+        void answer.send(
+            () => edit && cmd.setParagraphBorders(edit.borders, undefined, edit.edges),
+        );
     };
 
     return (
@@ -66,26 +58,42 @@ export const ParagraphBordersDialog: Component<ParagraphBordersDialogProps> = (
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
-                        onClick={() => void apply()}
+                        type="submit"
+                        form={formId}
+                        disabled={answer.busy()}
+                        onPointerDown={answer.newPress}
+                        onKeyDown={answer.newPress}
                     >
                         {t('Apply')}
                     </button>
                 </>
             }
         >
-            <form class="nge-form" onSubmit={(e) => e.preventDefault()}>
+            <form
+                id={formId}
+                class="nge-form"
+                noValidate
+                onKeyDown={answer.newPress}
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    apply();
+                }}
+            >
                 <div class="nge-form__row nge-form__row--block">
                     <span class="nge-form__label">{t('Borders')}</span>
                     <ParagraphBorderEditor
                         value={draft.borders()}
                         mixed={draft.mixed()}
-                        onChange={draft.change}
+                        onChange={(next, edges) => {
+                            answer.say('');
+                            draft.change(next, edges);
+                        }}
+                        onRefused={answer.refuse}
                     />
                 </div>
-                {error() && (
+                {answer.problem() && (
                     <div class="nge-form__hint" role="alert" style={{ color: 'var(--nge-color-danger)' }}>
-                        {error()}
+                        {answer.problem()}
                     </div>
                 )}
             </form>

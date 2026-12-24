@@ -21,10 +21,9 @@ import {
 } from '@nge/core';
 import { choices, contents, referenceTypes, typeName } from './crossReferenceModel';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer, createQuestion } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
-import { oneAtATime } from './oneAtATime';
 import { protectionGate } from './protectionGate';
 import './References.css';
 
@@ -45,16 +44,21 @@ export const CrossReferenceDialog: Component<CrossReferenceDialogProps> = (props
     const [content, setContent] = createSignal<ReferenceContent>('Text');
     const [link, setLink] = createSignal(true);
     const [index, setIndex] = createSignal(0);
-    const [message, setMessage] = createSignal('');
 
     const offered = createMemo(() => choices(type(), targets(), bookmarks()));
     const chosen = () => offered()[index()];
     const blocked = () => gate.locked() || chosen() === undefined;
 
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const answer = createAnswer(close);
+
     const choose = (next: string) => {
         setType(next);
         setIndex(0);
-        setMessage('');
+        answer.say('');
         const offers = contents(next);
         if (!offers.some((o) => o.content === content()) && offers[0])
             setContent(offers[0].content);
@@ -76,27 +80,19 @@ export const CrossReferenceDialog: Component<CrossReferenceDialogProps> = (props
             (open) => {
                 if (!open) return;
                 setIndex(0);
-                setMessage('');
-                void read();
+                answer.say('');
             },
         ),
     );
+    const told = createQuestion(() => props.open, read);
 
-    const close = () => {
-        props.onClose();
-        focusEditorInput();
-    };
-
-    const insert = oneAtATime(async () => {
-        const choice = chosen();
-        if (blocked() || choice === undefined) return;
-        const evt = await cmd.insertReference(choice.to, content(), link());
-        if (evt.type === 'ERROR') {
-            setMessage(refusalText(evt));
-            return;
-        }
-        close();
-    });
+    const insert = () =>
+        answer.send(async () => {
+            await told();
+            const choice = chosen();
+            if (blocked() || choice === undefined) return false;
+            return cmd.insertReference(choice.to, content(), link());
+        });
 
     return (
         <Dialog
@@ -193,7 +189,7 @@ export const CrossReferenceDialog: Component<CrossReferenceDialogProps> = (props
                     {t('Insert as hyperlink')}
                 </label>
                 <p class="nge-form__message" id={`${id}-message`} role="status">
-                    {message() || (offered().length === 0 ? t('The document has none yet.') : '')}
+                    {answer.problem() || (offered().length === 0 ? t('The document has none yet.') : '')}
                 </p>
             </form>
         </Dialog>

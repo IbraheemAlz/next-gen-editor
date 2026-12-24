@@ -18,7 +18,10 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 
 /// The export through the dispatcher: `(pdf, pages, notes)`.
 fn export(e: &mut Engine, conformance: PdfConformance) -> (Vec<u8>, u32, Vec<ExportNote>) {
-    match block_on(e.apply(Command::ExportPdf { conformance })) {
+    match block_on(e.apply(Command::ExportPdf {
+        conformance,
+        page_background: None,
+    })) {
         Event::PdfExported {
             bytes,
             pages,
@@ -67,6 +70,7 @@ fn note(kind: ExportNoteKind, count: u32, formats: &[&str]) -> ExportNote {
         count,
         formats: formats.iter().map(|f| (*f).to_string()).collect(),
         characters: vec![],
+        fonts: vec![],
     }
 }
 
@@ -117,6 +121,7 @@ fn blank_places_are_counted_per_kind() {
             note(ExportNoteKind::PictureDamaged, 1, &[]),
             ExportNote {
                 characters: vec!["\u{1F600}".into(), "\u{1F601}".into()],
+                fonts: vec![],
                 ..note(ExportNoteKind::TextNotDrawable, 2, &[])
             },
         ]

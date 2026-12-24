@@ -34,6 +34,7 @@ export interface BorderEditorProps {
     onChange: (next: CellLines) => void;
     /** Unique prefix for input ids so two editors can coexist. */
     idPrefix: string;
+    onRefused: (why: string) => void;
 }
 
 export const BorderEditor: Component<BorderEditorProps> = (props) => {
@@ -57,7 +58,7 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
 
     return (
         <div class="nge-borders">
-            <LinePen pen={pen} idPrefix={props.idPrefix} />
+            <LinePen pen={pen} idPrefix={props.idPrefix} onRefused={props.onRefused} />
 
             <div class="nge-borders__diagram" role="group" aria-label={t('Edges')}>
                 <div class="nge-borders__presets">

@@ -738,6 +738,11 @@ pub fn builtin_table_style_name(id: &str) -> Option<String> {
     Builtin::parse(id).map(Builtin::name)
 }
 
+/// Whether one of the built-in table styles is named `name`.
+pub(crate) fn is_builtin_table_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(TABLE_NORMAL_NAME) || Builtin::named(name).is_some()
+}
+
 /// The accent `id` is drawn in (`0`: neutral), for a built-in that comes
 /// in accents.
 pub fn builtin_table_accent(id: &str) -> Option<u8> {

@@ -1709,6 +1709,11 @@ pub use chart::*;
 mod notes;
 pub use notes::*;
 
+/* Issue #1306 — documents that bring their fonts along. */
+#[path = "test_fixtures_embedded_fonts.rs"]
+mod embedded_fonts;
+pub use embedded_fonts::*;
+
 /* Issue #1190 — controls that show a value of a data part. */
 #[path = "test_fixtures_bound.rs"]
 pub mod bound;

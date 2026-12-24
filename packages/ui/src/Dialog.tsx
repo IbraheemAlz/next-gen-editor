@@ -24,6 +24,7 @@ import {
 import { Portal } from 'solid-js/web';
 import { createFocusTrap } from './focusTrap';
 import { t } from './language';
+import { numberKeys } from './numberKeys';
 import './Dialog.css';
 
 export interface DialogProps {
@@ -62,7 +63,8 @@ export const Dialog: ParentComponent<DialogProps> = (props) => {
         if (!props.open) return;
         if (props.dismissOnEsc === false) return;
         const handler = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
+            /* While an input method writes, the key is about its letters. */
+            if (e.key === 'Escape' && !e.isComposing) {
                 e.preventDefault();
                 props.onClose();
             }
@@ -105,6 +107,7 @@ export const Dialog: ParentComponent<DialogProps> = (props) => {
                 <div
                     class="nge-dialog-overlay"
                     onMouseDown={onBackdropMouseDown}
+                    onBeforeInput={numberKeys}
                     onInput={() => (entered = true)}
                 >
                     <div

@@ -37,6 +37,7 @@
 //! 32000-1 allows only on `CIDFontType2`).
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use subsetter::GlyphRemapper;
 
 /// Outline flavour of an sfnt font program — decides the PDF font type.
@@ -62,6 +63,15 @@ impl Outlines {
     }
 }
 
+/// Issue #632 — whether a PDF can hold the font: it needs `glyf` or `CFF `
+/// outlines. A `CFF2` font has neither; labelled TrueType it made the file
+/// unreadable.
+pub fn can_embed(face_data: &[u8]) -> bool {
+    [*b"glyf", *b"CFF "]
+        .into_iter()
+        .any(|tag| sfnt_table(face_data, tag).is_some())
+}
+
 #[cfg(test)]
 thread_local! {
     /// Test hook: make [`subset_program`] reject every face on this thread,
@@ -75,6 +85,11 @@ thread_local! {
 pub(crate) enum GlyphCodes {
     /// Full embedding — the code is the shaped glyph id.
     Identity,
+    /// Issue #631 — full embedding of a CID-keyed `CFF ` program: a reader
+    /// looks a code up in the program's charset, so the code of glyph `g` is
+    /// the CID the charset gives it. A glyph without one gets CID 0
+    /// (`.notdef`), never the code of another glyph.
+    Cids(Vec<u16>),
     /// Subset embedding — glyphs renumbered in first-use order.
     Subset(GlyphRemapper),
 }
@@ -85,12 +100,31 @@ impl GlyphCodes {
         Self::Subset(GlyphRemapper::new())
     }
 
+    /// The codes of the whole program of `face_data`.
+    pub(crate) fn whole(face_data: &[u8]) -> Self {
+        use rustybuzz::ttf_parser::{GlyphId, cff};
+        let program = match Outlines::detect(face_data) {
+            Outlines::Cff => sfnt_table(face_data, *b"CFF ").and_then(cff::Table::parse),
+            Outlines::TrueType => None,
+        };
+        /* `glyph_cid` answers for a CID-keyed program alone. */
+        match program {
+            Some(p) if p.glyph_cid(GlyphId(0)).is_some() => Self::Cids(
+                (0..p.number_of_glyphs())
+                    .map(|g| p.glyph_cid(GlyphId(g)).unwrap_or(0))
+                    .collect(),
+            ),
+            _ => Self::Identity,
+        }
+    }
+
     /// The code for a glyph that is about to be SHOWN — for a subset this
     /// assigns the next new id on first use, which is how the used-glyph
     /// set is collected.
     pub(crate) fn code_for_show(&mut self, gid: u16) -> u16 {
         match self {
             Self::Identity => gid,
+            Self::Cids(cids) => cids.get(usize::from(gid)).copied().unwrap_or(0),
             Self::Subset(r) => r.remap(gid),
         }
     }
@@ -106,6 +140,11 @@ impl GlyphCodes {
         let map = map?;
         Some(match self {
             Self::Identity => map.clone(),
+            Self::Cids(cids) => map
+                .iter()
+                .filter_map(|(&gid, chars)| Some((*cids.get(usize::from(gid))?, chars.clone())))
+                .filter(|&(cid, _)| cid != 0)
+                .collect(),
             Self::Subset(r) => map
                 .iter()
                 .filter(|&(&gid, _)| gid != 0)
@@ -167,10 +206,9 @@ pub(crate) fn subset_program(
 
 /// The pre-#327 full embedding: the whole font file, byte-identical to the
 /// old output for a TrueType face. A CFF face embeds its bare `CFF `
-/// program; with the identity codes this mode emits that is exact for a
-/// name-keyed CFF (ISO 32000-1 §9.7.4.2: its CIDs are used as GIDs) — the
-/// `.otf` norm. A CID-keyed CFF (CJK `.otf`) would need its charset's CIDs
-/// as codes; only reachable when the subsetter rejects such a face.
+/// program, shown through [`GlyphCodes::whole`]: the glyph ids of a name-keyed
+/// CFF (ISO 32000-1 §9.7.4.2: its CIDs are used as GIDs), the charset's CIDs
+/// of a CID-keyed one.
 pub(crate) fn full_program(face_data: &[u8]) -> FontProgram {
     let outlines = Outlines::detect(face_data);
     let data = match outlines {
@@ -218,6 +256,53 @@ pub(crate) fn cid_set_bytes(num_glyphs: u16) -> Vec<u8> {
 /// The table `tag` of an sfnt font (the first face of a collection) —
 /// a bounds-checked table-directory lookup, nothing more.
 pub(crate) fn sfnt_table(data: &[u8], tag: [u8; 4]) -> Option<&[u8]> {
+    data.get(sfnt_range(data, tag)?)
+}
+
+/// The big-endian number at `at` in a table.
+pub(crate) fn be16(table: &[u8], at: usize) -> Option<u16> {
+    let bytes = table.get(at..at.checked_add(2)?)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
+pub(crate) fn be32(table: &[u8], at: usize) -> Option<u32> {
+    let bytes = table.get(at..at.checked_add(4)?)?;
+    Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// The font file `data` (the first face of a collection) with `replaced` in the
+/// place of its own tables of those names. Its checksums are zero: this is what
+/// the subsetter reads, never what is embedded.
+pub(crate) fn with_tables(data: &[u8], replaced: &[([u8; 4], Vec<u8>)]) -> Option<Vec<u8>> {
+    let directory = match data.get(..4)? {
+        b"ttcf" => be32(data, 12)? as usize,
+        _ => 0,
+    };
+    let head = data.get(directory..directory.checked_add(12)?)?;
+    let count = usize::from(be16(head, 4)?);
+    let mut out = head.to_vec();
+    let mut tables: Vec<u8> = Vec::with_capacity(data.len());
+    let start = 12 + count * 16;
+    for i in 0..count {
+        let record = directory + 12 + i * 16;
+        let tag: [u8; 4] = data.get(record..record + 4)?.try_into().ok()?;
+        let table = match replaced.iter().find(|(name, _)| *name == tag) {
+            Some((_, table)) => table,
+            None => sfnt_table(data, tag)?,
+        };
+        out.extend(tag);
+        out.extend([0; 4]);
+        out.extend(u32::try_from(start + tables.len()).ok()?.to_be_bytes());
+        out.extend(u32::try_from(table.len()).ok()?.to_be_bytes());
+        tables.extend(table);
+        tables.resize(tables.len().next_multiple_of(4), 0);
+    }
+    out.extend(tables);
+    Some(out)
+}
+
+/// Where in `data` that table stands.
+pub(crate) fn sfnt_range(data: &[u8], tag: [u8; 4]) -> Option<Range<usize>> {
     let slice = |at: usize, len: usize| data.get(at..at.checked_add(len)?);
     let be32 = |at: usize| -> Option<usize> {
         slice(at, 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
@@ -231,7 +316,9 @@ pub(crate) fn sfnt_table(data: &[u8], tag: [u8; 4]) -> Option<&[u8]> {
     for i in 0..usize::from(count) {
         let rec = dir.checked_add(12 + i * 16)?;
         if slice(rec, 4)? == tag {
-            return slice(be32(rec + 8)?, be32(rec + 12)?);
+            let at = be32(rec + 8)?;
+            let end = at.checked_add(be32(rec + 12)?)?;
+            return (end <= data.len()).then_some(at..end);
         }
     }
     None

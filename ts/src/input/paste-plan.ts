@@ -14,13 +14,15 @@
  *   image" in a browser (which also writes `<img src="https://…">`: a web
  *   address the editor does not download, #614) and a lone picture copied
  *   from Word (`<img src="file:///…">` + the picture's bytes).
+ * - Several picture files copied in the file manager go in together, like
+ *   files that are dropped (#1179).
  * - Otherwise the HTML, else the plain text.
  *
- * A picture the editor cannot take is REFUSED here, never sent: over the
- * clipboard budget (`MAX_CLIPBOARD_MEDIA_BYTES`, the HTML door's bound) or
- * not one of the formats every browser decodes. The refusal is reported
- * like the HTML door's left-behind pictures (#616). */
-import { MAX_CLIPBOARD_MEDIA_BYTES } from '@nge/core/paste-notes';
+ * A picture the editor cannot take is REFUSED here, never sent: larger than
+ * `INSERT_IMAGE` takes (`MAX_PICTURE_BYTES`) or not one of the formats every
+ * browser decodes. The refusal is reported like the HTML door's left-behind
+ * pictures (#616). */
+import { MAX_PICTURE_BYTES } from '@nge/core/picture-files';
 import type { PictureSkipReason } from '../engine/types';
 
 /** The picture formats a paste inserts (`engine::media::EMBEDDABLE_IMAGE_TYPES`). */
@@ -53,8 +55,9 @@ export interface PasteFlavours {
     html: string;
     /** `text/plain` (`''` when absent). */
     plain: string;
-    /** The picture files / items, in clipboard order: MIME type and size. */
-    images: ReadonlyArray<{ type: string; size: number }>;
+    /** The picture files / items, in clipboard order: MIME type and size, and
+     *  the name of a file. */
+    images: ReadonlyArray<{ type: string; size: number; name?: string }>;
 }
 
 export type PastePlan =
@@ -64,6 +67,8 @@ export type PastePlan =
     | { kind: 'too-much' }
     /** Insert `images[index]` as a picture. */
     | { kind: 'image'; index: number }
+    /** Insert them all: files, each a picture of its own. */
+    | { kind: 'image-files' }
     /** The clipboard is a picture the editor cannot take. */
     | { kind: 'refuse-image'; reason: PictureSkipReason }
     | { kind: 'none' };
@@ -103,9 +108,13 @@ export function planPaste(f: PasteFlavours, forcePlain = false): PastePlan {
     if (forcePlain) return planText(f.plain);
     const hasText = f.plain.trim() !== '' || htmlVisibleText(f.html) !== '';
     if (f.images.length > 0 && !hasText && !htmlCarriesPictureData(f.html)) {
+        /* What the browser made of a picture that is no file is called
+           `image.png`, and it is ONE picture in however many formats. */
+        const isFile = ({ name }: { name?: string }) => !!name && !/^image\.\w+$/.test(name);
+        if (f.images.length > 1 && f.images.some(isFile)) return { kind: 'image-files' };
         const index = f.images.findIndex((im) => isPasteImageType(im.type));
         if (index < 0) return { kind: 'refuse-image', reason: 'UNSUPPORTED_FORMAT' };
-        if (f.images[index]!.size > MAX_CLIPBOARD_MEDIA_BYTES) {
+        if (f.images[index]!.size > MAX_PICTURE_BYTES) {
             return { kind: 'refuse-image', reason: 'TOO_LARGE' };
         }
         return { kind: 'image', index };

@@ -82,7 +82,7 @@ impl FilledColumns {
 pub(super) fn deepest_bottom(blocks: &[LayoutBlock]) -> f32 {
     blocks
         .iter()
-        .map(|b| b.origin().y + b.size().height)
+        .map(|b| b.origin().y + b.depth())
         .fold(0.0, f32::max)
 }
 

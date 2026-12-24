@@ -10,6 +10,7 @@ pub mod chart;
 pub mod comments;
 pub mod core_props;
 pub mod document;
+pub mod embedded_fonts;
 pub mod endnotes;
 pub(crate) mod external_picture;
 pub mod footer;

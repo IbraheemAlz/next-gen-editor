@@ -29,7 +29,7 @@ export interface ToolbarNumberProps {
     value: number | undefined;
     unit: MeasureUnit;
     step: number;
-    /** The limits, points. */
+    /** The limits of its arrows, points. */
     min: number;
     max: number;
     disabled: boolean;
@@ -45,7 +45,8 @@ export const ToolbarNumber: Component<ToolbarNumberProps> = (props) => {
     const draft = createDraftInput((raw) => {
         /* What the box shows is rounded: it goes back only when edited. */
         if (raw === shown()) return;
-        const pt = typedPoints(raw, props.unit, props.min, props.max);
+        /* Beyond the limits the engine refuses, and the toast says so. */
+        const pt = typedPoints(raw, props.unit, -Infinity, Infinity);
         return pt === undefined ? undefined : props.onCommit(pt);
     });
     createEffect(() => {

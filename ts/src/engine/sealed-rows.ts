@@ -9,7 +9,8 @@
  * may store nothing it lives in the page's memory, and a reload loses it.
  *
  * What everybody can still see: that there is a log, when it was written, how
- * long its rows are, and the content key of the source package. And a browser
+ * long its rows are, and the content keys of the source package and of the
+ * pictures (whoever has the same picture knows it again). And a browser
  * that can bring a closed tab back keeps the tab's `sessionStorage` on the disk
  * as long as it can.
  *

@@ -75,14 +75,18 @@ interface DragState {
     /** Tab-stop index in the local copy, when kind is `tab-move`. */
     tabIndex?: number;
     /** Where the pointer took hold of it, client px. */
-    fromX?: number;
+    fromX: number;
     /** Live position in pt relative to content-area leading edge. */
     livePt: number;
     /** Whether the drag is below the ruler strip — triggers remove on release. */
     discard: boolean;
+    /** It went further than a hand slips in a click. */
+    moved?: boolean;
 }
 
 const HANDLE_HIT_PX = 14;
+/** A press that moved less is a click. */
+const SLIP_PX = 4;
 
 /* Cycle order for tab kinds when clicking an existing marker. */
 const TAB_CYCLE: BridgeTabKind[] = ['Left', 'Center', 'Right', 'Decimal', 'Bar'];
@@ -411,7 +415,8 @@ export const Ruler: Component<RulerProps> = (props) => {
         const discard =
             e.clientY > rect.bottom + HANDLE_HIT_PX ||
             e.clientY < rect.top - HANDLE_HIT_PX;
-        setDrag({ ...d, livePt: pt, discard });
+        const moved = d.moved || Math.abs(e.clientX - d.fromX) > SLIP_PX;
+        setDrag({ ...d, livePt: pt, discard, moved });
         if (d.kind === 'tab-move' && d.tabIndex !== undefined) {
             const stops = localStops();
             if (stops) {
@@ -431,6 +436,8 @@ export const Ruler: Component<RulerProps> = (props) => {
         setDrag(null);
         const range = state.selection();
         if (!range) return;
+        /* A click on a handle takes hold of it and lets it go. */
+        if (d.kind !== 'tab-add' && d.kind !== 'tab-move' && !d.moved) return;
         switch (d.kind) {
             case 'first-line': {
                 /* The pointer stands in the text area; a first line indents
@@ -527,7 +534,7 @@ export const Ruler: Component<RulerProps> = (props) => {
         const pt = clientXToContentPt(e.clientX, rect);
         /* Outside content area = no-op. */
         if (pt < 0 || pt > contentWidthPt()) return;
-        setDrag({ kind: 'tab-add', livePt: pt, discard: false });
+        setDrag({ kind: 'tab-add', fromX: e.clientX, livePt: pt, discard: false });
     };
 
     const onHandlePointerDown = (
@@ -538,16 +545,15 @@ export const Ruler: Component<RulerProps> = (props) => {
         e.preventDefault();
         if (gate.locked()) return;
         /* Seed `livePt` at the marker's CURRENT content-pt (not 0) so the
-         * handle does not snap to the leading edge on grab, and a plain
-         * click with no drag commits the same value — no pixel drift. The
-         * first pointermove overwrites this with the pointer position. */
+         * handle does not snap to the leading edge on grab. The first
+         * pointermove overwrites this with the pointer position. */
         const initialPt =
             kind === 'first-line'
                 ? currentStartPt() + currentFirstLinePt()
                 : kind === 'left-indent'
                   ? currentStartPt()
                   : contentWidthPt() - currentEndPt();
-        setDrag({ kind, livePt: initialPt, discard: false });
+        setDrag({ kind, fromX: e.clientX, livePt: initialPt, discard: false });
     };
 
     const onTabPointerDown = (e: PointerEvent, index: number, stop: BridgeTabStop) => {
@@ -574,7 +580,7 @@ export const Ruler: Component<RulerProps> = (props) => {
     const onTabPointerUp = (e: PointerEvent, index: number) => {
         const d = drag();
         if (!d || d.kind !== 'tab-move') return;
-        const moved = Math.abs(e.clientX - (d.fromX ?? e.clientX)) > 4;
+        const moved = Math.abs(e.clientX - d.fromX) > SLIP_PX;
         /* `moved` is HORIZONTAL only. A drag straight DOWN to remove the stop
          * has no horizontal delta, so without the `d.discard` guard it would
          * be mistaken for a click (kind-cycle) and cancel the removal. When

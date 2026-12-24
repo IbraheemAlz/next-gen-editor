@@ -10,15 +10,21 @@ use swash::scale::{ScaleContext, StrikeWith};
 /// One glyph's picture and where it stands around the pen, in em (y up from
 /// the baseline).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ColorGlyph {
-    pub png: &'static [u8],
+pub struct ColorGlyph<'f> {
+    /// Bytes of the font file.
+    pub png: &'f [u8],
     pub left: f32,
     pub bottom: f32,
     pub width: f32,
     pub height: f32,
 }
 
-impl ColorGlyph {
+impl ColorGlyph<'_> {
+    /// Its place alone, for one who keeps the picture in another form.
+    pub fn place(self) -> ColorGlyph<'static> {
+        ColorGlyph { png: &[], ..self }
+    }
+
     /// `[x, y, width, height]` of the picture for a pen at (`x`, `y`) in a
     /// y-down space, `px_size` px to the em; (x, y) is its top left corner.
     /// `x_scale` widens it from the pen on, as it does a letter (`<w:w>`,
@@ -44,11 +50,11 @@ pub struct ColorBitmap {
 impl LoadedFont {
     /// The largest picture the face has for `gid`; `None` for a glyph without
     /// one, and for a face that is not a colour face ([`Self::is_color`]).
-    pub fn color_glyph(&self, gid: u16) -> Option<ColorGlyph> {
+    pub fn color_glyph(&self, gid: u16) -> Option<ColorGlyph<'_>> {
         if !self.is_color() {
             return None;
         }
-        let face = Face::parse(self.data_static(), 0).ok()?;
+        let face = Face::parse(self.data(), 0).ok()?;
         let (gid, largest) = (GlyphId(gid), u16::MAX);
         let tables = face.tables();
         let image = tables
@@ -73,7 +79,7 @@ impl LoadedFont {
         if !self.is_color() {
             return None;
         }
-        let face = FontRef::from_index(self.data_static(), 0)?;
+        let face = FontRef::from_index(self.data(), 0)?;
         let mut context = ScaleContext::new();
         let mut scaler = context.builder(face).build();
         let image = scaler.scale_color_bitmap(gid, StrikeWith::LargestSize)?;

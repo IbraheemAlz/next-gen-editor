@@ -501,7 +501,11 @@ export function App() {
         if (settle.type === 'ERROR') {
             console.error('[boot] settle repaint failed:', settle.message);
         }
-        window.__paintIdle = true;
+        /* Issue #1179 — and the pictures on it are decoded. */
+        const idle = () => {
+            window.__paintIdle = true;
+        };
+        client.picturesPainted().then(idle, idle);
         /* Issue #330 — generation 0 can also be a recovery (a carried-over reload). */
         if (generation > 0 || client.lastRecovery !== undefined) {
             window.__recovered = true;
