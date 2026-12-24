@@ -573,6 +573,10 @@ mod table_props;
 pub use table_props::{
     AutoFit, CellPropsEdit, ColumnPropsEdit, RowPropsEdit, SharedTableProps, TablePropsEdit,
 };
+/// Issue #1175 — a line of a table that is dragged.
+mod table_lines;
+#[cfg(test)]
+mod table_lines_tests;
 #[cfg(test)]
 mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.

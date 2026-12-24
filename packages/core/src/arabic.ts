@@ -2860,6 +2860,8 @@ export const ENGINE_ARABIC: Words = {
     'Cell borders updated': 'تم تحديث حدود الخلية',
     'Rows distributed evenly': 'تم توزيع الصفوف بالتساوي',
     'Columns distributed evenly': 'تم توزيع الأعمدة بالتساوي',
+    'Column width changed': 'تم تغيير عرض العمود',
+    'Row height changed': 'تم تغيير ارتفاع الصف',
     'Table fitted to its contents': 'تمت ملاءمة الجدول لمحتوياته',
     'Table fitted to the page width': 'تمت ملاءمة الجدول لعرض الصفحة',
     'Column widths fixed': 'تم تثبيت عرض الأعمدة',
