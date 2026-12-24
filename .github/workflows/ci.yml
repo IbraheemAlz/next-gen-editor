@@ -55,13 +55,19 @@ jobs:
       - name: cargo test
         run: cargo test --workspace --release
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       # Issue #321 — `engine-wasm`'s `fuzz-native` feature is off by default
       # (and never built into the wasm artifact), so the step above
       # collects ZERO of the tests gated on it: the only native tests that
       # drive real `Command`s through `Engine::apply` (the fuzz-surface
       # smoke test, the `OpenDocument.defaults` bridge tests). Run them
-      # explicitly and assert the count so a future `cfg` slip that
-      # silently drops them to 0 goes red instead of green. (Since #318
+      # explicitly; `gated-tests.mjs` (issue #699) reads from the sources
+      # which tests those are and fails when the log lacks one, so a `cfg`
+      # slip that silently drops them goes red instead of green. (Since #318
       # `tools/corpus-native` depends on the feature, so feature
       # unification turns it on for the `--workspace` step too — this
       # step stays the guaranteed, counted run.)
@@ -69,19 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test -p engine-wasm --release --features fuzz-native 2>&1 | tee fuzz-native-test.log
-          # The feature-gated tests specifically (the ungated ones alone
-          # already pass 289 tests, so a bare "N passed" cannot catch the
-          # gate going dark).
-          for t in fuzz_native_surface_drives_engine_end_to_end \
-                   open_document_bridge_defaults_page_size_letter_reaches_the_parser \
-                   open_document_bridge_widow_control_false_reproduces_pinned_pre_95_fingerprints \
-                   fuzz_native_click_then_type_recovers_without_a_snapshot \
-                   fuzz_native_replay_rebuilds_the_same_undo_steps; do
-            if ! grep -q "tests::$t ... ok" fuzz-native-test.log; then
-              echo "::error::feature-gated test $t did not run / pass"
-              exit 1
-            fi
-          done
+          node tools/lib/gated-tests.mjs crates/engine-wasm/src fuzz-native fuzz-native-test.log
 
       # Issue #287 — both harnesses are documented gates and run by every
       # local merge gate; nothing in CI ran them, so a rustybuzz shaping
@@ -265,6 +259,11 @@ jobs:
         # this exact trap: the workspace lockfile lives at the repo root).
         run: pnpm install --frozen-lockfile
 
+      # Issue #1052 - vitest and Playwright strip the types without looking at
+      # them. This reads them all: `packages/`, `ts/src` and `ts/e2e`.
+      - name: Check TypeScript types
+        run: pnpm -r tsc
+
       # Issue #332 - the TypeScript unit tests (vitest, node environment,
       # fake-indexeddb): event-log scoring / GC / write-confirm, EngineClient
       # trap handling, recoveryNotices, dev-hook gating. Seconds, no browser
@@ -273,9 +272,18 @@ jobs:
         run: pnpm -r test
 
       - name: Run Playwright e2e suite
+        id: e2e
         env:
           CI: 'true'
-        run: cd ts && pnpm exec playwright test --reporter=line
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/report.json
+        run: cd ts && pnpm exec playwright test --reporter=line,json
+
+      # Issue #699 - with the one retry (`retries` in playwright.config.ts) a
+      # race that is lost now and then ends green. The job stays green, the
+      # tests are named in a warning and in the job summary.
+      - name: Report flaky tests
+        if: ${{ !cancelled() && steps.e2e.outcome != 'skipped' }}
+        run: node tools/lib/ci-report.mjs flaky ts/test-results/report.json
 
       - name: Upload Playwright test results on failure
         if: failure()
@@ -400,6 +408,26 @@ jobs:
           path: tools/visual-diff/diff
           if-no-files-found: ignore
 
+      # Issue #699 - the guard of #54 asks whether the page is really on the
+      # screen, which a headless Chrome cannot answer (the spec skips itself
+      # there): a window on a virtual screen can.
+      - name: First paint in a window
+        id: first-paint
+        continue-on-error: true
+        env:
+          HEADFUL: '1'
+        run: |
+          set +e -u -o pipefail
+          LOG="$RUNNER_TEMP/first-paint.log"
+          timeout 180 xvfb-run --auto-servernum pnpm --dir ts exec playwright test first-paint \
+            --headed --retries=0 --reporter=line 2>&1 | tee "$LOG"
+          FP=${PIPESTATUS[0]}
+          echo "first-paint exit=$FP"
+          if [ "$FP" -ne 0 ]; then
+            node tools/lib/ci-report.mjs failed first-paint "ten fresh loads in a window, exit $FP" "$LOG"
+            exit 1
+          fi
+
       # Issue #393 (resolves the open half of #322) — veraPDF on the runner,
       # so both pdf-validate steps run the REAL PDF/A conformance checks
       # instead of the structural-only fallback. The CLI is the official
@@ -508,15 +536,17 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           VISUAL_DIFF: ${{ steps.visual-diff.outcome }}
+          FIRST_PAINT: ${{ steps.first-paint.outcome }}
           PDF_VALIDATE: ${{ steps.pdf-validate.outcome }}
           PDF_VALIDATE_NATIVE: ${{ steps.pdf-validate-native.outcome }}
         run: |
           set -u
           bad=()
           [ "$VISUAL_DIFF" = failure ] && bad+=(visual-diff)
+          [ "$FIRST_PAINT" = failure ] && bad+=(first-paint)
           [ "$PDF_VALIDATE" = failure ] && bad+=(pdf-validate)
           [ "$PDF_VALIDATE_NATIVE" = failure ] && bad+=(pdf-validate-native)
-          echo "visual-diff=$VISUAL_DIFF pdf-validate=$PDF_VALIDATE pdf-validate-native=$PDF_VALIDATE_NATIVE"
+          echo "visual-diff=$VISUAL_DIFF first-paint=$FIRST_PAINT pdf-validate=$PDF_VALIDATE pdf-validate-native=$PDF_VALIDATE_NATIVE"
           if [ "${#bad[@]}" -gt 0 ]; then
             node tools/lib/ci-report.mjs verdict "${bad[@]}"
             exit 1

@@ -34,7 +34,7 @@ pub fn page_border_box(
     let space = |e: &Option<engine::BorderStroke>| {
         e.as_ref().map_or(0.0, |s| {
             let half = border_thickness(s, BorderUnits::layout(scale)) as f32 / 2.0;
-            f32::from(s.space_pt.unwrap_or(0).min(31)) * scale + half
+            f32::from(s.space_pt.unwrap_or(0).min(engine::MAX_BORDER_SPACE_PT)) * scale + half
         })
     };
     let (x0, y0, x1, y1) = match borders.offset_from {

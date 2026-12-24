@@ -9,7 +9,8 @@ paths:
 
 - **A note or a text box in a cell or a header is patched alone (#216):** `A11yPatch::UpdateRegion { index, id }` names it by
   the id of its region, wherever it stands inside node `index`; the elements around it stay, and with them the reader's
-  place. A new field of `A11yTable` / `A11yCell` / `A11yStory` is compared in `changed_regions` (destructured whole).
+  place. A new field of `A11yTable` / `A11yCell` / `A11yStory` is compared in `only_regions` (destructured whole). What
+  else changed in a table goes as its rows (`A11yPatch::Rows`, #1071).
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

@@ -23,6 +23,20 @@
     border-radius: 1px;
 }
 
+/* Word's first row. */
+.nge-color__automatic {
+    justify-content: flex-start;
+    width: 100%;
+}
+
+.nge-color__ink {
+    box-sizing: border-box;
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-sm);
+}
+
 .nge-color__grid {
     display: grid;
     grid-template-columns: repeat(8, 22px);

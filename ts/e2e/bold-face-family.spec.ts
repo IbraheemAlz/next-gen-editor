@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
+import { toldSelection, watchSelection } from './helpers/selection';
 
 /* Issue #707 — bold text that names no font stays in the script's DECLARED
  * default family (`fonts.json` `defaults_by_script`: Latin -> Liberation
@@ -68,12 +69,7 @@ async function loadBoldVariant(page: Page, id: string, file: string): Promise<vo
  *  document a user makes or opens does), every `SELECTION_CHANGED` recorded,
  *  the hidden textarea focused. */
 async function emptyDocument(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const w = window as any;
-        w.__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') w.__boldSel = e;
-        });
-    });
+    await watchSelection(page);
     await page.locator(INPUT).focus();
     await page.keyboard.press('Control+a');
     await page.keyboard.press('Backspace');
@@ -89,7 +85,7 @@ interface SlotFormat {
 /** The engine's latest selection read-back, after every posted command. */
 async function slots(page: Page): Promise<{ latin: SlotFormat; complex_script: SlotFormat }> {
     await settle(page);
-    return page.evaluate(() => (window as any).__boldSel.slot_formats);
+    return (await toldSelection(page)).slot_formats;
 }
 
 /** The font ids whose glyphs the document's PDF export embeds. */

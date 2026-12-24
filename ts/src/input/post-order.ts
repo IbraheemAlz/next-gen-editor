@@ -1,0 +1,82 @@
+/* Issue #675 — what is typed behind a paste goes behind it.
+ *
+ * The engine takes commands in the order they are posted, and a key posts its
+ * own at once. A paste often cannot: a picture file is read and measured first,
+ * and without a `paste` event (the Paste button) the browser is asked for the
+ * clipboard. So a paste takes its PLACE in the order when it is asked for and
+ * posts there later; what the keys post meanwhile waits behind it.
+ *
+ * Never for long. A browser may ask the user for leave first, and a question
+ * nobody answers must not hold the keyboard: after `LONGEST_WAIT_MS` the keys go
+ * ahead, and the paste goes where the caret is by then. */
+
+/** How long a place that nothing came to keeps the others waiting. */
+export const LONGEST_WAIT_MS = 2_000;
+
+type Post<T> = () => Promise<T>;
+
+/** A place in the order. */
+export interface Place {
+    /** Post here: at once when nothing in front is still awaited. */
+    run<T>(post: Post<T>): Promise<T>;
+    /** Nothing more comes here: whatever waits behind it goes. */
+    leave(): void;
+}
+
+export interface PostOrder {
+    /** Post now, or behind the paste that is still reading. */
+    run<T>(post: Post<T>): Promise<T>;
+    /** Take a place now, to post in it later. */
+    place(): Place;
+    /** Whether a post would have to wait. */
+    readonly waiting: boolean;
+}
+
+interface Row {
+    readonly posts: Array<() => void>;
+    open: boolean;
+}
+
+export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
+    const rows: Row[] = [];
+
+    /** Everything up to the first place that is still awaited, its own posts
+     *  included. */
+    const go = (): void => {
+        for (let row = rows[0]; row !== undefined; row = rows[0]) {
+            for (const post of row.posts.splice(0)) post();
+            if (row.open) return;
+            rows.shift();
+        }
+    };
+    const add = <T>(row: Row, post: Post<T>): Promise<T> => {
+        if (rows[0] === row || !rows.includes(row)) return post();
+        return new Promise<T>((resolve, reject) => {
+            row.posts.push(() => void post().then(resolve, reject));
+        });
+    };
+
+    return {
+        get waiting() {
+            return rows.length > 0;
+        },
+        run(post) {
+            if (rows.length === 0) return post();
+            const row: Row = { posts: [], open: false };
+            rows.push(row);
+            return add(row, post);
+        },
+        place() {
+            const row: Row = { posts: [], open: true };
+            rows.push(row);
+            const leave = (): void => {
+                clearTimeout(timer);
+                if (!row.open) return;
+                row.open = false;
+                go();
+            };
+            const timer = setTimeout(leave, longestWait);
+            return { run: (post) => add(row, post), leave };
+        },
+    };
+}

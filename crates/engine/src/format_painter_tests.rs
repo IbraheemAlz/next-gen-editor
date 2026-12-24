@@ -117,7 +117,7 @@ fn look(d: &DocumentTree, block: u32, offset: u32) -> SpanStyle {
     }
     s.underline.get_or_insert(UnderlineStyle::None);
     s.vert_align.get_or_insert(VertAlign::Baseline);
-    s.color.get_or_insert([0, 0, 0, 255]);
+    s.color.get_or_insert(crate::text_ground::AUTOMATIC);
     SpanStyle {
         char_style: None,
         lang: None,
@@ -329,7 +329,7 @@ fn painting_writes_no_redundant_formatting() {
     );
     let s = para(&painted, 0).style_at(0);
     assert_eq!((s.bold, s.font_size), (Some(false), Some(24.0)));
-    assert_eq!(s.color, Some([0, 0, 0, 255]));
+    assert_eq!(s.color, Some(crate::text_ground::AUTOMATIC));
 }
 
 /// The first character's formatting is what is copied, never an object's.

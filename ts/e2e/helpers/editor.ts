@@ -25,6 +25,20 @@ export async function boot(page: Page): Promise<void> {
     });
 }
 
+/** The page of a host that reads from right to left, from before the start: a
+ *  direction set afterwards leaves out what the start places. Call it before
+ *  {@link boot}. */
+export async function rightToLeftHost(page: Page): Promise<void> {
+    await page.route(
+        (url) => url.pathname === '/',
+        async (route) => {
+            const response = await route.fetch();
+            const body = (await response.text()).replace('<html', '<html dir="rtl"');
+            await route.fulfill({ response, body });
+        },
+    );
+}
+
 /** Issue #793 - fix the clock DATE / TIME fields resolve against: every
  *  command that evaluates fields is stamped with the page's `Date` when it is
  *  issued (`ts/src/engine/render-clock.ts`), so a `SET_RENDER_DATE` dispatched

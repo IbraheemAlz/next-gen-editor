@@ -8,7 +8,7 @@
 
 use crate::error::{DocxWarning, warn};
 use crate::schema::measure::describe;
-use engine::text_ground::{NO_COLOR, highlight_color};
+use engine::text_ground::{AUTOMATIC, NO_COLOR, highlight_color};
 use engine::{FontFamily, SpanStyle, UnderlineStyle, VertAlign};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -225,6 +225,13 @@ pub fn parse_hex_color(v: &str) -> Option<[u8; 4]> {
     Some([d(0)?, d(2)?, d(4)?, 255])
 }
 
+/// The colour a `<w:color w:val>` says. `auto` is a value like any other (issue
+/// #1070, ECMA-376 §17.3.2.6): it covers what a style gives.
+fn text_color(v: &str) -> Option<[u8; 4]> {
+    let auto = v.trim().eq_ignore_ascii_case("auto");
+    parse_hex_color(v).or(auto.then_some(AUTOMATIC))
+}
+
 /// The run shading a `<w:shd>` says (issue #1026): its fill, and "none" for
 /// Word's own way to say so, `clear` with both colours `auto`. Any other
 /// pattern without a fill says nothing: a style's shading shows through
@@ -395,7 +402,7 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             style.underline = Some(variant);
         }
         b"w:color" => {
-            style.color = attr_val(e, b"w:val").and_then(|v| parse_hex_color(&v));
+            style.color = attr_val(e, b"w:val").and_then(|v| text_color(&v));
             /* Issue #355 — the theme colour layout resolves through. */
             style.color_theme = crate::parts::theme::theme_color_ref(e);
         }

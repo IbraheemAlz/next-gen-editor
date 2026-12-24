@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
-import { journalEntry, journalSafe } from './journal-safe';
+import { isJournalled, journalEntry, journalSafe } from './journal-safe';
 
 describe('journalSafe (#345)', () => {
     it('strips OPEN_DOCUMENT.password and keeps every other field', () => {
@@ -35,6 +35,24 @@ describe('journalSafe (#345)', () => {
         expect(journalSafe(plain)).toBe(plain);
         const typing = { type: 'INSERT_TEXT', text: 'pass' } as unknown as Command;
         expect(journalSafe(typing)).toBe(typing);
+    });
+});
+
+describe('isJournalled', () => {
+    const kept = (type: string): boolean => isJournalled({ type } as Command);
+
+    it('keeps what a later command depends on, not what only reads', () => {
+        for (const type of ['INSERT_TEXT', 'MOVE_CARET', 'SET_ZOOM', 'PING']) {
+            expect(kept(type), type).toBe(true);
+        }
+        for (const type of ['HIT_TEST', 'REQUEST_PAINT', 'SNAPSHOT', 'RECOVER']) {
+            expect(kept(type), type).toBe(false);
+        }
+    });
+
+    it('keeps no font: the page gives every engine its fonts anew (#909)', () => {
+        expect(kept('LOAD_FONT')).toBe(false);
+        expect(kept('SET_FONT_PRIORITY')).toBe(false);
     });
 });
 
