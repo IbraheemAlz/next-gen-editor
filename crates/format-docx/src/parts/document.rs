@@ -301,14 +301,10 @@ impl FieldSourceTracker {
             return;
         };
         let at = b.begin_at;
-        let Some(head) = p
-            .fields
-            .iter_mut()
-            .rev()
-            .find(|f| is_span(f, engine::FieldSpan::Head) && f.start == at)
-        else {
+        let Some(head) = p.outer_head(at) else {
             return;
         };
+        let head = &mut p.fields[head];
         let Some(m) = p.source_markup.as_deref_mut() else {
             head.source = source(head);
             return;
@@ -637,7 +633,7 @@ fn handle_fld_char(
                         && let Some(Block::Paragraph(p)) = out_blocks.get_mut(b)
                     {
                         let len = p.text.len() as u32;
-                        p.fields.push(engine::Field {
+                        p.add_outer_head(engine::Field {
                             start: start.min(len),
                             end: len,
                             instruction,

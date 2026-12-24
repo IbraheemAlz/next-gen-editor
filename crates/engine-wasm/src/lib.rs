@@ -865,12 +865,10 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
 
 /// Issue #81 — carry a top-level body position across a TOC
 /// regeneration (`old` → `new` differ only inside TOC regions, region
-/// for region): positions after a region shift by its size change, a
-/// position inside a region's result lands on the region's first
-/// paragraph. Issue #696 — a position in a kept Tail paragraph's content
-/// (after the field `end`, [`engine::toc::TocRegion::tail_kept`]) stays
-/// on that content, which regeneration keeps as the region's last
-/// paragraph.
+/// for region): a position behind a region stays on its text, one inside
+/// a region's result lands on the start of the new result. Issue #696 —
+/// what stands behind the field `end` in its paragraph is no result; a
+/// second region may begin there (issue #1171).
 fn shift_pos_across_tocs(
     old: &DocumentTree,
     new: &DocumentTree,
@@ -883,35 +881,25 @@ fn shift_pos_across_tocs(
     if ro.len() != rn.len() {
         return pos;
     }
-    let mut delta: i64 = 0;
+    let mut moved = pos.clone();
     for (o, n) in ro.iter().zip(&rn) {
-        if b > o.last {
-            delta += (n.last - n.first) as i64 - (o.last - o.first) as i64;
-        } else if b == o.last && o.tail_kept && n.tail_kept && pos.offset >= o.tail_end {
-            let mut steps = pos.path.steps.clone();
-            steps[0] = bridge::PathStep::Block { idx: n.last };
+        if o.holds(b, pos.offset) {
             return BridgeLogicalPos {
-                path: BridgeBlockPath { steps },
-                offset: pos.offset - o.tail_end + n.tail_end,
-            };
-        } else if b >= o.first {
-            return BridgeLogicalPos {
-                path: BridgeBlockPath::top((n.first as i64 + delta).max(0) as u32),
-                offset: 0,
+                path: BridgeBlockPath::top(n.first),
+                offset: n.begin,
             };
         }
+        if (b, pos.offset) < (o.last, o.tail_end) {
+            break;
+        }
+        moved.path.steps[0] = bridge::PathStep::Block {
+            idx: b - o.last + n.last,
+        };
+        if b == o.last {
+            moved.offset = pos.offset - o.tail_end + n.tail_end;
+        }
     }
-    if delta == 0 {
-        return pos;
-    }
-    let mut steps = pos.path.steps.clone();
-    steps[0] = bridge::PathStep::Block {
-        idx: (b as i64 + delta).max(0) as u32,
-    };
-    BridgeLogicalPos {
-        path: BridgeBlockPath { steps },
-        offset: pos.offset,
-    }
+    moved
 }
 
 /// Where the body position `pos` of `old` is in `new`, the same document with
@@ -21745,25 +21733,31 @@ impl Engine {
     /// bounded fixed point ([`layout::converge_page_refs`], one re-run);
     /// hitting the cap stamps the last observation and records a
     /// `PageRefCap` degradation note for the next paint. Without a
-    /// layout (no fonts yet) entries carry no numbers.
-    fn regenerate_tocs_converged(&self, doc: &DocumentTree) -> (DocumentTree, bool) {
+    /// layout (no fonts yet) entries carry no numbers. `only`: just the
+    /// TOC that starts in this block.
+    fn regenerate_tocs_converged(
+        &self,
+        doc: &DocumentTree,
+        only: Option<u32>,
+    ) -> (DocumentTree, bool) {
         if !doc.has_toc() {
             return (doc.clone(), false);
         }
         type Refs = Option<std::collections::BTreeMap<engine::TocPlace, String>>;
         let stamp = |refs: &Refs| {
-            doc.regenerate_tocs(&|at| refs.as_ref().and_then(|refs| refs.get(&at).cloned()))
+            let page = |at| refs.as_ref().and_then(|refs| refs.get(&at).cloned());
+            doc.regenerate_tocs_at(only, &page)
         };
         let measure = |d: &DocumentTree| -> Refs {
             let labels = self.page_labels(d)?;
             let shown = |(place, at)| Some((place, labels.at(&at)?.to_owned()));
-            Some(d.toc_places().into_iter().filter_map(shown).collect())
+            Some(d.toc_places(only).into_iter().filter_map(shown).collect())
         };
         let result = layout::converge_page_refs(1, |prev: Option<&Refs>| {
             measure(&match prev {
                 /* Initial guess: a one-digit placeholder — the common
                 case, so round 1 usually confirms round 0. */
-                None => doc.regenerate_tocs(&|_| Some("0".to_string())).0,
+                None => doc.regenerate_tocs_at(only, &|_| Some("0".to_string())).0,
                 Some(refs) => stamp(refs).0,
             })
         });
@@ -21795,6 +21789,7 @@ impl Engine {
     }
 
     /// Insert the TOC `sw` at `at` and build it; `None` where none can go.
+    /// Issue #1218 — the other TOCs wait for an update, as in Word.
     pub(crate) fn insert_toc(
         &mut self,
         at: &EnginePos,
@@ -21802,15 +21797,15 @@ impl Engine {
         said: &str,
     ) -> Option<Event> {
         let (stub_doc, first) = self.undo.current().insert_toc_at(at, sw)?;
-        let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc);
+        let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc, Some(first));
         if self.tracking_changes {
-            let len = self.undo.current().paragraph_at_path(&at.path)?.text.len() as u32;
+            let split = stub_doc.blocks.len() > self.undo.current().blocks.len() + 1;
             let date = self.current_review_date();
             let review = engine::ReviewStamp {
                 author: &self.review_author,
                 date: &date,
             };
-            new_doc = new_doc.toc_recorded(first, 0 < at.offset && at.offset < len, review);
+            new_doc = new_doc.toc_recorded(first, split, review);
         }
         let after = new_doc
             .toc_regions()
@@ -23848,7 +23843,6 @@ impl Engine {
         };
         self.selection = moved(self.selection.take(), &story);
         self.stashed_body_selection = moved(self.stashed_body_selection.take(), &body);
-        let shown = shown.with_whole_fields(self.undo.current());
         self.undo.push(shown);
         self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
@@ -37525,6 +37519,10 @@ mod live_field_tests;
 /// Issues #154 / #147 — the page a table of contents names for a heading.
 #[cfg(test)]
 mod toc_page_tests;
+
+/// Issues #1171 / #1218 — a second list, behind or right at the first one.
+#[cfg(test)]
+mod second_list_tests;
 
 /// Issue #258 — the rest of the `tools/pdf-validate` tier-a corpus:
 /// images, a bordered/shaded table, justified Arabic (Kashida), and

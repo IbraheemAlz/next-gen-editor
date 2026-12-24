@@ -6026,12 +6026,16 @@ impl Paragraph {
         field's start boundary stays outside (shift); strictly inside
         grows the field (the cached result was hand-edited — the next
         resolution overwrites it wholesale). */
-        for f in &mut self.fields {
+        let slot = self.slot_for_text(off);
+        for (i, f) in self.fields.iter_mut().enumerate() {
             /* Issue #984 — the end of a multi-paragraph field is a point,
             and text typed at it follows it: below the entries of a table of
             contents it is the document's own. */
-            let ends_here = f.span == Some(FieldSpan::Tail) && f.end == off;
-            if f.start >= off && !ends_here {
+            if f.span == Some(FieldSpan::Tail) {
+                if f.end > off || f.end == off && i >= slot {
+                    f.end += len;
+                }
+            } else if f.start >= off {
                 f.start += len;
                 f.end += len;
             } else if f.end > off {
@@ -6359,24 +6363,6 @@ impl Paragraph {
                 }
             }
         }
-        /* Issue #1002 — unless both ends are here and nothing is left
-        between them: the whole field was deleted, and one nobody sees would
-        come back with the next update. */
-        let point = |fields: &[Field], span| {
-            let f = fields.iter().find(|f| f.span == Some(span))?;
-            Some(if span == FieldSpan::Head {
-                f.start
-            } else {
-                f.end
-            })
-        };
-        let room = |fields: &[Field]| {
-            let head = point(fields, FieldSpan::Head)?;
-            point(fields, FieldSpan::Tail)?.checked_sub(head)
-        };
-        if room(&fields) == Some(0) && room(&self.fields) != Some(0) {
-            fields.retain(Field::is_local);
-        }
         /* Issue #69 — INLINE OBJECTS are remapped like fields: an anchor
         strictly before the gap is unchanged, one at/after the gap's end
         shifts left, and one whose sentinel byte lies inside the gap is
@@ -6458,6 +6444,16 @@ impl Paragraph {
     /// answer ([`Self::typing_style_beside_links`]), which knows links.
     pub(crate) fn split_typing(&self, at: u32, typed: SpanStyle) -> (Paragraph, Paragraph) {
         let at = self.snap_offset(at);
+        self.split_in_slot(at, self.slot_for_text(at), typed)
+    }
+
+    /// [`Self::split_at`] beside an end of a field over several paragraphs: of
+    /// the ends at `at`, those in front of `fields[slot]` go left.
+    pub(crate) fn split_beside_end(&self, at: u32, slot: usize) -> (Paragraph, Paragraph) {
+        self.split_in_slot(self.snap_offset(at), slot, self.typing_style_at(at))
+    }
+
+    fn split_in_slot(&self, at: u32, slot: usize, typed: SpanStyle) -> (Paragraph, Paragraph) {
         let (markup_left, markup_right) =
             SourceMarkup::split_at(&self.source_markup, self.text.len() as u32, at);
         let mut left = Vec::new();
@@ -6487,13 +6483,17 @@ impl Paragraph {
         split point is dropped (the atom is broken). */
         let mut fields_left = Vec::new();
         let mut fields_right = Vec::new();
-        for f in &self.fields {
+        for (i, f) in self.fields.iter().enumerate() {
+            /* Issue #81 — a Head's `begin` stays left when it sits before the
+            split (its region now continues through the new right paragraph),
+            otherwise it moves right; a Tail's `end` stays left when it sits
+            at/before the split, unless its own `begin` moves (#1171). */
+            let left = match f.place() {
+                Some(place) => place < at || place == at && i < slot,
+                None => f.end <= at,
+            };
             match f.span {
-                /* Issue #81 — a Head's `begin` stays left when it sits
-                before the split (its region now continues through the
-                new right paragraph), otherwise it moves right. A Tail's
-                `end` stays left when it sits at/before the split. */
-                Some(FieldSpan::Head) if f.start < at => fields_left.push(Field {
+                Some(FieldSpan::Head) if left => fields_left.push(Field {
                     end: at,
                     ..f.clone()
                 }),
@@ -6502,7 +6502,7 @@ impl Paragraph {
                     end: (f.end.max(f.start)) - at,
                     ..f.clone()
                 }),
-                Some(FieldSpan::Tail) if f.end <= at => fields_left.push(Field {
+                Some(FieldSpan::Tail) if left => fields_left.push(Field {
                     start: 0,
                     ..f.clone()
                 }),
@@ -6511,7 +6511,7 @@ impl Paragraph {
                     end: f.end - at,
                     ..f.clone()
                 }),
-                None if f.end <= at => fields_left.push(f.clone()),
+                None if left => fields_left.push(f.clone()),
                 None if f.start >= at => fields_right.push(Field {
                     start: f.start - at,
                     end: f.end - at,
@@ -10335,7 +10335,7 @@ impl DocumentTree {
                 span: None,
                 source: None,
             });
-            crate::sort::by_key(&mut para.fields, |f| f.start);
+            fields::sort_fields(&mut para.fields);
         });
         if ok.is_none() {
             return doc;
