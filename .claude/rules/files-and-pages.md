@@ -13,9 +13,20 @@ paths:
   - "crates/engine/src/page_setup*"
   - "crates/engine-wasm/src/find_replace*"
   - "crates/engine-wasm/src/export_report*"
+  - "crates/engine-wasm/src/text_file*"
+  - "crates/engine/src/text_encoding*"
+  - "crates/engine/src/plain_text*"
 ---
 
 # File menu, printing, export notes, page setup, find
+
+- **The letters of a `.txt` / `.html` file (#398): ONE module, `engine/src/text_encoding.rs`**, asked in the order of its
+  head. Windows-1256 and 1252 use the same bytes, so words decide: an Arabic one is all Arabic letters, a western one has
+  its few accents among plain letters. A change there is measured on real sentences (translations of programs: 0 of
+  46,000 western strings wrong, 5 of 2,107 Arabic ones, all of them format strings), never on one made-up word. A page in
+  any other encoding is read by the browser's `TextDecoder` (`engine-wasm/src/text_file.rs`), so there is no third table.
+- **`dir` of an opened page:** `auto` is each paragraph's own first strong letter; on a `<table>` it is the order of the
+  columns, on a cell the direction of its paragraphs.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

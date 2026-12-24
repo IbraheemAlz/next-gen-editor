@@ -36,7 +36,7 @@ web-sys = { version = "0.3", features = [
     "DedicatedWorkerGlobalScope", "WorkerGlobalScope", "MessagePort", "MessageEvent",
     "OffscreenCanvas", "OffscreenCanvasRenderingContext2d",
     "CanvasGradient", "CanvasWindingRule",
-    "ImageBitmap", "ImageData", "console", "Performance",
+    "ImageBitmap", "ImageData", "console", "Performance", "TextDecoder",
 ] }
 console_error_panic_hook = "0.1"
 serde = { version = "1", features = ["derive"] }

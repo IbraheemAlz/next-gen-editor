@@ -126,6 +126,8 @@ mod save_report;
 mod section_start;
 mod shape_layout;
 mod text_effects;
+/// Issue #398 — the encoding of a text file.
+mod text_file;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
@@ -10319,29 +10321,6 @@ fn docx_name_for_legacy(name: &str) -> String {
     }
 }
 
-/// Issue #339 — decode a `.txt` / `.html` file's bytes: a UTF-8 BOM is
-/// dropped, a UTF-16 LE / BE BOM selects UTF-16, everything else is UTF-8
-/// with invalid sequences replaced by U+FFFD (no `encoding_rs` in the tree,
-/// so legacy code pages — cp1252, cp1256 — are not detected).
-fn decode_text_file(bytes: &[u8]) -> String {
-    fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
-        let units = bytes.chunks_exact(2).map(|c| unit([c[0], c[1]]));
-        char::decode_utf16(units)
-            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect()
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(rest).into_owned();
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        return utf16(rest, u16::from_le_bytes);
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        return utf16(rest, u16::from_be_bytes);
-    }
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 /// Issue #339 — one paragraph per line (`\r\n`, `\n` or `\r`). A single
 /// trailing line break ends the last line rather than opening an empty
 /// paragraph (the POSIX text-file convention); an empty file is one empty
@@ -11929,7 +11908,7 @@ impl Engine {
                     /* Issue #467 — a file's control characters are
                     repaired, never refused (the user cannot retype a
                     byte): the same table as typed text. */
-                    let text = decode_text_file(&bytes);
+                    let text = text_file::read(&bytes, matches!(format, DocFormat::Html));
                     let text = engine::text_input::sanitize_input_text_lossy(&text);
                     let mut warnings = Vec::new();
                     let doc = if matches!(format, DocFormat::Html) {

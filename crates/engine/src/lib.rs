@@ -232,6 +232,8 @@ mod count_tests;
 #[cfg(test)]
 mod field_audit_tests;
 #[cfg(test)]
+mod html_direction_tests;
+#[cfg(test)]
 mod html_field_tests;
 /// Issue #718 — each look of a run through a copy and a paste.
 #[cfg(test)]
@@ -526,6 +528,10 @@ pub use page_decor::{
 pub mod protection;
 pub mod run_content;
 pub mod snapshot;
+/// Issue #398 — the encoding of a text file.
+pub mod text_encoding;
+#[cfg(test)]
+mod text_encoding_tests;
 /// Issues #1019 / #1026 — the colours behind text, and that of text without one.
 pub mod text_ground;
 /// Issue #467 — the input boundary's text normalisation (one table for
