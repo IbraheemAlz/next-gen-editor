@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { documentText, ribbonTool, settle } from './helpers/editor';
+import { documentText, openTab, ribbonTool, settle } from './helpers/editor';
 import {
-    choose,
     documentXmlOf,
     keys,
     oneStep,
@@ -57,16 +56,25 @@ async function ok(page: Page): Promise<void> {
     await settle(page);
 }
 
-/** What stands in the footer of every page. */
+/** Insert > Page Numbers > `item`: a place is a picture with a name. */
+async function pageNumbers(page: Page, item: string): Promise<void> {
+    await openTab(page, 'Insert');
+    await page.getByRole('button', { name: /^Page Numbers/ }).click();
+    const menu = page.getByRole('menu', { name: /Page Numbers/ });
+    await menu.getByRole('menuitem', { name: item, exact: true }).click();
+    await settle(page);
+}
+
+/** What stands in the footer of every page, its last line. */
 const numbers = async (page: Page): Promise<string[]> =>
-    (await pages(page)).map((text) => text.split('|')[0]!);
+    (await pages(page)).map((text) => text.split('|').at(-1)!);
 
 test('a thesis counts its pages by chapter, and they follow it by themselves', async ({ page }) => {
     await start(page, thesis());
-    await choose(page, 'Insert', /^Page Numbers/, /^Footer, center$/);
+    await pageNumbers(page, 'Footer, center');
     expect(await numbers(page)).toEqual(['1', '2', '3', '4']);
 
-    await choose(page, 'Insert', /^Page Numbers/, 'Page Number Settings...');
+    await pageNumbers(page, 'Page Number Settings...');
     await expect(inChapter(page)).not.toBeChecked();
     await expect(separator(page)).toHaveCount(0);
     await inChapter(page).check();
@@ -77,7 +85,7 @@ test('a thesis counts its pages by chapter, and they follow it by themselves', a
     expect(await numbers(page)).toEqual(['1', '1-2', '1-3', '2-4']);
 
     /* It opens on what the section has. */
-    await choose(page, 'Insert', /^Page Numbers/, 'Page Number Settings...');
+    await pageNumbers(page, 'Page Number Settings...');
     await expect(inChapter(page)).toBeChecked();
     await expect(separator(page).locator('option:checked')).toHaveText('- (hyphen)');
     await separator(page).selectOption({ label: '. (period)' });
@@ -94,7 +102,7 @@ test('a thesis counts its pages by chapter, and they follow it by themselves', a
     await keys(page, 'Control+z');
     expect(await numbers(page)).toEqual(['1', '1.2', '1.3', '2.4']);
 
-    await choose(page, 'Insert', /^Page Numbers/, 'Page Number Settings...');
+    await pageNumbers(page, 'Page Number Settings...');
     await inChapter(page).uncheck();
     await expect(separator(page)).toHaveCount(0);
     await oneStep(page, () => ok(page), 'without the chapter');

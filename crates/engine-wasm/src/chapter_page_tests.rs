@@ -26,8 +26,12 @@ fn counted(mut doc: DocumentTree, level: u8, separator: engine::ChapterSeparator
 
 /// `doc` with a number at its headings `blocks`: "1.", "2."
 fn numbered(mut doc: DocumentTree, blocks: &[u32]) -> DocumentTree {
+    let mut list = None;
     for &b in blocks {
-        doc = doc.toggle_list_on_range(at(b), at(b), ListSynthesisKind::Number);
+        let kind = ListSynthesisKind::Number;
+        let (next, joined) = doc.toggle_list_on_range_joining(at(b), at(b), kind, list);
+        doc = next.unwrap_or(doc);
+        list = joined;
     }
     doc
 }
