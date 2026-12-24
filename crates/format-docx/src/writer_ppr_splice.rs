@@ -675,8 +675,8 @@ fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String
 /// `*Chars` value only while its twips twin is unchanged, and an explicit
 /// zero where the live value is zero too (it holds an inherited indent off,
 /// #819); of a section's children `<w:pgSz>` keeps the printer's paper
-/// `w:code` while the paper is the same, turned or not, `<w:pgMar>` a gutter
-/// of nothing and `<w:pgNumType>` the chapter numbers in front of the page's;
+/// `w:code` while the paper is the same, turned or not, and `<w:pgNumType>`
+/// the chapter numbers in front of the page's;
 /// every other element keeps nothing (its attributes are all owned).
 fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
     if k.starts_with(b"w:theme") {
@@ -710,7 +710,6 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
             };
             k == b"w:code" && paper(src) == paper(live)
         }
-        b"w:pgMar" => k == b"w:gutter" && get(src, k).is_some_and(|v| v == b"0"),
         b"w:pgNumType" => matches!(k, b"w:chapStyle" | b"w:chapSep"),
         _ => false,
     }

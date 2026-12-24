@@ -5116,20 +5116,17 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
         tw(g.width),
         tw(g.height)
     ));
-    /* Issue #610 — the binding gutter, only when there is one (absent
-    reads as 0). */
-    let gutter = match tw(g.gutter) {
-        0 => String::new(),
-        gutter => format!(" w:gutter=\"{gutter}\""),
-    };
+    /* CT_PageMar asks for all seven, the binding gutter (issue #610) of
+    nothing too. */
     push(format!(
-        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"{gutter}/>",
+        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"{}\"/>",
         tw(g.margin_top),
         tw(g.margin_right),
         tw(g.margin_bottom),
         tw(g.margin_left),
         tw(g.header_offset),
-        tw(g.footer_offset)
+        tw(g.footer_offset),
+        tw(g.gutter)
     ));
     /* Issue #328 — CT_SectPr order: pgMar, paperSrc, pgBorders,
     lnNumType, pgNumType. */

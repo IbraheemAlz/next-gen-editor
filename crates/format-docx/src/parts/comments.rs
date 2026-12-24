@@ -312,7 +312,9 @@ pub fn build_comments_xml(
     out.push_str(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
-                     xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">",
+                     xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
+                     xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" \
+                     mc:Ignorable=\"w14\">",
     );
 
     let mut minted: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
