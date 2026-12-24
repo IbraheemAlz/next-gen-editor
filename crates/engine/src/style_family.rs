@@ -57,8 +57,11 @@ impl Leaving {
         if let Some(gone) = &self.paragraph {
             left |= gone.lead(&mut para.style_id);
             for props in [&mut para.direct_overrides, &mut para.props] {
-                if let Some(was) = props.change.as_deref_mut() {
-                    left |= gone.lead(&mut was.style_id);
+                if let Some(was) = props.change.as_deref_mut()
+                    && gone.lead(&mut was.style_id)
+                {
+                    crate::para_change::without_change_fragment(&mut props.grab_bag);
+                    left = true;
                 }
             }
         }

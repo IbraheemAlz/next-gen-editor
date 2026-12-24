@@ -4,7 +4,7 @@
  * `Command::ConvertNotes`. Opened from the options of the notes; one note alone
  * has its row in the page menu and its button beside "Close".
  */
-import { createEffect, createSignal, createUniqueId, For, on, type Component } from 'solid-js';
+import { createEffect, createSignal, createUniqueId, Index, on, type Component } from 'solid-js';
 import { createEditorCommands } from '@nge/core';
 import { Dialog } from './Dialog';
 import { createAnswer, createQuestion } from './dialogAnswer';
@@ -108,20 +108,21 @@ export const ConvertNotesDialog: Component<ConvertNotesDialogProps> = (props) =>
                 }}
             >
                 <div class="nge-options__group" role="radiogroup" aria-label={t('Convert Notes')}>
-                    <For each={ways()}>
+                    {/* The rows stay when the answer comes: one has the keys. */}
+                    <Index each={ways()}>
                         {(w) => (
                             <label class="nge-options__check">
                                 <input
                                     type="radio"
                                     name={`${id}-way`}
-                                    checked={way() === w.id}
-                                    disabled={!w.possible}
-                                    onChange={() => choose(w.id)}
+                                    checked={way() === w().id}
+                                    disabled={!w().possible}
+                                    onChange={() => choose(w().id)}
                                 />
-                                <span>{t(w.label)}</span>
+                                <span>{t(w().label)}</span>
                             </label>
                         )}
-                    </For>
+                    </Index>
                 </div>
                 <p class="nge-form__message" role="alert">
                     <bdi>{answer.problem()}</bdi>
