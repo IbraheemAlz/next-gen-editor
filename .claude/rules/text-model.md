@@ -38,13 +38,30 @@ paths:
 - A list button puts a paragraph of the default style into List Paragraph and takes it out again. A line that holds only a
   picture is not stretched by the line spacing.
 - **The colour of text that names none (#1019)** is black on a light ground, white on a dark one:
-  `engine::text_ground::automatic_text_color` (luma below 60; `w:color auto` = none). The ground is the nearest of run
+  `engine::text_ground::automatic_text_color` (luma below 60). The ground is the nearest of run
   shading, paragraph shading, cell, text box, page; a highlight never counts, nor does a gradient (not measured). Layout
   carries it in `StyleContext::ground` (`on(fill)` where a container opens), so every painter and cache key has it; the
   caret asks `text_ground_at` / `text_box_look`. It is read, NEVER written: no colour goes into the model or the file.
+- **"Automatic" is a value of its own (#1070):** `w:color auto` and the first row of the colour menu are
+  `SpanStyle::color = AUTOMATIC` (transparent, on the wire too), which switches off the colour of every style below it.
+  Whoever wants to know the text's colour asks `SpanStyle::{named_color, resolve_color}`, never the field.
+- **An edited style is on the page at once, in every story (#966):** `with_styles_applied` folds the new table into body,
+  bands, notes and the text of objects (not DrawingML text, `TextBoxStory::unstyled`); a new home of paragraphs joins it. No
+  part is marked as changed: only `styles.xml` is written.
+  "Edit style" sends only what was touched (`undefined` = as it is), hidden text and character spacing too (#917).
+- **Which style a built-in id names has ONE answer, `DocumentTree::style_answering_to` (#844):** the id itself, else the
+  style with Word's English name (`heading 1` under `berschrift1`), for `Normal` the default style. A gallery row says it
+  (`builtin_id`): a label or a key asks for that, never for the row's id.
 - **Two colours lie behind text (#1026):** `SpanStyle::highlight` (`<w:highlight>`) over `bg_color` (`<w:shd>`), each with a
   "none" (`NO_COLOR`) that switches off what a style gives. Painters, clipboard and exports read `shading()`; a tool sets
   both through `with_color_behind` (Word's 16 colours are a highlight, any other a shading).
+- **One palette, and the engine knows its colours (#938).** `GetThemeColors` gives the ten columns and six rows of the
+  DOCUMENT's theme (`engine/src/theme_palette.rs`: the shades are Word's tint / shade steps, picked by the colour's
+  lightness; Office's theme for a document without one). `@nge/ui` `ColorPalette` is the one component that shows them
+  (page, text, paragraph shading, border lines; only the highlight has colours of its own), `createThemeColors` asks once
+  per document. The shell sends the PLACE picked (`ThemeColor { slot, shade }`), never tint and shade: `SetTextThemeColor`
+  and `SetPageColor.theme` store the reference beside the RGB, so a file says `w:themeColor`; without a theme only the RGB
+  is stored. A new place for the palette either takes the reference or drops it, as shading and borders do so far (#1217).
 - **Toggle properties (#913, ECMA-376 §17.7.3):** bold, italic, strike, capitals, hidden and their complex-script twins said by a
   table style, a paragraph style and a character style toggle each other (`char_styles::over_level_below`); an explicit off in a
   style leaves the value below, one `basedOn` chain does not toggle itself, docDefaults' on stays, the run's own is absolute.

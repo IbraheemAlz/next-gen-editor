@@ -10,19 +10,19 @@
 use bridge::{
     A11yCell, A11yNode, A11yParagraph, A11yPatch, A11yRow, A11yRun, A11yTable, A11yTree,
     Alignment as BridgeAlignment, AnnouncementPriority, BlockPath as BridgeBlockPath,
-    BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeCellProperties, BridgeColumn,
-    BridgeIndent, BridgeSectionGeometry, BridgeStyleProperties, Color, Command,
-    DefaultPageSize as BridgeDefaultPageSize, Direction, DocFormat, DocumentDefaults, EngineStats,
-    Event, FontMetrics as BridgeMetrics, ImageBlob as BridgeImageBlob, LayoutDegradeReason,
-    LayoutDegraded, LogicalPos as BridgeLogicalPos, LogicalRange as BridgeLogicalRange,
-    MoveDirection, PageOrientation as BridgePageOrientation, PageSetupScope,
-    PathStep as BridgePathStep, PdfConformance, Point as BridgePoint, Rect as BridgeRect,
-    SelectionKind, SelectionUnit, TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
+    BridgeCellBorders, BridgeCellProperties, BridgeColumn, BridgeIndent, BridgeSectionGeometry,
+    BridgeStyleProperties, Color, Command, DefaultPageSize as BridgeDefaultPageSize, Direction,
+    DocFormat, DocumentDefaults, EngineStats, Event, FontMetrics as BridgeMetrics,
+    ImageBlob as BridgeImageBlob, LayoutDegradeReason, LayoutDegraded,
+    LogicalPos as BridgeLogicalPos, LogicalRange as BridgeLogicalRange, MoveDirection,
+    PageOrientation as BridgePageOrientation, PageSetupScope, PathStep as BridgePathStep,
+    PdfConformance, Point as BridgePoint, Rect as BridgeRect, SelectionKind, SelectionUnit,
+    TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
 };
 use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
 double-click and the drag by words read it through `Paragraph::word_bounds`). */
-use engine::text_ground::automatic_text_color;
+use engine::text_ground::{automatic_text_color, text_color};
 use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
@@ -61,6 +61,7 @@ mod a11y_memory;
 mod block_paths;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
+mod border_wire;
 mod break_commands;
 mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
@@ -91,6 +92,7 @@ mod links;
 mod list_marker;
 /// Issue #964 — where a command that names no place acts.
 mod live_place;
+mod mark_selection;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
@@ -1780,7 +1782,8 @@ pub struct Engine {
     /// Issue #489 — the ordered `(start, end)` of a live selection that
     /// INCLUDES the paragraph mark of its last paragraph: Select All, a
     /// triple-click paragraph selection, a quadruple-click cell selection
-    /// (Word selects the pilcrow / end-of-cell mark with them). The model
+    /// (Word selects the pilcrow / end-of-cell mark with them), and what
+    /// goes past the end of a whole paragraph ([`mark_selection`]). The model
     /// has no caret position after a mark, so the selection's shape cannot
     /// say it; the command that made it does. Character formatting over
     /// that selection patches the mark too
@@ -3196,12 +3199,13 @@ fn resolved_attrs(patch: &TextAttrsPatch, default_size: f32) -> TextAttrs {
         strike: patch.strike.unwrap_or(false),
         font_family: patch.font_family.clone().unwrap_or_default(),
         font_size: patch.font_size.unwrap_or(default_size),
-        color: patch.color.unwrap_or(Color {
+        color: patch.color.filter(|c| c.a != 0).unwrap_or(Color {
             r: 0,
             g: 0,
             b: 0,
             a: 255,
         }),
+        color_automatic: patch.color.is_none_or(|c| c.a == 0),
         bg_color: patch.bg_color,
         script: patch.script.unwrap_or(VerticalScript::Normal),
         language: patch.language.clone().unwrap_or_default(),
@@ -11437,7 +11441,7 @@ fn patch_to_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
 fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
     SpanStyle {
         font_size: attrs.font_size,
-        color: attrs.color.map(|c| [c.r, c.g, c.b, c.a]),
+        color: attrs.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
         bold: attrs.bold,
         italic: attrs.italic,
         /* Bridge → engine underline variant mapping (1:1 by name). */
@@ -12301,6 +12305,8 @@ impl Engine {
             }
             Command::GetImageRects => self.do_get_image_rects(),
             Command::GetStyleGallery => self.do_get_style_gallery(),
+            Command::GetThemeColors => self.do_get_theme_colors(),
+            Command::SetTextThemeColor { color } => self.do_set_text_theme_color(color),
             Command::GetDocumentOutline => self.do_get_document_outline(),
             Command::GetFindSeed => self.do_get_find_seed(),
             Command::Find {
@@ -12488,7 +12494,7 @@ impl Engine {
             Command::SetHeaderFooterLink { linked } => self.do_set_header_footer_link(linked),
             Command::SetTitlePage { enabled } => self.do_set_title_page(enabled),
             Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
-            Command::SetPageColor { color } => self.do_set_page_color(color),
+            Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
@@ -12544,9 +12550,11 @@ impl Engine {
             Command::SetFieldInstruction { at, instruction } => {
                 self.at_caret(at, |e, at| e.do_set_field_instruction(at, instruction))
             }
-            Command::SetParagraphBorders { range, borders } => {
-                self.over_selection(range, |e, r| e.do_set_paragraph_borders(r, borders))
-            }
+            Command::SetParagraphBorders {
+                range,
+                borders,
+                edges,
+            } => self.over_selection(range, |e, r| e.do_set_paragraph_borders(r, borders, edges)),
 
             // Sprint 4 (UI Edition) — page setup commands.
             Command::SetPageMargins {
@@ -13023,7 +13031,10 @@ impl Engine {
         text. Toggling the same button merges over the prior pending value.
         Gated on an active selection so the visual-diff harness (which has no
         selection) keeps its original no-op path. */
-        if range.start == range.end && self.selection.is_some() {
+        if range.start == range.end
+            && self.selection.is_some()
+            && !self.holds_mark_alone(&range.start, &range.end)
+        {
             self.arm_typing_format(patch);
             return self.selection_changed();
         }
@@ -16563,11 +16574,14 @@ impl Engine {
         let end_mark = self
             .live_mark_selection()
             .is_some_and(|(s, e)| s == start && e == end);
-        doc.range_targets_with_end_mark(
-            &to_engine_pos(start.clone()),
-            &to_engine_pos(end.clone()),
-            end_mark,
-        )
+        let (start, end) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        let mut targets = doc.range_targets_with_end_mark(&start, &end, end_mark);
+        /* Between the last letter and the mark can be what nobody sees:
+        hidden text, the place of a floating object. */
+        if end_mark && let Some(last) = targets.last_mut().filter(|t| t.path == end.path) {
+            last.mark = true;
+        }
+        targets
     }
 
     /// Issue #489 — the recorded mark-including selection
@@ -17993,7 +18007,12 @@ impl Engine {
     /// Extension never switches stories — the moving end stays in the
     /// document the anchor lives in (`do_extend_selection` clamps there).
     fn do_extend_selection_to_point(&mut self, page_idx: u32, at: BridgePoint) -> Event {
-        let (pos, hint) = match self.hit_test_in_page_hinted(page_idx, at) {
+        let hit = self.page_point_to_document(page_idx, at).and_then(|at| {
+            let geom = self.geometry_at_point(at)?;
+            let on_mark = mark_selection::is_on_mark(&geom, at.x, at.y);
+            Ok((hit_test_geom_hinted(&geom, at.x, at.y), on_mark))
+        });
+        let ((pos, hint), on_mark) = match hit {
             Ok(hit) => hit,
             Err(e) => return *e,
         };
@@ -18003,7 +18022,13 @@ impl Engine {
         if self.press_stays_on_object(&pos, page_idx, at) {
             return self.selection_changed();
         }
-        self.do_extend_selection(pos)
+        self.extend_selection(pos);
+        /* Issue #608 — the pointer may have come back from the mark. */
+        self.mark_selection = None;
+        if on_mark {
+            self.note_mark_of_whole_paragraph();
+        }
+        self.selection_changed()
     }
 
     /// Issue #615 — the ONE place a selection the user makes is stored
@@ -18131,6 +18156,11 @@ impl Engine {
 
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.
     fn do_extend_selection(&mut self, to: BridgeLogicalPos) -> Event {
+        self.extend_selection(to);
+        self.selection_changed()
+    }
+
+    fn extend_selection(&mut self, to: BridgeLogicalPos) {
         /* Issue #117 — same clamp as `SetSelection`. */
         let to = self.with_selection_doc(|d| clamp_pos(d, to));
         /* Issue #615 — from the anchor the user placed, not a row edge
@@ -18151,7 +18181,6 @@ impl Engine {
         leading-x seam slot. */
         self.caret_affinity = CaretAffinity::default();
         self.store_selection(anchor, to, None);
-        self.selection_changed()
     }
 
     /// `Command::SelectWordAt` — select the word under a document point
@@ -18676,6 +18705,9 @@ impl Engine {
         self.caret_affinity = new_affinity;
         self.caret_line_hint = new_hint;
         self.store_selection(anchor, new_caret, new_ideal);
+        if extend && matches!(direction, MoveDirection::LineEnd | MoveDirection::DocEnd) {
+            self.note_mark_of_whole_paragraph();
+        }
         self.selection_changed()
     }
 
@@ -18826,6 +18858,7 @@ impl Engine {
         };
         let fonts = self.font_slots_of(&caret_style);
         let shown = self.shown_paragraph(&sel);
+        let borders_apart = self.borders_apart_over(&start, &end);
         /* Issue #801 — a selection's: the one all of its text is in. */
         let character_style_id = if start == end {
             caret_style.char_style.clone()
@@ -18875,7 +18908,8 @@ impl Engine {
             undo_depth: self.undo.depth(),
             list_ilvl: self.list_ilvl_for_caret(&shown),
             list_kind: self.list_kind_over(&start, &end),
-            paragraph_borders: self.paragraph_borders_for_caret(&shown),
+            paragraph_borders: self.paragraph_borders_for_caret(&shown, borders_apart),
+            paragraph_borders_mixed: border_wire::lines_apart(borders_apart),
             editing_story: self.bridge_story_ref(),
             field_code_view: self.field_code_view,
             field_at_caret: self.field_ref_at_selection(&sel),
@@ -19184,7 +19218,7 @@ impl Engine {
                 engine::resolve_cell_borders(table, row as usize, col as usize, &d.table_styles)?;
             Some(BridgeCellProperties {
                 shading: cell.props.shading.map(rgba_to_bridge_color),
-                borders: engine_borders_to_bridge(Some(&painted_borders(&shown))),
+                borders: border_wire::cell_borders_to_bridge(&shown),
                 table_bidi_visual: d.table_is_bidi_visual(table),
                 address: Some(bridge::TableCellAddress {
                     table_path,
@@ -19203,15 +19237,21 @@ impl Engine {
     /// it reflects the live document instead of a local optimistic guess.
     /// Issue #432 — the edges it PAINTS: an explicit `none` edge (Word's
     /// removal of a style's border, which `SetParagraphBorders` now
-    /// stores) is no border to the picker.
-    fn paragraph_borders_for_caret(&self, path: &BridgeBlockPath) -> Option<BridgeCellBorders> {
+    /// stores) is no border to the picker. `apart`: over several paragraphs, an
+    /// edge names no distance from the text where theirs differ (#657).
+    fn paragraph_borders_for_caret(
+        &self,
+        path: &BridgeBlockPath,
+        apart: engine::BordersApart,
+    ) -> Option<BridgeCellBorders> {
         let engine_path = bridge_path_to_engine(path);
         self.with_selection_doc(|d| {
             let para = d.paragraph_at_path(&engine_path)?;
-            para.props
-                .borders
-                .as_ref()
-                .map(|b| engine_borders_to_bridge(Some(&painted_borders(b))))
+            let borders = para.props.borders.as_ref()?;
+            Some(border_wire::paragraph_borders_to_bridge(
+                borders,
+                apart.spaces,
+            ))
         })
     }
 
@@ -19542,6 +19582,20 @@ impl Engine {
         shared
     }
 
+    /// Issue #657 — the edges a border dialog over the selection shows as
+    /// mixed: the paragraphs its Apply reaches do not have them alike.
+    fn borders_apart_over(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> engine::BordersApart {
+        if start.path == end.path {
+            return engine::BordersApart::default();
+        }
+        let doc = &self.selection_doc();
+        doc.borders_apart(&self.formatted_paragraphs_in(doc, start, end))
+    }
+
     /// Tri-state paragraph direction across the selection: `Some(dir)`
     /// when every paragraph the range spans agrees on the EFFECTIVE
     /// direction (resolved via the same precedence
@@ -19751,7 +19805,8 @@ impl Engine {
             caret.full.clone()
         };
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let [r, g, b, a] = style.color.unwrap_or(caret.automatic_color);
+        let named = style.resolve_color(self.undo.current().theme.as_deref());
+        let [r, g, b, a] = named.unwrap_or(caret.automatic_color);
         let underline =
             engine_to_bridge_underline(style.underline.unwrap_or(engine::UnderlineStyle::None));
         TextAttrs {
@@ -19769,6 +19824,7 @@ impl Engine {
                 .unwrap_or_default(),
             font_size: style.font_size.unwrap_or(default_size),
             color: Color { r, g, b, a },
+            color_automatic: named.is_none(),
             bg_color: style.shading().map(|[r, g, b, a]| Color { r, g, b, a }),
             /* Map the engine's `VertAlign` (Baseline / Superscript /
             Subscript) to the bridge's `VerticalScript`
@@ -20155,7 +20211,7 @@ impl Engine {
                 None => return self.selection_changed(),
             },
         };
-        if start == end {
+        if start == end && !self.holds_mark_alone(&start, &end) {
             if self.selection.is_some() {
                 self.arm_typing_format(style);
             }
@@ -23938,13 +23994,13 @@ impl Engine {
         /* Issue #359 — a style edit from the UI sets both script slots,
         like direct formatting (`SpanStyle::with_cs_twins`). */
         let run_patch = props.run_props.map(|r| {
-            engine::SpanStyle {
+            let patch = engine::SpanStyle {
                 bold: r.bold,
                 italic: r.italic,
                 underline: r.underline.map(bridge_to_engine_underline),
                 strike: r.strike,
                 font_size: r.font_size,
-                color: r.color.map(|c| [c.r, c.g, c.b, c.a]),
+                color: r.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
                 bg_color: None,
                 highlight: None,
                 font_family: r
@@ -23968,9 +24024,10 @@ impl Engine {
                 italic_cs: None,
                 font_family_cs: None,
                 char_style: None,
-            }
-            .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
-            .with_cs_twins()
+            };
+            text_effects::with_patch(patch, r.effects)
+                .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
+                .with_cs_twins()
         });
         let based_on = if props.clear_based_on == Some(true) {
             Some(None)
@@ -24904,23 +24961,17 @@ impl Engine {
         })
     }
 
-    /// `Command::SetParagraphBorders` (Sprint 2 UI Edition) — set
-    /// `<w:pPr><w:pBdr>` on every paragraph the range spans. Reuses
-    /// [`bridge_to_engine_borders`] from the cell-border path; an
-    /// all-edges-`None` value clears the borders.
+    /// `Command::SetParagraphBorders` (Sprint 2 UI Edition) — set the edges
+    /// `edges` of `<w:pPr><w:pBdr>` on every paragraph the range spans.
     fn do_set_paragraph_borders(
         &mut self,
         range: BridgeLogicalRange,
         borders: bridge::BridgeCellBorders,
+        edges: Option<bridge::BorderEdges>,
     ) -> Event {
-        let engine_borders = bridge_to_engine_borders(borders);
-        let cleared = engine_borders.top.is_none()
-            && engine_borders.left.is_none()
-            && engine_borders.bottom.is_none()
-            && engine_borders.right.is_none();
-        let target = if cleared { None } else { Some(engine_borders) };
+        let (borders, edges) = border_wire::borders_to_engine(borders, edges);
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_borders(s, e, target.clone());
+        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_border_edges(s, e, &borders, edges);
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
@@ -25396,9 +25447,9 @@ impl Engine {
             return *e;
         }
         let epath = bridge_to_engine_path(path);
-        let engine_borders = bridge_to_engine_borders(borders);
+        let (borders, edges) = border_wire::borders_to_engine(borders, None);
         self.apply_table_edit(
-            |d| d.try_set_cell_borders(epath, row, col, engine_borders),
+            |d| d.try_set_cell_border_edges(epath, row, col, borders, edges),
             "Cell borders updated",
             true,
         )
@@ -25964,37 +26015,6 @@ fn block_on_ready<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-/// Bridge `BridgeCellBorders` → engine `CellBorders` (cell-level only;
-/// `inside_h` / `inside_v` are not exposed on the wire — they apply
-/// only at table level).
-fn bridge_to_engine_borders(b: bridge::BridgeCellBorders) -> engine::CellBorders {
-    engine::CellBorders {
-        top: b.top.map(bridge_to_engine_stroke),
-        left: b.left.map(bridge_to_engine_stroke),
-        bottom: b.bottom.map(bridge_to_engine_stroke),
-        right: b.right.map(bridge_to_engine_stroke),
-        inside_h: None,
-        inside_v: None,
-        ..engine::CellBorders::default()
-    }
-}
-
-fn bridge_to_engine_stroke(s: bridge::BridgeBorderStroke) -> engine::BorderStroke {
-    let style = match s.style {
-        bridge::BridgeBorderStyle::Single => engine::BorderStyle::Single,
-        bridge::BridgeBorderStyle::Double => engine::BorderStyle::Double,
-        bridge::BridgeBorderStyle::Dotted => engine::BorderStyle::Dotted,
-        bridge::BridgeBorderStyle::Dashed => engine::BorderStyle::Dashed,
-        bridge::BridgeBorderStyle::None => engine::BorderStyle::None,
-    };
-    engine::BorderStroke {
-        style,
-        size_eighth_pt: s.size_eighth_pt,
-        color: s.color.map(|c| [c.r, c.g, c.b, c.a]),
-        ..Default::default()
-    }
-}
-
 /// Bridge `BlockPath` → engine `BlockPath`. Trivial 1:1 mapping; the
 /// two crates carry parallel enums so neither has a build-time
 /// dependency on the other's serde derives.
@@ -26037,54 +26057,6 @@ fn rgba_to_bridge_color(c: [u8; 4]) -> bridge::Color {
         g: c[1],
         b: c[2],
         a: c[3],
-    }
-}
-
-/// Sprint 10 — engine `CellBorders` (option-of-strokes) → bridge wire
-/// shape. `None` collapses to an all-`None` `BridgeCellBorders` (a
-/// `Default` value) so the dialog sees "no overrides".
-/// The outer edges of `b` that paint: an explicit `none` edge (a removal)
-/// is no border to a border picker.
-fn painted_borders(b: &engine::CellBorders) -> engine::CellBorders {
-    let painted = |e: &Option<engine::BorderStroke>| {
-        e.clone().filter(|s| s.style != engine::BorderStyle::None)
-    };
-    engine::CellBorders {
-        top: painted(&b.top),
-        left: painted(&b.left),
-        bottom: painted(&b.bottom),
-        right: painted(&b.right),
-        ..b.clone()
-    }
-}
-
-fn engine_borders_to_bridge(b: Option<&engine::CellBorders>) -> bridge::BridgeCellBorders {
-    let Some(b) = b else {
-        return bridge::BridgeCellBorders::default();
-    };
-    bridge::BridgeCellBorders {
-        top: b.top.as_ref().map(engine_stroke_to_bridge),
-        left: b.left.as_ref().map(engine_stroke_to_bridge),
-        bottom: b.bottom.as_ref().map(engine_stroke_to_bridge),
-        right: b.right.as_ref().map(engine_stroke_to_bridge),
-    }
-}
-
-fn engine_stroke_to_bridge(s: &engine::BorderStroke) -> BridgeBorderStroke {
-    let style = match s.style {
-        engine::BorderStyle::Single => BridgeBorderStyle::Single,
-        engine::BorderStyle::Double => BridgeBorderStyle::Double,
-        engine::BorderStyle::Dotted => BridgeBorderStyle::Dotted,
-        engine::BorderStyle::Dashed => BridgeBorderStyle::Dashed,
-        /* `BorderStyle::None` + the round-trip-preserving `Other`
-        token collapse to wire `None` — Word treats unknown stroke
-        styles as a solid edge. */
-        engine::BorderStyle::None | engine::BorderStyle::Other(_) => BridgeBorderStyle::None,
-    };
-    BridgeBorderStroke {
-        style,
-        size_eighth_pt: s.size_eighth_pt,
-        color: s.color.map(rgba_to_bridge_color),
     }
 }
 
@@ -37628,6 +37600,10 @@ mod line_pitch_tests;
 #[cfg(test)]
 mod mark_format_tests;
 
+/// Issue #608 — ... and which selections include it.
+#[cfg(test)]
+mod mark_selection_tests;
+
 /// Issues #662 / #677 — paragraph commands with review mode on record the
 /// paragraph's `<w:pPrChange>`.
 #[cfg(test)]
@@ -37796,11 +37772,16 @@ mod char_style;
 #[cfg(test)]
 mod char_style_tests;
 
+#[cfg(test)]
+mod style_edit_tests;
 /// Issue #658 — `Command::GetStyleGallery` (the style menu's list).
 mod style_gallery;
 /// Issue #658 — the gallery reply through `Engine::apply`.
 #[cfg(test)]
 mod style_gallery_tests;
+mod theme_colors;
+#[cfg(test)]
+mod theme_colors_tests;
 
 /// Issues #932 / #1016 — the look of a file that says none and of a new
 /// document, laid out and read back.
@@ -37811,6 +37792,14 @@ mod word_look_tests;
 /// shading.
 #[cfg(test)]
 mod text_ground_tests;
+
+/// Issue #1070 — the text colour "Automatic".
+#[cfg(test)]
+mod text_color_tests;
+
+/// Issues #657 / #824 — paragraph borders as Word's dialog has them.
+#[cfg(test)]
+mod border_command_tests;
 
 /// Issue #913 — toggle properties set in several styles.
 #[cfg(test)]

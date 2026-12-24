@@ -76,20 +76,24 @@ fn header_marks(doc: &DocumentTree) -> Vec<(String, String)> {
     out
 }
 
+fn page_color(color: Option<bridge::Color>) -> Command {
+    Command::SetPageColor { color, theme: None }
+}
+
 #[test]
 fn the_page_colour_is_one_undo_step_and_saved() {
     let mut e = two_sections();
     let depth = e.undo_depth();
-    let marks = run(&mut e, Command::SetPageColor { color: Some(RED) }).expect("marks");
+    let marks = run(&mut e, page_color(Some(RED))).expect("marks");
     let c = marks.color.expect("a colour");
     assert_eq!((c.r, c.g, c.b), (0xC0, 0, 0));
     assert_eq!(e.undo_depth(), depth + 1);
     /* The same colour again is no step. */
-    run(&mut e, Command::SetPageColor { color: Some(RED) });
+    run(&mut e, page_color(Some(RED)));
     assert_eq!(e.undo_depth(), depth + 1);
     assert_eq!(saved(&e).settings.shown_page_color(), Some([0xC0, 0, 0]));
     /* No Color: neither shown nor kept. */
-    let marks = run(&mut e, Command::SetPageColor { color: None });
+    let marks = run(&mut e, page_color(None));
     assert!(marks.is_none_or(|m| m.color.is_none()));
     assert_eq!(saved(&e).settings.shown_page_color(), None);
     let _ = e.apply_sync(Command::Undo);
@@ -286,7 +290,7 @@ fn a_watermark_is_set_while_the_header_is_edited() {
 fn review_mode_records_the_line_only() {
     let mut e = Engine::new_headless(DocumentTree::from_text("Text"));
     let _ = e.apply_sync(Command::ToggleTrackChanges { enabled: true });
-    let _ = e.apply_sync(Command::SetPageColor { color: Some(RED) });
+    let _ = e.apply_sync(page_color(Some(RED)));
     let _ = e.apply_sync(Command::SetWatermark {
         watermark: Some(watermark("DRAFT")),
     });
@@ -324,7 +328,7 @@ fn a_protected_document_refuses_page_marks() {
     let mut e = Engine::new_headless(doc);
     let depth = e.undo_depth();
     for cmd in [
-        Command::SetPageColor { color: Some(RED) },
+        page_color(Some(RED)),
         Command::SetWatermark {
             watermark: Some(watermark("DRAFT")),
         },

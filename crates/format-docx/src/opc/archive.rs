@@ -908,6 +908,7 @@ fn read_docx_scoped(
         settings_part.as_ref(),
     )
     .map(std::sync::Arc::new);
+    crate::page_background::refer_to_theme(&mut document);
 
     /* Issue #859 — the charts the objects name, each part parsed once with
     the theme's colours and fonts decided. */
