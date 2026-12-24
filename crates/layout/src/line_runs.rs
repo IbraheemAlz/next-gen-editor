@@ -22,6 +22,13 @@ impl LineRuns {
     }
 }
 
+/// The same runs, or runs that are equal glyph by glyph.
+impl PartialEq for LineRuns {
+    fn eq(&self, other: &Self) -> bool {
+        self.ptr_eq(other) || self.0 == other.0
+    }
+}
+
 impl Deref for LineRuns {
     type Target = Vec<VisualRun>;
     fn deref(&self) -> &Vec<VisualRun> {

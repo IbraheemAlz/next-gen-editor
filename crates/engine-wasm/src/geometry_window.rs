@@ -263,7 +263,7 @@ impl Engine {
     /// asks for. Audit gap C.H1 — the high-water mark of any caret motion or
     /// scroll so far; the pointer commands and the keyboard navigation raise
     /// it before they ask.
-    fn band_target(&self) -> Option<f32> {
+    pub(super) fn band_target(&self) -> Option<f32> {
         Some(self.lazy_layout.min_target_y * self.scale())
     }
 

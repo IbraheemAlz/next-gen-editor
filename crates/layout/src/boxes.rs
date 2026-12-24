@@ -91,7 +91,7 @@ impl FloatWrap {
 
 /// Per-run text attributes the renderer needs — the data the temporary
 /// `render::scene::PaintConfig` used to carry out-of-band.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextAttrs {
     pub px_size: f32,
     /// Straight-alpha RGBA fill colour.
@@ -291,7 +291,7 @@ impl StyleSpan {
 /// Phase 7 dropped `Copy`: inline-image glyphs carry the image's media key as
 /// a `String`, which is not `Copy`. Callers that previously moved the glyph by
 /// value now clone; the storage layout is unchanged.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PositionedGlyph {
     pub id: u16,
     /// Byte offset into the owning [`VisualRun::source_range`].
@@ -653,7 +653,7 @@ impl FloatBox {
 
 /// A maximal run of glyphs sharing one font, direction, and style — the unit
 /// produced by BiDi reordering. Glyphs are in visual (left-to-right) order.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VisualRun {
     pub glyphs: Vec<PositionedGlyph>,
     pub font: FontId,
@@ -688,7 +688,7 @@ pub struct VisualRun {
 /// One laid-out line. `origin` is relative to the parent [`ParagraphBox`];
 /// `origin.x` already carries the alignment offset, so the renderer never
 /// recomputes alignment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LineBox {
     pub origin: Point,
     /// Baseline offset below `origin.y`.
@@ -761,7 +761,7 @@ impl LineBox {
 /// is `None` until the paginator stamps the per-page value (PAGE /
 /// NUMPAGES); other instructions keep `None` and the renderer paints
 /// the cached display text already baked into the paragraph's glyphs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LayoutField {
     /// Byte range `[start, end)` in the source paragraph text that
     /// carries the field's cached display value.
@@ -780,7 +780,7 @@ pub struct LayoutField {
 }
 
 /// One laid-out paragraph. `origin` is relative to the [`PageBox`] content area.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParagraphBox {
     pub origin: Point,
     pub size: Size,
@@ -935,7 +935,7 @@ impl ParagraphBox {
 /// special-casing — it's drawn after the line runs in the same scene
 /// pass — but it does not participate in line layout, BiDi reordering,
 /// or justification.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MarkerBox {
     /// Relative to the parent [`ParagraphBox`] origin. `origin.y` lands at
     /// the first line's `origin.y`; `origin.x` is the marker's leading edge.
@@ -954,7 +954,7 @@ pub struct MarkerBox {
 /// Top-level page child — Phase 5 PR 2. The page-build pipeline emits one
 /// `LayoutBlock` per `engine::Block`. Tables, like paragraphs, carry their
 /// own `origin` relative to the page content area.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LayoutBlock {
     Paragraph(ParagraphBox),
     Table(TableBox),
@@ -1181,7 +1181,7 @@ pub fn stacked_height(blocks: &[LayoutBlock]) -> f32 {
 /// A laid-out table block (Phase 5 PR 2). `origin` is relative to the
 /// parent `PageBox` content area (or, for a nested table, to its
 /// containing `TableCellBox` origin).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TableBox {
     pub origin: Point,
     pub size: Size,
@@ -1204,7 +1204,7 @@ pub struct TableBox {
     pub placement_dx: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TableRowBox {
     /// Relative to parent [`TableBox`] origin.
     pub origin: Point,
@@ -1254,7 +1254,7 @@ pub struct TableRowBox {
     pub closed: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TableCellBox {
     /// Relative to parent [`TableRowBox`] origin.
     pub origin: Point,
@@ -1310,7 +1310,7 @@ pub enum HeaderRole {
 /// Phase 6 turned the engine output into `Vec<PageBox>`: the paginator emits
 /// one `PageBox` per flow page; sections that change geometry produce a
 /// fresh `PageBox` with the new `size` / `margins`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PageBox {
     pub size: Size,
     pub margins: Margins,
@@ -1377,7 +1377,7 @@ pub struct PageBox {
 /// pagination (a pure function of the placed lines), painted by the
 /// renderer and the PDF exporter (as artifacts — never document
 /// content).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PageDecor {
     /// Issue #860 — the page's colour, over the whole page and under
     /// everything on it. `None`: white paper.
@@ -1541,7 +1541,7 @@ impl PageBox {
 /// entry; the separator rule paints above it). THE single source of band
 /// placement: paint, PDF and note hit-testing all read it, so pixels and
 /// caret geometry cannot diverge.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NoteBand {
     pub entries: Vec<FootnoteEntry>,
     /// Page-relative Y of `entries[0]`'s top. `0.0` when empty.
@@ -1614,7 +1614,7 @@ impl NoteBand {
 /// note's block model laid out at the content width, with the self-mark
 /// shaped into the first paragraph. `origin` is band-relative; block
 /// origins are entry-relative.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FootnoteEntry {
     /// The note's OOXML `w:id` (a key into the engine's story map).
     pub id: u32,
@@ -1668,7 +1668,7 @@ impl FootnoteEntry {
 /// `Vec<ParagraphBox>` to the body's own [`LayoutBlock`] list so a
 /// `<w:tbl>` inside a header part lays out, paints and hit-tests with
 /// the same table machinery the body uses.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HeaderFooterBox {
     /// Each laid-out block in the band. Origins are relative to the
     /// band's top-left.

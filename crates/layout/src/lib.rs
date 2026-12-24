@@ -79,9 +79,9 @@ pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use missing_text::{MissingText, note_unseen_text, take_missing_text};
 pub use page::{A4Page, Margins};
 pub use paginate::{
-    FOOTNOTE_SEPARATOR_HEIGHT_PT, HeaderBands, HeaderRole, NoteBody,
+    FOOTNOTE_SEPARATOR_HEIGHT_PT, FlowPoint, HeaderBands, HeaderRole, NoteBody,
     PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_ordinals,
-    split_paragraph_at_line, stamp_page_count,
+    renumber_paragraphs, split_paragraph_at_line, stamp_page_count,
 };
 pub use para_border::{
     BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, ParagraphFill, join_stacked,

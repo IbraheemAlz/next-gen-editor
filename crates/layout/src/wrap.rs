@@ -40,7 +40,7 @@ use crate::boxes::{
 };
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use engine::WrapKind;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 /// One horizontal exclusion interval over a y-band, in
@@ -417,12 +417,24 @@ pub fn derive_plan(
     frozen: &BTreeSet<FloatKey>,
     notes: &mut Vec<LayoutDegradation>,
 ) -> WrapPlan {
+    /* Issue #922 — most pages have no such float, most documents none. */
+    let beside: HashSet<u32> = pages
+        .iter()
+        .filter(|page| page.floats.iter().any(|f| f.wrap.cuts_text() && !f.hidden))
+        .flat_map(|page| &page.blocks)
+        .filter_map(LayoutBlock::as_paragraph)
+        .map(|p| p.source_paragraph_id)
+        .collect();
+    if beside.is_empty() {
+        return WrapPlan::new();
+    }
     /* Pass 1 — fragment inventory per paragraph id, in page order. */
     let mut fragments: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
     for (pi, page) in pages.iter().enumerate() {
         for (bi, block) in page.blocks.iter().enumerate() {
             if let LayoutBlock::Paragraph(p) = block
                 && p.source_paragraph_id != ParagraphBox::NO_SOURCE_ID
+                && beside.contains(&p.source_paragraph_id)
             {
                 fragments
                     .entry(p.source_paragraph_id)

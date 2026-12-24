@@ -1175,7 +1175,7 @@ pub fn resolve_hf_inheritance(sections: &[Section]) -> Vec<(HeaderFooterRefs, He
 /// reference structs carry the relationship ids the reader captured —
 /// the header / footer XML parts live in the archive's `other_entries`
 /// for the passthrough writer.
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct Section {
     pub geometry: PageGeometry,

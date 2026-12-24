@@ -1,6 +1,6 @@
 //! A4 page model. All units are PostScript points (72 pt = 1 in).
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Margins {
     pub top: f32,
     pub right: f32,

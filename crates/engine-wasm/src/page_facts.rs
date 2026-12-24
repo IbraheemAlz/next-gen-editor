@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// the row of the outermost one.
 type Place = (u32, Option<u32>);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct PageFacts {
     /// Names this very page: a page that is laid out again gets another name,
     /// so whoever has seen the name has seen the page.
@@ -51,56 +51,132 @@ impl Opening {
     }
 }
 
-/// The facts of `pages`, whose blocks are at `paths`.
-pub(super) fn facts_of(pages: &[PageBox], paths: &[Vec<EngineBlockPath>]) -> Vec<PageFacts> {
+/// A name no page has.
+fn new_name() -> u64 {
     static NAMES: AtomicU64 = AtomicU64::new(1);
-    let mut above: Option<(&LayoutBlock, &EngineBlockPath)> = None;
-    pages
-        .iter()
-        .enumerate()
-        .map(|(i, page)| {
-            /* Blocks without a path (endnotes) are nothing a caret is in. */
-            let placed: Vec<(&LayoutBlock, &EngineBlockPath)> = page
-                .blocks
-                .iter()
-                .zip(paths.get(i).into_iter().flatten())
-                .collect();
-            let opens = match above {
-                Some(last) => opening(last, &placed),
-                None => Opening::Fresh,
-            };
-            if opens != Opening::OnlyHeaders {
-                above = placed.last().copied().or(above);
-            }
-            let tops = || placed.iter().filter_map(|(_, p)| lazy_nav::top_block_of(p));
-            let mut reach = Reach::default();
-            for (block, _) in &placed {
-                reach.take(block, page.margins.top);
-            }
-            let lines = page
-                .blocks
-                .iter()
-                .filter_map(LayoutBlock::as_paragraph)
-                .flat_map(|p| &p.lines);
-            PageFacts {
-                stamp: NAMES.fetch_add(1, Ordering::Relaxed),
-                lines: lines.clone().count() as u32,
-                glyphs: lines
-                    .flat_map(|l| &l.runs)
-                    .map(|r| r.glyphs.len() as u32)
-                    .sum(),
-                blocks: tops().min().zip(tops().max()),
-                opens,
-                reach: (reach.top, reach.bottom),
-            }
-        })
-        .collect()
+    NAMES.fetch_add(1, Ordering::Relaxed)
 }
 
-fn opening(
-    last: (&LayoutBlock, &EngineBlockPath),
-    page: &[(&LayoutBlock, &EngineBlockPath)],
-) -> Opening {
+impl PageFacts {
+    /// The page does not look as it did.
+    pub(super) fn rename(&mut self) {
+        self.stamp = new_name();
+    }
+
+    /// What they say, whatever the page is called.
+    #[cfg(test)]
+    pub(super) fn unnamed(&self) -> Self {
+        Self {
+            stamp: 0,
+            ..self.clone()
+        }
+    }
+}
+
+/// The facts of `pages`, whose blocks are at `paths`.
+pub(super) fn facts_of(pages: &[PageBox], paths: &[Vec<EngineBlockPath>]) -> Vec<PageFacts> {
+    let mut facts = Vec::with_capacity(pages.len());
+    extend(&mut facts, pages, paths, 0..pages.len());
+    facts
+}
+
+/// Add the facts of the pages in `range` to those of all pages in front of it.
+pub(super) fn extend(
+    facts: &mut Vec<PageFacts>,
+    pages: &[PageBox],
+    paths: &[Vec<EngineBlockPath>],
+    range: Range<usize>,
+) {
+    let mut above = last_text(facts, pages, paths);
+    for i in range {
+        let page = &pages[i];
+        let placed = placed_on(pages, paths, i);
+        let opens = opening(above, &placed);
+        if opens != Opening::OnlyHeaders {
+            above = placed.last().copied().or(above);
+        }
+        let tops = || placed.iter().filter_map(|(_, p)| lazy_nav::top_block_of(p));
+        let mut reach = Reach::default();
+        for (block, _) in &placed {
+            reach.take(block, page.margins.top);
+        }
+        let lines = page
+            .blocks
+            .iter()
+            .filter_map(LayoutBlock::as_paragraph)
+            .flat_map(|p| &p.lines);
+        facts.push(PageFacts {
+            stamp: new_name(),
+            lines: lines.clone().count() as u32,
+            glyphs: lines
+                .flat_map(|l| &l.runs)
+                .map(|r| r.glyphs.len() as u32)
+                .sum(),
+            blocks: tops().min().zip(tops().max()),
+            opens,
+            reach: (reach.top, reach.bottom),
+        });
+    }
+}
+
+/// Add the facts the last layout had of the pages behind: the same pages,
+/// whose blocks may be `by` further on, behind text that may be another.
+pub(super) fn append(
+    facts: &mut Vec<PageFacts>,
+    known: Vec<PageFacts>,
+    pages: &[PageBox],
+    paths: &[Vec<EngineBlockPath>],
+    by: i64,
+) {
+    let mut above = last_text(facts, pages, paths);
+    let mut seam = true;
+    for mut page in known {
+        if by != 0 {
+            let moved = |b: u32| (i64::from(b) + by).max(0) as u32;
+            page.blocks = page.blocks.map(|(a, b)| (moved(a), moved(b)));
+        }
+        if seam {
+            let placed = placed_on(pages, paths, facts.len());
+            page.opens = opening(above, &placed);
+            if page.opens != Opening::OnlyHeaders && !placed.is_empty() {
+                above = None;
+                seam = false;
+            }
+        }
+        facts.push(page);
+    }
+}
+
+/// A block on a page and where it is in the document.
+type Placed<'a> = (&'a LayoutBlock, &'a EngineBlockPath);
+
+/// The blocks of page `i`. One without a path (endnotes) is nothing a caret
+/// is in.
+fn placed_on<'a>(
+    pages: &'a [PageBox],
+    paths: &'a [Vec<EngineBlockPath>],
+    i: usize,
+) -> Vec<Placed<'a>> {
+    let blocks = pages[i].blocks.iter();
+    blocks.zip(paths.get(i).into_iter().flatten()).collect()
+}
+
+/// The last text of the pages `facts` are of.
+fn last_text<'a>(
+    facts: &[PageFacts],
+    pages: &'a [PageBox],
+    paths: &'a [Vec<EngineBlockPath>],
+) -> Option<Placed<'a>> {
+    let own = facts.iter().enumerate().rev();
+    own.filter(|(_, f)| f.opens != Opening::OnlyHeaders)
+        .find_map(|(i, _)| placed_on(pages, paths, i).last().copied())
+}
+
+/// How a page with the blocks `page` opens behind `last`.
+fn opening(last: Option<Placed<'_>>, page: &[Placed<'_>]) -> Opening {
+    let Some(last) = last else {
+        return Opening::Fresh;
+    };
     /* The row the page in front ends in; a paragraph counts as one row. */
     let cut = match last.0 {
         LayoutBlock::Table(t) => t.rows.last().map_or(0, |r| r.source_row),
