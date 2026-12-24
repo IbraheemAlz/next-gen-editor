@@ -12,6 +12,7 @@
 //! space afterwards: [`Space`] carries a child box through the group's child
 //! coordinates, mirroring and turn. A line's width is not scaled with it.
 
+use super::external_picture::ExternalPictures;
 use super::shape_color::{ShapeTheme, percent};
 use super::shape_tree::{Node, parse};
 use super::shape_vml::{self, VmlTypes};
@@ -58,6 +59,8 @@ pub(crate) struct PartScope<'a> {
     pub numbering: &'a NumberingDefinitions,
     /// `r:embed` → media key, of the part the shapes are in.
     pub media: &'a HashMap<String, String>,
+    /// The pictures that part only links to.
+    pub external: &'a ExternalPictures,
     /// That part's relationships: where the links in its texts lead.
     pub rels: &'a HashMap<String, String>,
     /// Relationship id → the bytes of a SmartArt drawing part with its own
@@ -128,7 +131,16 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
         (issue #860). */
         _ => None,
     };
-    let Some(source) = source.filter(|s| may_hold_a_shape(s)) else {
+    /* Issue #225 — a picture without a file, where the part links to some. */
+    let maybe_external = !scope.external.is_empty()
+        && matches!(
+            io.kind,
+            InlineKind::Image {
+                media_key: None,
+                ..
+            }
+        );
+    let Some(source) = source.filter(|s| maybe_external || may_hold_a_shape(s)) else {
         return;
     };
     let top = parse(source);
@@ -148,7 +160,12 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
     } else {
         shape_vml::lower(object, source, scope, types, text_box)
     };
-    let Some(mut lowered) = lowered else { return };
+    let Some(mut lowered) = lowered else {
+        if maybe_external && let Some(file) = external_file(object, scope) {
+            show_as_external(io, file.clone());
+        }
+        return;
+    };
     if let InlineKind::TextBox {
         width_emu,
         height_emu,
@@ -238,6 +255,49 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
     if !plain {
         lowered.drawing.repair_bounds();
         io.drawing = Some(Arc::new(lowered.drawing));
+    }
+}
+
+/// Issue #225 — the file of the one picture `object` is, when it is only
+/// linked to: its name, as far as the address says one.
+fn external_file<'a>(object: &Node, scope: &PartScope<'a>) -> Option<&'a Option<String>> {
+    let ids = if object.is("drawing") {
+        let place = object.child("inline").or_else(|| object.child("anchor"))?;
+        let blip = place.at(&["graphic", "graphicData", "pic", "blipFill", "blip"])?;
+        [blip.attr("r:embed"), blip.attr("r:link")]
+    } else {
+        let image = object.children.iter().find_map(|c| c.child("imagedata"))?;
+        [image.attr("r:id"), image.attr("r:href")]
+    };
+    let mut ids = ids.iter().flatten();
+    ids.find_map(|id| scope.external.get(id))
+}
+
+/// The frame that stands for a picture whose `file` is not in the document. It
+/// is saved from its bytes, like every object the page does not draw.
+fn show_as_external(io: &mut InlineObject, file: Option<String>) {
+    let InlineKind::Image {
+        rel_id,
+        width_emu,
+        height_emu,
+        ..
+    } = &mut io.kind
+    else {
+        return;
+    };
+    rel_id.clear();
+    let mut drawing = Drawing {
+        file,
+        ..Drawing::unsupported(UnsupportedDrawing::LinkedPicture, *width_emu, *height_emu)
+    };
+    drawing.repair_bounds();
+    io.drawing = Some(Arc::new(drawing));
+}
+
+/// A picture in a group that has no file here (issue #225): its box.
+pub(crate) fn frame_without_picture(shape: &mut Shape) {
+    if !matches!(shape.fill, ShapeFill::Picture { .. }) && shape.line.is_none() {
+        shape.line = Some(placeholder_line());
     }
 }
 
@@ -532,6 +592,7 @@ impl Reader<'_> {
                 if let Some(blip) = self.fill(c, None) {
                     shape.fill = blip;
                 }
+                frame_without_picture(&mut shape);
                 out.push(shape);
             } else if c.is("grpSp") || c.is("wgp") {
                 self.group(c, space, false, fill, out);
@@ -628,6 +689,7 @@ impl Reader<'_> {
         };
         let scope = PartScope {
             media: &part.media,
+            external: &HashMap::new(),
             diagram: &|_| None,
             ..*self.scope
         };

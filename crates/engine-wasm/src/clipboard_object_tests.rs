@@ -33,12 +33,10 @@ fn select(e: &mut Engine, from: (u32, u32), to: (u32, u32)) {
     ok(e, Command::SetSelection { range, caret });
 }
 
-/// Select the whole document.
+/// Ctrl+A: the last paragraph's mark too, and with it the shapes anchored there
+/// (issue #1105).
 fn select_all(e: &mut Engine) {
-    let blocks = &e.undo.current().blocks;
-    let last = blocks.len() - 1;
-    let end = blocks[last].as_paragraph().expect("a paragraph").text.len();
-    select(e, (0, 0), (last as u32, end as u32));
+    ok(e, Command::SelectAll);
 }
 
 /// What a copy of the selection writes: plain text, HTML, our own HTML.
@@ -140,6 +138,30 @@ fn every_drawing_of_a_document_is_drawn_in_another_one() {
     assert_eq!(sizes(&mut again), want);
     ok(&mut b, Command::Undo);
     assert_eq!(sizes(&mut b), []);
+}
+
+/// Issue #1129 — what is pasted is another drawing than the one copied: it has
+/// another number in the file, and those of the file keep theirs.
+#[test]
+fn a_pasted_drawing_has_a_number_of_its_own() {
+    let shared = |docx: &[u8]| {
+        let doc = format_docx::read_docx(docx).expect("a document").document;
+        doc.source_package
+            .expect("its package")
+            .drawings_alike
+            .clone()
+    };
+    let file = fx::shapes_docx();
+    let mut a = open(&file);
+    select_all(&mut a);
+    let (.., own) = copied(&mut a);
+    let mut b = saying("There");
+    for (e, alike) in [(&mut a, shared(&file)), (&mut b, Vec::new())] {
+        let before = objects(e).len();
+        assert_eq!((paste(e, &own), paste(e, &own)), (vec![], vec![]));
+        assert!(objects(e).len() > before);
+        assert_eq!(shared(&saved(e)), alike);
+    }
 }
 
 #[test]

@@ -13,6 +13,7 @@ import type {
     LogicalRange,
 } from '@nge/core';
 import { comparePos } from './commentConnector';
+import { t } from './language';
 import { storyLabel } from './revisionLocation';
 
 /** Issue #254 — the anchored range of a row: its full paths when the
@@ -50,5 +51,5 @@ export function placeNote(c: CommentSnapshot): string | undefined {
     if (c.parent_id != null) return undefined;
     const { start, end } = anchorOf(c);
     const nowhere = comparePos(start, end) === 0;
-    return storyLabel(c) ?? (nowhere ? 'This comment is not on any text.' : undefined);
+    return storyLabel(c) ?? (nowhere ? t('This comment is not on any text.') : undefined);
 }

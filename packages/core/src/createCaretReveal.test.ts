@@ -360,6 +360,30 @@ describe('other paper through the caret reveal (#1112)', () => {
         h.dispose();
     });
 
+    it('holds it however long the engine lays out the pages for that zoom', async () => {
+        const real = performance.now.bind(performance);
+        for (const [untilAnswer, untilPaint, to] of [
+            [4000, 0, TURNED * 0.75 - 300],
+            /* A paint that belongs to something else by then. */
+            [0, 4000, LINE - 300],
+        ] as const) {
+            const h = await onPage20();
+            await h.cmd.setPageOrientationAtCaret('Landscape');
+            let ahead = 0;
+            const clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + ahead);
+            const zoomed = h.cmd.setZoom(0.75);
+            ahead += untilAnswer;
+            emit(selectionChanged(TURNED * 0.75, { ...NEW_PAPER, zoom: 0.75 }));
+            await zoomed;
+            ahead += untilPaint;
+            paint(h.viewport, 50);
+            await later();
+            expect(h.viewport.scrollTop).toBe(to);
+            clock.mockRestore();
+            h.dispose();
+        }
+    });
+
     it('the page stands still when the caret is in the window as before', async () => {
         /* From the head of column 2 into the middle of a wider column 1. */
         const h = await onPage20(selectionChanged(LINE + 150, NEW_PAPER));

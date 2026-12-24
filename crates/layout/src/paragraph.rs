@@ -16,6 +16,7 @@ use crate::boxes::{
 };
 use crate::break_rules::{BreakRules, is_justify_space};
 use crate::check_box;
+use crate::format_marks::ParagraphSource;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
 use crate::marker::{ListMarker, MarkerLead, ShapedMarker};
@@ -117,11 +118,6 @@ pub enum InlineObjectInfoKind {
     Math(std::sync::Arc<crate::math::MathBox>),
 }
 
-/// Issue #80 — note markers shape at this fraction of the span size…
-pub const NOTE_MARK_SCALE: f32 = 0.65;
-/// …raised by this fraction of the span size above the baseline (the
-/// same superscript geometry `<w:vertAlign w:val="superscript"/>` uses).
-pub const NOTE_MARK_RAISE: f32 = 0.33;
 /// UTF-8 length of the U+FFFC anchor sentinel.
 pub(crate) const SENTINEL_LEN: u32 = 3;
 
@@ -198,17 +194,27 @@ fn form_box_measure(size_px: Option<f32>, px: f32) -> (f32, f32) {
 
 /// The note marker / symbol anchored exactly at paragraph byte `at`.
 fn note_marker_at(objects: &[InlineObjectInfo], at: u32) -> Option<&InlineObjectInfo> {
-    objects.iter().find(|o| o.at == at && is_own_piece(&o.kind))
+    objects_at(objects, at).find(|o| is_own_piece(&o.kind))
+}
+
+/// The objects from byte `at` on: a paragraph's stand in the order of its text.
+fn objects_from(objects: &[InlineObjectInfo], at: u32) -> &[InlineObjectInfo] {
+    &objects[objects.partition_point(|o| o.at < at)..]
+}
+
+fn objects_at(objects: &[InlineObjectInfo], at: u32) -> impl Iterator<Item = &InlineObjectInfo> {
+    let from = objects_from(objects, at);
+    from.iter().take_while(move |o| o.at == at)
 }
 
 /// Byte offset of the first note-marker / symbol anchor strictly inside
 /// `(from, before)`, so a text piece can be cut in front of it.
 fn next_note_marker_start(objects: &[InlineObjectInfo], from: u32, before: u32) -> Option<u32> {
-    objects
+    objects_from(objects, from + 1)
         .iter()
-        .filter(|o| is_own_piece(&o.kind) && o.at > from && o.at < before)
+        .take_while(|o| o.at < before)
+        .find(|o| is_own_piece(&o.kind))
         .map(|o| o.at)
-        .min()
 }
 
 /// Issue #767 — the picture / text box whose U+FFFC sentinel a TEXT glyph
@@ -216,14 +222,13 @@ fn next_note_marker_start(objects: &[InlineObjectInfo], from: u32, before: u32) 
 /// tabs are pieces of their own ([`is_own_piece`]) and never reach a text
 /// glyph.
 fn sentinel_object(objects: &[InlineObjectInfo], at: u32) -> Option<&InlineObjectInfo> {
-    objects.iter().find(|info| {
-        info.at == at
-            && matches!(
-                info.kind,
-                InlineObjectInfoKind::Image { .. }
-                    | InlineObjectInfoKind::FloatingImage { .. }
-                    | InlineObjectInfoKind::TextBox { .. }
-            )
+    objects_at(objects, at).find(|info| {
+        matches!(
+            info.kind,
+            InlineObjectInfoKind::Image { .. }
+                | InlineObjectInfoKind::FloatingImage { .. }
+                | InlineObjectInfoKind::TextBox { .. }
+        )
     })
 }
 
@@ -432,7 +437,7 @@ pub use crate::tabs::{DEFAULT_TAB_GRID_PT, TabKind, TabStopPx};
 /// The returned box has `origin == (0, 0)`; the page assembler sets the
 /// paragraph's position when stacking it onto a `PageBox`.
 pub fn layout_paragraph(cfg: ParagraphConfig<'_>) -> ParagraphBox {
-    layout_paragraph_in(cfg, None)
+    layout_paragraph_in(cfg, None).paragraph
 }
 
 /// Issue #460 — lay out only the FRAGMENT `range` of `cfg.text` (a
@@ -452,18 +457,23 @@ pub fn layout_paragraph_fragment(
 ) -> ParagraphBox {
     let end = range.end.min(cfg.text.len());
     let start = range.start.min(end);
-    layout_paragraph_in(cfg, Some(start..end))
+    layout_paragraph_in(cfg, Some(start..end)).paragraph
 }
 
 fn layout_paragraph_in(
     cfg: ParagraphConfig<'_>,
     fragment: Option<std::ops::Range<usize>>,
-) -> ParagraphBox {
+) -> WrappedParagraph {
     /* Issue #857 — hidden text is not composed. */
     if let Some(shown) = crate::hidden::Shown::of(&cfg) {
         let fragment = fragment.map(|r| shown.range(r));
-        return shown.restore(shown.compose(cfg, |cfg| layout_paragraph_in(cfg, fragment)));
+        return shown
+            .compose(cfg, |cfg| layout_paragraph_in(cfg, fragment))
+            .restored(&shown);
     }
+    /* Whoever asks for the span or the object at a place looks it up. */
+    debug_assert!(cfg.spans.windows(2).all(|w| w[0].end <= w[1].start));
+    debug_assert!(cfg.inline_objects.is_sorted_by_key(|o| o.at));
     /* `<w:ind w:start|end>` shrinks the available content width. First-line
     indent is applied per-line below. The remaining alignment math operates
     in the shrunken content space — alignment_origin_x positions inside it
@@ -493,6 +503,7 @@ fn layout_paragraph_in(
 
     /* Justify every line except the last and any hard-broken (overflow)
     line — a soft break stretches its line too (issue #603). */
+    let mut strokes_capped = false;
     if cfg.alignment == Alignment::Justify {
         let last = composed.len().saturating_sub(1);
         for (i, line) in composed.iter_mut().enumerate() {
@@ -501,7 +512,7 @@ fn layout_paragraph_in(
             if i == last && ends_paragraph {
                 continue;
             }
-            justify_ended_line(
+            strokes_capped |= justify_ended_line(
                 &mut line.line,
                 line.broke,
                 line.width - line.lead,
@@ -685,7 +696,7 @@ fn layout_paragraph_in(
         .zip(lines.first())
         .and_then(|(n, first)| n.beside(first, first_lead, cfg.base_direction));
     let _ = trailing_off;
-    ParagraphBox {
+    let paragraph = ParagraphBox {
         origin: Point::default(),
         size: Size {
             width: cfg.max_width,
@@ -706,6 +717,11 @@ fn layout_paragraph_in(
             ..Default::default()
         },
         review_mark: None,
+        source: Some(ParagraphSource::of(&cfg)),
+    };
+    WrappedParagraph {
+        paragraph,
+        degraded: strokes_capped.then_some(DegradeReason::KashidaCapped),
     }
 }
 
@@ -781,8 +797,19 @@ pub struct WrappedParagraph {
     /// the rest of the text, it never drops it.
     pub paragraph: ParagraphBox,
     /// `Some(FloatWrapCapped)` when the band cap was hit and the
-    /// remainder of the paragraph was composed ignoring its cutouts.
+    /// remainder of the paragraph was composed ignoring its cutouts;
+    /// `Some(KashidaCapped)` when a line got white room for its strokes.
     pub degraded: Option<DegradeReason>,
+}
+
+impl WrappedParagraph {
+    /// With the stored offsets of the text `shown` hides a part of.
+    fn restored(self, shown: &crate::hidden::Shown<'_>) -> Self {
+        Self {
+            paragraph: shown.restore(self.paragraph),
+            ..self
+        }
+    }
 }
 
 /// Issue #82 / #347 — the defensive cap on composed bands: generous,
@@ -802,20 +829,15 @@ pub fn layout_paragraph_wrapped_with_cap(
     cutouts: &[crate::wrap::WrapCutout],
     band_cap: usize,
 ) -> WrappedParagraph {
-    if let Some(shown) = crate::hidden::Shown::of(&cfg) {
-        let wrapped = shown.compose(cfg, |cfg| {
-            layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
-        });
-        return WrappedParagraph {
-            paragraph: shown.restore(wrapped.paragraph),
-            ..wrapped
-        };
-    }
     if cutouts.is_empty() || cfg.text.is_empty() {
-        return WrappedParagraph {
-            paragraph: layout_paragraph(cfg),
-            degraded: None,
-        };
+        return layout_paragraph_in(cfg, None);
+    }
+    if let Some(shown) = crate::hidden::Shown::of(&cfg) {
+        return shown
+            .compose(cfg, |cfg| {
+                layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
+            })
+            .restored(&shown);
     }
     use crate::wrap::{MIN_SEGMENT_LINE_HEIGHTS, next_band_edge, segments_for_band};
 
@@ -848,6 +870,7 @@ pub fn layout_paragraph_wrapped_with_cap(
     ignored and the outcome reports `FloatWrapCapped`. */
     let mut bands = 0_usize;
     let mut capped = false;
+    let mut strokes_capped = false;
     while soft_idx < soft.len() {
         bands += 1;
         let ignore_cuts = bands > band_cap;
@@ -920,6 +943,7 @@ pub fn layout_paragraph_wrapped_with_cap(
         if opens {
             first_lead = band.lead;
         }
+        strokes_capped |= band.strokes_capped;
         lines.extend(band.lines);
     }
 
@@ -944,10 +968,13 @@ pub fn layout_paragraph_wrapped_with_cap(
         keep_next: false,
         flow: crate::boxes::ParaFlow::default(),
         review_mark: None,
+        source: Some(ParagraphSource::of(&cfg)),
     };
     WrappedParagraph {
         paragraph,
-        degraded: capped.then_some(DegradeReason::FloatWrapCapped),
+        degraded: capped
+            .then_some(DegradeReason::FloatWrapCapped)
+            .or(strokes_capped.then_some(DegradeReason::KashidaCapped)),
     }
 }
 
@@ -962,6 +989,7 @@ struct Band {
     height: f32,
     soft_idx: usize,
     start: usize,
+    strokes_capped: bool,
 }
 
 /// Issue #82 — compose the band at `y` (queried `query_h` tall) inside the
@@ -1058,6 +1086,7 @@ fn compose_band(
     let mut ascent = 0.0_f32;
     let mut descent = 0.0_f32;
     let mut laid: Vec<LineBox> = Vec::with_capacity(band.len());
+    let mut strokes_capped = false;
     for (k, (composed, si, seg)) in band.into_iter().enumerate() {
         let ComposedLine {
             mut line,
@@ -1070,7 +1099,7 @@ fn compose_band(
         } = composed;
         let paragraph_last = ended_paragraph && k == last_in_band;
         if cfg.alignment == Alignment::Justify && !paragraph_last {
-            justify_ended_line(&mut line, broke, width - lead, cfg, last_tab);
+            strokes_capped |= justify_ended_line(&mut line, broke, width - lead, cfg, last_tab);
         }
         let (a, d) = line_extents(
             &line,
@@ -1107,6 +1136,7 @@ fn compose_band(
         height: ascent + descent,
         soft_idx,
         start,
+        strokes_capped,
     })
 }
 
@@ -1574,7 +1604,7 @@ pub(crate) fn segment_fits(
     if line_width + seg_width <= max_width {
         return true;
     }
-    let ink = ink_end(probe.cfg.text, seg_from, b);
+    let ink = probe.ink_end(seg_from, b);
     if ink == b {
         return false;
     }
@@ -1659,14 +1689,17 @@ pub(crate) fn paragraph_bidi(cfg: &ParagraphConfig<'_>) -> ParagraphBidi {
 /// [`LineWidths`]) or issue #82's line segment.
 ///
 /// Issue #703 — only [`forced_break_stops`] qualify, never an arbitrary
-/// character boundary. The widest grapheme prefix that fits is found first
-/// (the scan stops at the first one that does not, so an unbroken word of
-/// any length costs one line's worth of measuring); the stops are then
-/// read off a window shaped a few clusters past it, so a ligature reaching
-/// across the candidate is seen whole. When not even the first stop fits,
-/// that stop is taken so the composer always makes progress (the piece
-/// then overflows the line by itself — better than an infinite loop or a
-/// split cluster).
+/// character boundary. The widest grapheme prefix that fits is found first;
+/// the stops are then read off a window shaped a few clusters past it, so a
+/// ligature reaching across the candidate is seen whole. When not even the
+/// first stop fits, that stop is taken so the composer always makes progress
+/// (the piece then overflows the line by itself — better than an infinite
+/// loop or a split cluster).
+///
+/// Issue #1160 — one line's worth of text is shaped as a whole
+/// ([`Probe::opening`]) and says about where the line is full; the prefixes
+/// around that place, each shaped by itself like the line it would make,
+/// decide.
 ///
 /// Issue #767 — a stop at or past the end of the segment's INK (an
 /// unbreakable piece wider than the line — an in-line picture, one wide
@@ -1684,22 +1717,21 @@ pub(crate) fn char_break_fit_width(
     max_width: f32,
 ) -> usize {
     let cfg = probe.cfg;
-    let mut fit: Option<usize> = None;
-    let mut first: Option<usize> = None;
-    let mut overflow_at = hard_end;
-    for off in grapheme_boundaries(&cfg.text[start..hard_end]).skip(1) {
-        let at = start + off;
-        if at >= hard_end {
-            break;
-        }
-        first.get_or_insert(at);
-        if probe.advance(line_start, start..at) <= max_width {
-            fit = Some(at);
-        } else {
-            overflow_at = at;
-            break;
-        }
-    }
+    let opening = probe.opening(line_start, start..hard_end, max_width);
+    let prefixes = &opening.stops;
+    let guess = opening.within(max_width);
+    /* A joined letter at the end of a text can be wider than inside its word,
+    by as much as a few of its neighbours: they are tried too. */
+    let around = |k: usize| prefixes.get(k).map_or(opening.range.end, |&(at, _)| at);
+    let joined = cfg.text[around(guess.saturating_sub(5))..around(guess)]
+        .chars()
+        .any(text_pipeline::is_complex_script);
+    let back = if joined { 4 } else { 1 };
+    let full = first_misfit(prefixes.len(), guess, back, |k| {
+        probe.advance(line_start, start..prefixes[k].0) <= max_width
+    });
+    let fit = full.checked_sub(1).map(|k| prefixes[k].0);
+    let overflow_at = around(full);
     let lookahead = grapheme_boundaries(&cfg.text[overflow_at..hard_end])
         .skip(1)
         .take(FORCED_BREAK_LOOKAHEAD)
@@ -1709,13 +1741,42 @@ pub(crate) fn char_break_fit_width(
     let at = fit
         .and_then(|f| stops.iter().rev().find(|&&s| s <= f).copied())
         .or(stops.first().copied())
-        .or(first)
+        .or(prefixes.first().map(|&(at, _)| at))
         .unwrap_or(hard_end);
-    if at >= ink_end(cfg.text, start, hard_end) {
+    if at >= probe.ink_end(start, hard_end) {
         hard_end
     } else {
         at
     }
+}
+
+/// Issue #1160 — the first of `0..n` that does not fit, `n` when all do.
+/// `guess` is about where it is; the `back` in front of it are tried too.
+fn first_misfit(n: usize, guess: usize, mut back: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let (mut at, mut end) = (guess.min(n), n);
+    loop {
+        at = at.saturating_sub(back);
+        if at == 0 || fits(at - 1) {
+            break;
+        }
+        end = at - 1;
+        back *= 2;
+    }
+    for _ in 0..16 {
+        if at == end || !fits(at) {
+            return at;
+        }
+        at += 1;
+    }
+    /* Characters without a width, any number of them: by halves. */
+    while at < end {
+        let middle = at + (end - at) / 2;
+        match fits(middle) {
+            true => at = middle + 1,
+            false => end = middle,
+        }
+    }
+    at
 }
 
 /// Issue #703 — how many grapheme clusters past the first prefix that
@@ -1820,7 +1881,7 @@ fn plan_pieces<'o>(
         let mut cursor = abs + srange.start as u32;
         let seg_end = abs + srange.end as u32;
         while cursor < seg_end {
-            let Some(span) = style_at(spans, cursor) else {
+            let Some(span) = style_at(spans, cursor).cloned() else {
                 break;
             };
             let script = script_in_run(&span, script, complex);
@@ -2057,6 +2118,13 @@ fn shape_stretch<'f, 'o>(
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Issue #1160 — how many glyphs [`shape_group`] has shaped: what a
+    /// layout costs, whatever the machine.
+    pub(crate) static SHAPED_GLYPHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Issue #701 — shape `members` (consecutive text pieces of `stretch`
 /// sharing face and size) as one buffer with the rest of the stretch as
 /// context, then hand every member its glyphs: those whose cluster starts
@@ -2135,6 +2203,8 @@ fn shape_group(
         no_ligatures: &apart,
     };
     let mut shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
+    #[cfg(test)]
+    SHAPED_GLYPHS.set(SHAPED_GLYPHS.get() + shaped.glyphs.len());
     /* Source cluster of every glyph, relative to the group start. */
     let src_cluster = |g: &text_pipeline::ShapedGlyph| -> u32 {
         match map.as_deref() {
@@ -2560,8 +2630,10 @@ pub(crate) fn build_line(
     }
 }
 
-/// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one superscript
-/// [`VisualRun`] standing in for its U+FFFC anchor. Every glyph maps to
+/// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one
+/// [`VisualRun`] standing in for its U+FFFC anchor. Its size and its height
+/// above the line are the run's, like any text's (issue #1115: Word raises it
+/// through the character style "Footnote Reference"). Every glyph maps to
 /// cluster 0 (the sentinel's byte); the first carries the marker metadata
 /// and the rest are `synthetic` so caret / hit-test slot emission sees
 /// ONE stop for the whole mark (exactly the Kashida rule). An empty
@@ -2582,13 +2654,11 @@ fn shape_note_marker(
     faux_italic: bool,
     source_range: std::ops::Range<u32>,
 ) -> VisualRun {
-    let px_size = (sf.px_size * NOTE_MARK_SCALE).max(1.0);
-    let raise = sf.px_size * NOTE_MARK_RAISE;
     let mut glyphs: Vec<PositionedGlyph> = Vec::new();
     if !drawn.is_empty() {
         /* Digits and letters are direction-neutral; shape them LTR so
         "12" never comes out as "21" inside an RTL run. */
-        let shaped = shape_text(face, drawn, ShapingDirection::Ltr, px_size);
+        let shaped = shape_text(face, drawn, ShapingDirection::Ltr, sf.px_size);
         for g in &shaped.glyphs {
             glyphs.push(PositionedGlyph {
                 id: g.glyph_id as u16,
@@ -2634,14 +2704,14 @@ fn shape_note_marker(
         direction,
         source_range,
         attrs: TextAttrs {
-            px_size,
+            px_size: sf.px_size,
             color: span.color,
             faux_bold,
             faux_italic,
             underline: span.underline,
             strike: span.strike,
             bg_color: span.bg_color,
-            baseline_shift_px: sf.baseline_shift_px + raise + span.fx.raise_px,
+            baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
             fx: span.fx.only_raised(),
         },
         metrics_font: None,
@@ -2778,16 +2848,6 @@ fn shape_form_text(
     }
 }
 
-/// Issue #80 — advance a note marker contributes to a line, measured the
-/// way [`shape_note_marker`] will shape it.
-fn measure_note_marker(face: &text_pipeline::LoadedFont, text: &str, px_size: f32) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let px = (px_size * NOTE_MARK_SCALE).max(1.0);
-    shape_text(face, text, ShapingDirection::Ltr, px).total_advance
-}
-
 /// Sum of every glyph advance across a line's runs.
 pub(crate) fn line_advance(runs: &[VisualRun]) -> f32 {
     runs.iter()
@@ -2843,10 +2903,9 @@ pub(crate) fn transform_for_shape(
 /// The style span covering byte `offset`. `cfg.spans` covers the whole
 /// paragraph with no gaps, in order, so a miss only happens past the text end.
 /// Every piece of every width probe asks: a search, not a walk (issue #1124).
-fn style_at(spans: &[StyleSpan], offset: u32) -> Option<StyleSpan> {
-    let next = spans.partition_point(|s| s.start <= offset);
-    let span = spans[..next].iter().rfind(|s| s.start < s.end)?;
-    (offset < span.end).then(|| span.clone())
+pub(crate) fn style_at(spans: &[StyleSpan], offset: u32) -> Option<&StyleSpan> {
+    let next = spans.partition_point(|s| s.end <= offset);
+    spans.get(next).filter(|s| s.start <= offset)
 }
 
 /// Total advance of `text` shaped with per-script fonts and per-span sizes —
@@ -2875,78 +2934,120 @@ pub(crate) fn measure_text(
         direction,
         lead,
     );
-    for unit in shaped {
+    for unit in &shaped {
+        total += match unit {
+            ShapedPiece::Object { piece, resolved } => object_advance(fonts, piece, resolved),
+            ShapedPiece::Text { glyphs, range, .. } => glyphs
+                .iter()
+                .map(|g| painted_advance(inline_objects, range.start, g))
+                .sum::<f32>(),
+        };
+    }
+    total
+}
+
+/// Issue #1160 — the text `part` of `cfg`'s paragraph shaped like
+/// [`measure_text`] shapes it: `(byte, advance)` glyph by glyph, in the order
+/// of the text, behind what `out` holds.
+pub(crate) fn measure_clusters(
+    cfg: &ParagraphConfig<'_>,
+    part: std::ops::Range<usize>,
+    direction: ShapingDirection,
+    lead: Option<(Script, bool)>,
+    out: &mut Vec<(usize, f32)>,
+) {
+    let shaped = shape_stretch(
+        cfg.fonts,
+        &cfg.text[part.clone()],
+        part.start as u32,
+        cfg.spans,
+        cfg.inline_objects,
+        direction,
+        lead,
+    );
+    for unit in &shaped {
         match unit {
-            /* Issue #80 — a note marker measures what its piece will
-            shape. Issue #357 — a symbol measures its Unicode equivalent
-            in the face it will draw in; a positional tab measures
-            nothing (its advance is resolved on the laid-out line). */
             ShapedPiece::Object { piece, resolved } => {
-                let sf = piece.span.face_for(piece.complex);
-                /* Issue #730 — a symbol code of an unloaded symbol font
-                measures the character it stands for, in the face that
-                draws it (`build_line`'s symbol piece). */
-                if let Some(mapped) = piece.symbol {
-                    if drawn_box(resolved.face, mapped).is_some() {
-                        total += character_box(mapped, sf.px_size).1.1;
-                        continue;
-                    }
-                    let (_, sym_face, sym_text) =
-                        symbol_face(fonts, &mapped.to_string(), (resolved.id, resolved.face));
-                    total += shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size)
-                        .total_advance;
-                    continue;
-                }
-                total += match piece.marker.map(|m| &m.kind) {
-                    Some(InlineObjectInfoKind::NoteMarker { text: mark, .. }) => {
-                        let (_, mark_face, drawn) =
-                            symbol_face(fonts, mark, (resolved.id, resolved.face));
-                        measure_note_marker(mark_face, &drawn, sf.px_size)
-                    }
-                    Some(InlineObjectInfoKind::FormBox { size_px, .. }) => {
-                        form_box_measure(*size_px, sf.px_size).1
-                    }
-                    Some(InlineObjectInfoKind::FormText { text: shown }) => {
-                        let ((_, face), shaping) =
-                            form_text_face(fonts, shown, (resolved.id, resolved.face));
-                        shape_text(face, shown, shaping, sf.px_size).total_advance
-                    }
-                    Some(InlineObjectInfoKind::Symbol { text: sym })
-                        if sym
-                            .chars()
-                            .next()
-                            .is_some_and(|c| drawn_box(resolved.face, c).is_some()) =>
-                    {
-                        character_box('\u{2610}', sf.px_size).1.1
-                    }
-                    Some(InlineObjectInfoKind::Symbol { text: sym }) => {
-                        let (_, sym_face, sym_text) =
-                            symbol_face(fonts, sym, (resolved.id, resolved.face));
-                        shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size)
-                            .total_advance
-                    }
-                    Some(InlineObjectInfoKind::Math(math)) => math.width,
-                    _ => 0.0,
-                };
+                let advance = object_advance(cfg.fonts, piece, resolved);
+                out.push((piece.range.start as usize, advance));
             }
-            /* Issue #767 — every glyph measures the advance `build_line`
-            gives it: an in-line picture its reserved width. */
             ShapedPiece::Text { glyphs, range, .. } => {
-                total += glyphs
-                    .iter()
-                    .map(|g| {
-                        let object = if inline_objects.is_empty() {
-                            None
-                        } else {
-                            sentinel_object(inline_objects, range.start + g.cluster)
-                        };
-                        text_glyph_advance(object, g.x_advance)
-                    })
-                    .sum::<f32>();
+                let from = out.len();
+                out.extend(glyphs.iter().map(|g| {
+                    let advance = painted_advance(cfg.inline_objects, range.start, g);
+                    ((range.start + g.cluster) as usize, advance)
+                }));
+                /* Glyphs stand from left to right. */
+                if matches!(direction, ShapingDirection::Rtl) {
+                    out[from..].reverse();
+                }
             }
         }
     }
-    total
+}
+
+/// Issue #767 — every glyph measures the advance [`build_line`] gives it: an
+/// in-line picture its reserved width. `start` is the byte `glyph`'s cluster
+/// counts from.
+fn painted_advance(
+    objects: &[InlineObjectInfo],
+    start: u32,
+    glyph: &text_pipeline::ShapedGlyph,
+) -> f32 {
+    text_glyph_advance(
+        sentinel_object(objects, start + glyph.cluster),
+        glyph.x_advance,
+    )
+}
+
+/// What the piece `piece` measures that stands for an object or a symbol.
+/// Issue #80 — a note marker measures what its piece will shape. Issue #357 — a
+/// symbol measures its Unicode equivalent in the face it will draw in; a
+/// positional tab measures nothing (its advance is resolved on the laid-out
+/// line).
+fn object_advance(
+    fonts: &FontStack,
+    piece: &Piece<'_>,
+    resolved: &text_pipeline::Resolved<'_>,
+) -> f32 {
+    let sf = piece.span.face_for(piece.complex);
+    /* Issue #730 — a symbol code of an unloaded symbol font measures the
+    character it stands for, in the face that draws it (`build_line`'s symbol
+    piece). */
+    if let Some(mapped) = piece.symbol {
+        if drawn_box(resolved.face, mapped).is_some() {
+            return character_box(mapped, sf.px_size).1.1;
+        }
+        let (_, sym_face, sym_text) =
+            symbol_face(fonts, &mapped.to_string(), (resolved.id, resolved.face));
+        return shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size).total_advance;
+    }
+    match piece.marker.map(|m| &m.kind) {
+        Some(InlineObjectInfoKind::FormBox { size_px, .. }) => {
+            form_box_measure(*size_px, sf.px_size).1
+        }
+        Some(InlineObjectInfoKind::FormText { text: shown }) => {
+            let ((_, face), shaping) = form_text_face(fonts, shown, (resolved.id, resolved.face));
+            shape_text(face, shown, shaping, sf.px_size).total_advance
+        }
+        Some(InlineObjectInfoKind::Symbol { text: sym })
+            if sym
+                .chars()
+                .next()
+                .is_some_and(|c| drawn_box(resolved.face, c).is_some()) =>
+        {
+            character_box('\u{2610}', sf.px_size).1.1
+        }
+        Some(
+            InlineObjectInfoKind::NoteMarker { text: sym, .. }
+            | InlineObjectInfoKind::Symbol { text: sym },
+        ) => {
+            let (_, sym_face, sym_text) = symbol_face(fonts, sym, (resolved.id, resolved.face));
+            shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size).total_advance
+        }
+        Some(InlineObjectInfoKind::Math(math)) => math.width,
+        _ => 0.0,
+    }
 }
 
 /// Horizontal offset of a line within its paragraph's content width.
@@ -3050,19 +3151,18 @@ fn line_glyph_slots(line: &LineBox, source_text: &str) -> Vec<JustifySlot> {
 /// leave most of the line empty, so only its spaces take the room: a Kashida
 /// that long is no letter any more, and a line of one word stays as it is.
 /// Text a center / right / decimal tab placed did not wrap here, so it stays
-/// at its stop (issue #808).
+/// at its stop (issue #808). `true`: see [`justify_line`].
 fn justify_ended_line(
     line: &mut LineBox,
     broke: bool,
     width: f32,
     cfg: &ParagraphConfig<'_>,
     last_tab: Option<PlacedTab>,
-) {
-    if broke {
-        justify_line(line, width, cfg.text, Some(cfg.fonts), last_tab);
-    } else if cfg.breaks.stretches(line, cfg.text) && !last_tab.is_some_and(|t| t.is_aligned()) {
-        justify_line(line, width, cfg.text, None, last_tab);
-    }
+) -> bool {
+    let kashida = broke.then_some(cfg.fonts);
+    let stretches = broke
+        || (cfg.breaks.stretches(line, cfg.text) && !last_tab.is_some_and(|t| t.is_aligned()));
+    stretches && justify_line(line, width, cfg.text, kashida, last_tab)
 }
 
 /// Pick a justify strategy for the line — Kashida for Arabic, spaces for Latin,
@@ -3073,13 +3173,16 @@ fn justify_ended_line(
 /// Word: what stands in front of a tab keeps its place, and a tab is never
 /// a gap to widen. An ALIGNED last tab whose text wrapped gives its room
 /// back to that text's spaces.
+///
+/// `true`: the line asks for more strokes than [`MAX_LINE_STROKES`], and some
+/// of the room stays white ([`DegradeReason::KashidaCapped`]).
 fn justify_line(
     line: &mut LineBox,
     target_width: f32,
     source_text: &str,
     kashida: Option<&FontStack>,
     last_tab: Option<PlacedTab>,
-) {
+) -> bool {
     /* Issue #702 — the white space the line ends with hangs past the
     margin: it is neither part of the width to fill nor a stretch target. */
     let (ink_end, hang) = trailing_white_space(line, source_text);
@@ -3096,11 +3199,8 @@ fn justify_line(
         crate::tabs::collapse(line, &tab);
     }
     let extra = target_width - (line.width - hang);
-    if extra <= 0.0 {
-        return;
-    }
-    if slots.is_empty() {
-        return;
+    if extra <= 0.0 || slots.is_empty() {
+        return false;
     }
 
     let arabic_count = slots.iter().filter(|s| s.arabic).count();
@@ -3112,12 +3212,13 @@ fn justify_line(
         JustifyMode::Mixed
     };
 
+    let mut capped = false;
     match mode {
         JustifyMode::None => {}
         JustifyMode::Space => distribute_to_spaces(line, &slots, extra),
         JustifyMode::Kashida => {
             if let Some(fonts) = kashida {
-                distribute_to_kashida_points(line, source_text, from, extra, fonts);
+                capped = distribute_to_kashida_points(line, source_text, from, extra, fonts);
             }
         }
         JustifyMode::Mixed => {
@@ -3131,13 +3232,20 @@ fn justify_line(
             glyphs, which would shift the space slots' glyph indices. */
             distribute_to_spaces(line, &slots, extra - arabic_share);
             if let Some(fonts) = kashida {
-                distribute_to_kashida_points(line, source_text, from, arabic_share, fonts);
+                capped = distribute_to_kashida_points(line, source_text, from, arabic_share, fonts);
             }
         }
     }
 
     line.width = line_advance(&line.runs);
+    capped
 }
+
+/// Issue #1159 — the most Kashida strokes (Tatweel glyphs) one line may hold:
+/// as many as fill an A4 page on its side from margin to margin in 8 pt
+/// letters. At a character scale of 1 % a line asks for a hundred thousand of
+/// them, each a glyph to keep and to paint, and nobody sees one.
+const MAX_LINE_STROKES: usize = 500;
 
 /// Distribute `extra` width evenly across the line's inter-word spaces: the
 /// U+0020s ([`is_justify_space`], issue #603). A line without one keeps its
@@ -3281,14 +3389,14 @@ fn logically_contiguous(seq: &[&LineCluster]) -> bool {
 /// Microsoft priority band, and one kashida per word — at the word's
 /// highest-priority stroke — receives an equal share of `extra`. Only the
 /// text from byte `from` on takes part (#808: what is behind the line's
-/// last tab).
+/// last tab). `true`: some of them past [`MAX_LINE_STROKES`] stay white.
 fn distribute_to_kashida_points(
     line: &mut LineBox,
     source_text: &str,
     from: usize,
     extra: f32,
     fonts: &FontStack,
-) {
+) -> bool {
     let clusters = line_clusters(line, source_text);
     /* Walk the clusters in visual order, grouping logically adjacent
     letter clusters into words: a break cluster (or a gap in the text)
@@ -3359,21 +3467,23 @@ fn distribute_to_kashida_points(
         .filter_map(|w| w.iter().min_by_key(|&&(_, p)| p).map(|&(gap, _)| gap))
         .collect();
     if sites.is_empty() {
-        return;
+        return false;
     }
     let per = extra / sites.len() as f32;
-    /* Inject the Tatweel ink highest gap first per run — inserting glyphs
-    shifts later indices, so earlier gaps must be processed last. */
     sites.sort_unstable();
     sites.dedup();
-    for &(run_idx, gap) in sites.iter().rev() {
-        inject_kashida(&mut line.runs[run_idx], gap, per, fonts);
+    let mut room = MAX_LINE_STROKES;
+    let mut capped = false;
+    for of_run in sites.chunk_by(|a, b| a.0 == b.0) {
+        let gaps = of_run.iter().map(|&(_, gap)| gap);
+        capped |= inject_kashida(&mut line.runs[of_run[0].0], gaps, per, &mut room, fonts);
     }
+    capped
 }
 
-/// Fill a Kashida elongation of width `extra` at glyph gap `gap` of `run`
-/// (between `glyphs[gap - 1]` and `glyphs[gap]`) with real Tatweel
-/// (U+0640) ink instead of white space (Backlog #2).
+/// Fill a Kashida elongation of width `extra` at each of the glyph `gaps` of
+/// `run` (`gap`: between `glyphs[gap - 1]` and `glyphs[gap]`; ascending) with
+/// real Tatweel (U+0640) ink instead of white space (Backlog #2).
 ///
 /// Tiles `n` natural-width Tatweel glyphs — the count nearest `extra /
 /// tatweel advance` — and parks the sub-Tatweel remainder on the glyph
@@ -3382,13 +3492,18 @@ fn distribute_to_kashida_points(
 /// of the glyph it stretches (the one before the gap, else the one after
 /// it), so it maps to the same source byte and the byte<->glyph map used
 /// by hit-testing is preserved. Falls back to a plain advance bump when
-/// the font carries no Tatweel glyph.
-fn inject_kashida(run: &mut VisualRun, gap: usize, extra: f32, fonts: &FontStack) {
+/// the font carries no Tatweel glyph, and when the line has no `room` for
+/// that many (`true`: that happened).
+fn inject_kashida(
+    run: &mut VisualRun,
+    gaps: impl Iterator<Item = usize>,
+    extra: f32,
+    room: &mut usize,
+    fonts: &FontStack,
+) -> bool {
     if run.glyphs.is_empty() {
-        return;
+        return false;
     }
-    let gap = gap.min(run.glyphs.len());
-    let stretched = gap.checked_sub(1);
     let tatweel = fonts.face(&run.font).and_then(|face| {
         let gid = face.glyph_id('\u{0640}')?;
         let adv = face
@@ -3398,36 +3513,53 @@ fn inject_kashida(run: &mut VisualRun, gap: usize, extra: f32, fonts: &FontStack
             * run.attrs.fx.x_scale;
         (adv > 0.0).then_some((gid, adv))
     });
-    let Some((tw_gid, tw_adv)) = tatweel else {
-        /* No Tatweel in the font — keep the Phase 3 white-gap behaviour. */
-        run.glyphs[stretched.unwrap_or(0)].x_advance += extra;
-        return;
-    };
-    let n = ((extra / tw_adv).round() as i64).max(1) as usize;
-    let remainder = extra - (n as f32) * tw_adv;
-    let cluster = run.glyphs[stretched.unwrap_or(gap)].cluster;
-    let tatweel_glyph = PositionedGlyph {
-        id: tw_gid,
-        cluster,
-        x_advance: tw_adv,
-        y_advance: 0.0,
-        x_offset: 0.0,
-        y_offset: 0.0,
-        synthetic: true,
-        inline_picture: None,
-        inline_footnote_marker: None,
-        inline_note_anchor: None,
-        inline_object_height: 0.0,
-        float: None,
-        leader: None,
-    };
-    for _ in 0..n {
-        run.glyphs.insert(gap, tatweel_glyph.clone());
+    let mut capped = false;
+    /* In one pass: a gap at a time, each one moves the rest of the run. */
+    let mut letters = take(&mut run.glyphs).into_iter();
+    let mut read = 0;
+    for gap in gaps {
+        run.glyphs.extend(letters.by_ref().take(gap - read));
+        read = gap;
+        let strokes = tatweel.map(|(gid, adv)| {
+            let n = ((extra / adv).round() as i64).max(1) as usize;
+            (gid, adv, n)
+        });
+        let fits = strokes.filter(|&(_, _, n)| n <= *room);
+        capped |= strokes.is_some() && fits.is_none();
+        let stretched = run.glyphs.len().checked_sub(1);
+        let Some((id, adv, n)) = fits else {
+            /* The white gap of Phase 3. */
+            match stretched {
+                Some(i) => run.glyphs[i].x_advance += extra,
+                None => {
+                    let first = letters.next();
+                    read += usize::from(first.is_some());
+                    run.glyphs.extend(first.map(|g| PositionedGlyph {
+                        x_advance: g.x_advance + extra,
+                        ..g
+                    }));
+                }
+            }
+            continue;
+        };
+        *room -= n;
+        let cluster = match stretched {
+            Some(i) => run.glyphs[i].cluster,
+            None => letters.as_slice().first().map_or(0, |g| g.cluster),
+        };
+        let first = run.glyphs.len();
+        let stroke = PositionedGlyph {
+            id,
+            cluster,
+            x_advance: adv,
+            synthetic: true,
+            ..PositionedGlyph::placeholder()
+        };
+        run.glyphs.extend(std::iter::repeat_n(stroke, n));
+        run.glyphs[stretched.unwrap_or(first)].x_advance += extra - (n as f32) * adv;
     }
-    match stretched {
-        Some(i) => run.glyphs[i].x_advance += remainder,
-        None => run.glyphs[0].x_advance += remainder,
-    }
+    run.glyphs.extend(letters);
+    capped
 }
 
 #[cfg(test)]
@@ -4379,3 +4511,12 @@ mod symbol_font_layout_tests;
 #[cfg(test)]
 #[path = "arabic_shaping_tests.rs"]
 mod arabic_shaping_tests;
+
+/// Issue #1159 — how many Kashida strokes a line holds.
+#[cfg(test)]
+#[path = "kashida_stroke_tests.rs"]
+mod kashida_stroke_tests;
+
+#[cfg(test)]
+#[path = "long_word_tests.rs"]
+mod long_word_tests;

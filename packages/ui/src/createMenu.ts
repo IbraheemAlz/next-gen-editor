@@ -11,8 +11,9 @@
  *     into the list: the checked item when there is one, else the first
  *     enabled one (ArrowUp on the trigger: the last); a list with nothing
  *     enabled takes focus itself so Escape still works;
- *   - ArrowUp / ArrowDown / Home / End move focus through the ENABLED items
- *     (wrapping) and the roving `tabindex` follows (exactly one item is 0);
+ *   - ArrowUp / ArrowDown / Home / End and the letter an item begins with move
+ *     focus through the ENABLED items (wrapping) and the roving `tabindex`
+ *     follows (exactly one item is 0);
  *   - Escape closes and gives the focus back to who had it when the menu
  *     opened: the trigger (opened with the keys), or the document (with the
  *     mouse, which takes nothing from it, issue #1155); a submenu to its item
@@ -44,6 +45,9 @@
  *     </ul>
  *   </Show>
  *
+ * A menu that no button opens (the page's own, issue #1185) says in `free`
+ * what the button says for the others.
+ *
  * Items are any descendants with `role` `menuitem` / `menuitemradio` /
  * `menuitemcheckbox` that belong to THIS list (items of a nested submenu
  * list belong to that one). Disabled items are skipped by every move.
@@ -61,6 +65,7 @@ import {
     initialIndex,
     menuKeyOutcome,
     triggerKeyOutcome,
+    type MenuEdge,
     type MenuNavItem,
     type TextDirection,
 } from './menuNav';
@@ -70,6 +75,11 @@ export interface MenuOptions {
     /** The menu this one is a submenu of: its trigger is an item of that
      *  menu's list. Closing the parent closes this one. */
     parent?: MenuController;
+    /** Puts the list where it belongs once it is in the page. Default: its
+     *  stylesheet does, and it stays inside the window. */
+    place?: (list: HTMLElement) => void;
+    /** No button opens it: its name, and who has the keys once it is closed. */
+    free?: { label: () => string; returnFocus: () => void };
 }
 
 export interface CloseOptions {
@@ -96,6 +106,7 @@ export interface MenuListProps {
     role: 'menu';
     tabIndex: -1;
     readonly 'aria-labelledby': string | undefined;
+    readonly 'aria-label': string | undefined;
     onKeyDown: (e: KeyboardEvent) => void;
     onFocusIn: (e: FocusEvent) => void;
 }
@@ -103,8 +114,9 @@ export interface MenuListProps {
 export interface MenuController {
     /** Is the list open (mounted)? Drive a `<Show>` with it. */
     readonly open: Accessor<boolean>;
-    /** Open and focus an item (`first`: the checked / first one). */
-    openMenu(edge?: 'first' | 'last'): void;
+    /** Open and focus an item (`first`: the checked / first one), or the list
+     *  itself. */
+    openMenu(edge?: MenuEdge): void;
     /** Close this menu (and every submenu of it). */
     close(options?: CloseOptions): void;
     toggle(): void;
@@ -112,8 +124,10 @@ export interface MenuController {
     readonly list: MenuListProps;
     /** Internal — the submenu registry a child adds itself to. */
     adopt(child: MenuController): () => void;
-    /** Internal — the outermost menu of this tree (itself when it is one). */
+    /** The outermost menu of this tree (itself when it is one). */
     root(): MenuController;
+    /** Internal — no button opens it. */
+    readonly isFree: boolean;
 }
 
 const ITEM_SELECTOR =
@@ -132,6 +146,8 @@ function toNavItem(el: HTMLElement): MenuNavItem {
             el.hasAttribute('disabled') ||
             el.getAttribute('aria-disabled') === 'true',
         checked: el.getAttribute('aria-checked') === 'true',
+        /* Without the mark in front of a row that is on. */
+        label: (el.textContent ?? '').replace(/^[^\p{L}\p{N}]+/u, ''),
     };
 }
 
@@ -161,15 +177,15 @@ function openTowardsRoom(list: HTMLElement) {
 export function createMenu(options: MenuOptions = {}): MenuController {
     const [open, setOpenSignal] = createSignal(false);
     const listId = createUniqueId();
-    const parent = options.parent;
+    const { parent, free } = options;
     let triggerEl: HTMLElement | undefined;
     let listEl: HTMLElement | undefined;
-    let pendingEdge: 'first' | 'last' = 'first';
+    let pendingEdge: MenuEdge = 'first';
     /* Who had the focus when it opened. */
     let before: Element | null = null;
     const children = new Set<MenuController>();
 
-    const focusInitial = (edge: 'first' | 'last') => {
+    const focusInitial = (edge: MenuEdge) => {
         if (!listEl) return;
         const items = ownedItems(listEl);
         const index = initialIndex(items.map(toNavItem), edge);
@@ -198,14 +214,17 @@ export function createMenu(options: MenuOptions = {}): MenuController {
         /* Focus first, then unmount: the list's focused item must not be
            what disappears from under the browser's focus. */
         if (restore) {
-            const had = restore === 'trigger' || before === document.body ? null : before;
-            const to = had instanceof HTMLElement && had.isConnected ? had : triggerEl;
-            to?.focus({ preventScroll: true });
+            if (free) free.returnFocus();
+            else {
+                const had = restore === 'trigger' || before === document.body ? null : before;
+                const to = had instanceof HTMLElement && had.isConnected ? had : triggerEl;
+                to?.focus({ preventScroll: true });
+            }
         }
         setOpenSignal(false);
     };
 
-    const openMenu = (edge: 'first' | 'last' = 'first') => {
+    const openMenu = (edge: MenuEdge = 'first') => {
         if (open()) {
             focusInitial(edge);
             return;
@@ -228,7 +247,7 @@ export function createMenu(options: MenuOptions = {}): MenuController {
             if (!shown) return;
             const edge = pendingEdge;
             pendingEdge = 'first';
-            if (listEl) openTowardsRoom(listEl);
+            if (listEl) (options.place ?? openTowardsRoom)(listEl);
             focusInitial(edge);
             const onPointerDown = (e: PointerEvent) => {
                 const t = e.target;
@@ -264,6 +283,8 @@ export function createMenu(options: MenuOptions = {}): MenuController {
         if (!(target instanceof Element) || target.closest('[role="menu"]') !== listEl) {
             return;
         }
+        /* What is typed into a box in the list stays there. */
+        if (e.key.length === 1 && target.matches('input, textarea, select')) return;
         const items = ownedItems(listEl);
         const outcome = menuKeyOutcome(e, {
             items: items.map(toNavItem),
@@ -287,10 +308,14 @@ export function createMenu(options: MenuOptions = {}): MenuController {
                 e.stopPropagation();
                 close({ restoreFocus: true });
                 break;
-            case 'close-all':
-                /* No preventDefault: Tab continues from the root trigger. */
-                controller.root().close({ restoreFocus: 'trigger' });
+            case 'close-all': {
+                /* No preventDefault: Tab continues from the root trigger.
+                   Without one the keys are back where they were. */
+                const root = controller.root();
+                if (root.isFree) e.preventDefault();
+                root.close({ restoreFocus: 'trigger' });
                 break;
+            }
             case 'pass':
                 break;
         }
@@ -345,6 +370,9 @@ export function createMenu(options: MenuOptions = {}): MenuController {
         get 'aria-labelledby'() {
             return triggerEl?.id || undefined;
         },
+        get 'aria-label'() {
+            return free?.label();
+        },
         onKeyDown: onListKeyDown,
         onFocusIn: onListFocusIn,
     };
@@ -361,6 +389,7 @@ export function createMenu(options: MenuOptions = {}): MenuController {
             return () => children.delete(child);
         },
         root: () => (parent ? parent.root() : controller),
+        isFree: free !== undefined,
     };
 
     if (parent) onCleanup(parent.adopt(controller));

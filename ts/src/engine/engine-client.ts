@@ -19,7 +19,13 @@ import type {
     FilePasswordState,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
-import type { FileSave, RendererChoice, RevisionSnapshot, SessionAside } from '@nge/core';
+import type {
+    FileSave,
+    RendererChoice,
+    RevisionSnapshot,
+    SessionAside,
+    WordFormat,
+} from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
 import type { PictureLeftOut } from '@nge/core/paste-notes';
 import { clockFor } from './render-clock';
@@ -1918,14 +1924,15 @@ export class EngineClient {
     }
 
     /**
-     * Issue #895 - the document as .docx, for a file that is still to be
-     * written. The reply is the engine's answer to THIS save, so its bytes
-     * are the document as it was then, whatever is typed meanwhile. It does
-     * not mark the document as saved: `written()` does, called once the file
-     * is on the disk, and only if the document has not changed since.
+     * Issue #895 - the document as one of Word's files (issue #1193), for one
+     * that is still to be written. The reply is the engine's answer to THIS
+     * save, so its bytes are the document as it was then, whatever is typed
+     * meanwhile. It does not mark the document as saved: `written()` does,
+     * called once the file is on the disk, and only if the document has not
+     * changed since.
      */
-    async saveForFile(): Promise<FileSave> {
-        const r = await this.post({ type: 'SAVE_DOCUMENT', format: 'docx' }, [], true);
+    async saveForFile(format: WordFormat = 'docx'): Promise<FileSave> {
+        const r = await this.post({ type: 'SAVE_DOCUMENT', format }, [], true);
         const save = r.id!;
         const generation = this.generations;
         return {

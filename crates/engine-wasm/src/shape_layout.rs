@@ -61,7 +61,9 @@ impl ShapeContext<'_> {
             live: None,
         };
         if let Some(what) = drawing.unsupported {
-            self.placeholder(what.label(), (width_emu, height_emu), &mut out.items);
+            let label = drawing.label().unwrap_or_default();
+            let labels = [label.as_str(), what.label()];
+            self.placeholder(&labels, (width_emu, height_emu), &mut out.items);
         } else {
             for shape in fitted(drawing, width_emu, height_emu).iter() {
                 self.shape(shape, &mut out.items);
@@ -147,56 +149,71 @@ impl ShapeContext<'_> {
         })
     }
 
-    /// A light box that says what stands here.
+    /// A light box that says what stands here: the first of `labels` it has the
+    /// room for (the long one can name a file, issue #225).
     pub fn placeholder(
         &self,
-        label: &str,
+        labels: &[&str],
         (width_emu, height_emu): (i64, i64),
         items: &mut Vec<DrawingItem>,
     ) {
-        let mut story = engine::TextBoxStory {
-            v_align: engine::TextBoxVAlign::Center,
-            ..Default::default()
-        };
-        let mut line = engine::Paragraph {
-            text: label.into(),
-            spans: vec![engine::StyleRun {
-                start: 0,
-                end: label.len() as u32,
-                style: engine::SpanStyle {
-                    font_size: Some(9.0),
-                    color: Some([0x60, 0x60, 0x60, 255]),
-                    ..Default::default()
-                },
-            }],
-            ..Default::default()
-        };
-        line.props.alignment = Some(engine::Alignment::Center);
-        story.body = vec![engine::Block::Paragraph(line)];
-        self.shape(
-            &Shape {
-                frame: ShapeFrame {
-                    width_emu,
-                    height_emu,
-                    ..Default::default()
-                },
-                fill: ShapeFill::Solid([0xF7, 0xF7, 0xF7, 255]),
-                line: Some(ShapeLine {
-                    width_emu: 6_350,
-                    paint: ShapeFill::Solid([0xBF, 0xBF, 0xBF, 255]),
-                    ..Default::default()
-                }),
-                /* A label needs room for itself. */
-                text: (width_emu >= 635_000 && height_emu >= 190_500).then(|| {
-                    Box::new(ShapeText {
-                        story,
-                        ..Default::default()
-                    })
-                }),
+        let mut shape = Shape {
+            frame: ShapeFrame {
+                width_emu,
+                height_emu,
                 ..Default::default()
             },
-            items,
-        );
+            fill: ShapeFill::Solid([0xF7, 0xF7, 0xF7, 255]),
+            line: Some(ShapeLine {
+                width_emu: 6_350,
+                paint: ShapeFill::Solid([0xBF, 0xBF, 0xBF, 255]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        if width_emu >= 635_000 && height_emu >= 190_500 {
+            let mut labels = labels.iter().copied().map(placeholder_text);
+            shape.text = labels.find(|l| self.fits(l, &shape)).map(Box::new);
+        }
+        self.shape(&shape, items);
+    }
+
+    /// Whether `text` is no taller than `shape`.
+    fn fits(&self, text: &ShapeText, shape: &Shape) -> bool {
+        let place = paint_shape(shape, self.px()).text;
+        let room = place.size.height;
+        let set = self.text(text, place, shape);
+        set.is_none_or(|t| t.blocks.iter().map(|b| b.size().height).sum::<f32>() <= room)
+    }
+}
+
+/// A label in the middle of its box, small and grey, its last line as high as
+/// the others.
+fn placeholder_text(label: &str) -> ShapeText {
+    let style = engine::SpanStyle {
+        font_size: Some(9.0),
+        color: Some([0x60, 0x60, 0x60, 255]),
+        ..Default::default()
+    }
+    .with_cs_twins();
+    let mut line = engine::Paragraph {
+        text: label.into(),
+        mark_style: Some(Box::new(style.clone())),
+        spans: vec![engine::StyleRun {
+            start: 0,
+            end: label.len() as u32,
+            style,
+        }],
+        ..Default::default()
+    };
+    line.props.alignment = Some(engine::Alignment::Center);
+    ShapeText {
+        story: engine::TextBoxStory {
+            v_align: engine::TextBoxVAlign::Center,
+            body: vec![engine::Block::Paragraph(line.with_typed_marks())],
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 

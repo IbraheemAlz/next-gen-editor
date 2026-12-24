@@ -10,6 +10,7 @@ import { createMenu } from './createMenu';
 import { drawnEquation, EQUATIONS } from './equationGallery';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './Equation.css';
 
@@ -31,19 +32,19 @@ export const EquationButton: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Equation"
-                title={gate.title(withShortcut('Insert an equation', 'equation'))}
+                aria-label={t('Equation')}
+                title={gate.title(withShortcut(t('Insert an equation'), 'equation'))}
                 disabled={closed()}
                 onClick={() => insert()}
             >
                 <Icon name="equation" />
-                <span class="nge-btn__word">Equation</span>
+                <span class="nge-btn__word">{t('Equation')}</span>
             </button>
             <button
                 class="nge-btn nge-split__arrow"
                 type="button"
-                aria-label="Ready equations"
-                title={gate.title('Insert a ready equation')}
+                aria-label={t('Ready equations')}
+                title={gate.title(t('Insert a ready equation'))}
                 disabled={closed()}
                 {...menu.trigger}
             >
@@ -60,7 +61,7 @@ export const EquationButton: Component = () => {
                                     type="button"
                                     onClick={() => insert(item.linear)}
                                 >
-                                    <span class="nge-menu__hint">{item.name}</span>
+                                    <span class="nge-menu__hint">{t(item.name)}</span>
                                     {drawnEquation(item.look)}
                                 </button>
                             </li>

@@ -93,6 +93,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `clipboard-and-links.md`: Clipboard, HTML, links
 - `text-model.md`: Text, characters, styles, formatting commands
 - `equations.md`: Equations: typing, changing, their size and colour (issues #898 / #1027 / #899)
+- `formatting-marks.md`: Formatting marks (issue #1261)
 - `lists-and-dates.md`: Lists, numbers, date fields
 - `tab-stops.md`: Tab stops of styles and paragraphs
 - `tables.md`: Tables
@@ -102,6 +103,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `qa-harnesses.md`: Fuzzing, memory, performance and picture harnesses
 - `doc-import.md`: Legacy `.doc` import (issue #567)
 - `docx.md`: `.docx` round-trip rules
+- `interface-language.md`: The interface in English and Arabic (issue #454)
 - `page-numbers.md`: Page numbers (issues #1050 / #1051 / #784)
 - `performance.md`: Speed of long documents (issues #922 / #870 / #829)
 - `render.md`: Render / layout rules
