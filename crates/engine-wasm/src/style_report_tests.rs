@@ -174,10 +174,10 @@ fn what_a_style_says_already_changes_nothing() {
             run_props: own.then(|| slot(&said.slot_formats.latin, bridge::FontSlot::Latin)),
             complex_script: own
                 .then(|| slot(&said.slot_formats.complex_script, bridge::FontSlot::Both)),
-            paragraph: Some(ParagraphPropertiesPatch {
+            paragraph: Some(Box::new(ParagraphPropertiesPatch {
                 set: said.paragraph.expect("a paragraph style"),
                 from_style: Vec::new(),
-            }),
+            })),
             ..Default::default()
         };
         change(&mut e, style, properties);
@@ -204,7 +204,7 @@ fn both_sets_and_the_paragraph_change_in_one_step() {
             bold: Some(true),
             ..Default::default()
         }),
-        paragraph: Some(ParagraphPropertiesPatch {
+        paragraph: Some(Box::new(ParagraphPropertiesPatch {
             set: ParagraphValues {
                 align: Some(BridgeAlignment::Right),
                 after_pt: Some(10.0),
@@ -213,7 +213,7 @@ fn both_sets_and_the_paragraph_change_in_one_step() {
                 ..Default::default()
             },
             from_style: Vec::new(),
-        }),
+        })),
         ..Default::default()
     };
     change(&mut e, "Own", properties);
@@ -442,7 +442,7 @@ fn borders_are_told_and_changed() {
     assert_eq!(report(&mut e, "Loud").borders, None);
 
     let asked = |lines: BridgeCellBorders, edges: BorderEdges| BridgeStyleProperties {
-        borders: Some(ParagraphBordersPatch { lines, edges }),
+        borders: Some(Box::new(ParagraphBordersPatch { lines, edges })),
         ..Default::default()
     };
     let all = BorderEdges {

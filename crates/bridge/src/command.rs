@@ -3598,10 +3598,11 @@ pub struct BridgeStyleProperties {
     pub complex_script: Option<BridgeSpanStylePatch>,
     /// Issue #1348 — the settings of the Paragraph dialog, laid over
     /// `para_props`: a value the style shows already is not written, one the
-    /// style it is based on gives is left to that one.
+    /// style it is based on gives is left to that one. In a box, like the
+    /// lines: every command is as large as the largest one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
-    pub paragraph: Option<ParagraphPropertiesPatch>,
+    pub paragraph: Option<Box<ParagraphPropertiesPatch>>,
     /// Issue #1375 — exactly the tab stops its paragraphs are to show, as in
     /// [`Command::SetTabStops`]: what the style it is based on gives is left to
     /// that one. Of a paragraph style alone.
@@ -3612,7 +3613,7 @@ pub struct BridgeStyleProperties {
     /// has is left to that one. Of a paragraph style alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
-    pub borders: Option<ParagraphBordersPatch>,
+    pub borders: Option<Box<ParagraphBordersPatch>>,
     /// Issue #1300 — the style of the paragraph behind one of its own; of a
     /// paragraph style alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]

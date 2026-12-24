@@ -24599,10 +24599,10 @@ impl Engine {
             para: para_patch,
             settings: props
                 .paragraph
-                .map(paragraph_dialog::lowered)
+                .map(|p| paragraph_dialog::lowered(*p))
                 .unwrap_or_default(),
             tab_stops: props.tab_stops.map(tab_wire::asked_for),
-            borders: props.borders.map(border_wire::style_borders),
+            borders: props.borders.map(|b| border_wire::style_borders(*b)),
             run: run_patch,
             based_on,
             next: props.next,
