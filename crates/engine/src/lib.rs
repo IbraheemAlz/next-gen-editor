@@ -240,6 +240,7 @@ mod direct_format;
 pub use direct_borders::{BorderEdges, BordersApart};
 /// Issue #1133 — a paragraph mark in the result of a field.
 mod cut_fields;
+pub use cut_fields::JoinedResult;
 #[cfg(test)]
 mod direct_borders_tests;
 #[cfg(test)]
