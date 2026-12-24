@@ -118,10 +118,11 @@ pub(crate) fn cells_that_go(
 /// runs on below them, which hands its text down.
 pub(crate) fn cells_of_rows(t: &Table, (from, to): (usize, usize)) -> Vec<Vec<Option<u32>>> {
     let mut gone = cells_that_go(t, |r, _, _| (from..=to).contains(&r));
-    for r in from..=to {
-        for (i, start, _) in row_extents(&t.rows[r]) {
+    let rows = t.rows.iter().zip(&mut gone).enumerate();
+    for (r, (row, cells)) in rows.take(to + 1).skip(from) {
+        for (i, start, _) in row_extents(row) {
             if t.vmerge_run_rows(r, start).1 > to {
-                gone[r][i] = None;
+                cells[i] = None;
             }
         }
     }

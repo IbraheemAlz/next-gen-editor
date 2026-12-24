@@ -364,6 +364,7 @@ fn what_is_drawn_around_a_paragraph() {
                 size_eighth_pt: 4,
                 color: color([0, 0, 0], 255),
                 space_pt: Some(1),
+                shadow: None,
             }),
             ..Default::default()
         },
