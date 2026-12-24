@@ -315,6 +315,7 @@ export const StylesDropdown: Component = () => {
                         styleId={t().entry.id}
                         styleLabel={t().entry.name}
                         character={t().character}
+                        now={t().entry.preview}
                         onClose={() => {
                             setEditTarget(undefined);
                             /* A rename / restyle changes the list. */

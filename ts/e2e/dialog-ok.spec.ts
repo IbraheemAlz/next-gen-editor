@@ -96,6 +96,8 @@ test('Enter in a box is OK: Font, Paragraph Borders, Edit Style', async ({ page 
 
     await styleDialog(page, 'Heading 1');
     const styleSize = page.locator('#nge-style-edit-size');
+    /* What the style has stands in the blank box. */
+    await expect(styleSize).toHaveAttribute('placeholder', '16');
     await styleSize.fill('30');
     await styleSize.press('Enter');
     await expectBackInText(page);
@@ -172,6 +174,10 @@ test('a number no dialog takes is refused with a sentence, and the dialog stays'
         await size.press('Enter');
         await expect(said).toHaveText('Font size must be between 1 and 1638 pt.');
     }
+    await size.fill('');
+    await page.locator('#nge-style-edit-space-before').fill('5000');
+    await page.locator('#nge-style-edit-space-before').press('Enter');
+    await expect(said).toHaveText('Spacing must be between 0 and 1584 pt.');
     await page.keyboard.press('Escape');
 
     await layoutDialog(page, 'Page color', 'More Colors…');

@@ -2007,6 +2007,8 @@ export const ARABIC: Words = {
 
     /* The style dialog */
     'Leave unchanged': 'ترك دون تغيير',
+    'Leave unchanged (on)': 'ترك دون تغيير (مفعّل)',
+    'Leave unchanged (off)': 'ترك دون تغيير (غير مفعّل)',
     On: 'مفعّل',
     Off: 'غير مفعّل',
     'Reset {field} to "Leave unchanged"': 'إعادة {field} إلى «ترك دون تغيير»',
