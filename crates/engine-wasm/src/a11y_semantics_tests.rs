@@ -118,6 +118,7 @@ fn outline(nodes: &[A11yNode], indent: &str, out: &mut Vec<String>) {
                 out.push(format!("{indent}[note {}]", n.marker));
                 outline(&n.nodes, &deeper, out);
             }
+            A11yNode::Comment(c) => out.push(format!("{indent}[comment {}] {}", c.id, c.text)),
         }
     }
 }

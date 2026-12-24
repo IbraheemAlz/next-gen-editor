@@ -31564,6 +31564,7 @@ mod tests {
                 A11yNode::Table(_) => "[table]".to_string(),
                 A11yNode::Story(_) => "[story]".to_string(),
                 A11yNode::Note(n) => format!("[note {}]", n.id),
+                A11yNode::Comment(c) => format!("[comment {}]", c.id),
             })
             .collect()
     }

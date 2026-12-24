@@ -27,11 +27,13 @@ fn say(e: &mut Engine, place: BridgeLogicalPos, text: &str) {
 
 /// The tables among `nodes`.
 fn tables(nodes: &[A11yNode]) -> Vec<&A11yTable> {
-    let table = |n| match n {
-        &A11yNode::Table(ref t) => Some(t),
-        _ => None,
-    };
-    nodes.iter().filter_map(table).collect()
+    nodes
+        .iter()
+        .filter_map(|n| match n {
+            A11yNode::Table(t) => Some(t),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]

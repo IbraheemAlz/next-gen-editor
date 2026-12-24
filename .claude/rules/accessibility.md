@@ -24,6 +24,8 @@ paths:
   (`A11yRun::change`) and names the threads on it (`comments`); a thread is a region (`A11yNode::Comment`) behind the
   paragraph its text begins in, as a footnote is, its answers inside it. In the page `<ins>` / `<del>` / `<mark aria-details>`.
   A key reads its own blocks: `threads_go_on` says when a thread somewhere else reads anew (an answer, "resolved").
+- **A table in a cell is a node of its cell (#198),** as deep as tables are laid out; `A11yRow::header` (the rows Word
+  repeats) makes `<th scope="col">`.
 - **Which language a text is in is told by its letters (#1324, `ts/src/a11y/text-language.ts`),** never by `w:lang`, which is
   wrong in many files. A name the interface gives (a footnote's mark, a picture's alt text) goes through `say`, which puts
   the language beside it.

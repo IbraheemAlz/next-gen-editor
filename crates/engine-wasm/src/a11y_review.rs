@@ -138,7 +138,7 @@ fn comment_marks(p: &engine::Paragraph) -> impl Iterator<Item = (engine::Comment
         .filter(|m| m.offsets_valid(p.text.len()))
         .into_iter()
         .flat_map(|m| &m.markers)
-        .filter_map(|m| Some((m.comment?, p.snap_offset(m.at))))
+        .filter_map(move |m| Some((m.comment?, p.snap_offset(m.at))))
 }
 
 /// The comment `id` answers, in the end; itself when it answers none.
