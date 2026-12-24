@@ -53,5 +53,20 @@ paths:
   a note anywhere else. Nothing stands below a note that goes on. One `FootnoteEntry` per note and column;
   whoever needs a note's place reads `origin.x` and `width`, never the page's text area. Notes of a section in
   one column take the older loops, bit for bit.
+- **Notes of table rows (#131, #160; not measured in Word).** A note stands on the page that shows the line of its
+  reference. How deep a row is cut is SEARCHED (`table_split::CutNotes`, over `cut_depths`): the deepest cut whose
+  notes still fit; a row that must not be cut moves on whole. Only a page of the row's own may cut a note. The notes of
+  a repeated header row stand once, with the row itself (`TableRowBox::repeated`). A note that finds no room waits for
+  the next page (`FitPlan::leaves_a_note_out`), it is never dropped or clipped.
+- **A new header, footer or note opens in Word's style for it (#1069):** `DocumentTree::with_paragraph_styled`, the one
+  place, at every door that makes one.
+- **From a reference to its note and back (#133): `note_nav.rs`, one command, `GoToNote`** (Ctrl+F8, a double-click on
+  either mark, Escape, Close); back means behind the reference, never the caret of before. The double-click is followed
+  on `dblclick`, not on the second press, or a drag from a mark could not select. The tip over a reference is
+  `LINK_TARGET.note`.
+- **What a reference shows outside the page (copy, export, tip) is `Engine::painted_note_markers`** (#238), handed to
+  the model as `NoteLabels`; document order only without a layout.
+- **A page break in a band, a note or a text box ends its line (#930, measured in Word),** nothing more; in a table
+  cell it does nothing (#256): `cell_breaks::{in_story, Place}`.
 - A new field of `Paginator`, `PendingNote` or `NoteCarry` that changes the layout is part of a `FlowPoint`
   (`paginate/flow_point.rs`), or the incremental layout joins pages that differ.

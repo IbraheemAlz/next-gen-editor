@@ -1969,9 +1969,10 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
 /// the story-aware selection / edit paths see real note stories, not just
 /// the blind half's rarely-well-formed positions.
 fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 2) {
+    Some(match small(u, 3) {
         0 => Command::InsertFootnote { at: Some(pos(u)) },
         1 => Command::InsertEndnote { at: Some(pos(u)) },
+        2 => Command::GoToNote,
         _ => Command::ExitHeaderFooter,
     })
 }
@@ -2511,6 +2512,7 @@ classify_variants! {
     DeleteTableSelection { .. } => true, // gen_table_command (#1064)
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
+    GoToNote => true, // gen_note_command (#133)
     ConvertTextToTable { .. } => true, // gen_table_command (#920)
     ConvertTableToText { .. } => true, // gen_table_command (#920)
 }
@@ -3315,7 +3317,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 173;
+        const EXPECTED_VARIANT_COUNT: usize = 174;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

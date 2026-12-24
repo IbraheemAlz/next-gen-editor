@@ -185,42 +185,21 @@ test('an untracked delete across the same range is allowed - no toast (#364)', a
     await expectNoMessage(page.locator('.nge-toast__message'));
 });
 
-/* Issue #427 - the remaining refusals are typed too: a footnote inside a
- * table cell answers `ErrorKind::InTableCell` and the toast says so, via the
- * real engine reply (not a delivered event). (Fields are accepted in a cell
- * since issue #126.) */
-test('InsertFootnote inside a table cell shows a typed toast (#427)', async ({ page }) => {
+/* Issue #427 - the remaining refusals are typed too: a footnote asked for in a
+ * header answers `ErrorKind::InStory` and the toast says so, via the real
+ * engine reply (not a delivered event). */
+test('InsertFootnote inside a header shows a typed toast (#427)', async ({ page }) => {
     test.setTimeout(60_000);
     await boot(page);
     await stopClock(page);
     const reply = await page.evaluate(async () => {
         const dispatch = (cmd: unknown): Promise<any> => (window as any).__dispatch(cmd);
-        await dispatch({ type: 'SELECT_ALL' });
-        await dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'x' });
-        const t = await dispatch({
-            type: 'INSERT_TABLE',
-            at: { steps: [{ kind: 'BLOCK', idx: 1 }] },
-            rows: 1,
-            cols: 1,
-        });
-        if (t.type === 'ERROR') throw new Error(`INSERT_TABLE: ${t.message}`);
-        return dispatch({
-            type: 'INSERT_FOOTNOTE',
-            at: {
-                path: {
-                    steps: [
-                        { kind: 'BLOCK', idx: 1 },
-                        { kind: 'CELL', row: 0, col: 0 },
-                        { kind: 'BLOCK', idx: 0 },
-                    ],
-                },
-                offset: 0,
-            },
-        });
+        await dispatch({ type: 'ENTER_HEADER_FOOTER', page: 0, area: 'Header' });
+        return dispatch({ type: 'INSERT_FOOTNOTE' });
     });
     expect(reply.type).toBe('ERROR');
-    expect(reply.kind).toBe('InTableCell');
+    expect(reply.kind).toBe('InStory');
     const toast = page.locator('.nge-toast');
-    await expect(toast).toContainText('not supported inside a table cell');
+    await expect(toast).toContainText('not available while editing a note');
     await expectToastFor4s(page);
 });
