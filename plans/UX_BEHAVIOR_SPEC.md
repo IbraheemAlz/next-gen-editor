@@ -456,6 +456,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Ctrl+Shift+Space | non-breaking space | Win |
 | Ctrl+Shift+- (also Alt+Shift+-) | non-breaking hyphen | Win |
 | Ctrl+Alt+- | optional hyphen | Win |
+| Ctrl+Alt+M | a new comment on the selected words (#1280); where one is refused, the reason | web (its right-click menu, 2026-12-24) |
 
 - A key is the Latin letter the layout has there, else the physical key (#971): Ctrl+Z is Undo on a German keyboard too, Ctrl+A is Select all on a French one, and every key works on an Arabic layout. An AltGr character is always typed (#678).
 - **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.

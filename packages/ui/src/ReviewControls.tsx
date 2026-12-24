@@ -7,6 +7,7 @@
  *     `SELECTION_CHANGED`), two places, as in Word for the web.
  *   - `NewCommentButton` — on the selected text; also stands on Insert. Its
  *     words stay until the document has them (`commentDrafts`, issue #1164).
+ *     `NewCommentKey` — Ctrl+Alt+M, on every tab.
  *   - `CommentTools` — delete the comment the caret is in, go to the one
  *     before / after it, through the comments list itself (`commentFocus`).
  *   - `ShowCommentsButton` — the review column beside the page
@@ -22,10 +23,18 @@
 import {
     createEffect,
     createMemo,
+    onCleanup,
     Show,
     type Component,
+    type ParentComponent,
 } from 'solid-js';
-import { createEditorCommands, createEditorState, useEngine } from '@nge/core';
+import {
+    createEditorCommands,
+    createEditorState,
+    onUiRequest,
+    useEngine,
+    withShortcut,
+} from '@nge/core';
 import { commentBeside } from './commentConnector';
 import { NEW_COMMENT, answerOf, commentDraftsFor, placeAgain } from './commentDrafts';
 import { commentFocusFor } from './commentFocus';
@@ -156,7 +165,9 @@ export const EditingModeMenu: Component = () => {
     );
 };
 
-export const NewCommentButton: Component = () => {
+/** The box a comment is written in. Several doors lead to one, so what was
+ *  begun in it stands in all of them. */
+function createNewComment() {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const engine = useEngine();
@@ -202,7 +213,56 @@ export const NewCommentButton: Component = () => {
         draft.close();
     };
     const waiting = () => text().trim() !== '' && !draft.open();
+    const Box: Component = () => (
+        <Show when={draft.open()}>
+            <form
+                class="nge-popover nge-review__draft"
+                aria-label={t('New comment')}
+                {...draft.box}
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    void submit();
+                }}
+            >
+                <input
+                    class="nge-review__input"
+                    type="text"
+                    aria-label={t('Author')}
+                    placeholder={t('Author')}
+                    dir="auto"
+                    value={reviewerName()}
+                    onInput={(e) => nameReviewer(e.currentTarget.value)}
+                />
+                <textarea
+                    ref={box}
+                    class="nge-review__textarea"
+                    dir={text() === '' ? undefined : 'auto'}
+                    aria-label={t('Comment text')}
+                    placeholder={t('Comment text…')}
+                    value={text()}
+                    rows={3}
+                    onInput={(e) => drafts.write(NEW_COMMENT, e.currentTarget.value)}
+                />
+                <div class="nge-review__draft-actions">
+                    <button class="nge-btn" type="button" onClick={cancel}>
+                        {t('Cancel')}
+                    </button>
+                    <button
+                        class="nge-btn nge-btn--primary"
+                        type="submit"
+                        disabled={text().trim() === ''}
+                    >
+                        {t('Comment')}
+                    </button>
+                </div>
+            </form>
+        </Show>
+    );
+    return { ready: () => state.selection() !== undefined, blocked, waiting, draft, Box };
+}
 
+export const NewCommentButton: Component = () => {
+    const { ready, blocked, waiting, draft, Box } = createNewComment();
     return (
         <div class="nge-menu-button">
             <button
@@ -211,11 +271,14 @@ export const NewCommentButton: Component = () => {
                 aria-label={t('New comment')}
                 title={
                     blocked() ??
-                    t(waiting()
-                        ? 'Go on writing the comment you began'
-                        : 'New comment on selected range')
+                    withShortcut(
+                        t(waiting()
+                            ? 'Go on writing the comment you began'
+                            : 'New comment on selected range'),
+                        'new-comment',
+                    )
                 }
-                disabled={state.selection() === undefined || blocked() !== undefined}
+                disabled={!ready() || blocked() !== undefined}
                 {...draft.trigger}
             >
                 <Icon name="comment-add" />
@@ -224,48 +287,41 @@ export const NewCommentButton: Component = () => {
                     <span class="nge-review__waiting" aria-hidden="true" />
                 </Show>
             </button>
-            <Show when={draft.open()}>
-                <form
+            <Box />
+        </div>
+    );
+};
+
+/** Ctrl+Alt+M (issue #1280), mounted once: the box hangs from what stands in
+ *  here, which is seen on every tab. Where a comment is refused, it says why:
+ *  whoever types on without looking then writes over no selected words. */
+export const NewCommentKey: ParentComponent = (props) => {
+    const { ready, blocked, draft, Box } = createNewComment();
+    const refusal = createPopover({ onOpen: (box) => box.querySelector('button')?.focus() });
+    onCleanup(
+        onUiRequest(useEngine(), 'new-comment', () => {
+            if (ready()) (blocked() === undefined ? draft : refusal).show();
+        }),
+    );
+    return (
+        <div class="nge-menu-button">
+            {props.children}
+            <Box />
+            <Show when={refusal.open()}>
+                <div
                     class="nge-popover nge-review__draft"
                     aria-label={t('New comment')}
-                    {...draft.box}
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        void submit();
-                    }}
+                    {...refusal.box}
                 >
-                    <input
-                        class="nge-review__input"
-                        type="text"
-                        aria-label={t('Author')}
-                        placeholder={t('Author')}
-                        dir="auto"
-                        value={reviewerName()}
-                        onInput={(e) => nameReviewer(e.currentTarget.value)}
-                    />
-                    <textarea
-                        ref={box}
-                        class="nge-review__textarea"
-                        dir={text() === '' ? undefined : 'auto'}
-                        aria-label={t('Comment text')}
-                        placeholder={t('Comment text…')}
-                        value={text()}
-                        rows={3}
-                        onInput={(e) => drafts.write(NEW_COMMENT, e.currentTarget.value)}
-                    />
+                    <p class="nge-review__refusal" role="alert">
+                        {blocked()}
+                    </p>
                     <div class="nge-review__draft-actions">
-                        <button class="nge-btn" type="button" onClick={cancel}>
-                            {t('Cancel')}
-                        </button>
-                        <button
-                            class="nge-btn nge-btn--primary"
-                            type="submit"
-                            disabled={text().trim() === ''}
-                        >
-                            {t('Comment')}
+                        <button class="nge-btn" type="button" onClick={() => refusal.close()}>
+                            {t('OK')}
                         </button>
                     </div>
-                </form>
+                </div>
             </Show>
         </div>
     );

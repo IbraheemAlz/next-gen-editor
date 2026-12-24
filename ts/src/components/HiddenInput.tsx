@@ -474,6 +474,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                 void pasteHere({ forcePlain: true });
                 break;
             case 'font-dialog':
+            case 'new-comment':
                 requestUi(props.client, shortcut);
                 break;
             default:

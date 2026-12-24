@@ -33,6 +33,10 @@
     gap: var(--nge-space-2);
 }
 
+.nge-review__refusal {
+    margin: 0;
+}
+
 /* A comment was begun and not sent: its words wait in the box. */
 .nge-review__waiting {
     flex: none;
