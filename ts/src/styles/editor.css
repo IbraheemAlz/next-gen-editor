@@ -118,6 +118,28 @@
     font: 15px / 1.5 system-ui, sans-serif;
 }
 
+.boot-overlay--failed {
+    flex-direction: column;
+    gap: 4px;
+    padding: 24px;
+    text-align: center;
+}
+
+.boot-overlay--failed p {
+    margin: 0;
+}
+
+.boot-overlay--failed button {
+    margin-top: 12px;
+    padding: 8px 20px;
+    border: 0;
+    border-radius: var(--nge-radius-md);
+    background: var(--nge-color-primary);
+    color: var(--nge-color-on-primary);
+    font: inherit;
+    cursor: pointer;
+}
+
 /* Issue #48 — transient UI-error banner (clipboard failures and other
    browser-API errors that never reach the engine's Event::Error path).
    Fixed top-center, above the boot overlay (z 100) and the stats strip. */

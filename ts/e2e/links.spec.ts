@@ -364,6 +364,7 @@ test('a link in a header is written into the header part (#846, #285)', async ({
     await expect(modal(page)).toHaveCount(0);
 
     /* Its card is closed by Escape; the header stays open. */
+    await settle(page);
     const caret = await page.locator('.caret').first().boundingBox();
     await page.mouse.click(caret!.x - 5, caret!.y + caret!.height / 2);
     await expect(card(page)).toContainText('https://example.com/h');
