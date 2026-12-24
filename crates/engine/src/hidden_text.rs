@@ -389,7 +389,7 @@ impl<'a> HiddenText<'a> {
     /// These rules for the paragraph at `path` of `doc` — the tree they
     /// were built from — handed to `f`: a table cell's paragraph reads its
     /// table style's layer too.
-    fn at<R>(
+    pub(crate) fn at<R>(
         &self,
         doc: &DocumentTree,
         path: &BlockPath,

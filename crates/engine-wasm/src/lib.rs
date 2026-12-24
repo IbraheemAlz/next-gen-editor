@@ -22700,6 +22700,7 @@ impl Engine {
             docx_fragment: Vec::new(),
             media: Vec::new(),
             range: None,
+            own_html: None,
         };
         let Some(sel) = self.selection.clone() else {
             return empty;
@@ -22743,6 +22744,10 @@ impl Engine {
         let block_slice = doc.slice_targets(&targets);
         let engine::html::ClipboardHtml { html, media } =
             engine::html::to_clipboard_html(&block_slice, self.undo.current());
+        /* Issue #914 — what the copy leaves out, for the paste of a cut. */
+        let own_html = doc
+            .slice_with_hidden(&targets, &block_slice)
+            .map(|whole| engine::html::to_clipboard_html(&whole, self.undo.current()).html);
         let media = media
             .into_iter()
             .map(|(key, blob)| bridge::ClipboardMedia {
@@ -22779,6 +22784,7 @@ impl Engine {
             docx_fragment,
             media,
             range,
+            own_html,
         }
     }
 
@@ -22912,8 +22918,15 @@ impl Engine {
         of THIS document (its own list when it is still defined here,
         else a new one), and every paragraph is formatted through this
         document's style cascade. */
+        let at = self
+            .selection
+            .as_ref()
+            .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
         let (blocks_in, mut adopted) = {
-            let mut target = engine::html::HtmlTarget::new(self.undo.current())
+            let doc = self.undo.current();
+            let room = doc.text_area_at(&to_engine_pos(at.clone()).path);
+            let mut target = engine::html::HtmlTarget::new(doc)
+                .with_text_width(room.width_twips())
                 .with_formula_reader(format_docx::pasted_formula);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
@@ -22926,10 +22939,6 @@ impl Engine {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
-        let at = self
-            .selection
-            .as_ref()
-            .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
         let sel = self.selection.clone().unwrap_or(SelectionState {
             anchor: at.clone(),
             caret: at,
@@ -37211,6 +37220,14 @@ mod paste_html_tests;
 /// headless engine, pasted into another (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_fidelity_tests;
+
+/// Issue #914 — hidden text through a cut and a paste (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_hidden_tests;
+
+/// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_field_tests;
 /// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]

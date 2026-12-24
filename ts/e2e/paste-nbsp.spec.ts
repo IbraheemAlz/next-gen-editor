@@ -7,7 +7,8 @@ import { openFile } from './helpers/files';
 /* Issue #599 - `&nbsp;` in pasted / opened HTML decoded to an ASCII space and
  * the parser's whitespace collapse then merged a run of them into one, so
  * Word's `&nbsp;` indentation and a browser's `a&nbsp;&nbsp;&nbsp;b` lost
- * their gaps (and a blank line spelled `<p>&nbsp;</p>` was dropped). It now
+ * their gaps (and a blank line spelled `<p>&nbsp;</p>` was dropped; Word's own
+ * `<p><o:p>&nbsp;</o:p></p>` is an empty paragraph, issue #1038). It now
  * decodes to U+00A0, which the collapse leaves alone, layout never breaks a
  * line at, and the `.docx` writer saves as the literal character.
  *
@@ -97,7 +98,7 @@ test("Word's clipboard HTML keeps its indentation run and its blank line", async
             '<p class=MsoNormal>tail</p>',
     });
     expect(await documentText(page)).toBe(
-        `${NBSP}${NBSP}${NBSP}${NBSP}indented\n${NBSP}\ntail`,
+        `${NBSP}${NBSP}${NBSP}${NBSP}indented\n\ntail`,
     );
 });
 

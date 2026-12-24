@@ -901,6 +901,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         range: Option<LogicalRange>,
+        /// Issue #914 — `html` with the hidden text the copy leaves out of
+        /// every flavour (#857), present only when it leaves some out. It
+        /// never goes on the clipboard: the shell keeps it, and a paste of
+        /// this copy in the same page inserts it in the place of `html`, so
+        /// a cut and pasted passage has its hidden text again. Additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        own_html: Option<String>,
     },
 
     /// Sprint 10 — broadcast a short, human-readable message describing
@@ -2837,9 +2845,11 @@ mod a11y_note_wire_tests {
             docx_fragment: vec![],
             media: vec![],
             range: None,
+            own_html: None,
         })
         .unwrap();
         assert!(text.get("media").is_none(), "{text}");
+        assert!(text.get("own_html").is_none(), "{text}");
         let old: Event = serde_json::from_value(serde_json::json!({
             "type": "CLIPBOARD_PAYLOAD",
             "plain": "a",
@@ -2858,6 +2868,7 @@ mod a11y_note_wire_tests {
                 data: vec![0x89, b'P'],
             }],
             range: None,
+            own_html: None,
         })
         .unwrap();
         assert_eq!(
