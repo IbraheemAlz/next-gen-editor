@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Event, FileSave } from '@nge/core';
+import type { FileConflict } from './fileConflict';
+import { versionOfBytes } from './fileVersion';
 import { createSaveFlow, SLOW_SAVE_MS, type DiskFile, type SaveOutcome } from './saveFlow';
 
 /* Issues #895 / #1022 - a save is done when the file is on the disk. The file
@@ -8,13 +10,16 @@ import { createSaveFlow, SLOW_SAVE_MS, type DiskFile, type SaveOutcome } from '.
 
 const failure = (name: string) => Object.assign(new Error(name), { name });
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+const bytes = (text: string) => new TextEncoder().encode(text);
 
 interface Disk {
     /** What is in the file. */
     content: string;
-    /** Every content it had, in order. */
+    /** Every content this window gave it, in order. */
     history: string[];
     aborted: number;
+    /** Its time stamp; none: the file is gone. */
+    stamp: number | undefined;
 }
 
 /** A file on a disk that answers as told. A write takes until `hold` settles. */
@@ -29,7 +34,12 @@ function fakeFile(
         hold?: () => Promise<void>;
     } = {},
 ): DiskFile & { disk: Disk; request: ReturnType<typeof vi.fn> } {
-    const disk: Disk = { content: 'what was there', history: [], aborted: 0 };
+    const disk: Disk = {
+        content: 'what was there',
+        history: [],
+        aborted: 0,
+        stamp: Date.now() - 60_000,
+    };
     const request = vi.fn(async () => over.asked ?? 'granted');
     return {
         /* The browser's own handle has one: it must not be taken for an outcome. */
@@ -39,6 +49,18 @@ function fakeFile(
         request,
         queryPermission: async () => over.permission ?? 'granted',
         requestPermission: request,
+        getFile: async () => {
+            const { content, stamp } = disk;
+            if (stamp === undefined) throw failure('NotFoundError');
+            return {
+                size: bytes(content).length,
+                lastModified: stamp,
+                arrayBuffer: async () => {
+                    if (disk.stamp !== stamp) throw failure('NotReadableError');
+                    return bytes(content).buffer as ArrayBuffer;
+                },
+            };
+        },
         createWritable: async () => {
             if (over.open) throw over.open;
             let pending = '';
@@ -51,6 +73,7 @@ function fakeFile(
                 close: async () => {
                     if (over.close) throw over.close;
                     disk.content = pending;
+                    disk.stamp = Date.now();
                     disk.history.push(pending);
                 },
                 abort: async () => {
@@ -70,6 +93,8 @@ function rig(over: { pickers?: boolean; place?: () => Promise<DiskFile> } = {}) 
     const place = vi.fn(over.place ?? (() => Promise.reject(failure('AbortError'))));
     const slow = vi.fn();
     const names: string[] = [];
+    const questions: FileConflict[] = [];
+    let conflict: FileConflict | undefined;
     const forFile = vi.fn(async (): Promise<FileSave> => {
         const saved = doc.text;
         const evt =
@@ -92,9 +117,16 @@ function rig(over: { pickers?: boolean; place?: () => Promise<DiskFile> } = {}) 
         suggestedName: () => 'Report.docx',
         onFile: (name) => names.push(name),
         onSlow: slow,
+        onConflict: (question) => {
+            conflict = question;
+            if (question) questions.push(question);
+        },
     });
     return {
         doc,
+        /** The questions about a changed file so far, and the open one. */
+        questions,
+        conflict: () => conflict,
         downloads,
         names,
         place,
@@ -159,7 +191,7 @@ describe('Save into the file the document came from', () => {
         r.type(' two');
         await r.flow.save();
         expect(r.place).toHaveBeenCalledTimes(1);
-        expect(r.place).toHaveBeenCalledWith('Report.docx');
+        expect(r.place).toHaveBeenCalledWith('Report.docx', undefined);
         expect(file.disk.history).toEqual(['one', 'one two']);
     });
 });
@@ -361,6 +393,177 @@ describe('a save belongs to the document it was asked for', () => {
         await r.flow.save();
         expect(r.place, 'it asks').toHaveBeenCalledTimes(1);
         expect(file.disk.history).toEqual([]);
+    });
+});
+
+describe('a file that somebody else changed (#1058)', () => {
+    /** A document that was opened from `file`. */
+    function opened(over: Parameters<typeof fakeFile>[1] = {}, rigged: Parameters<typeof rig>[0] = {}) {
+        const file = fakeFile('Report.docx', over);
+        const r = rig(rigged);
+        r.flow.replaced(file, versionOfBytes(bytes(file.disk.content), file.disk.stamp));
+        const changed = (content: string) => Object.assign(file.disk, { content, stamp: Date.now() });
+        /** Save, up to the question. */
+        const asked = async () => {
+            const before = r.questions.length;
+            const outcome = r.flow.save();
+            await vi.waitFor(() => expect(r.questions.length).toBe(before + 1));
+            return { outcome };
+        };
+        return { ...r, file, changed, asked };
+    }
+
+    it('nobody did: no question, however often', async () => {
+        const r = opened();
+        for (const more of [' two', ' three', ' four']) {
+            expect((await r.flow.save()).kind).toBe('saved');
+            r.type(more);
+        }
+        /* A sync client that only touches it. */
+        r.file.disk.stamp = Date.now() + 5000;
+        expect((await r.flow.save()).kind).toBe('saved');
+        expect(r.questions).toEqual([]);
+        expect(r.file.disk.history).toHaveLength(4);
+    });
+
+    it('asks before anything is written; Cancel leaves the file and the document alone', async () => {
+        const r = opened();
+        r.changed('from Word');
+        const { outcome } = await r.asked();
+        expect(r.conflict()?.name).toBe('Report.docx');
+        expect(r.forFile, 'nor is the engine asked').not.toHaveBeenCalled();
+        r.flow.answer('cancel');
+        expect(await outcome).toEqual({
+            kind: 'not-saved',
+            why: 'The document is not saved: “Report.docx” stays as it was changed elsewhere.',
+            elsewhere: true,
+        });
+        expect(r.conflict(), 'the question is closed').toBeUndefined();
+        expect(r.file.disk.content).toBe('from Word');
+        expect(r.doc.unsaved).toBe(true);
+    });
+
+    it('Replace writes, and the same change is not asked about again', async () => {
+        const r = opened();
+        r.changed('from Word');
+        const { outcome } = await r.asked();
+        r.flow.answer('replace');
+        expect((await outcome).kind).toBe('saved');
+        expect(r.file.disk.content).toBe('one');
+        r.type(' two');
+        await Promise.all([r.flow.save(), r.flow.save()]);
+        expect(r.file.disk.content).toBe('one two');
+        expect(r.questions).toHaveLength(1);
+    });
+
+    it('Replace is about the version that was there, also when the write fails', async () => {
+        const over: { close?: Error } = { close: failure('QuotaExceededError') };
+        const r = opened(over);
+        r.changed('from Word');
+        const { outcome } = await r.asked();
+        r.flow.answer('replace');
+        expect(why(await outcome)).toMatch(/the disk is full/);
+        expect(r.file.disk.content).toBe('from Word');
+        expect(why(await r.flow.save()), 'tried again without a question').toMatch(/disk is full/);
+        expect(r.questions).toHaveLength(1);
+
+        r.changed('from Word, once more');
+        delete over.close;
+        const again = await r.asked();
+        r.flow.answer('cancel');
+        expect((await again.outcome).kind).toBe('not-saved');
+        expect(r.file.disk.content).toBe('from Word, once more');
+    });
+
+    it('a copy goes beside it and is the document’s file from then on', async () => {
+        const copy = fakeFile('Report (2).docx');
+        const r = opened({}, { place: async () => copy });
+        r.changed('from Word');
+        const { outcome } = await r.asked();
+        r.flow.answer('copy');
+        expect(await outcome).toMatchObject({ kind: 'saved', file: 'Report (2).docx' });
+        expect(r.place).toHaveBeenCalledWith('Report (2).docx', r.file);
+        r.type(' two');
+        await r.flow.save();
+        expect(copy.disk.history).toEqual(['one', 'one two']);
+        expect(r.file.disk.content).toBe('from Word');
+        expect(r.questions).toHaveLength(1);
+    });
+
+    it('a file that is gone is asked about too, once', async () => {
+        const over: { open?: Error } = { open: failure('QuotaExceededError') };
+        const r = opened(over);
+        r.file.disk.stamp = undefined;
+        const { outcome } = await r.asked();
+        expect(r.conflict()?.now).toBe('gone');
+        r.flow.answer('replace');
+        expect((await outcome).kind).toBe('not-saved');
+        delete over.open;
+        expect((await r.flow.save()).kind, 'the answer still holds').toBe('saved');
+        expect(r.questions).toHaveLength(1);
+        expect(r.file.disk.content).toBe('one');
+    });
+
+    it('a change that comes while the engine is at work is not replaced either', async () => {
+        const r = opened();
+        r.engineTakes(async () => void r.changed('from Word'));
+        expect(why(await r.flow.save())).toMatch(/changed elsewhere just now/);
+        expect(r.file.disk).toMatchObject({ content: 'from Word', history: [], aborted: 1 });
+        expect(r.doc.unsaved).toBe(true);
+        r.engineTakes(() => Promise.resolve());
+        const { outcome } = await r.asked();
+        r.flow.answer('replace');
+        expect((await outcome).kind).toBe('saved');
+    });
+
+    it('our own write is no change, not even while this window still takes note of it', async () => {
+        const r = opened();
+        const look = r.file.getFile!;
+        let noted: (() => void) | undefined;
+        /* The first look behind the write: the file is ours already. */
+        r.file.getFile = async () => {
+            const wait = r.file.disk.history.length === 1 && noted === undefined;
+            if (wait) await new Promise<void>((done) => (noted = done));
+            return look();
+        };
+        const first = r.flow.save();
+        await vi.waitFor(() => expect(noted).toBeDefined());
+        r.type(' two');
+        const second = r.flow.save();
+        await new Promise((soon) => setTimeout(soon, 20));
+        expect(r.questions).toEqual([]);
+        noted!();
+        expect((await Promise.all([first, second])).map((o) => o.kind)).toEqual(['saved', 'saved']);
+        expect(r.file.disk.history).toEqual(['one', 'one two']);
+        expect(r.questions).toEqual([]);
+    });
+
+    it('Ctrl+S while the question is open is the same save', async () => {
+        const r = opened();
+        r.changed('from Word');
+        const { outcome } = await r.asked();
+        const again = r.flow.save();
+        r.flow.answer('replace');
+        expect((await Promise.all([outcome, again])).map((o) => o.kind)).toEqual(['saved', 'saved']);
+        expect(r.questions).toHaveLength(1);
+        expect(r.file.disk.history).toEqual(['one']);
+    });
+
+    it('another document closes the question', async () => {
+        const r = opened();
+        r.changed('from Word');
+        const { outcome } = await r.asked();
+        r.flow.replaced();
+        expect(r.conflict()).toBeUndefined();
+        expect(why(await outcome)).toMatch(/another one was opened/);
+        expect(r.file.disk.content).toBe('from Word');
+    });
+
+    it('a file the browser will not show is not written', async () => {
+        const r = opened();
+        r.file.getFile = () => Promise.reject(failure('NotAllowedError'));
+        expect(why(await r.flow.save())).toMatch(/may not change it/);
+        expect(r.file.disk.history).toEqual([]);
     });
 });
 

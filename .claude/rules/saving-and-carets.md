@@ -18,11 +18,13 @@ paths:
 
 - **Saved = the file is written (#895).** The document is marked as saved in ONE place, behind the writer's `close()` (`packages/ui/src/saveFlow.ts`), up to the last edit those bytes hold: typing during a save leaves it unsaved. A cancelled box, a refused permission, a full disk: not saved, a sentence says why, and New / Close / Open keep the document.
 - **The browser's box and its permission question first, the engine second:** both need a click or key a few seconds old at most. The document's file is set in the task of the open's reply, never later.
+- **Save never replaces, unasked, a file somebody else changed (#1058).** `saveFlow.ts` compares it with the version this window last read or wrote, before the engine is asked and again right before `close()`; `fileVersion.ts` says what a change is (size, stamp, and the content where a stamp proves nothing). "Replace" is an answer about the version that was seen: a later change asks again. A new way into a file goes through that flow, never through a handle of its own.
+- A question a save asks hides the one it was asked from (`leaveReason` in `FileMenu.tsx`): two open `Dialog`s share Escape and the title's id.
 - A `.doc`, `.txt`, `.html` or encrypted source has no file to write back into: Save asks for a place. So does the first Save after a recovery that lost anything.
 - **A download proves nothing (#1022):** it counts as saved, the client remembers the doubt, and the replaced session is set aside so that the banner offers it once.
 - One refusal, one voice: a command whose control explains the refusal is in `errorOwners.ts`. A PDF export waits for the fonts the document needs, says so when that takes long (#1025), and names the characters no font has.
 - What a pane lists from the document goes through `documentRows.ts`: empty in the task in which another document comes (#960).
-- Specs: `useDisk` (`ts/e2e/helpers/disk.ts`) is the File System Access API, which `playwright.config.ts` switches off for every other spec (nothing can drive the real boxes).
+- Specs: `useDisk` (`ts/e2e/helpers/disk.ts`) is the File System Access API, which `playwright.config.ts` switches off for every other spec (nothing can drive the real boxes). `useRealFiles` (`helpers/real-files.ts`) has the browser's own handles instead, for what Chrome itself does: stamps, a file that is gone, one file in two tabs.
 
 # Commands that go where the user is
 
