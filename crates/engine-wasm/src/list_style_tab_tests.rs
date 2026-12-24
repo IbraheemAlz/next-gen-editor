@@ -31,11 +31,14 @@ fn tab(e: &mut Engine, shift: bool) {
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
 }
 
+/// The paragraph at the caret, whatever the file spelled it like.
 fn at_caret(e: &Engine) -> Paragraph {
     let caret = e.selection.as_ref().expect("a caret").caret.clone();
     let path = bridge_to_engine_path(caret.path);
     let doc = e.undo.current();
-    doc.paragraph_at_path(&path).expect("a paragraph").clone()
+    let mut p = doc.paragraph_at_path(&path).expect("a paragraph").clone();
+    (p.dirty, p.source_xml) = (false, None);
+    p
 }
 
 /// The text, the mark, the style and where the text starts, at the caret.

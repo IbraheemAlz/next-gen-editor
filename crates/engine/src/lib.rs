@@ -11685,7 +11685,10 @@ impl DocumentTree {
             let Some(item) = para.list_item else {
                 return false;
             };
-            let ilvl = match self.level_step(para, delta) {
+            /* One step a key: the item as it was says which, not the one that
+            has just moved. */
+            let was = self.paragraph_at_path(&paths[k]);
+            let ilvl = match was.map_or(LevelStep::Stays, |p| self.level_step(p, delta)) {
                 LevelStep::Stays | LevelStep::Indent(_) => return false,
                 LevelStep::Style(id) => {
                     para.style_id = Some(id.to_owned());

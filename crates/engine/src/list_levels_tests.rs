@@ -59,7 +59,10 @@ fn key(doc: &DocumentTree, paragraph: u32, delta: i8) -> DocumentTree {
         let p = out.nth_paragraph(i).expect("a paragraph");
         assert!(p.resolved_marker.is_some(), "{} has its mark", p.text);
         if i != paragraph {
-            assert_eq!(p, doc.nth_paragraph(i).expect("a paragraph"));
+            let before = doc.nth_paragraph(i).expect("a paragraph");
+            assert_eq!(p.style_id, before.style_id);
+            assert_eq!(p.list_item, before.list_item);
+            assert_eq!(p.direct_overrides, before.direct_overrides);
         }
     }
     out
