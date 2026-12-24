@@ -96,6 +96,7 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
+import { documentNameFor } from './documentName';
 import { createDocumentSaves, type ExportFormat } from './documentSaves';
 import { downloadBlob, triggerDownload } from './download';
 import { isShownByItsControl } from './errorOwners';
@@ -185,7 +186,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     const fileMenu = createMenu();
     const exportMenu = createMenu({ parent: fileMenu });
     const pdfMenu = createMenu({ parent: exportMenu });
-    const [docName, setDocName] = createSignal<string | undefined>(undefined);
+    /* Issue #1186 - shown, and changed, in the line above the ribbon. */
+    const names = documentNameFor(engine);
+    const { name: docName, settle: setDocName } = names;
     const [error, setError] = createSignal<Banner | undefined>(undefined);
     /* Issue #895 - the file being written, and the one just written. */
     const [slowSave, setSlowSave] = createSignal<string | undefined>(undefined);
@@ -234,9 +237,14 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
      * the client can tell when one is written. */
     const boxes: FileBoxes =
         engine.saveForFile === undefined ? {} : fileBoxes(window as BoxHost);
+    const askPlace: FileBoxes['askPlace'] = async (...asked) => {
+        const place = await boxes.askPlace!(...asked);
+        names.choose(place.name);
+        return place;
+    };
     const saving = createSaveFlow({
         forFile: () => engine.saveForFile!(),
-        askPlace: boxes.askPlace,
+        askPlace: boxes.askPlace && askPlace,
         download: () => cmd.saveDocument('docx'),
         suggestedName: () => `${stem()}.docx`,
         onFile: setDocName,
@@ -275,7 +283,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             switch (evt.type) {
                 case 'DOCUMENT_SAVED':
                     if (engine.isForFile?.(evt)) break;
-                    if (saves.onSaved(evt.bytes)) engine.savedAsDownload?.();
+                    if (!saves.onSaved(evt.bytes)) break;
+                    engine.savedAsDownload?.();
+                    /* The download has the name it was offered under. */
+                    names.choose(`${stem()}.docx`);
+                    setDocName(`${stem()}.docx`);
                     break;
                 /* An open or a close, this menu's or the host's. What this
                    menu opened gets its name back in `openFile`. */
@@ -490,7 +502,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
 
     /** Save, and say so when the browser does not. */
     const saveDocument = async (as: boolean): Promise<SaveOutcome> => {
-        const outcome = await (as ? saving.saveAs() : saving.save());
+        names.commit();
+        /* A new name is a new file. */
+        const outcome = await (as || names.renamed() ? saving.saveAs() : saving.save());
         if (outcome.kind === 'saved') {
             say(outcome.file === undefined ? {} : { saved: outcome.file });
         }
@@ -498,7 +512,8 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     };
 
     const leave = createLeaveFlow({
-        mustAsk: () => mustAskBeforeLeaving(engine, () => cmd.requestStats()),
+        mustAsk: async () =>
+            names.renamed() || (await mustAskBeforeLeaving(engine, () => cmd.requestStats())),
         save: saveDocument,
         replace: replaceDocument,
         say: (message) => showError(message, true),

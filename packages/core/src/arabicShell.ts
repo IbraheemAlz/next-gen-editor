@@ -1,6 +1,6 @@
 /**
  * Arabic words of the shell around the text (issue #454), a part of the table
- * in `arabic.ts`: the menu of the page (#1185).
+ * in `arabic.ts`: the menu of the page (#1185), the document's name (#1186).
  */
 import type { ArabicPlural } from './arabic';
 
@@ -32,4 +32,15 @@ export const SHELL_ARABIC: Readonly<Record<string, string | ArabicPlural>> = {
     'Right-to-left table': 'جدول من اليمين إلى اليسار',
     'Right-to-left table: the first column is shown on the right':
         'جدول من اليمين إلى اليسار: يظهر العمود الأول في الجهة اليمنى',
+
+    /* The name of the document */
+    'Untitled document': 'مستند بلا عنوان',
+    'Not saved': 'غير محفوظ',
+    Saved: 'محفوظ',
+    'Name of the document': 'اسم المستند',
+    'Name of the document: {name}': 'اسم المستند: {name}',
+    'Click to give it another name': 'انقر لتغيير الاسم',
+    'The next Save uses this name.': 'سيُستخدم هذا الاسم عند الحفظ التالي.',
+    'A file name cannot contain any of these: {signs}':
+        'لا يمكن أن يحتوي اسم الملف على أي من هذه الرموز: {signs}',
 };

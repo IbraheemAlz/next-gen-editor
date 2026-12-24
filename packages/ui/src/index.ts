@@ -124,6 +124,10 @@ export type { MarginsMenuProps } from './MarginsMenu';
 
 export { FileMenu } from './FileMenu';
 export type { FileMenuProps } from './FileMenu';
+/* Issue #1186 - what the document is called; a host may put it in its title. */
+export { DocumentName } from './DocumentName';
+export { documentNameFor, tabTitle } from './documentName';
+export type { DocumentNameState } from './documentName';
 export { UnsavedChangesDialog } from './UnsavedChangesDialog';
 export type { UnsavedChangesDialogProps } from './UnsavedChangesDialog';
 export { mustAskBeforeLeaving } from './leaveDocument';

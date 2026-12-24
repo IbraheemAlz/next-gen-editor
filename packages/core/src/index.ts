@@ -63,6 +63,9 @@ export {
 export type { FormatKeyEvent, FormatShortcutAction, FormatShortcutId } from './formatShortcuts';
 export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';
+/* Issue #1186 - whether something is in no file yet, as a signal. */
+export { unsavedChangesOf } from './unsavedChanges';
+export type { UnsavedChanges } from './unsavedChanges';
 /* Issue #847 - the Format Painter's state. */
 export { createFormatPainter, formatPainterFor } from './formatPainter';
 export type { FormatPainter, PainterMode } from './formatPainter';

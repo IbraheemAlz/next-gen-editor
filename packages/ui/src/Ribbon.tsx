@@ -151,6 +151,8 @@ export interface RibbonProps {
     start?: JSX.Element;
     /** At the far end of the strip, on every tab. */
     end?: JSX.Element;
+    /** In the room between the tabs and the far end; it may be none. */
+    name?: JSX.Element;
 }
 
 export const Ribbon: ParentComponent<RibbonProps> = (props) => {
@@ -374,6 +376,7 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
                         </Show>
                     </div>
                 </div>
+                <div class="nge-ribbon__name">{props.name}</div>
                 <div ref={end} class="nge-ribbon__end">
                     {props.end}
                 </div>
