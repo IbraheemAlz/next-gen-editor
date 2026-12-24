@@ -107,7 +107,7 @@ test('a list uses Word’s list style and gives it back', async ({ page }) => {
         ([, p = '']) => p.match(/<w:pStyle w:val="([^"]*)"/)?.[1] ?? '',
     );
     expect(names).toEqual(['', 'ListParagraph', 'ListParagraph', '']);
-    expect(part).toMatch(/w:styleId="ListParagraph".*?<w:ind w:start="720"\/>.*?<w:contextualSpacing\/>/s);
+    expect(part).toMatch(/w:styleId="ListParagraph".*?<w:ind w:left="720"\/>.*?<w:contextualSpacing\/>/s);
 });
 
 test('the gallery offers Word’s quotes and No Spacing, and applies them', async ({ page }) => {
@@ -130,7 +130,7 @@ test('the gallery offers Word’s quotes and No Spacing, and applies them', asyn
     const quote = part.match(/<w:style [^>]*w:styleId="IntenseQuote".*?<\/w:style>/s)?.[0] ?? '';
     for (const said of [
         '<w:jc w:val="center"/>',
-        '<w:ind w:start="864" w:end="864"/>',
+        '<w:ind w:left="864" w:right="864"/>',
         'w:before="360"',
         '<w:color w:val="0F4761"/>',
         '<w:i/>',
