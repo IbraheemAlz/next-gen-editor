@@ -207,6 +207,7 @@ mod turned_lines;
 mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
+mod visual_walk;
 use undo_burst::OpenBurst;
 
 #[wasm_bindgen(start)]
@@ -1546,6 +1547,11 @@ struct RunGeom {
     caret: Option<(f32, f32)>,
     /// Issue #898 — the formula the run is, as it is set, and its left edge.
     formula: Option<(Arc<layout::math::MathBox>, f32)>,
+    /// It is read from right to left: its start is its right edge.
+    rtl: bool,
+    /// One character without letters of its own (a picture, a formula, a
+    /// note mark), with a slot at each side ([`visual_walk::turn_objects`]).
+    object: bool,
 }
 
 /// Issue #557 — the engine's loaded faces by id (`Engine::fonts`, the map
@@ -8399,7 +8405,17 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
                 .sum()
         };
         let mut slots: Vec<CaretSlot> = Vec::new();
+        let rtl = run.direction == ShapingDirection::Rtl;
+        let object = stands_for_an_object(run);
         match run.direction {
+            _ if object => {
+                let sides = [run_start_x, run_start_x + run_advance];
+                let bytes = [run.source_range.start, run.source_range.end];
+                slots.extend((0..2).map(|i| CaretSlot {
+                    x: sides[if rtl { 1 - i } else { i }],
+                    byte: bytes[i],
+                }));
+            }
             ShapingDirection::Ltr => {
                 let mut cum = 0.0_f32;
                 for g in &run.glyphs {
@@ -8443,10 +8459,22 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
             slots,
             caret: run_caret_extents(run, faces),
             formula: run.math.clone().map(|math| (math, run_start_x)),
+            rtl,
+            object,
         });
         pen += run_advance;
     }
     runs
+}
+
+/// Whether `run` is a picture, a drawing, a formula, a note mark, a form
+/// field or a symbol: one character that is no letter.
+fn stands_for_an_object(run: &layout::VisualRun) -> bool {
+    run.math.is_some()
+        || matches!(run.reads_as, Some(layout::ReadsAs::Symbol(_)))
+        || run.glyphs.first().is_some_and(|g| {
+            g.inline_picture.is_some() || g.inline_footnote_marker.is_some() || g.float.is_some()
+        })
 }
 
 /// Distance from `v` to the closed interval `[lo, hi]`; `0.0` inside it.
@@ -8716,7 +8744,9 @@ fn collect_paragraph_line_geom(
             .map(|r| r.source_range.end)
             .max()
             .unwrap_or(line.source_start);
-        let runs = build_line_run_geom(line, line_x, faces);
+        let rtl = para_box.direction == ShapingDirection::Rtl;
+        let mut runs = build_line_run_geom(line, line_x, faces);
+        visual_walk::turn_objects(&mut runs, rtl);
         let slots: Vec<CaretSlot> = runs.iter().flat_map(|r| r.slots.iter().copied()).collect();
         /* Issue #82 — a line composed into one segment of a band cut by a
         float hit-tests over ITS segment only: the band's sibling lines
@@ -8741,7 +8771,7 @@ fn collect_paragraph_line_geom(
             baseline: line_y + line.baseline,
             start_byte,
             end_byte,
-            rtl: para_box.direction == ShapingDirection::Rtl,
+            rtl,
             slots,
             runs,
             turn: None,
@@ -9389,7 +9419,7 @@ fn slot_x_for_byte(line: &LineGeom, byte: u32) -> f32 {
     nearest_slot_x(&line.slots, byte, line.start_x)
 }
 
-/// Audit gap B.H3 — pure spatial neighbour scan. Returns the byte of
+/// Audit gap B.H3 — pure spatial neighbour scan. Returns
 /// the caret slot whose `x` is strictly greater than `current_x`
 /// (`going_right`) or strictly less (`!going_right`); `None` when no
 /// such slot exists (the caret sits at the visual edge of the line).
@@ -9403,7 +9433,7 @@ fn slot_x_for_byte(line: &LineGeom, byte: u32) -> f32 {
 /// The 0.5 epsilon dodges floating-point ties — a caret sitting
 /// exactly on a slot would otherwise be returned as its own neighbour
 /// on the same-x edge.
-fn neighbor_slot_byte_by_x(slots: &[CaretSlot], current_x: f32, going_right: bool) -> Option<u32> {
+fn neighbor_slot_by_x(slots: &[CaretSlot], current_x: f32, going_right: bool) -> Option<CaretSlot> {
     use core::cmp::Ordering;
     let candidate = if going_right {
         slots
@@ -9416,7 +9446,7 @@ fn neighbor_slot_byte_by_x(slots: &[CaretSlot], current_x: f32, going_right: boo
             .filter(|s| s.x < current_x - 0.5)
             .max_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(Ordering::Equal))
     };
-    candidate.map(|s| s.byte)
+    candidate.copied()
 }
 
 /// Epic #555 (cursor memo §4) — which lines a vertical probe at `x` can
@@ -10392,6 +10422,13 @@ fn caret_rect_geom(
         return fallback;
     };
     let (x, run) = caret_slot(line, pos.offset, affinity);
+    /* Issue #1233 — the bar covers the paper the next letter takes, never the
+    ink of the letter behind it: in text read from the right it stands to the
+    left of its place. */
+    let x = match run.map_or(line.rtl, |run| run.rtl) {
+        true => x - caret_w,
+        false => x,
+    };
     let extents = match run {
         Some(run) => run.caret,
         None if line.runs.is_empty() => mark_extents(&line.path),
@@ -18901,8 +18938,17 @@ impl Engine {
             && matches!(direction, MoveDirection::Left | MoveDirection::Right)
             && sel.anchor != sel.caret
         {
-            let forward = (direction == MoveDirection::Right) != para_rtl;
+            let going_right = direction == MoveDirection::Right;
+            let forward = going_right != para_rtl;
             let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+            if let Some((to, affinity, hint)) = self.step_out_of_control(&start, &end, going_right)
+            {
+                self.pending_format = None;
+                self.caret_affinity = affinity;
+                self.caret_line_hint = hint;
+                self.store_selection(to.clone(), to, None);
+                return self.selection_changed();
+            }
             let to = self.settled_pos(if forward { &end } else { &start });
             self.pending_format = None;
             self.caret_affinity = if direction == MoveDirection::Right {
@@ -18943,14 +18989,10 @@ impl Engine {
         table inside that cell). */
         let mut tab_cell: Option<BridgeBlockPath> = None;
         let (new_caret, new_ideal) = match direction {
-            MoveDirection::Left => {
-                let (p, aff) = self.visual_step_arrow(&sel.caret, false);
-                new_affinity = aff;
-                (p, None)
-            }
-            MoveDirection::Right => {
-                let (p, aff) = self.visual_step_arrow(&sel.caret, true);
-                new_affinity = aff;
+            MoveDirection::Left | MoveDirection::Right => {
+                let going_right = direction == MoveDirection::Right;
+                let (p, aff, hint) = self.visual_step_arrow(&sel.caret, going_right);
+                (new_affinity, new_hint) = (aff, hint);
                 (p, None)
             }
             MoveDirection::WordLeft => {
@@ -19803,66 +19845,101 @@ impl Engine {
         bridge_align(stored.unwrap_or(default))
     }
 
-    /// SPATIAL visual-arrow step (UX_BEHAVIOR_SPEC §III.1 run-level
-    /// fix). Find the caret's host LineGeom and return the slot
-    /// immediately to the visual right (`going_right: true`) or left
-    /// of the caret's current x. This is the **only** correct way to
-    /// handle ArrowLeft / ArrowRight in a BiDi-mixed line: a
-    /// paragraph-direction flip moves logically and breaks INSIDE
-    /// directional runs (an LTR paragraph with an inline Arabic word
-    /// — ArrowRight inside the Arabic chunk would step logical-forward,
-    /// which is VISUALLY LEFT in the RTL reorder).
+    /// SPATIAL visual-arrow step (UX_BEHAVIOR_SPEC §III.1): the place next to
+    /// the caret on the right (`going_right`) or on the left of where it is
+    /// drawn, never a step in the text, which goes the other way inside a
+    /// word that is read against its paragraph. A line read both ways is
+    /// walked by its stops (issue #1227, [`visual_walk`]).
     ///
-    /// At a line's visual edge (no slot on the requested side), fall
-    /// back to the paragraph-direction–aware logical step which
-    /// handles line and paragraph wrap. The paragraph-direction flip
-    /// stays for word-jump (`WordLeft` / `WordRight`) — Word's
-    /// observed behaviour in mixed text Ctrl+Arrow.
+    /// At the edge of a line the step goes on in the text, the way the
+    /// paragraph is read: to the next line or paragraph, or, out of a table
+    /// cell, the way of the table (`cell_exit_step`, issue #507). It walks
+    /// the tree the selection addresses, not always the body.
     fn visual_step_arrow(
         &self,
         caret: &BridgeLogicalPos,
         going_right: bool,
-    ) -> (BridgeLogicalPos, CaretAffinity) {
-        let affinity = if going_right {
+    ) -> (BridgeLogicalPos, CaretAffinity, LineHint) {
+        let geom = self.geometry_at_caret(caret).unwrap_or_default();
+        let step = visual_walk::step(
+            &geom,
+            caret,
+            self.caret_affinity,
+            self.caret_line_hint,
+            going_right,
+        );
+        self.end_of_step(caret, &geom, step, going_right)
+    }
+
+    /// Where `step` puts the caret, over the end of its line and out of its
+    /// paragraph too.
+    fn end_of_step(
+        &self,
+        caret: &BridgeLogicalPos,
+        geom: &[LineGeom],
+        step: Option<visual_walk::Step>,
+        going_right: bool,
+    ) -> (BridgeLogicalPos, CaretAffinity, LineHint) {
+        use visual_walk::Step;
+        let key = if going_right {
             CaretAffinity::TrailingX
         } else {
             CaretAffinity::LeadingX
         };
-        if let Ok(geom) = self.geometry_at_caret(caret) {
-            let line = geom.iter().find(|l| {
-                l.path == caret.path && caret.offset >= l.start_byte && caret.offset <= l.end_byte
-            });
-            if let Some(line) = line {
-                let current_x = slot_x_for_byte(line, caret.offset);
-                if let Some(byte) = neighbor_slot_byte_by_x(&line.slots, current_x, going_right) {
+        let rest = |stop| self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
+        let from = match step {
+            Some(Step::To(stop, affinity, hint)) => {
+                return (rest(stop), affinity.unwrap_or(key), hint);
+            }
+            Some(Step::Leaves(edge)) => edge,
+            None => {
+                let line = geom.iter().find(|l| {
+                    l.path == caret.path
+                        && caret.offset >= l.start_byte
+                        && caret.offset <= l.end_byte
+                });
+                let beside = line.and_then(|line| {
+                    let x = slot_x_for_byte(line, caret.offset);
+                    let slot = neighbor_slot_by_x(&line.slots, x, going_right)?;
+                    Some(visual_walk::last_there(line, slot))
+                });
+                if let Some(offset) = beside {
                     let stop = BridgeLogicalPos {
                         path: caret.path.clone(),
-                        offset: byte,
+                        offset,
                     };
-                    let stop = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
-                    return (stop, affinity);
+                    return (rest(stop), key, LineHint::Following);
                 }
+                caret.clone()
             }
-        }
-        /* Visual edge of the line OR geometry unavailable (no
-        layout_cfg yet — happens in unit tests + before the first
-        render). Fall back to the paragraph-direction–aware logical
-        step which handles line + paragraph wrap. Visual-right in an
-        LTR line is logical-forward; in an RTL line it is
-        logical-backward. Issue #507 — a step that leaves a table cell
-        follows the table's direction instead (`cell_exit_step`). The
-        step walks the tree the selection addresses (a header / footer /
-        note story while one is being edited), not always the body. */
+        };
+        /* The edge of the line, or no geometry (before the first paint). */
         let para_rtl = self.paragraph_direction_at(&caret.path) == ShapingDirection::Rtl;
         let stepped = self.with_selection_doc(|doc| {
             let stepped = if going_right ^ para_rtl {
-                step_right(doc, caret.clone())
+                step_right(doc, from.clone())
             } else {
-                step_left(doc, caret.clone())
+                step_left(doc, from.clone())
             };
-            cell_exit_step(doc, caret, stepped, going_right)
+            if stepped == from {
+                /* The text ends here: the caret stays where it is. */
+                return None;
+            }
+            Some(cell_exit_step(doc, caret, stepped, going_right))
         });
-        (stepped, affinity)
+        let Some(stepped) = stepped.filter(|to| to != caret) else {
+            return (caret.clone(), self.caret_affinity, self.caret_line_hint);
+        };
+        if stepped.path != caret.path {
+            let backward = ordered(stepped.clone(), caret.clone()).0 == stepped;
+            let geom = self.geometry_at_caret(&stepped).unwrap_or_default();
+            if let Some(Step::To(stop, affinity, hint)) =
+                visual_walk::come_in(&geom, &stepped, backward)
+            {
+                return (rest(stop), affinity.unwrap_or(key), hint);
+            }
+        }
+        (stepped, key, LineHint::Following)
     }
 
     /// Resolved base direction of the paragraph at `path`, used by the
@@ -26539,6 +26616,8 @@ mod tests {
             ],
             caret: None,
             formula: None,
+            rtl: false,
+            object: false,
         };
         /* RTL run: byte order is the reverse of x order. */
         let rtl = RunGeom {
@@ -26553,6 +26632,8 @@ mod tests {
             ],
             caret: None,
             formula: None,
+            rtl: true,
+            object: false,
         };
         let line = LineGeom {
             turn: None,
@@ -26601,6 +26682,8 @@ mod tests {
             ],
             caret: None,
             formula: None,
+            rtl: false,
+            object: false,
         };
         let line = LineGeom {
             turn: None,
@@ -27484,24 +27567,25 @@ mod tests {
             CaretSlot { x: 80.0, byte: 5 },
             CaretSlot { x: 90.0, byte: 4 }, // RTL leading edge (logical start)
         ];
+        let next = |x, going_right| neighbor_slot_by_x(&slots, x, going_right).map(|s| s.byte);
         /* Right from x=30 → x=40, byte 4 (LTR side of the seam). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 30.0, true), Some(4));
+        assert_eq!(next(30.0, true), Some(4));
         /* Right from x=40 → x=50, byte 8 (RTL trailing, logical END
         of the Arabic word — the scan crossed the seam by x). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 40.0, true), Some(8));
+        assert_eq!(next(40.0, true), Some(8));
         /* Right from x=50 → x=60, byte 7 (logical step BACKWARD inside
         the RTL run; the spatial scan doesn't care). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 50.0, true), Some(7));
+        assert_eq!(next(50.0, true), Some(7));
         /* Right at the visual edge (x=90) returns None — caller falls
         back to logical step to wrap onto the next line. */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 90.0, true), None);
+        assert_eq!(next(90.0, true), None);
         /* Symmetric: Left from x=60 → x=50 (byte 8). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 60.0, false), Some(8));
+        assert_eq!(next(60.0, false), Some(8));
         /* Left from x=50 → x=40 (byte 4 LTR side); the scan re-crosses
         the seam in the opposite direction with no special-case. */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 50.0, false), Some(4));
+        assert_eq!(next(50.0, false), Some(4));
         /* Left at the visual edge (x=0) returns None. */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 0.0, false), None);
+        assert_eq!(next(0.0, false), None);
     }
 
     /// `slot_x_for_byte_with_affinity` resolves a BiDi-seam byte that
@@ -39252,6 +39336,9 @@ mod word_select_tests;
 /// Enter in an empty list item, the undo caret.
 #[cfg(test)]
 mod nav_cursor_tests;
+/// Issue #1227 — Left and Right along lines read both ways.
+#[cfg(test)]
+mod visual_walk_tests;
 
 /// Issues #857 / #855 — the Font dialog's effects through `ApplyFormatting`.
 #[cfg(test)]

@@ -515,6 +515,27 @@ impl Engine {
             .then_some((lo, hi))
     }
 
+    /// An arrow while exactly a placeholder or a check box is selected, in a
+    /// line that is read both ways (`visual_walk::out_of`).
+    pub(crate) fn step_out_of_control(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        going_right: bool,
+    ) -> Option<(BridgeLogicalPos, CaretAffinity, LineHint)> {
+        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        if self.check_box_between(start, end).is_none()
+            && self
+                .with_selection_doc(|d| d.placeholder_at(&s, &e))
+                .is_none()
+        {
+            return None;
+        }
+        let geom = self.geometry_at_caret(end).ok()?;
+        let step = visual_walk::out_of(&geom, (start, end), going_right)?;
+        Some(self.end_of_step(end, &geom, Some(step), going_right))
+    }
+
     /// Whether Space ticks `[start, end)`.
     pub(crate) fn space_ticks(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
         self.check_box_at(start, end).is_some()

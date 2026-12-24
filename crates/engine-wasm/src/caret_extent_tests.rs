@@ -231,3 +231,57 @@ fn the_caret_takes_its_own_runs_size_in_a_mixed_line() {
     near(big.y, baseline - ba, "big caret top");
     near(seam.h, small.h, "the seam inherits the run on its left");
 }
+
+/// Issue #1233 — the bar never lies on the ink of the letter behind the caret.
+/// It covers the paper the next one takes: it begins at the caret's place in
+/// text read from the left and ends there in text read from the right.
+#[test]
+fn the_bar_stands_on_the_side_of_the_next_letter() {
+    let mut e = Engine::new_headless(DocumentTree::from_text(""));
+    caret_at(&mut e, pos(top(0), 0));
+    let direction = bridge::Direction::Rtl;
+    let empty = caret_after(
+        &mut e,
+        Command::SetParagraphDirection {
+            range: None,
+            direction,
+        },
+    );
+    let geom = e.document_geometry().expect("geometry");
+    let edge = geom[0].hit_left + geom[0].hit_width;
+    near(
+        empty.x + empty.w,
+        edge,
+        "inside the margin of an empty paragraph",
+    );
+
+    let text = "سعر 25 ريال Word";
+    let typed = Command::InsertText {
+        at: None,
+        text: text.into(),
+    };
+    caret_after(&mut e, typed);
+    /* The character in front of the caret says how it is read there. */
+    for (at, c) in text.char_indices() {
+        let at = (at + c.len_utf8()) as u32;
+        let bar = caret_at(&mut e, pos(top(0), at));
+        let geom = e.document_geometry().expect("geometry");
+        let from_the_right = !c.is_ascii_alphanumeric();
+        let edge = if from_the_right { bar.x + bar.w } else { bar.x };
+        let places = geom[0].slots.iter().filter(|s| s.byte == at);
+        let stands = places.clone().any(|s| (s.x - edge).abs() < 0.05);
+        /* In front of a number and behind it the caret has two places. */
+        let two = places.count() > 1;
+        assert!(stands || two, "{at}: {bar:?}");
+        assert!(bar.x >= geom[0].hit_left && bar.x + bar.w <= geom[0].hit_left + geom[0].hit_width);
+    }
+    let bar = caret_at(&mut e, pos(top(0), 2));
+    let geom = e.document_geometry().expect("geometry");
+    near(
+        bar.x + bar.w,
+        slot_x_for_byte(&geom[0], 2),
+        "between two Arabic letters",
+    );
+    let bar = caret_at(&mut e, pos(top(0), 8));
+    near(bar.x, slot_x_for_byte(&geom[0], 8), "between two digits");
+}
