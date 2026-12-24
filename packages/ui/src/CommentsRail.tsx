@@ -57,8 +57,9 @@ import { commentFocusFor } from './commentFocus';
 import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
 import { t } from './language';
-import { protectionGate } from './protectionGate';
+import { protectionGate, type ProtectionGate } from './protectionGate';
 import { reviewPaneFor } from './reviewPane';
+import { bodyReason } from './storyGate';
 import { activeCommentId, comparePos } from './commentConnector';
 import './CommentsRail.css';
 
@@ -163,10 +164,13 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const editorState = createEditorState();
     /* Issue #449 - replying, resolving and deleting are comment-class
        commands: admitted by comments-only and tracked-changes protection,
-       refused by read-only and forms. */
-    const replyGate = protectionGate(editorState, 'replyToComment');
-    const resolveGate = protectionGate(editorState, 'resolveComment');
-    const deleteGate = protectionGate(editorState, 'deleteComment');
+       refused by read-only and forms. Issue #1166 - and in an open header
+       or note, for as long as the engine takes them in the body only. */
+    const closed = (gate: ProtectionGate, command: string) => () =>
+        gate.refusal()?.title ?? bodyReason(editorState, command);
+    const noReply = closed(protectionGate(editorState, 'replyToComment'), 'REPLY_TO_COMMENT');
+    const noResolve = closed(protectionGate(editorState, 'resolveComment'), 'RESOLVE_COMMENT');
+    const noDelete = closed(protectionGate(editorState, 'deleteComment'), 'DELETE_COMMENT');
     const { rows, error, refresh } = createDocumentRows(engine, 'commentsSnapshot');
     const drafts = commentDraftsFor(engine);
     createEffect(() => drafts.listed(rows() ?? []));
@@ -403,8 +407,8 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         type="button"
                                         aria-label={t('Reply to comment')}
                                         aria-expanded={answer(thread.root) !== undefined}
-                                        disabled={replyGate.locked()}
-                                        title={replyGate.title(t('Reply'))}
+                                        disabled={noReply() !== undefined}
+                                        title={noReply() ?? t('Reply')}
                                         onClick={() => openAnswer(thread.root)}
                                     >
                                         {t('Reply')}
@@ -413,8 +417,8 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         class="nge-btn nge-cm__action"
                                         type="button"
                                         aria-label={t(thread.root.resolved ? 'Reopen comment' : 'Resolve comment')}
-                                        disabled={resolveGate.locked()}
-                                        title={resolveGate.title(t(thread.root.resolved ? 'Reopen' : 'Resolve'))}
+                                        disabled={noResolve() !== undefined}
+                                        title={noResolve() ?? t(thread.root.resolved ? 'Reopen' : 'Resolve')}
                                         onClick={() => void toggleResolved(thread.root)}
                                     >
                                         {t(thread.root.resolved ? 'Reopen' : 'Resolve')}
@@ -423,8 +427,8 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         class="nge-btn nge-cm__action nge-cm__action--danger"
                                         type="button"
                                         aria-label={t('Delete comment')}
-                                        disabled={deleteGate.locked() || deleting.has(thread.root.id)}
-                                        title={deleteGate.title(t('Delete comment (removes its replies too)'))}
+                                        disabled={noDelete() !== undefined || deleting.has(thread.root.id)}
+                                        title={noDelete() ?? t('Delete comment (removes its replies too)')}
                                         onClick={() => void remove(thread.root.id)}
                                     >
                                         <Icon name="comment-delete" size={16} />
@@ -464,8 +468,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                                 type="button"
                                                 disabled={
                                                     !answer(thread.root)?.trim() ||
-                                                    replyGate.locked()
+                                                    noReply() !== undefined
                                                 }
+                                                title={noReply()}
                                                 onClick={() => submitAnswer(thread.root)}
                                             >
                                                 {t('Reply')}

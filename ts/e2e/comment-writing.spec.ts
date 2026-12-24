@@ -196,6 +196,27 @@ test.describe('an answer that is being written (#1164)', () => {
         await expect(answer(page, 'Second')).toHaveCount(0);
     });
 
+    test('is not thrown away in an open header (#1166)', async ({ page }) => {
+        await comment(page, 'First', 0, 5);
+        await reply(page, 'First');
+        await answer(page, 'First').pressSequentially('Half an answer');
+        await (await ribbonTool(page, 'Insert', 'Edit header')).click();
+        await settle(page);
+        /* Pressed there: the document takes it, or the button is grey. */
+        const send = card(page, 'First').getByRole('button', { name: 'Reply', exact: true });
+        await send.evaluate((button: HTMLButtonElement) => button.click());
+        await settle(page);
+        const listed = card(page, 'First').locator('.nge-cm__reply');
+        if ((await listed.count()) === 0) {
+            await expect(answer(page, 'First')).toHaveValue('Half an answer');
+            const close = 'Close header/footer editing';
+            await (await ribbonTool(page, 'Header & Footer', close)).click();
+            await send.click();
+        }
+        await expect(listed).toContainText('Half an answer');
+        await expect(answer(page, 'First')).toHaveCount(0);
+    });
+
     test('is still there when the document refuses it', async ({ page }) => {
         await comment(page, 'First', 0, 5);
         await reply(page, 'First');
