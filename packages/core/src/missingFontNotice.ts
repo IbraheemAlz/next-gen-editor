@@ -65,3 +65,21 @@ export function missingFontNotice(chars: string): RecoveryNotice | undefined {
         action: 'Another application that has the font, such as Word, shows it in the saved file.',
     };
 }
+
+/** Issue #1135 - the fonts the editor starts with and has not got
+ *  (`FontRegistry.awaited()`); none for no names. */
+export function awaitedFontNotice(names: readonly string[]): RecoveryNotice | undefined {
+    if (names.length === 0) return undefined;
+    const one = names.length === 1;
+    const list = new Intl.ListFormat('en').format(names.map((name) => `“${name}”`));
+    return {
+        kind: 'awaited-font',
+        title: `The ${one ? 'font' : 'fonts'} ${list} could not be loaded`,
+        detail:
+            'Text is shown in another font for now, so lines and pages may break elsewhere. ' +
+            'The document itself is not changed.',
+        action:
+            `The editor keeps asking for the ${one ? 'font' : 'fonts'}. ` +
+            'Check your internet connection.',
+    };
+}

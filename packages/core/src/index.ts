@@ -205,8 +205,9 @@ export {
     type PictureFiles,
 } from './pictureFiles';
 
-/* Issue #861 - text no font here has (`FontRegistry.unavailable()`), worded. */
-export { describeMissingText, missingFontNotice } from './missingFontNotice';
+/* Issue #861 - text no font here has (`FontRegistry.unavailable()`), and
+   #1135 - a font that did not come (`FontRegistry.awaited()`), worded. */
+export { awaitedFontNotice, describeMissingText, missingFontNotice } from './missingFontNotice';
 
 /* Issue #500 - the engine's layout caches (`layoutCacheStats()`), worded. */
 export {

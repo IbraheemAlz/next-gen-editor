@@ -28,7 +28,8 @@
  *
  * Issue #861 - and text in a script no font here has (`data-kind=
  * "missing-font"`): it is drawn as boxes, the notice says it is safe. Until
- * dismissed, another script appears, or another document opens.
+ * dismissed, another script appears, or another document opens. Issue #1135 -
+ * and a font of the start that did not come (`awaited-font`), until it does.
  *
  * Issue #190 - and a PDF export or a print that left something out (pictures
  * a PDF cannot carry, characters no font draws): one line per kind
@@ -36,6 +37,7 @@
  */
 import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import {
+    awaitedFontNotice,
     checkpointNotices,
     createEditorState,
     missingFontNotice,
@@ -115,15 +117,19 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     );
     /* Issue #861 - one notice per set of scripts, not per character typed. */
     const fonts = useFontRegistry();
-    const missingFont = createMemo<RecoveryNotice | undefined>(
-        () => missingFontNotice(fonts.unavailable()),
-        undefined,
-        { equals: (a, b) => a?.title === b?.title },
-    );
-    const [missingFontDismissed, setMissingFontDismissed] = createSignal<string | undefined>();
-    createEffect(() => {
-        if (missingFont() === undefined) setMissingFontDismissed(undefined);
-    });
+    const perTitle = (word: () => RecoveryNotice | undefined) => {
+        const notice = createMemo(word, undefined, { equals: (a, b) => a?.title === b?.title });
+        const [dismissedTitle, setDismissedTitle] = createSignal<string | undefined>();
+        createEffect(() => {
+            if (notice() === undefined) setDismissedTitle(undefined);
+        });
+        return {
+            shown: () => [notice()].flatMap((n) => (n && n.title !== dismissedTitle() ? n : [])),
+            dismiss: () => setDismissedTitle(notice()?.title),
+        };
+    };
+    const missingFont = perTitle(() => missingFontNotice(fonts.unavailable()));
+    const awaitedFont = perTitle(() => awaitedFontNotice(fonts.awaited()));
     /* Issue #190 - dismissed per export: the next incomplete one shows
        again. */
     const [exportDismissed, setExportDismissed] = createSignal<ExportNote[] | undefined>(
@@ -150,8 +156,6 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             saveDismissed() === state.lastSaveNotes() ? [] : saveNotices(state.lastSaveNotes());
         const pasted =
             pasteDismissed() === state.lastPasteNotes() ? [] : pasteNotices(state.lastPasteNotes());
-        const font = missingFont();
-        const missing = font && font.title !== missingFontDismissed() ? [font] : [];
         const exported =
             exportDismissed() === state.lastExportNotes()
                 ? []
@@ -163,7 +167,8 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             ...saved,
             ...exported,
             ...pasted,
-            ...missing,
+            ...awaitedFont.shown(),
+            ...missingFont.shown(),
         ];
     });
     const visible = createMemo(() => notices().length > 0);
@@ -257,7 +262,8 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setCheckpointDismissed(true);
                         setSaveDismissed(() => state.lastSaveNotes());
                         setPasteDismissed(() => state.lastPasteNotes());
-                        setMissingFontDismissed(missingFont()?.title);
+                        awaitedFont.dismiss();
+                        missingFont.dismiss();
                         setExportDismissed(() => state.lastExportNotes());
                         setPreviousDismissed(newestPrevious());
                         void engine.dismissPreviousSessions?.();
