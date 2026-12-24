@@ -123,12 +123,14 @@ test('a second tap takes the word, a third the paragraph', async ({ page }) => {
 test('a finger that is held takes the word and opens the menu there', async ({ page }) => {
     await open(page);
     const finger = await fingerOf(page);
-    const menu = page.getByRole('menu', { name: 'Table actions' });
+    const menu = page.getByRole('menu', { name: 'Page menu' });
 
     await finger.tap(await spot(page, block(5), 2));
     const line = await finger.hold(await spot(page, block(0), 8));
     expect(await selected(page)).toBe('words ');
+    await expect(menu.getByRole('menuitem', { name: /^Copy/ })).toBeEnabled();
     await line.lift();
+    await expect(menu, 'the keys stay with it').toBeFocused();
     expect(await selected(page), 'the release is no tap').toBe('words ');
 
     const cell = await spot(page, inCell(block(2), 0, 1), 8);

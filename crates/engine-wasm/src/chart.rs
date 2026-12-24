@@ -30,10 +30,11 @@ pub(crate) fn restore_charts(history: &mut [DocumentTree]) {
     }
     let package = history.iter().find_map(|d| d.source_package.clone());
     let theme = history.iter().find_map(|d| d.theme.clone());
-    let mut before: Option<(Vec<Option<&[u8]>>, Option<Arc<ChartTable>>)> = None;
+    type Files<'a> = Vec<Option<&'a [u8]>>;
+    let mut before: Option<(Files, Option<Arc<ChartTable>>)> = None;
     let mut tables = Vec::with_capacity(history.len());
     for d in history.iter() {
-        let files: Vec<Option<&[u8]>> = parts
+        let files: Files = parts
             .iter()
             .map(|part| match d.media.get(part) {
                 Some(blob) => Some(&blob.data[..]),

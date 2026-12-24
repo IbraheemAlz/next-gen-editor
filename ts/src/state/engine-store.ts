@@ -25,7 +25,7 @@ import type {
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
-import { bandOf, type Band } from '@nge/core';
+import { bandOf, t, tEngine, tError, tn, type Band } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
 import { isShownByItsControl } from '@nge/ui/error-owners';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
@@ -930,7 +930,9 @@ export function createEngineStore(client: EngineClient) {
                 announced = true;
                 const first = ev.patches[0];
                 const n = first && first.type === 'REPLACE' ? first.tree.nodes.length : 0;
-                setAnnouncement(`Document loaded — ${n} block${n === 1 ? '' : 's'}.`);
+                setAnnouncement(
+                    tn(n, 'Document loaded — 1 block.', 'Document loaded — {n} blocks.'),
+                );
             }
         } else if (ev.type === 'ANNOUNCEMENT') {
             /* Sprint 10 — engine-side announcement (priority + message
@@ -940,10 +942,10 @@ export function createEngineStore(client: EngineClient) {
                skips identical successive content). */
             if (ev.priority === 'Assertive') {
                 setAssertiveAnnouncement('');
-                queueMicrotask(() => setAssertiveAnnouncement(ev.message));
+                queueMicrotask(() => setAssertiveAnnouncement(tEngine(ev.message)));
             } else {
                 setAnnouncement('');
-                queueMicrotask(() => setAnnouncement(ev.message));
+                queueMicrotask(() => setAnnouncement(tEngine(ev.message)));
             }
         } else if (ev.type === 'ERROR' && !isShownByItsControl(ev)) {
             /* Sprint 10 — errors interrupt; the engine doesn't emit an
@@ -952,7 +954,9 @@ export function createEngineStore(client: EngineClient) {
                one client-side. A control that shows the refusal itself (the
                page box, a print) announces it in its own words. */
             setAssertiveAnnouncement('');
-            queueMicrotask(() => setAssertiveAnnouncement(`Error: ${ev.message}`));
+            queueMicrotask(() =>
+                setAssertiveAnnouncement(t('Error: {message}', { message: tError(ev.message) })),
+            );
         }
     };
     /* What one event says is drawn in one go. */

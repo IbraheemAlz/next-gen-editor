@@ -74,7 +74,7 @@ test('numbers are typed like in a spreadsheet, one undo step for all of them', a
     await page.keyboard.press('Delete');
     await dialog(page).getByLabel('Title', { exact: true }).fill('المبيعات');
     await dialog(page).getByLabel('Legend', { exact: true }).selectOption('Right');
-    await dialog(page).getByLabel('Chart type', { exact: true }).selectOption('Line');
+    await dialog(page).getByLabel('Chart type', { exact: true }).selectOption('Line chart');
     await button(page, 'OK').click();
     await expect(dialog(page)).toHaveCount(0);
     expect(await values(page)).toEqual([

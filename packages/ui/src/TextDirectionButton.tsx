@@ -8,6 +8,7 @@ import { createEditorCommands, createEditorState, type CellTextDirection } from 
 import { createMenu } from './createMenu';
 import { createTableTools } from './createTableTools';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './TextDirectionButton.css';
 
@@ -45,17 +46,19 @@ export const TextDirectionButton: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Text direction"
+                aria-label={t('Text direction')}
                 disabled={!tools.inTable() || gate.locked()}
                 title={gate.title(
-                    tools.inTable()
-                        ? 'Turn the text of the selected cells'
-                        : 'Text direction: place the cursor in a table first',
+                    t(
+                        tools.inTable()
+                            ? 'Turn the text of the selected cells'
+                            : 'Text direction: place the cursor in a table first',
+                    ),
                 )}
                 {...menu.trigger}
             >
                 <Sketch of="Down" size={20} />
-                <span class="nge-btn__word">Text Direction</span>
+                <span class="nge-btn__word">{t('Text Direction')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -71,7 +74,7 @@ export const TextDirectionButton: Component = () => {
                                     onClick={() => choose(d.id)}
                                 >
                                     <Sketch of={d.id} size={20} />
-                                    {d.label}
+                                    {t(d.label)}
                                 </button>
                             </li>
                         )}

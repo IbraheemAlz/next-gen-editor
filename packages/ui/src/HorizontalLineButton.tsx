@@ -8,6 +8,7 @@ import type { Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { focusEditorInput } from './focus';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 
 export const HorizontalLineButton: Component = () => {
@@ -26,13 +27,13 @@ export const HorizontalLineButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            aria-label="Horizontal line"
-            title={gate.title('Insert a horizontal line at the caret')}
+            aria-label={t('Horizontal line')}
+            title={gate.title(t('Insert a horizontal line at the caret'))}
             disabled={!ready()}
             onClick={() => void insert()}
         >
             <Icon name="horizontal-line" />
-            <span class="nge-btn__word">Horizontal Line</span>
+            <span class="nge-btn__word">{t('Horizontal Line')}</span>
         </button>
     );
 };

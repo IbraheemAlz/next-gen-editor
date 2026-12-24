@@ -634,7 +634,7 @@ fn run_level_sdt_crossing_a_wrapper_is_widened_and_noted() {
         start: 3,
         end: 12,
         target: "#target".into(),
-        attrs: Vec::new(),
+        ..Default::default()
     });
     edited.blocks.set(0, engine::Block::Paragraph(p));
     let (bytes, notes) = write_docx_with_notes(&archive, &edited).expect("write");

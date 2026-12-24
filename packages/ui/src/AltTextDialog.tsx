@@ -28,6 +28,7 @@ import {
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { pictureToolsFor } from './pictureToolsState';
 import './OptionsForm.css';
 import './AltTextDialog.css';
@@ -61,7 +62,7 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
         const evt = await cmd.getPictureDetails(picture);
         if (!props.open || evt.type !== 'PICTURE_DETAILS') return;
         setTold(evt.details);
-        if (!evt.details) setMessage('This picture is no longer in the document.');
+        if (!evt.details) setMessage(t('This picture is no longer in the document.'));
     };
     const ask = (): void => {
         /* An engine that stops does not answer; the recovered one is asked. */
@@ -103,7 +104,7 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
             if (evt?.type === 'ERROR') setMessage(refusalText(evt));
             else close();
         } catch {
-            setMessage('Nothing was changed because the editor restarted. Try again.');
+            setMessage(t('Nothing was changed because the editor restarted. Try again.'));
         } finally {
             sending = false;
         }
@@ -112,12 +113,12 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Alt Text"
+            title={t('Alt Text')}
             onClose={close}
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -125,7 +126,7 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
                         form={`${id}-form`}
                         data-nge-command="SET_IMAGE_ALT_TEXT"
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }
@@ -140,7 +141,7 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
             >
                 <div class="nge-form__row nge-form__row--block">
                     <label class="nge-form__label" for={`${id}-text`}>
-                        Describe this for somebody who cannot see it
+                        {t('Describe this for somebody who cannot see it')}
                     </label>
                     <textarea
                         id={`${id}-text`}
@@ -164,7 +165,7 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
                         }}
                     />
                     <span class="nge-form__hint" id={`${id}-hint`}>
-                        One or two sentences: what is shown, where, and what happens.
+                        {t('One or two sentences: what is shown, where, and what happens.')}
                     </span>
                 </div>
                 <Show when={canMark()}>
@@ -179,10 +180,12 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
                                     setMarked(e.currentTarget.checked);
                                 }}
                             />
-                            <span>Mark as decorative</span>
+                            <span>{t('Mark as decorative')}</span>
                         </label>
                         <span class="nge-form__hint" id={`${id}-mark`}>
-                            It adds nothing to the text, like a border: screen readers pass it over.
+                            {t(
+                                'It adds nothing to the text, like a border: screen readers pass it over.',
+                            )}
                         </span>
                     </div>
                 </Show>

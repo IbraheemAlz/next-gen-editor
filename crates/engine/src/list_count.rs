@@ -224,17 +224,20 @@ pub(crate) fn compute_item_markers(
 
 /// Sprint 13 (#12) — stamp [`Paragraph::resolved_marker`] and
 /// `resolved_list_indent` on every paragraph of one story, given in
-/// document order ([`compute_markers`]).
+/// document order ([`compute_markers`]). Answers whether one of them changed.
 pub fn resolve_markers_in_place(
     paragraphs: &mut [&mut Paragraph],
     defs: &NumberingDefinitions,
     language: impl Fn(&Paragraph) -> DateLanguage,
-) {
+) -> bool {
     let stamps = compute_markers(paragraphs.iter().map(|p| &**p), defs, language);
+    let mut changed = false;
     for (para, (marker, indent)) in paragraphs.iter_mut().zip(stamps) {
+        changed |= para.resolved_marker != marker || para.resolved_list_indent != indent;
         para.resolved_marker = marker;
         para.resolved_list_indent = indent;
     }
+    changed
 }
 
 impl DocumentTree {
@@ -261,23 +264,74 @@ impl DocumentTree {
         }
         self.blocks = body.into_iter().collect();
     }
+
+    /// [`Self::restamp_lists`] of every story but the body's own paragraphs: a
+    /// style put items into a list, or took them out (issue #1224). A block
+    /// without a text box stays the one it was.
+    pub(crate) fn restamp_other_stories(&mut self) {
+        let defs = self.numbering.clone();
+        if defs.num_instances.is_empty() {
+            return;
+        }
+        let read = self.clone();
+        let language = |p: &Paragraph| read.marker_language(p);
+        for (i, block) in read.blocks.iter().enumerate() {
+            let mut boxes = false;
+            crate::for_each_paragraph_nested([block], &mut |_, p| {
+                boxes |= p
+                    .inline_objects
+                    .iter()
+                    .any(|o| o.stories().next().is_some());
+            });
+            if boxes {
+                let mut stamped = block.clone();
+                let own = std::slice::from_mut(&mut stamped);
+                let mut paragraphs = crate::rendered_paragraphs_mut(own.iter_mut());
+                if stamp_text_boxes(&mut paragraphs, &defs, language) {
+                    self.blocks.set(i, stamped);
+                }
+            }
+        }
+        let bands = self.headers.values_mut().chain(self.footers.values_mut());
+        for story in bands {
+            resolve_story_markers(story, &defs, language);
+        }
+        for notes in [&mut self.footnote_stories, &mut self.endnote_stories] {
+            if !notes.is_empty() {
+                for note in notes.values_mut() {
+                    resolve_story_markers(&mut note.body, &defs, language);
+                }
+            }
+        }
+    }
 }
 
 /// [`resolve_markers_in_place`] over a whole story's blocks: its own
 /// paragraphs and its table cells' at any depth, in document order (issue
 /// #509). A text box is a story of its own, numbered on its own (issue
 /// #758), exactly as it is when it is edited. The `.docx` reader's call, per
-/// part.
+/// part. Answers whether a marker changed.
 pub fn resolve_story_markers(
     blocks: &mut [Block],
     defs: &NumberingDefinitions,
     language: impl Fn(&Paragraph) -> DateLanguage + Copy,
-) {
+) -> bool {
     let mut paragraphs = crate::rendered_paragraphs_mut(blocks.iter_mut());
-    resolve_markers_in_place(&mut paragraphs, defs, language);
+    let own = resolve_markers_in_place(&mut paragraphs, defs, language);
+    stamp_text_boxes(&mut paragraphs, defs, language) || own
+}
+
+/// [`resolve_story_markers`] of the text boxes anchored in `paragraphs`.
+fn stamp_text_boxes(
+    paragraphs: &mut [&mut Paragraph],
+    defs: &NumberingDefinitions,
+    language: impl Fn(&Paragraph) -> DateLanguage + Copy,
+) -> bool {
+    let mut changed = false;
     for object in paragraphs.iter_mut().flat_map(|p| &mut p.inline_objects) {
         for story in object.stories_mut() {
-            resolve_story_markers(&mut story.body, defs, language);
+            changed |= resolve_story_markers(&mut story.body, defs, language);
         }
     }
+    changed
 }

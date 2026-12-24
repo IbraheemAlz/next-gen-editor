@@ -21,7 +21,8 @@ const FIXTURE = fileURLToPath(
 );
 
 test('the charts of an opened document are drawn on the page', async ({ page }) => {
-    test.setTimeout(60_000);
+    /* Ten charts, each looked at in 1 500 places. */
+    test.setTimeout(180_000);
     await boot(page);
     /* The real File -> Open flow. */
     await openFile(page, {

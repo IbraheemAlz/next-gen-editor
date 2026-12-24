@@ -9,7 +9,7 @@ paths:
 
 ## Archive handling
 - The reader (`crates/format-docx/src/reader.rs`) stashes **every** non-`word/document.xml` archive entry verbatim in `DocxArchive.other_entries`. The writer (`crates/format-docx/src/writer.rs`) emits those entries byte-identical.
-- Don't re-serialize `[Content_Types].xml`, `_rels/.rels`, `word/_rels/document.xml.rels`, or any media/headers/footers. Pass-through only.
+- Don't re-serialize `[Content_Types].xml`, `_rels/.rels`, `word/_rels/document.xml.rels`, or any media/headers/footers. Pass-through only. ONE thing takes rows and entries out: a note that was deleted (#1117, `gone_parts.rs` over `rows::cut_relationships` / `cut_content_types`), because its picture must not travel on in the file.
 - **A new row in either goes through ONE helper, `opc::rows` (issue #636).** `add_relationships(part, xml, &[NewRel])` / `add_content_types(xml, &[NewType])` insert before the root's REAL end tag (tokenized: a self-closing root is opened up, a prefixed one — `<rel:Relationships>`, `<ct:Types>` — gives the new rows its prefix, `</Relationships >` / a comment naming the end tag are no trap); every source byte stays. No readable root = `DocxError::MalformedXml` naming the part, the save refused — never the part unchanged (the body then named an id nothing declared, a new part nothing reached). A row is "already there" by its PARSED value: a relationship the content names (`NewRel::named` — picture, link, header / footer) by its id, an implicit one (comments, notes, settings, styles, numbering) by type + target. Fresh ids come from one `RelIds` counter (never overflows, never repeats). Both parsers read by LOCAL name. A part the save CREATES needs both rows — `write_docx_raw`'s `implicit_parts` is the list; `styles.xml` / `numbering.xml` minted for a package without one used to get neither (only our reader's fixed-name fallback found them). A new picture never takes a media name some row already points at (its part missing). Harness: `tools/roundtrip` step 72; `docx_roundtrip`'s `check_inserted_picture` + seeds `repro_636_*`; e2e `package-rows.spec.ts`.
 - Use `zip = "2"` with `default-features = false, features = ["deflate"]`. Compression method: `Deflated`.
 
@@ -648,7 +648,8 @@ paths:
   `<w:pPr>`, so it lays out now as it does after save + reopen. Never
   mint an engine paragraph from `Paragraph::default()` (the bare
   `default_table_cell()` is for trees without a style table); Enter keeps
-  `split_at`'s copy (+ `<w:next>`, #277). The writer leaves the inherited
+  `split_at`'s copy, and behind a heading begins the style's `<w:next>` with
+  nothing of the heading's own (#294, below). The writer leaves the inherited
   values out (above), so a minted paragraph is written as before.
   Harness: step 64e / 67e; engine-wasm `minted_paragraph_tests`
   (fingerprint equal across `SaveDocx` + reopen); e2e
@@ -774,8 +775,14 @@ The `tools/roundtrip/` harness asserts:
   Issue #777 — Enter resets ONLY `vertAlign`: the new paragraph's mark
   after Enter at a paragraph's end (`Paragraph::enter_mark`) and the
   formatting armed for typing (engine-wasm `pending_after_enter`) drop
-  superscript / subscript and keep everything else. Applying a paragraph style — `ApplyStyle`, or Enter's `<w:next>` switch —
-  resets the text to it (issue #747, `Paragraph::reset_direct_formatting_for_style`:
+  superscript / subscript and keep everything else. Enter at the END of a
+  paragraph whose style names another `<w:next>` (a heading) is no such
+  continuation: `Paragraph::begin_in_style` (`engine/src/next_style.rs`, issue
+  #294, measured in Word and Google Docs) keeps the heading's own direction and
+  own list binding and nothing else, and nothing armed goes along; every split
+  (Enter, page and section break, Insert Table) comes through
+  `split_paragraph_at`. `ApplyStyle`
+  resets the text to the style (issue #747, `Paragraph::reset_direct_formatting_for_style`:
   a direct property more than half the characters carry, the mark counted
   as one, goes from every run and the mark; highlight, language, the grab
   bag and the run's character style stay), and a Word built-in style the table
@@ -981,7 +988,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `*Chars` and an explicit `"0"` that is still 0); `<w:pBdr>` splices edge by edge,
   `<w:tabs>` stop by stop (keyed by `w:pos`); a removed child goes, a new
   one is inserted at its rank; whitespace stays with the child it
-  precedes. A section-mark paragraph's pPr is recorded too (never
+  precedes. Both sides are what the paragraph says ITSELF (`said_itself`,
+  issues #431 / #294): a value it no longer says takes its child out, the
+  style's own value is not left there instead. A section-mark paragraph's pPr is recorded too (never
   replayed whole: `source_ppr_is_current` refuses bytes holding a
   `<w:sectPr>`), the `<w:sectPr>` child always the live one — a split's
   left half drops it. Modeled for this: `BorderStroke::space_pt` /
@@ -1140,6 +1149,28 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   opened. `control_refusal` is the ONE rule for locks and for controls that
   take no typing. `tools/roundtrip` step 220, fixture
   `content_controls.docx`.
+- **A bound control follows its data, and the data follows it (issue #1190).**
+  `<w:dataBinding>` names a value in another part, and Word shows THAT, whatever
+  the control says. So every edit passes `Engine::follow_bound_data` on its way
+  to the undo stack: the value goes into the part (`DocumentSettings::bound`,
+  written by `parts::bound_data`), other controls of the value show it in the
+  same step, and where the part cannot follow, the control loses its binding.
+  Never put text into a bound control past `push_edit`.
+- **The four kinds of Word file are one format (issue #1193,
+  `opc/word_file.rs`).** `DocFormat` says which one a save makes, its answer
+  which one it made; a kind without macros leaves the macro project out and says
+  so. **A signature goes with the first save that changes any part (issue #1197,
+  `opc/signature.rs`):** `save_as_signed` answers the signed file only when every
+  part is as it was read (`SourcePackage::signed_as`).
+- **One drawing, one number (issue #1129, `writer_drawing_ids.rs`):** what the
+  writer makes carries a mark for its `wp:docPr id` (`mint`), a copy the number
+  of its model; `number` gives both one nobody has when all parts are written.
+  An id the file itself spells several times keeps its bytes
+  (`SourcePackage::drawings_alike`).
+- **A file that keeps no names (`w:removePersonalInformation`,
+  `w:removeDateAndTime`) gets none:** whoever writes who made a mark here asks
+  `schema::personal_info::signature`. The mark of a comment names the file's own
+  style for `CommentReference`, no style where it has none.
 - **A control around blocks or rows outlives its first and last one (issue
   #862, `engine/src/envelope.rs`).** Its opener rides the first block, its
   closer the last: whoever removes a block or a row goes through
@@ -1978,8 +2009,8 @@ Moved to `.claude/rules/doc-import.md`.
   joins the levels above it unless its `lvlText` spells them (`%1.%2`).
 - F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
   the tables, then `PAGEREF`. A save updates none of them.
-- Not built: following a reference by Ctrl+click, chapter numbers, captions in
-  stories, bookmarks on the clipboard (#1035); citations (#1034).
+- Not built: chapter numbers, captions in stories, bookmarks on the clipboard
+  (#1035); citations (#1034).
 - Both tables inserted in review mode are recorded, and an update keeps the
   record (`toc_recorded`, `inserted_by`).
 - `caption` and `table of figures` are Word's built-in definitions

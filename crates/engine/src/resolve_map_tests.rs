@@ -10,10 +10,10 @@ use crate::{
 const DATE: &str = "2026-12-24T00:00:00Z";
 
 /// A small deterministic generator (xorshift64*).
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -21,7 +21,7 @@ impl Rng {
     }
 }
 
-fn change(kind: RevisionKind) -> Revision {
+pub(crate) fn change(kind: RevisionKind) -> Revision {
     Revision {
         start: 0,
         end: 0,
@@ -43,7 +43,7 @@ fn paragraphs(doc: &DocumentTree) -> Vec<(BlockPath, Paragraph)> {
     out
 }
 
-fn random_pos(rng: &mut Rng, doc: &DocumentTree) -> LogicalPos {
+pub(crate) fn random_pos(rng: &mut Rng, doc: &DocumentTree) -> LogicalPos {
     let all = paragraphs(doc);
     let (path, p) = &all[rng.below(all.len())];
     let at = rng.below(p.text.len() + 1) as u32;
@@ -56,7 +56,7 @@ fn ordered(a: LogicalPos, b: LogicalPos) -> (LogicalPos, LogicalPos) {
 }
 
 /// Body text around a 3 x 2 table, some paragraphs Arabic.
-fn random_doc(rng: &mut Rng) -> DocumentTree {
+pub(crate) fn random_doc(rng: &mut Rng) -> DocumentTree {
     const WORDS: [&str; 6] = ["alpha ", "نص ", "b", "gamma-", "é", "عربي"];
     let mut texts = Vec::new();
     for _ in 0..3 + rng.below(5) {
@@ -86,7 +86,7 @@ fn random_doc(rng: &mut Rng) -> DocumentTree {
 }
 
 /// One random tracked edit by one of two authors.
-fn edit(rng: &mut Rng, d: &DocumentTree) -> DocumentTree {
+pub(crate) fn edit(rng: &mut Rng, d: &DocumentTree) -> DocumentTree {
     let author = ["A", "B"][rng.below(2)];
     let at = random_pos(rng, d);
     match rng.below(7) {

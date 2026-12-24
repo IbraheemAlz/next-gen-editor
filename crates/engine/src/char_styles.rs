@@ -88,6 +88,9 @@ pub type CharacterStyles = HashMap<String, CharacterStyle>;
 /// Word's id of the default character style.
 pub const DEFAULT_CHARACTER_STYLE: &str = "DefaultParagraphFont";
 
+/// Word's id of the style of a comment's mark in the text.
+pub const COMMENT_MARK_STYLE: &str = "CommentReference";
+
 /// The built-in character styles a style menu offers in a document that
 /// does not define them (Word's `w:qFormat` built-ins), by id.
 pub const OFFERED_CHARACTER_STYLES: [&str; 7] = [
@@ -130,7 +133,7 @@ pub fn builtin_character_style(id: &str, default: &str) -> Option<CharacterStyle
         "BookTitle" => ("Book Title", run(true, true, false)),
         "FootnoteReference" => ("footnote reference", superscript()),
         "EndnoteReference" => ("endnote reference", superscript()),
-        "CommentReference" => (
+        COMMENT_MARK_STYLE => (
             "annotation reference",
             SpanStyle {
                 font_size: Some(8.0),
@@ -347,6 +350,15 @@ impl DocumentTree {
             .map(|s| &s.id)
             .min()
             .cloned()
+    }
+
+    /// The document's own style for Word's built-in character style `id`, as
+    /// [`Self::with_char_style_for`] finds it; `None` when it has none.
+    pub fn char_style_answering_to(&self, id: &str) -> Option<String> {
+        if self.char_styles.contains_key(id) {
+            return Some(id.to_owned());
+        }
+        self.char_style_named(&builtin_character_style(id, "")?.name)
     }
 
     /// The character style whose `<w:name>` is `name` (Word stores built-in

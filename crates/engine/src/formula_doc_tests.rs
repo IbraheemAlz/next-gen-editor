@@ -209,7 +209,7 @@ fn text_behind_a_link_and_a_formula_is_no_link() {
             start: 0,
             end,
             target: "https://a.example/".into(),
-            attrs: Vec::new(),
+            ..Default::default()
         }];
         let doc = doc.insert_text(at(5), "c");
         let p = doc.paragraph_at_path(&BlockPath::top(0)).unwrap();

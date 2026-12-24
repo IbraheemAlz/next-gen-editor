@@ -33,6 +33,9 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     /* Issue #947 - and so does `ChartDataDialog`. */
     'GET_CHART',
     'SET_CHART',
+    /* Issue #454 - a font the engine cannot read: nobody asked for it by a
+       command, and the bar under the ribbon names it (`missingFontNotice`). */
+    'LOAD_FONT',
     /* Issue #657 - `ParagraphBordersDialog` says why in the box. */
     'SET_PARAGRAPH_BORDERS',
     /* Issue #1024 - a click on a picture that is gone by then: the page has

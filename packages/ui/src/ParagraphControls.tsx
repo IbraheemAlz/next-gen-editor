@@ -16,6 +16,7 @@ import {
 import { ColorButton } from './ColorPickers';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { PT_PER_INCH } from './measure';
 import { toHex } from './pagePalette';
 import { protectionGate } from './protectionGate';
@@ -34,8 +35,8 @@ export const IndentButtons: Component = () => {
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Decrease indent"
-                title={gate.title(withShortcut('Decrease indent', 'indent-less'))}
+                aria-label={t('Decrease indent')}
+                title={gate.title(withShortcut(t('Decrease indent'), 'indent-less'))}
                 disabled={disabled()}
                 data-nge-again
                 onClick={() => void cmd.formatSelection('IndentLess')}
@@ -45,8 +46,8 @@ export const IndentButtons: Component = () => {
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Increase indent"
-                title={gate.title(withShortcut('Increase indent', 'indent-more'))}
+                aria-label={t('Increase indent')}
+                title={gate.title(withShortcut(t('Increase indent'), 'indent-more'))}
                 disabled={disabled()}
                 data-nge-again
                 onClick={() => void cmd.formatSelection('IndentMore')}
@@ -97,7 +98,15 @@ export const LineSpacingMenu: Component = () => {
                         );
                     }}
                 >
-                    {has() ? 'Remove' : 'Add'} space {props.side} paragraph
+                    {t(
+                        props.side === 'before'
+                            ? has()
+                                ? 'Remove space before paragraph'
+                                : 'Add space before paragraph'
+                            : has()
+                              ? 'Remove space after paragraph'
+                              : 'Add space after paragraph',
+                    )}
                 </button>
             </li>
         );
@@ -107,8 +116,8 @@ export const LineSpacingMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Line spacing"
-                title={gate.title('Line and paragraph spacing')}
+                aria-label={t('Line spacing')}
+                title={gate.title(t('Line and paragraph spacing'))}
                 disabled={state.selection() === undefined || gate.locked()}
                 {...menu.trigger}
             >
@@ -158,10 +167,10 @@ export const ParagraphShadingButton: Component = () => {
     const [last, setLast] = createSignal<string | undefined>(undefined);
     return (
         <ColorButton
-            label="Paragraph shading colour"
+            label={t('Paragraph shading colour')}
             icon="shading"
             color={last()}
-            clearLabel="No colour"
+            clearLabel={t('No colour')}
             gate={gate}
             onPick={(color) => {
                 setLast(toHex(color));
@@ -193,12 +202,18 @@ export const IndentBoxes: Component = () => {
                     <>
                         <Icon name={props.side === 'left' ? 'indent-left' : 'indent-right'} />
                         <span class="nge-btn__word">
-                            {props.side === 'left' ? 'Left' : 'Right'}
+                            {t(props.side === 'left' ? 'Left' : 'Right')}
                         </span>
                     </>
                 }
-                label={`Indent ${props.side} (in)`}
-                title={gate.title(`Indent from the ${props.side} margin, in inches`)}
+                label={t(props.side === 'left' ? 'Indent left (in)' : 'Indent right (in)')}
+                title={gate.title(
+                    t(
+                        props.side === 'left'
+                            ? 'Indent from the left margin, in inches'
+                            : 'Indent from the right margin, in inches',
+                    ),
+                )}
                 value={
                     leading() ? state.paragraphSpacing().start_pt : state.paragraphSpacing().end_pt
                 }
@@ -232,12 +247,18 @@ export const SpacingBoxes: Component = () => {
                 <>
                     <Icon name={props.side === 'before' ? 'space-before' : 'space-after'} />
                     <span class="nge-btn__word">
-                        {props.side === 'before' ? 'Before' : 'After'}
+                        {t(props.side === 'before' ? 'Before' : 'After')}
                     </span>
                 </>
             }
-            label={`Spacing ${props.side} (pt)`}
-            title={gate.title(`Spacing ${props.side} the paragraph, in points`)}
+            label={t(props.side === 'before' ? 'Spacing before (pt)' : 'Spacing after (pt)')}
+            title={gate.title(
+                t(
+                    props.side === 'before'
+                        ? 'Spacing before the paragraph, in points'
+                        : 'Spacing after the paragraph, in points',
+                ),
+            )}
             value={
                 props.side === 'before'
                     ? state.paragraphSpacing().before_pt

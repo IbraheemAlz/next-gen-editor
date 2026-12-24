@@ -11,6 +11,7 @@ import {
     type OutlineHeading,
 } from '@nge/core';
 import type { FindOptions, FindResults, NavigationTab, ReplaceOutcome } from './findSession';
+import { t, tn } from './language';
 
 export type PaneKey = Extract<NavigationTab, 'find' | 'replace'> | 'NEXT' | 'PREVIOUS';
 
@@ -34,15 +35,18 @@ export function paneKey(
     return undefined;
 }
 
+/** Every language of the interface writes the digits as English does. */
+const grouped = (n: number): string => n.toLocaleString('en');
+
 /** "Result 2 of 5". */
 export function countLine(results: FindResults | undefined): string {
     if (results === undefined) return '';
     const { count, current } = results;
-    if (count === 0) return 'No results';
+    if (count === 0) return t('No results');
     if (current !== undefined) {
-        return `Result ${(current + 1).toLocaleString('en')} of ${count.toLocaleString('en')}`;
+        return t('Result {n} of {count}', { n: grouped(current + 1), count: grouped(count) });
     }
-    return count === 1 ? '1 result' : `${count.toLocaleString('en')} results`;
+    return tn(count, '1 result', '{n} results', { n: grouped(count) });
 }
 
 export const OPTION_LABELS: readonly (readonly [keyof FindOptions, string])[] = [
@@ -54,27 +58,44 @@ export const OPTION_LABELS: readonly (readonly [keyof FindOptions, string])[] = 
 
 /** "(Match case, Whole words only)": the options that are on. */
 export function optionsLine(options: FindOptions): string {
-    const on = OPTION_LABELS.filter(([name]) => options[name]).map(([, label]) => label);
-    return on.length === 0 ? '' : `(${on.join(', ')})`;
+    const on = OPTION_LABELS.filter(([name]) => options[name]).map(([, label]) => t(label));
+    return on.length === 0 ? '' : `(${on.join(t(', '))})`;
 }
-
-const places = (n: number): string => (n === 1 ? '1 place' : `${n.toLocaleString('en')} places`);
 
 /** What "Replace All" did. */
 export function outcomeLines(o: ReplaceOutcome): { title: string; lines: string[] } {
     const lines: string[] = [];
     if (o.replaced > 0) {
+        const { from, to } = o;
+        const said = { from, to, n: grouped(o.replaced) };
         lines.push(
-            o.to === ''
-                ? `'${o.from}' was removed in ${places(o.replaced)}.`
-                : `'${o.from}' was replaced with '${o.to}' in ${places(o.replaced)}.`,
+            to === ''
+                ? tn(
+                      o.replaced,
+                      "'{from}' was removed in 1 place.",
+                      "'{from}' was removed in {n} places.",
+                      said,
+                  )
+                : tn(
+                      o.replaced,
+                      "'{from}' was replaced with '{to}' in 1 place.",
+                      "'{from}' was replaced with '{to}' in {n} places.",
+                      said,
+                  ),
         );
     }
     if (o.skipped > 0) {
-        lines.push(`${places(o.skipped)} in a protected part of the document stayed as before.`);
+        lines.push(
+            tn(
+                o.skipped,
+                '1 place in a protected part of the document stayed as before.',
+                '{n} places in a protected part of the document stayed as before.',
+                { n: grouped(o.skipped) },
+            ),
+        );
     }
-    if (o.replaced > 0) return { title: 'All done!', lines };
-    return { title: 'Nothing was replaced', lines };
+    if (o.replaced > 0) return { title: t('All done!'), lines };
+    return { title: t('Nothing was replaced'), lines };
 }
 
 const AREA_NAMES: Record<HeaderFooterArea, string> = {
@@ -86,7 +107,7 @@ const AREA_NAMES: Record<HeaderFooterArea, string> = {
 };
 
 export function areaName(area: HeaderFooterArea | undefined): string | undefined {
-    return area === undefined ? undefined : AREA_NAMES[area];
+    return area === undefined ? undefined : t(AREA_NAMES[area]);
 }
 
 /** Capitals, the kashida and Arabic vowel marks make no difference to the

@@ -50,52 +50,30 @@ import {
     type Sheet,
 } from './chartData';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { pictureToolsFor } from './pictureToolsState';
 import './OptionsForm.css';
 import './ChartDataDialog.css';
 
-/* Every word a reader sees, in one place for the translation. */
-const WORDS = {
-    dialog: 'Edit Chart Data',
-    kind: 'Chart type',
-    kinds: {
-        column: 'Column',
-        bar: 'Bar',
-        line: 'Line',
-        area: 'Area',
-        pie: 'Pie',
-        doughnut: 'Doughnut',
-    } satisfies Record<ChartKind, string>,
-    several: 'Combination (as it is)',
-    title: 'Title',
-    legend: 'Legend',
-    legends: {
-        bottom: 'Bottom',
-        top: 'Top',
-        left: 'Left',
-        right: 'Right',
-        top_right: 'Top right',
-    } satisfies Record<ChartLegendPlace, string>,
-    noLegend: 'None',
-    labels: 'Show the numbers on the chart',
-    sheet: 'Numbers of the chart',
-    categories: 'Categories',
-    category: (row: number) => `Category ${row}`,
-    series: (n: number) => `Series ${n}`,
-    nameOf: (n: number) => `Name of series ${n}`,
-    cell: (series: string, category: string) => `${series}, ${category}`,
-    addRow: 'Insert row below',
-    addSeries: 'Insert series after',
-    deleteRow: 'Delete row',
-    deleteSeries: 'Delete series',
-    locked: 'The numbers of this chart come from cells that cannot be changed here. Its type, title, legend and labels can be.',
-    unknown: 'The numbers of this kind of chart cannot be changed here.',
-    gone: 'This chart is no longer in the document.',
-    noNumber: (text: string) => `“${text}” is no number.`,
-    restarted: 'Nothing was changed because the editor restarted. Try again.',
-    cancel: 'Cancel',
-    ok: 'OK',
-};
+const KINDS: readonly { value: ChartKind; label: string }[] = [
+    { value: 'column', label: 'Column chart' },
+    { value: 'bar', label: 'Bar chart' },
+    { value: 'line', label: 'Line chart' },
+    { value: 'area', label: 'Area chart' },
+    { value: 'pie', label: 'Pie chart' },
+    { value: 'doughnut', label: 'Doughnut chart' },
+];
+
+const LEGENDS: readonly { value: ChartLegendPlace; label: string }[] = [
+    { value: 'bottom', label: 'Bottom' },
+    { value: 'top', label: 'Top' },
+    { value: 'left', label: 'Left' },
+    { value: 'right', label: 'Right' },
+    { value: 'top_right', label: 'Top right' },
+];
+
+/** What a series without a name of its own is called, as in a spreadsheet. */
+const seriesName = (n: number): string => t('Series {n}', { n });
 
 /** The height of a row, the same in `ChartDataDialog.css`. */
 const ROW = 30;
@@ -131,12 +109,14 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
         const evt = await cmd.getChart(chart);
         if (!props.open) return;
         if (evt.type !== 'CHART_DATA') {
-            setMessage(evt.type === 'ERROR' ? WORDS.gone : '');
+            setMessage(
+                evt.type === 'ERROR' ? t('This chart is no longer in the document.') : '',
+            );
             return;
         }
         const data = evt.data;
         if (!data) {
-            setMessage(WORDS.unknown);
+            setMessage(t('The numbers of this kind of chart cannot be changed here.'));
             return;
         }
         batch(() => {
@@ -276,7 +256,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
         const text = e.clipboardData?.getData('text/plain') ?? '';
         if (!now || locked()) return;
         const { row, column } = at();
-        const next = withPasted(now, row, column, text, (n) => WORDS.series(n + 1));
+        const next = withPasted(now, row, column, text, (n) => seriesName(n + 1));
         if (!next) return;
         e.preventDefault();
         change(next);
@@ -303,7 +283,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
         const numbers = fromSheet(now);
         if ('row' in numbers) {
             const text = cellText(now, numbers.row, numbers.series + 1);
-            setMessage(WORDS.noNumber(text));
+            setMessage(t('“{text}” is no number.', { text }));
             go(numbers.row, numbers.series + 1);
             return;
         }
@@ -321,7 +301,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
             if (evt.type === 'ERROR') setMessage(refusalText(evt));
             else close();
         } catch {
-            setMessage(WORDS.restarted);
+            setMessage(t('Nothing was changed because the editor restarted. Try again.'));
         } finally {
             sending = false;
         }
@@ -335,13 +315,13 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
         };
         const label = (): string => {
             const name = (): string =>
-                cellText(sheet()!, -1, cell.column) || WORDS.series(cell.column);
+                cellText(sheet()!, -1, cell.column) || seriesName(cell.column);
             const category = (): string =>
-                cellText(sheet()!, cell.row, 0) || WORDS.category(cell.row + 1);
+                cellText(sheet()!, cell.row, 0) || t('Category {n}', { n: cell.row + 1 });
             if (!sheet()) return '';
-            if (cell.row < 0) return WORDS.nameOf(cell.column);
-            if (cell.column === 0) return WORDS.category(cell.row + 1);
-            return WORDS.cell(name(), category());
+            if (cell.row < 0) return t('Name of series {n}', { n: cell.column });
+            if (cell.column === 0) return t('Category {n}', { n: cell.row + 1 });
+            return t('{series}, {category}', { series: name(), category: category() });
         };
         const number = (): boolean => cell.row >= 0 && cell.column > 0;
         const wrong = (): boolean => number() && cellNumber(text()) === undefined;
@@ -371,13 +351,13 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title={WORDS.dialog}
+            title={t('Edit Chart Data')}
             size="lg"
             onClose={close}
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        {WORDS.cancel}
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -386,7 +366,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                         disabled={!sheet()}
                         data-nge-command="SET_CHART"
                     >
-                        {WORDS.ok}
+                        {t('OK')}
                     </button>
                 </>
             }
@@ -402,7 +382,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                 <Show when={sheet()}>
                     <div class="nge-chart-data__looks">
                         <label class="nge-form__label" for={`${id}-kind`}>
-                            {WORDS.kind}
+                            {t('Chart type')}
                         </label>
                         <select
                             id={`${id}-kind`}
@@ -413,19 +393,19 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                         >
                             <Show when={several()}>
                                 <option value="" selected={kind() === undefined}>
-                                    {WORDS.several}
+                                    {t('Combination chart (as it is)')}
                                 </option>
                             </Show>
-                            <For each={Object.entries(WORDS.kinds)}>
-                                {([value, word]) => (
-                                    <option value={value} selected={kind() === value}>
-                                        {word}
+                            <For each={KINDS}>
+                                {(row) => (
+                                    <option value={row.value} selected={kind() === row.value}>
+                                        {t(row.label)}
                                     </option>
                                 )}
                             </For>
                         </select>
                         <label class="nge-form__label" for={`${id}-legend`}>
-                            {WORDS.legend}
+                            {t('Legend')}
                         </label>
                         <select
                             id={`${id}-legend`}
@@ -439,18 +419,18 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                             }
                         >
                             <option value="" selected={legend() === undefined}>
-                                {WORDS.noLegend}
+                                {t('None')}
                             </option>
-                            <For each={Object.entries(WORDS.legends)}>
-                                {([value, word]) => (
-                                    <option value={value} selected={legend() === value}>
-                                        {word}
+                            <For each={LEGENDS}>
+                                {(row) => (
+                                    <option value={row.value} selected={legend() === row.value}>
+                                        {t(row.label)}
                                     </option>
                                 )}
                             </For>
                         </select>
                         <label class="nge-form__label" for={`${id}-title`}>
-                            {WORDS.title}
+                            {t('Title')}
                         </label>
                         <input
                             id={`${id}-title`}
@@ -467,7 +447,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                                 checked={labels()}
                                 onChange={(e) => setLabels(e.currentTarget.checked)}
                             />
-                            <span>{WORDS.labels}</span>
+                            <span>{t('Show the numbers on the chart')}</span>
                         </label>
                     </div>
                     <div
@@ -480,7 +460,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                         <table
                             class="nge-chart-data__sheet"
                             role="grid"
-                            aria-label={WORDS.sheet}
+                            aria-label={t('Numbers of the chart')}
                             aria-rowcount={rows() + 1}
                             aria-colcount={columns()}
                             aria-readonly={locked()}
@@ -489,7 +469,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                             <thead>
                                 <tr aria-rowindex={1}>
                                     <th scope="col" class="nge-chart-data__corner">
-                                        {WORDS.categories}
+                                        {t('Categories')}
                                     </th>
                                     <Index each={sheet()!.series}>
                                         {(_, i) => (
@@ -536,7 +516,9 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                         when={!locked()}
                         fallback={
                             <p class="nge-form__hint" id={`${id}-locked`}>
-                                {WORDS.locked}
+                                {t(
+                                    'The numbers of this chart come from cells that cannot be changed here. Its type, title, legend and labels can be.',
+                                )}
                             </p>
                         }
                     >
@@ -553,7 +535,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                                     )
                                 }
                             >
-                                {WORDS.addRow}
+                                {t('Insert row below')}
                             </button>
                             <button
                                 class="nge-btn"
@@ -563,7 +545,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                                     edit((s) => withoutRow(s, here()), here(), at().column)
                                 }
                             >
-                                {WORDS.deleteRow}
+                                {t('Delete row')}
                             </button>
                             <button
                                 class="nge-btn"
@@ -571,11 +553,11 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                                 disabled={columns() > MAX_SERIES}
                                 onClick={() => {
                                     const next = Math.min(at().column, columns() - 1);
-                                    const name = WORDS.series(columns());
+                                    const name = seriesName(columns());
                                     edit((s) => withSeries(s, next, name), -1, next + 1);
                                 }}
                             >
-                                {WORDS.addSeries}
+                                {t('Insert series after')}
                             </button>
                             <button
                                 class="nge-btn"
@@ -589,7 +571,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                                     )
                                 }
                             >
-                                {WORDS.deleteSeries}
+                                {t('Delete series')}
                             </button>
                         </div>
                     </Show>

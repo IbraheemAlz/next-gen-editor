@@ -21,6 +21,10 @@ mod builtin_table_styles_tests;
 pub mod chart_edit;
 mod clipboard;
 pub mod error;
+/// Issue #191 — crop, rotation and flips through read, save, resize, drag.
+#[cfg(test)]
+mod external_picture_tests;
+mod gone_parts;
 mod media_plan;
 pub mod opc;
 mod page_background;
@@ -34,9 +38,10 @@ mod page_theme_color_tests;
 #[cfg(test)]
 mod part_scope_tests;
 pub mod parts;
-/// Issue #191 — crop, rotation and flips through read, save, resize, drag.
 #[cfg(test)]
 mod picture_framing_tests;
+#[cfg(test)]
+mod picture_parts_tests;
 /// Issue #934 — a picture watermark set here.
 #[cfg(test)]
 mod picture_watermark_tests;
@@ -60,8 +65,14 @@ mod style_tabs_tests;
 mod symbol_marker_tests;
 /* Issues #639 / #808 - the document's tab grid and bar stops, read and
 written back. */
+/// What a reviewer leaves in a saved file.
+#[cfg(test)]
+mod review_mark_tests;
 #[cfg(test)]
 mod shading_tests;
+/// Issue #1197 - digitally signed files.
+#[cfg(test)]
+mod signature_tests;
 #[cfg(test)]
 mod tab_stop_tests;
 #[doc(hidden)]
@@ -70,6 +81,9 @@ pub mod test_fixtures;
 mod text_color_tests;
 #[cfg(test)]
 mod text_ground_tests;
+/// Issue #1193 - documents, templates and their macro kinds.
+#[cfg(test)]
+mod word_file_tests;
 #[cfg(test)]
 mod word_look_tests;
 pub mod writer;
@@ -85,12 +99,14 @@ pub use opc::archive::{
 pub use opc::cfb::{CompoundFileKind, sniff_compound_file};
 pub use opc::encrypt::encrypt_package;
 pub use opc::limits::{PackageLimit, PackageLimits};
+pub use opc::word_file::WordFile;
 pub use parts::omml::{
     OpenFormula, formula_from, formula_xml, new_formula, open_formula, pasted_formula, read_formula,
 };
 pub use restored_settings::complete_restored_settings;
 pub use writer::{
-    build_minimal_docx, save_docx, save_docx_with_notes, write_docx, write_docx_with_notes,
+    build_minimal_docx, save_as_signed, save_docx, save_docx_with_notes, save_unsigned,
+    save_word_file_with_notes, write_docx, write_docx_with_notes,
 };
 
 /// What the drawings of a legacy `.doc` (`format-doc`, issue #581) share with
@@ -127,6 +143,7 @@ pub fn build_clipboard_fragment_docx(
     /* Issues #765 / #801 — the fragment's lists and styles come with
     everything the source parts say of them: patched there when the editor
     changed one, else the parts themselves. */
-    let fragment = writer::build_fragment_docx(doc, Some((package, &along)))?;
+    let kind = WordFile::Document;
+    let fragment = writer::build_fragment_docx(doc, Some((package, &along)), kind)?;
     opc::splice::add_style_parts(&fragment, package)
 }
