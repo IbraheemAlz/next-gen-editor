@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, burst, settle } from './helpers/editor';
+import { boot, burst, settle, sizeDocument } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 
 /* Issues #462 / #65 — navigation past the lazily laid-out band, through the
@@ -26,11 +26,6 @@ import { documentXml, storedDocx } from './helpers/docx';
 
 const PERF_50P = fileURLToPath(new URL('../../tests/perf/50p.docx', import.meta.url));
 
-const top = (idx: number, offset: number) => ({
-    path: { steps: [{ kind: 'BLOCK', idx }] },
-    offset,
-});
-
 async function openPlainLines(page: Page, count: number): Promise<void> {
     const lines = Array.from({ length: count }, (_, i) => `Line ${i + 1} of the long document`);
     const opened = await page.evaluate(async (text) => {
@@ -45,13 +40,7 @@ async function openPlainLines(page: Page, count: number): Promise<void> {
         ).type;
     }, lines.join('\n'));
     expect(opened).toBe('DOCUMENT_LOADED');
-    await page.evaluate(async (pos) => {
-        await (window as any).__dispatch({
-            type: 'SET_SELECTION',
-            range: { start: pos, end: pos },
-            caret: pos,
-        });
-    }, top(0, 0));
+    await sizeDocument(page, 24);
 }
 
 /** The engine caret's top-level block and caret rect, WITHOUT moving it: a

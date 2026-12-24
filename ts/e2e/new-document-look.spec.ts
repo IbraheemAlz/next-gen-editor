@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, openTab, settle } from './helpers/editor';
 import { documentXml, storedDocx, stylesXml } from './helpers/docx';
+import { newDocument } from './helpers/files';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 
 /* Issues #932 / #1016 — a new document has Word's look and says so in the
@@ -12,14 +13,6 @@ const INPUT = 'textarea[data-nge-hidden-input]';
 const family = (page: Page) => page.locator('.nge-font__family');
 const size = (page: Page) => page.locator('.nge-font__size');
 const style = (page: Page) => page.locator('.nge-styles__trigger');
-
-async function newDocument(page: Page): Promise<void> {
-    await boot(page);
-    await page.locator('.nge-fm__trigger').click();
-    await page.getByRole('menuitem', { name: /^New/ }).click();
-    await expect.poll(() => documentText(page)).toBe('');
-    await settle(page);
-}
 
 /** The top of the caret, in points down the page (at 100 % zoom). */
 async function caretTop(page: Page): Promise<number> {
@@ -34,6 +27,7 @@ async function styles(page: Page): Promise<{ document: string; styles: string }>
 }
 
 test('File > New: an empty page in Word’s look, which the file says', async ({ page }) => {
+    await boot(page);
     await newDocument(page);
     await openTab(page, 'Home');
     await expect(style(page)).toHaveText(/Normal/);
@@ -67,6 +61,7 @@ test('File > New: an empty page in Word’s look, which the file says', async ({
 });
 
 test('a font can be taken back to the one the document came with', async ({ page }) => {
+    await boot(page);
     await newDocument(page);
     await page.locator(INPUT).focus();
     await page.keyboard.type('text');
@@ -84,6 +79,7 @@ test('a font can be taken back to the one the document came with', async ({ page
 });
 
 test('a list uses Word’s list style and gives it back', async ({ page }) => {
+    await boot(page);
     await newDocument(page);
     await openTab(page, 'Home');
     await page.locator(INPUT).focus();
@@ -115,6 +111,7 @@ test('a list uses Word’s list style and gives it back', async ({ page }) => {
 });
 
 test('the gallery offers Word’s quotes and No Spacing, and applies them', async ({ page }) => {
+    await boot(page);
     await newDocument(page);
     await openTab(page, 'Home');
     await page.locator(INPUT).focus();

@@ -1,7 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, documentText, scrollViewportTo, settle, viewportScroll } from './helpers/editor';
+import {
+    boot,
+    documentText,
+    scrollViewportTo,
+    settle,
+    sizeDocument,
+    viewportScroll,
+} from './helpers/editor';
 import { openFile } from './helpers/files';
 
 /* Issue #460 — uneven text columns (`<w:cols w:equalWidth="0">` with one
@@ -115,6 +122,9 @@ test('each uneven column wraps and hit-tests at its own x and width, RTL section
         buffer: readFileSync(FIXTURE),
     });
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Rightmost');
+    /* The file names no font: in Word's Times New Roman its 11 pt text ends
+       in column 2. */
+    await sizeDocument(page, 12);
     await page.locator('textarea[data-nge-hidden-input]').focus();
 
     for (const [i, col] of PAGE_1.entries()) {

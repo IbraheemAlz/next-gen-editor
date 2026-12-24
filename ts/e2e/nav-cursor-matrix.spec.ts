@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { firePaste } from './helpers/clipboard';
-import { answered, boot, ribbonTool, scrollViewportTo, settle } from './helpers/editor';
+import { answered, boot, ribbonTool, scrollViewportTo, settle, sizeDocument } from './helpers/editor';
 
 /* Epic #555 — the NAVIGATION / STORY rows of the cursor-behaviour matrix,
  * one `test()` per row, each driving the REAL UI: keys go to the hidden
@@ -467,7 +467,7 @@ test('row 16: Up / Down in the body probe at the sticky x — across a page boun
     const x0 = (await sel(page)).caret.x;
     let crossed = -1;
     let prevPage = 0;
-    for (let i = 1; i < 45; i++) {
+    for (let i = 1; i < 60; i++) {
         await page.keyboard.press('ArrowDown');
         const s = await sel(page);
         expect((await caretPos(page)).block, `Down #${i}`).toBe(i);
@@ -491,6 +491,7 @@ test('row 16: Up / Down in the body probe at the sticky x — across a page boun
        tall: Down from the first column goes to the cell BELOW, not to the
        taller neighbour's second line; the second column walks its lines. */
     await openText(page, 'above\nbelow the table, far to the right');
+    await sizeDocument(page, 24);
     await page.evaluate(async () => {
         const d = (c: unknown): Promise<any> => (window as any).__dispatch(c);
         const t = await d({
