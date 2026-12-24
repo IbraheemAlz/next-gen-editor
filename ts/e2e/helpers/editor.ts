@@ -61,12 +61,11 @@ export type RibbonTab =
     | 'Equation';
 
 /** Opens the ribbon tab a toolbar control lives on, before a spec clicks the
- *  control. Does nothing in a shell without tabs, or when the tab is open. */
+ *  control. A tab that comes with a selection ("Table") is waited for. */
 export async function openTab(page: Page, name: RibbonTab): Promise<void> {
     const tab = page
         .locator('.nge-ribbon')
         .getByRole('tab', { name, exact: true, includeHidden: true });
-    if ((await tab.count()) === 0) return;
     if ((await tab.getAttribute('aria-selected')) === 'true') return;
     if (await tab.isVisible()) {
         await tab.click();

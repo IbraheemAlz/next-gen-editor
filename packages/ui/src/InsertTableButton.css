@@ -1,37 +1,29 @@
-/* Insert > Table: the grid of squares (issue #863). */
-.nge-itable__size {
-    color: var(--nge-color-text-muted);
+/* Insert > Table: the grid of squares (issue #1049). */
+.nge-itable__menu {
+    min-width: 0;
 }
 
-/* Its name in line with the squares above it. */
-.nge-itable__more {
-    width: auto;
-    margin: 0 calc(-1 * var(--nge-space-2)) calc(-1 * var(--nge-space-1));
-}
-
+/* No gaps: the pointer is always over a square. */
 .nge-itable__grid {
     display: grid;
-    grid-template-columns: repeat(10, 20px);
-    gap: 3px;
+    grid-template-columns: repeat(10, 22px);
+    padding: 0 6px var(--nge-space-1);
+    touch-action: manipulation;
 }
 
-.nge-itable__cell {
+.nge-itable__square {
     box-sizing: border-box;
-    width: 20px;
-    height: 20px;
+    block-size: 22px;
     padding: 0;
-    border: 1px solid var(--nge-color-border-strong);
-    border-radius: 3px;
+    border: 2px solid var(--nge-color-bg);
+    border-radius: 5px;
+    outline: 1px solid var(--nge-color-border-strong);
+    outline-offset: -3px;
     background: var(--nge-color-bg);
     cursor: pointer;
 }
 
-.nge-itable__cell[data-covered='true'] {
-    border-color: var(--nge-color-primary);
+.nge-itable__square[data-marked='true'] {
+    outline-color: var(--nge-color-primary);
     background: var(--nge-color-pressed);
-}
-
-.nge-itable__cell:focus-visible {
-    outline: 2px solid var(--nge-color-primary);
-    outline-offset: 1px;
 }

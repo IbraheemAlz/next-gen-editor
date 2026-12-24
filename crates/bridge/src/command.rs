@@ -1693,6 +1693,47 @@ pub enum Command {
     /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
     /// the caret, in place of the selection. The caret stands after it.
     InsertHorizontalLine,
+    /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
+    /// a line of its own at the top of the header (footer), in every section
+    /// that shows this kind of page. It replaces the number that band has;
+    /// the same number again changes nothing. One undo step; refused in
+    /// review mode (`CannotTrackChange`). The caret stays where it is, unless
+    /// that header is being edited: then it stands behind the number.
+    InsertPageNumbers {
+        /// `Header` or `Footer`; anything else is an `InvalidArgument`.
+        area: HeaderFooterArea,
+        /// Left and right are those of the page, in every direction of text.
+        place: PageNumberPlace,
+        /// "3 of 12".
+        with_count: bool,
+        /// The kind of page. Absent: the one the caret stands on, which the
+        /// journal fills in (a replay lays nothing out).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        role: Option<crate::BridgeHfRole>,
+    },
+    /// Issue #1050 — take the page numbers out of every header and footer,
+    /// with the words that only go with them. One undo step, none when there
+    /// are none.
+    RemovePageNumbers,
+    /// Issue #1050 — how the pages of the caret's section (that of the story
+    /// being edited) are counted (`<w:pgNumType>`): the format, a `w:fmt`
+    /// value such as `lowerRoman`, and the number of the first page. Absent:
+    /// the count goes on from the section in front. Replies
+    /// `SelectionChanged` (`section_geometry`).
+    SetPageNumbering {
+        format: String,
+        start_at: Option<u32>,
+    },
+}
+
+/// Issue #1050 — where in a header or footer the page number stands.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum PageNumberPlace {
+    Left,
+    Center,
+    Right,
 }
 
 /// Issue #866 — what a cross-reference repeats of its target.

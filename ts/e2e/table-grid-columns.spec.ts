@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
+import { pickTableSize } from './helpers/tables';
 
 /* Issues #484 and #175 — the table context menu acts on the cell the user
  * clicked, through the REAL UI. Issues #641 / #642 / #634 / #635 (bottom of
@@ -38,7 +39,6 @@ declare global {
 test.use({ viewport: { width: 1280, height: 1400 } });
 
 const INPUT = 'textarea[data-nge-hidden-input]';
-const INSERT_TABLE = 'Insert 3×3 table';
 
 type Step = { kind: 'BLOCK'; idx: number } | { kind: 'CELL'; row: number; col: number };
 
@@ -167,7 +167,7 @@ async function labelledTable(page: Page): Promise<void> {
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Intro');
-    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     for (let r = 0; r < 3; r++) {
@@ -329,11 +329,11 @@ test('#175: the context menu on a nested table edits the nested table', async ({
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Intro');
-    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     /* The caret is in the outer table's first cell: Insert > Table nests a
        3 x 3 table there (#563) and parks the caret in its first cell. */
-    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await pickTableSize(page);
     const nestedCell = [B(1), C(0, 0), B(1), C(0, 0), B(0)];
     expect(await caretPos(page)).toBe('B1/C0,0/B1/C0,0/B0@0');
     await input.focus();

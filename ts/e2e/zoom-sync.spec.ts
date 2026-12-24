@@ -1,56 +1,66 @@
 import { test, expect, type Page } from '@playwright/test';
-import { settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 
-/* Issue #52 — the footer mounts TWO zoom widgets (the StatusBar's embedded
-   `ZoomControls` and the standalone one). Both must mirror the ENGINE's
-   zoom (`SELECTION_CHANGED.zoom`), never a per-widget local signal: a
-   change through either — mouse, keyboard, the +/- buttons, or a raw
-   `SET_ZOOM` from outside the UI — shows up in both. */
+/* Issue #52 — what shows the zoom mirrors the ENGINE's
+   (`SELECTION_CHANGED.zoom`), never a signal of its own: the control in the
+   status bar and View > Zoom. A change through either — mouse, keyboard, the
+   +/- buttons — or a raw `SET_ZOOM` from outside the UI shows in both. */
 
 const zoomValues = (page: Page): Promise<string[]> =>
     page.$$eval('.nge-zoom__select', (els) =>
         els.map((el) => (el as HTMLSelectElement).value),
     );
 
-async function expectBoth(page: Page, value: string): Promise<void> {
-    await expect.poll(() => zoomValues(page)).toEqual([value, value]);
+async function expectZoom(page: Page, value: string): Promise<void> {
+    await expect.poll(() => zoomValues(page)).toEqual([value]);
 }
 
-test('both zoom selects show the engine zoom, whichever control changed it', async ({
+test('the status bar and the View tab show the engine zoom, whichever changed it (#232)', async ({
     page,
 }) => {
-    await page.goto('/');
-    await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-        timeout: 15_000,
-    });
-    const selects = page.locator('.nge-zoom__select');
-    await expect(selects).toHaveCount(2);
-    await expectBoth(page, '1');
+    await boot(page);
+    const select = page.locator('.nge-zoom__select');
+    await expect(select, 'one zoom control in the status bar').toHaveCount(1);
+    await expectZoom(page, '1');
 
-    /* Mouse-style pick on the SECOND widget → the first follows. */
-    await selects.nth(1).selectOption('1.25');
-    await expectBoth(page, '1.25');
+    /* View > Zoom: a preset, and the tick is on what the zoom is now. */
+    const checked = async (): Promise<string[]> => {
+        const open = await ribbonTool(page, 'View', 'Zoom');
+        await open.click();
+        const names = await page
+            .getByRole('menu', { name: 'Zoom' })
+            .locator('[aria-checked="true"]')
+            .allInnerTexts();
+        await page.keyboard.press('Escape');
+        return names.map((n) => n.trim());
+    };
+    await (await ribbonTool(page, 'View', 'Zoom')).click();
+    await page.getByRole('menuitemradio', { name: '125%' }).click();
+    await expectZoom(page, '1.25');
 
-    /* Keyboard on the FIRST widget (focus + ArrowDown = next preset). */
-    await selects.nth(0).focus();
+    /* The keyboard on the status bar's (focus + ArrowDown = next preset). */
+    await select.focus();
     await page.keyboard.press('ArrowDown');
-    await expectBoth(page, '1.5');
+    await expectZoom(page, '1.5');
+    expect(await checked()).toEqual(['150%']);
 
-    /* The step buttons land off-preset; both display the same value.
-       (The D2.5 EngineStats debug strip overlays the footer's right edge.) */
-    await page.evaluate(() => document.getElementById('stats')?.remove());
-    await page.locator('.nge-zoom').nth(1).getByRole('button', { name: 'Zoom in' }).click();
-    await expectBoth(page, '1.6');
-    await expect(selects.nth(0).locator('option:checked')).toHaveText('160%');
+    /* The step buttons land off-preset; its value is shown all the same. */
+    await page.locator('.nge-zoom').getByRole('button', { name: 'Zoom in' }).click();
+    await expectZoom(page, '1.6');
+    await expect(select.locator('option:checked')).toHaveText('160%');
+    expect(await checked()).toEqual([]);
 
-    /* A zoom the UI never issued (raw dispatch) still re-syncs both —
-       the engine, not the widget, is the source of truth. */
+    /* A zoom the UI never issued (raw dispatch) is shown too - the engine,
+       not the control, is the source of truth. */
     await page.evaluate(() => (window as any).__dispatch({ type: 'SET_ZOOM', scale: 0.75 }));
-    await expectBoth(page, '0.75');
+    await expectZoom(page, '0.75');
 
     /* Out-of-range requests show the engine's CLAMPED value. */
     await page.evaluate(() => (window as any).__dispatch({ type: 'SET_ZOOM', scale: 9 }));
-    await expectBoth(page, '4');
+    await expectZoom(page, '4');
+
+    await (await ribbonTool(page, 'View', '100%')).click();
+    await expectZoom(page, '1');
 });
 
 /* Issue #231 — `SET_ZOOM` / `SET_DEVICE_SCALE` repaint (a fresh
@@ -139,7 +149,7 @@ async function boot(page: Page): Promise<void> {
 
 async function setZoom(page: Page, z: number): Promise<void> {
     await page.evaluate((scale) => (window as any).__dispatch({ type: 'SET_ZOOM', scale }), z);
-    await expectBoth(page, String(z));
+    await expectZoom(page, String(z));
 }
 
 /** Poll until page 0's card is `factor ×` the 100 % box (±1.5 CSS px —
@@ -306,7 +316,7 @@ test('crash recovery at 150 % keeps the zoomed page size on fresh canvases', asy
         }
     });
     expect(await page.evaluate(() => (window as any).__recovered)).toBe(true);
-    await expectBoth(page, '1.5');
+    await expectZoom(page, '1.5');
 
     /* A fresh <canvas> (never re-transferred), filling a card that kept
        its 150 % size. */
@@ -365,10 +375,6 @@ test('Fit width fills the viewport, follows resizes, and yields to any other zoo
 
     await fit.click();
     await expect(fit).toHaveAttribute('aria-pressed', 'true');
-    /* Both widgets share the mode. */
-    await expect(
-        page.locator('.nge-zoom').nth(1).getByRole('button', { name: 'Fit page width' }),
-    ).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(cardFits).toBe(true);
 
     /* The mode is sticky: a narrower window re-fits. */
@@ -393,7 +399,7 @@ test('Fit width fills the viewport, follows resizes, and yields to any other zoo
             ),
     );
     await settle(page);
-    expect(await zoomValues(page)).toEqual(['1', '1']);
+    expect(await zoomValues(page)).toEqual(['1']);
 });
 
 /* Issue #737 — the Fit-width mode used to derive the page's 100 % width as
@@ -536,7 +542,7 @@ test('Fit width re-fits when the first page changes size, not only when the wind
     expect(portrait).toBeGreaterThan(1.2);
 
     /* Page Setup -> Landscape -> Apply, through the real dialog. */
-    await page.getByRole('button', { name: 'Page setup' }).click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     await page.getByRole('radio', { name: 'Landscape' }).click();
     await page.getByRole('button', { name: 'Apply' }).click();
 

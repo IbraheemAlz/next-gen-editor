@@ -86,6 +86,9 @@ export {
 export { OrientationMenu, PageSizeMenu } from './PageMenus';
 export { PageColorMenu } from './PageColorMenu';
 export { WatermarkMenu } from './WatermarkMenu';
+export { PageNumbersMenu } from './PageNumbersMenu';
+export { PageNumberingDialog } from './PageNumberingDialog';
+export type { PageNumberingDialogProps } from './PageNumberingDialog';
 export { HorizontalLineButton } from './HorizontalLineButton';
 
 export { ColumnsMenu } from './ColumnsMenu';
@@ -197,7 +200,6 @@ export {
     HeaderFooterButtons,
     HeaderFooterTools,
 } from './HeaderFooterButtons';
-export { PageNumbersMenu } from './PageNumbersMenu';
 export {
     FieldAtCaret,
     FieldButtons,

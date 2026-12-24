@@ -54,6 +54,7 @@ import type {
     Rect,
     BlockPath,
     BridgeWatermark,
+    PageNumberPlace,
     Color,
     BridgeCellBorders,
     TablePropertiesPatch,
@@ -490,6 +491,20 @@ export interface EditorCommands {
     /** Issue #860 — Word's horizontal line at the caret, in place of the
      *  selection. */
     insertHorizontalLine(): Promise<Event>;
+    /** Issue #1050 — the number of the page at this place of the header or
+     *  footer (`withCount`: "3 of 12"), on every page of the kind the caret
+     *  stands on, in place of the number that is there. */
+    insertPageNumbers(
+        area: HeaderFooterArea,
+        place: PageNumberPlace,
+        withCount: boolean,
+    ): Promise<Event>;
+    /** Issue #1050 — out of every header and footer. */
+    removePageNumbers(): Promise<Event>;
+    /** Issue #1050 — how the caret's section counts its pages: a `w:fmt`
+     *  value and the first number; without one the count goes on from the
+     *  section in front. */
+    setPageNumbering(format: string, startAt?: number): Promise<Event>;
     deleteTable(path: BlockPath): Promise<Event>;
     /** Insert a row at `row` on the named `side` (Before | After).
      *  Sprint 2 (UI Edition) hotfix: the previous `(tablePath,
@@ -1153,6 +1168,11 @@ function build(
         setWatermark: (watermark) =>
             dispatch({ type: 'SET_WATERMARK', watermark }),
         insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
+        insertPageNumbers: (area, place, with_count) =>
+            dispatch({ type: 'INSERT_PAGE_NUMBERS', area, place, with_count }),
+        removePageNumbers: () => dispatch({ type: 'REMOVE_PAGE_NUMBERS' }),
+        setPageNumbering: (format, start_at) =>
+            dispatch({ type: 'SET_PAGE_NUMBERING', format, start_at }),
         deleteTable: (path) => dispatch({ type: 'DELETE_TABLE', path }),
         insertRow: (table_path, row, side) =>
             dispatch({ type: 'INSERT_ROW', table_path, row, side }),

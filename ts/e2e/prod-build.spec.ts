@@ -120,12 +120,15 @@ test('a production build exposes no engine hooks on window (#340)', async ({ pag
             'data-clipboard-prefetch',
             'on',
         );
-        /* Issue #428 - the Settings renderer switch is a real in-place
-           switch now (not a URL toggle), so production offers it too; it
-           must not be a link/reload. */
+        /* Issue #863 - the renderer is a matter for who builds the editor,
+           not for who writes in it: the menu of a release has the user's own
+           settings alone. */
         await page.getByRole('button', { name: 'Settings' }).click();
         await expect(page.locator('.nge-settings__menu')).toBeVisible();
-        await expect(page.getByRole('menuitem', { name: /Switch to Vello/ })).toBeVisible();
+        await expect(page.locator('.nge-settings__menu').getByRole('menuitem')).toHaveCount(0);
+        await expect(
+            page.getByRole('menuitemcheckbox', { name: /telemetry/ }),
+        ).toBeVisible();
         /* Issue #428 - `?mockBackend=` is gated like the other debug URL
            parameters: the production INIT message never carries it. */
         const init = await page.evaluate(() => (window as any).__initMsgs as Array<Record<string, unknown>>);

@@ -1891,6 +1891,14 @@ pub struct BridgeSectionGeometry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub line_numbering: Option<BridgeLineNumbering>,
+    /// Issue #1050 — how the section's pages are counted (`<w:pgNumType>`):
+    /// the format, a `w:fmt` value, and the number its first page starts at;
+    /// absent when the count goes on from the section in front. Additive.
+    #[serde(default)]
+    pub page_number_format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub page_number_start: Option<u32>,
     /// Issue #610 — the DOCUMENT-wide `<w:mirrorMargins/>` state:
     /// `margin_left_pt` / `margin_right_pt` are the inside / outside
     /// margins, and an even page has them the other way round. Additive.

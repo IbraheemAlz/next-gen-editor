@@ -691,21 +691,37 @@ pub struct VisualRun {
     /// a Naskh face but takes Arial's — Liberation Sans's — line height, as
     /// Word lays it out with Arial). `None` uses `font`'s own metrics.
     pub metrics_font: Option<FontId>,
-    /// Issue #764 — the character the run's glyphs STAND FOR when it is not
-    /// the source text at [`Self::source_range`]: a symbol (`<w:sym>`, or
-    /// one code of a run in a symbol font no loaded face answers to) draws
-    /// its Unicode equivalent, while its source bytes are the private-use
-    /// code / the U+FFFC anchor. `None` for every other run. PDF text
-    /// extraction reads it (`format-pdf` `text_map::run_clusters`) so a
-    /// copied bullet is `•`, not `U+F0B7`. A `char`, not a string: one
-    /// symbol is one character, and an inline `Option<char>` keeps
-    /// `ParagraphBox` (whose marker holds a whole run inline) under the
-    /// `large_enum_variant` threshold of `LayoutBlock`.
-    pub reads_as: Option<char>,
+    /// Issues #764 / #784 — what the run's glyphs STAND FOR when it is not
+    /// the source text at [`Self::source_range`], `None` for every other
+    /// run. PDF text extraction reads it (`format-pdf`
+    /// `text_map::run_clusters`).
+    pub reads_as: Option<ReadsAs>,
     /// Issue #858 — the formula the run is: one glyph that draws nothing and
     /// is as wide as the box, whose own glyphs and rules stand around the
     /// run's baseline.
     pub math: Option<std::sync::Arc<crate::math::MathBox>>,
+}
+
+/// What a run's glyphs stand for ([`VisualRun::reads_as`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadsAs {
+    /// Issue #764 — a symbol (`<w:sym>`, or one code of a run in a symbol
+    /// font no loaded face answers to): it draws this Unicode character while
+    /// its source bytes are the private-use code / the U+FFFC anchor, so a
+    /// copied bullet is `•`, not `U+F0B7`.
+    Symbol(char),
+    /// Issue #784 — text that shows a field's value of this page where the
+    /// source holds the stored one.
+    Live(std::sync::Arc<LiveText>),
+}
+
+/// The text a run was laid out from ([`ReadsAs::Live`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveText {
+    pub text: String,
+    /// Where each glyph's cluster starts in `text`. The run's own clusters
+    /// address the source, which has fewer places for a longer value.
+    pub clusters: Vec<u32>,
 }
 
 /// One laid-out line. `origin` is relative to the parent [`ParagraphBox`];

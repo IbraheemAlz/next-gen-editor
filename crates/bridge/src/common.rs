@@ -339,6 +339,11 @@ pub struct BridgePageMarks {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[tsify(optional)]
     pub picture_watermark: bool,
+    /// Issue #1050 — a header or footer shows the number of its page: there
+    /// is one to remove.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub page_numbers: bool,
 }
 
 /// Underline decoration style.

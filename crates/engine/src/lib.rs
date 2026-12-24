@@ -402,6 +402,8 @@ pub mod media;
 pub mod numbering;
 pub mod package;
 pub mod page_decor;
+/// Issue #1050 — the page numbers of the headers and footers.
+pub mod page_numbers;
 pub use drop_cap::{DropCapSettings, DropCapSite, DropCapSize};
 pub use page_decor::{
     BorderSides, DropCap, DropCapKind, LineNumberRestart, LineNumbering, LineNumberingPatch,

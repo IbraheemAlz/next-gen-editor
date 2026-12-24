@@ -315,6 +315,158 @@ fn only_unmodeled_zero_result_fields_become_spans() {
     );
 }
 
+/* ==================== issue #1051 — page numbers without a result === */
+
+/// Word for the web's Insert > Page Numbers, one piece to a run.
+const WEB_PAGE: &str = concat!(
+    r#"<w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>"#,
+    r#"<w:r><w:rPr><w:b/></w:rPr><w:instrText xml:space="preserve">PAGE</w:instrText></w:r>"#,
+    r#"<w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>"#,
+    r#"<w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>"#,
+);
+
+/// The field characters of `code` in one run, with or without a `separate`.
+fn bare_field(code: &str, separate: bool) -> String {
+    let separate = if separate {
+        r#"<w:fldChar w:fldCharType="separate"/>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<w:fldChar w:fldCharType="begin"/><w:instrText xml:space="preserve">{code}</w:instrText>{separate}<w:fldChar w:fldCharType="end"/>"#
+    )
+}
+
+/// `(text, [(start, end, instruction)])` of the paragraph at `path`.
+fn read_fields(doc: &engine::DocumentTree, path: &BlockPath) -> (String, Vec<(u32, u32, String)>) {
+    let p = doc.paragraph_at_path(path).expect("a paragraph");
+    let fields = p.fields.iter();
+    let fields = fields.map(|f| (f.start, f.end, f.instruction.clone()));
+    (p.text.clone(), fields.collect())
+}
+
+/// `paragraph` read, saved as it is, and with `X` typed in front of it.
+fn page_number_forms(paragraph: &str, expected: (&str, &[(u32, u32, &str)])) {
+    let fields = |by: u32| -> Vec<(u32, u32, String)> {
+        let of = |&(s, e, code): &(u32, u32, &str)| (s + by, e + by, code.to_owned());
+        expected.1.iter().map(of).collect()
+    };
+    let (xml, archive) = open(paragraph);
+    let top = BlockPath::top(0);
+    let read = read_fields(&archive.document, &top);
+    assert_eq!(read, (expected.0.to_owned(), fields(0)), "{paragraph}");
+    assert_eq!(save(&archive, &archive.document), xml, "zero-edit");
+
+    let edited = archive.document.insert_text(at(0, 0), "X");
+    let (_, back) = open_saved(&archive, &edited);
+    let read = read_fields(&back.document, &top);
+    assert_eq!(read, (format!("X{}", expected.0), fields(1)), "{paragraph}");
+}
+
+/// Save and read again.
+fn open_saved(archive: &DocxArchive, doc: &engine::DocumentTree) -> (String, DocxArchive) {
+    let bytes = write_docx(archive, doc).expect("write");
+    crate::check_document_xml_well_formed(&bytes).expect("well-formed");
+    (document_xml_of(&bytes), read_docx(&bytes).expect("read"))
+}
+
+#[test]
+fn a_page_number_without_a_result_is_a_field() {
+    /* Word for the web. */
+    page_number_forms(&format!("<w:p>{WEB_PAGE}</w:p>"), ("1", &[(0, 1, "PAGE")]));
+    /* docx.js: a whole line in one run. */
+    let line = format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t>{}<w:t xml:space="preserve"> of </w:t>{}</w:r></w:p>"#,
+        bare_field("PAGE", true),
+        bare_field("NUMPAGES", true)
+    );
+    page_number_forms(
+        &line,
+        ("Page 1 of 1", &[(5, 6, "PAGE"), (10, 11, "NUMPAGES")]),
+    );
+    /* python-docx recipes: no `separate`. */
+    page_number_forms(
+        &format!(
+            r#"<w:p><w:r>{}</w:r><w:r><w:t>!</w:t></w:r></w:p>"#,
+            bare_field(" page \\* MERGEFORMAT ", false)
+        ),
+        ("1!", &[(0, 1, "page \\* MERGEFORMAT")]),
+    );
+    /* The simple form, empty in both spellings. */
+    for simple in [
+        r#"<w:fldSimple w:instr=" PAGE "/>"#,
+        r#"<w:fldSimple w:instr=" PAGE "></w:fldSimple>"#,
+    ] {
+        page_number_forms(
+            &format!(r#"<w:p><w:r><w:t>a</w:t></w:r>{simple}<w:r><w:t>b</w:t></w:r></w:p>"#),
+            ("a1b", &[(1, 2, "PAGE")]),
+        );
+    }
+}
+
+/// Only what the layout works out by itself: any other field without a result
+/// has nothing to show, and one inside another field's code is code.
+#[test]
+fn other_fields_without_a_result_stay_markup() {
+    for (body, text) in [
+        (bare_field("REF a", true), ""),
+        (bare_field("MERGEFIELD x", false), ""),
+        (bare_field("SECTIONPAGES", true), ""),
+    ] {
+        let (_, archive) = open(&format!("<w:p><w:r>{body}</w:r></w:p>"));
+        let read = read_fields(&archive.document, &BlockPath::top(0));
+        assert_eq!(read, (text.to_owned(), vec![]), "{body}");
+    }
+    let nested = format!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> IF </w:instrText></w:r><w:r>{}</w:r><w:r><w:instrText> = 1 "a" "b" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>a</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        bare_field("PAGE", true)
+    );
+    let (_, archive) = open(&nested);
+    let (text, fields) = read_fields(&archive.document, &BlockPath::top(0));
+    assert_eq!((text.as_str(), fields.len()), ("a", 1));
+    assert_eq!(fields[0].2, r#"IF { PAGE } = 1 "a" "b""#);
+}
+
+/// The canonical header is a table, and the number takes the look of the run
+/// that holds it.
+#[test]
+fn a_page_number_without_a_result_in_a_cell() {
+    let (_, archive) = open(&format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p>{WEB_PAGE}</w:p><w:p><w:fldSimple w:instr="NUMPAGES"/></w:p></w:tc></w:tr></w:tbl><w:p/>"#
+    ));
+    let cell = |n| {
+        BlockPath::top(0)
+            .push(PathStep::Cell { row: 0, col: 0 })
+            .push(PathStep::Block(n))
+    };
+    let doc = &archive.document;
+    let one = |code: &str| ("1".to_owned(), vec![(0, 1, code.to_owned())]);
+    assert_eq!(read_fields(doc, &cell(0)), one("PAGE"));
+    assert_eq!(read_fields(doc, &cell(1)), one("NUMPAGES"));
+    let p = doc.paragraph_at_path(&cell(0)).unwrap();
+    assert_eq!(p.spans.len(), 1);
+    assert_eq!(p.spans[0].style.bold, Some(true));
+}
+
+/// An edit elsewhere in the line keeps the bytes of the field that can be
+/// kept: its begin, code and separate runs, and the simple form's element.
+#[test]
+fn an_edited_line_keeps_the_bytes_of_its_page_number() {
+    let (_, archive) = open(&format!("<w:p><w:r><w:t>a</w:t></w:r>{WEB_PAGE}</w:p>"));
+    let out = save(&archive, &archive.document.insert_text(at(0, 0), "X"));
+    let (prologue, end) = WEB_PAGE.split_at(WEB_PAGE.rfind("<w:r>").unwrap());
+    assert!(out.contains(prologue), "{out}");
+    assert_eq!(out.matches("fldCharType=\"end\"").count(), 1, "{out}");
+    assert!(end.contains("end"));
+
+    let simple = r#"<w:fldSimple w:instr="PAGE"/>"#;
+    let (_, archive) = open(&format!("<w:p><w:r><w:t>a</w:t></w:r>{simple}</w:p>"));
+    let out = save(&archive, &archive.document.insert_text(at(0, 0), "X"));
+    let kept =
+        r#"<w:fldSimple w:instr="PAGE"><w:r><w:t xml:space="preserve">1</w:t></w:r></w:fldSimple>"#;
+    assert!(out.contains(kept), "{out}");
+}
+
 /* ======================= issue #245 — run-level content controls ==== */
 
 /// `Bug66263-paragraph.docx`'s shape (Apache POI, pretty-printed): text,

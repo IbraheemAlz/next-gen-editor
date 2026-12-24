@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 
 /* Paginator audit fixes (#665, #666, #669), each seen the way a user sees
  * it: where the text lands on the page cards.
@@ -164,7 +164,7 @@ test('#669: a balanced two-column section never runs a column past the page', as
     await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.press('Home');
     await settle(page);
-    await page.getByRole('button', { name: 'Insert break' }).click();
+    await (await ribbonTool(page, 'Layout', 'Insert break')).click();
     await page.getByRole('menuitem', { name: 'Section Break (Continuous)' }).click();
     await settle(page);
     /* ...and two columns for the section above it. */

@@ -1236,10 +1236,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
   (letter + harakah, a glyph shared by different text, Kashida tatweels)
   is wrapped in `/Span << /ActualText >>` — after `SemCtx::glyph`, so it
   nests inside a tagged export's sequence. A U+FFFC segment keeps its
-  glyph decodes (a note reference uses its marker text), and nothing past
-  a paragraph's first field gets an `/ActualText` until the export knows
-  a reshaped paragraph's spliced text (#784). Never add a second glyph →
-  text path.
+  glyph decodes (a note reference uses its marker text). What a run shows
+  instead of its source bytes is `VisualRun::reads_as`: a symbol's
+  character, or the text with a field's value of this page (#784,
+  `field_layout::to_source_offsets`; a band's box addresses the part's own
+  text too). Never add a second glyph → text path.
 - **Pictures are prepared, compressed and dropped one at a time (issue
   #710).** `encode_image` deflates a decoded image as soon as it is
   prepared (a JPEG is BORROWED from the media blob), and the export's

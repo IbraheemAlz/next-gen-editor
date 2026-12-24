@@ -1,14 +1,14 @@
 /**
- * InsertTableDialog — Insert > Table > "Choose columns and rows…" (issue
- * #1049): a table larger than the grid of squares. The engine knows the
- * limits; its refusal is shown here.
+ * InsertTableDialog — a table of any size (issue #1049): the numbers of its
+ * columns and rows, at the caret.
  */
-import { createEffect, createSignal, Show, type Component } from 'solid-js';
+import { createEffect, createSignal, createUniqueId, on, type Component } from 'solid-js';
 import { createEditorCommands } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
-import { NumberField } from './NumberField';
-import './TablePropertiesDialog.css';
+import { focusEditorInput } from './focus';
+import { LIMITS, typedSize } from './tableSizeModel';
+import './OptionsForm.css';
 
 export interface InsertTableDialogProps {
     open: boolean;
@@ -17,75 +17,98 @@ export interface InsertTableDialogProps {
 
 export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
     const cmd = createEditorCommands();
-    /* What Word's dialog starts with. */
-    const [columns, setColumns] = createSignal(5);
-    const [rows, setRows] = createSignal(2);
-    const [error, setError] = createSignal<string>();
+    const id = createUniqueId();
+    const [cols, setCols] = createSignal('');
+    const [rows, setRows] = createSignal('');
+    const [message, setMessage] = createSignal('');
 
-    createEffect(() => {
-        if (props.open) setError(undefined);
-    });
+    createEffect(
+        on(
+            () => props.open,
+            (open) => {
+                if (!open) return;
+                /* What Word's dialog starts with. */
+                setCols('5');
+                setRows('2');
+                setMessage('');
+            },
+        ),
+    );
 
-    const whole = (n: number) => Number.isInteger(n) && n > 0 && n < 2 ** 32;
-    const insert = async () => {
-        if (!whole(columns()) || !whole(rows())) {
-            setError('Type a whole number of columns and rows, 1 or more.');
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const apply = async () => {
+        const size = typedSize(cols(), rows());
+        if ('refusal' in size) {
+            setMessage(size.refusal);
             return;
         }
-        const evt = await cmd.insertTableAtCaret(rows(), columns());
-        if (evt.type === 'ERROR') setError(refusalText(evt));
-        else props.onClose();
+        const evt = await cmd.insertTableAtCaret(size.rows, size.cols);
+        if (evt.type === 'ERROR') setMessage(refusalText(evt));
+        else close();
     };
+    const field = (label: string, max: number, value: () => string, set: (v: string) => void) => (
+        <>
+            <label class="nge-form__label" for={`${id}-${label}`}>
+                {label}
+            </label>
+            <input
+                id={`${id}-${label}`}
+                class="nge-form__input"
+                type="number"
+                min={1}
+                max={max}
+                step={1}
+                value={value()}
+                onInput={(e) => {
+                    set(e.currentTarget.value);
+                    setMessage('');
+                }}
+            />
+        </>
+    );
 
     return (
         <Dialog
             open={props.open}
-            title="Insert table"
-            onClose={props.onClose}
+            title="Insert Table"
+            onClose={close}
             size="sm"
             footer={
                 <>
-                    <button class="nge-btn" type="button" onClick={props.onClose}>
+                    <button class="nge-btn" type="button" onClick={close}>
                         Cancel
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
-                        onClick={() => void insert()}
+                        type="submit"
+                        form={`${id}-form`}
+                        data-nge-command="INSERT_TABLE_AT_CARET"
                     >
-                        Insert
+                        OK
                     </button>
                 </>
             }
         >
-            <div
+            <form
+                id={`${id}-form`}
                 class="nge-form"
-                onKeyDown={(e) => {
-                    if (e.key !== 'Enter' || e.isComposing) return;
+                noValidate
+                onSubmit={(e) => {
                     e.preventDefault();
-                    void insert();
+                    void apply();
                 }}
             >
-                <label class="nge-form__row">
-                    <span class="nge-form__label">Columns</span>
-                    <NumberField
-                        class="nge-form__input"
-                        min="1"
-                        value={columns()}
-                        onNumber={setColumns}
-                        autofocus
-                    />
-                </label>
-                <label class="nge-form__row">
-                    <span class="nge-form__label">Rows</span>
-                    <NumberField class="nge-form__input" min="1" value={rows()} onNumber={setRows} />
-                </label>
-                <Show when={error()}>
-                    <div class="nge-tprops__error" role="alert">
-                        {error()}
-                    </div>
-                </Show>
-            </div>
+                <div class="nge-options__grid nge-options__grid--names">
+                    {field('Columns', LIMITS.cols, cols, setCols)}
+                    {field('Rows', LIMITS.rows, rows, setRows)}
+                </div>
+                <p class="nge-form__message" role="alert">
+                    <bdi>{message()}</bdi>
+                </p>
+            </form>
         </Dialog>
     );
 };

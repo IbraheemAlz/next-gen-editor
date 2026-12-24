@@ -1,70 +1,70 @@
 /**
- * InsertTableButton — Insert > Table (issue #1049): Word's grid of squares, as
- * many columns and rows as the pointer (or the arrow keys) covers, put in at
- * the engine's caret (`Command::InsertTableAtCaret`); a dialog for more.
+ * InsertTableButton — Word's Insert > Table (issue #1049): a grid of squares,
+ * one table size each, and a dialog for a larger one. The table goes where the
+ * ENGINE's caret is (`INSERT_TABLE_AT_CARET`, issue #600).
+ *
+ * The marked square is the one with the focus: the pointer moves it, the arrow
+ * keys move it, and a screen reader says its size.
  */
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
-import { createPopover } from './createPopover';
+import { createMenu } from './createMenu';
+import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
 import { InsertTableDialog } from './InsertTableDialog';
 import { protectionGate } from './protectionGate';
+import { GRID, moveInGrid, sizeName, type TableSize } from './tableSizeModel';
 import './InsertTableButton.css';
 
-/** Word's grid. */
-const ROWS = 8;
-const COLUMNS = 10;
-const CELLS = Array.from({ length: ROWS * COLUMNS }, (_, at) => ({
-    at,
-    row: Math.floor(at / COLUMNS) + 1,
-    column: (at % COLUMNS) + 1,
+const SQUARES: readonly TableSize[] = Array.from({ length: GRID.cols * GRID.rows }, (_, i) => ({
+    cols: (i % GRID.cols) + 1,
+    rows: Math.floor(i / GRID.cols) + 1,
 }));
+
+const squareId = ({ cols, rows }: TableSize) => `${cols}x${rows}`;
 
 export const InsertTableButton: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    /** The square the pointer or the keyboard is on. */
-    const [at, setAt] = createSignal(0);
-    const [choosing, setChoosing] = createSignal(false);
-    let grid: HTMLDivElement | undefined;
-
-    const ready = createMemo(() => state.selection() !== undefined);
     /* Issue #449 - INSERT_TABLE is refused by every protection mode. */
     const gate = protectionGate(state, 'insertTableAtCaret');
-    const covered = () => CELLS[at()] ?? { row: 1, column: 1 };
+    const ready = createMemo(() => state.selection() !== undefined && !gate.locked());
 
-    const goTo = (to: number) => {
-        setAt(to);
-        grid?.querySelector<HTMLElement>(`[data-at="${to}"]`)?.focus();
+    const menu = createMenu();
+    const [marked, setMarked] = createSignal<TableSize | undefined>(undefined);
+    const [dialogOpen, setDialogOpen] = createSignal(false);
+    let grid: HTMLDivElement | undefined;
+    let more: HTMLButtonElement | undefined;
+    let pressed: EventTarget | undefined;
+
+    const isMarked = (square: TableSize) => {
+        const to = marked();
+        return to !== undefined && square.cols <= to.cols && square.rows <= to.rows;
     };
-    const popover = createPopover({ onOpen: () => goTo(0) });
+    const focusSquare = (square: TableSize) =>
+        grid
+            ?.querySelector<HTMLElement>(`[data-size="${squareId(square)}"]`)
+            ?.focus({ preventScroll: true });
 
-    const insert = async (rows: number, columns: number) => {
-        popover.close();
-        await cmd.insertTableAtCaret(rows, columns);
+    const insert = (size: TableSize) => {
+        menu.close({ restoreFocus: false });
+        focusEditorInput();
+        void cmd.insertTableAtCaret(size.rows, size.cols);
+    };
+    const pick = (at: EventTarget) => {
+        const size = SQUARES.find((s) => at instanceof HTMLElement && at.dataset['size'] === squareId(s));
+        if (size) insert(size);
     };
 
-    const onKeyDown = (e: KeyboardEvent) => {
-        if (e.ctrlKey || e.metaKey || e.altKey) return;
-        const forward =
-            grid && getComputedStyle(grid).direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
-        const { row, column } = covered();
-        const to =
-            e.key === 'ArrowUp'
-                ? [row - 1, column]
-                : e.key === 'ArrowDown'
-                  ? [row + 1, column]
-                  : e.key === 'ArrowLeft' || e.key === 'ArrowRight'
-                    ? [row, column + (e.key === forward ? 1 : -1)]
-                    : e.key === 'Home'
-                      ? [row, 1]
-                      : e.key === 'End'
-                        ? [row, COLUMNS]
-                        : undefined;
-        if (!to) return;
+    const onGridKey = (e: KeyboardEvent) => {
+        const from = marked();
+        if (!from || !grid || e.ctrlKey || e.metaKey || e.altKey) return;
+        const to = moveInGrid(from, e.key, getComputedStyle(grid).direction === 'rtl');
+        if (to === undefined) return;
         e.preventDefault();
-        const [r = 1, c = 1] = to;
-        if (r >= 1 && r <= ROWS && c >= 1 && c <= COLUMNS) goTo((r - 1) * COLUMNS + c - 1);
+        e.stopPropagation();
+        if (to === 'leave') more?.focus();
+        else focusSquare(to);
     };
 
     return (
@@ -74,56 +74,64 @@ export const InsertTableButton: Component = () => {
                 type="button"
                 aria-label="Insert table"
                 title={gate.title('Insert a table')}
-                disabled={!ready() || gate.locked()}
-                {...popover.trigger}
+                disabled={!ready()}
+                {...menu.trigger}
             >
                 <Icon name="table" />
                 <span class="nge-btn__word">Table</span>
                 <Chevron />
             </button>
-            <Show when={popover.open()}>
-                <div class="nge-popover" aria-label="Insert table" {...popover.box}>
-                    <div class="nge-itable__size" aria-hidden="true">
-                        {covered().column} × {covered().row} table
+            <Show when={menu.open()}>
+                <div class="nge-menu nge-itable__menu" {...menu.list}>
+                    <div class="nge-menu__heading" aria-hidden="true">
+                        {marked() ? sizeName(marked() as TableSize) : 'Insert Table'}
                     </div>
                     <div
                         ref={grid}
                         class="nge-itable__grid"
                         role="group"
-                        aria-label="Columns and rows"
-                        onKeyDown={onKeyDown}
+                        aria-label="Columns × rows"
+                        onKeyDown={onGridKey}
+                        onFocusOut={() => setMarked(undefined)}
+                        onPointerDown={(e) => (pressed = e.target)}
+                        onPointerUp={(e) => {
+                            /* Released on another square: no click follows. */
+                            if (pressed !== undefined && pressed !== e.target) pick(e.target);
+                            pressed = undefined;
+                        }}
+                        onClick={(e) => pick(e.target)}
                     >
-                        <For each={CELLS}>
-                            {(cell) => (
+                        <For each={SQUARES}>
+                            {(square) => (
                                 <button
-                                    class="nge-itable__cell"
+                                    role="menuitem"
+                                    class="nge-itable__square"
                                     type="button"
-                                    data-at={cell.at}
-                                    data-covered={
-                                        cell.row <= covered().row &&
-                                        cell.column <= covered().column
-                                    }
-                                    tabIndex={at() === cell.at ? 0 : -1}
-                                    aria-label={`Insert ${cell.column}×${cell.row} table`}
-                                    onPointerEnter={() => setAt(cell.at)}
-                                    onClick={() => void insert(cell.row, cell.column)}
+                                    data-size={squareId(square)}
+                                    data-marked={isMarked(square)}
+                                    aria-label={sizeName(square)}
+                                    onPointerEnter={() => focusSquare(square)}
+                                    onFocusIn={() => setMarked(square)}
                                 />
                             )}
                         </For>
                     </div>
+                    <div role="separator" class="nge-menu__separator" />
                     <button
-                        class="nge-menu__item nge-itable__more"
+                        ref={more}
+                        role="menuitem"
+                        class="nge-menu__item"
                         type="button"
                         onClick={() => {
-                            popover.close();
-                            setChoosing(true);
+                            menu.close({ restoreFocus: false });
+                            setDialogOpen(true);
                         }}
                     >
-                        Choose columns and rows…
+                        <span>Insert Table...</span>
                     </button>
                 </div>
             </Show>
-            <InsertTableDialog open={choosing()} onClose={() => setChoosing(false)} />
+            <InsertTableDialog open={dialogOpen()} onClose={() => setDialogOpen(false)} />
         </div>
     );
 };

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { boot, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { pixels } from './helpers/images';
+import { pickTableSize } from './helpers/tables';
 
 /* Issue #864 - the table tools: "Table design" (Word's table style gallery,
  * Table Color, Style Options), "Table layout" (alignment, header rows,
@@ -53,7 +54,7 @@ async function withTable(page: Page): Promise<void> {
     await expect(design(page)).toBeDisabled();
     await expect(design(page)).toHaveAttribute('title', /place the cursor in a table/);
     await expect(layout(page)).toBeDisabled();
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await settle(page);
     await page.locator(INPUT).focus();
     await expect(design(page)).toBeEnabled();

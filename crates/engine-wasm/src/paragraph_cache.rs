@@ -283,6 +283,14 @@ fn block_bytes(b: &LayoutBlock) -> usize {
 fn run_heap_bytes(run: &layout::VisualRun) -> usize {
     alloc_bytes::<layout::PositionedGlyph>(run.glyphs.len())
         + run.glyphs.iter().map(glyph_heap_bytes).sum::<usize>()
+        + match &run.reads_as {
+            Some(layout::ReadsAs::Live(l)) => {
+                alloc_bytes::<layout::LiveText>(1)
+                    + str_bytes(&l.text)
+                    + alloc_bytes::<u32>(l.clusters.len())
+            }
+            Some(layout::ReadsAs::Symbol(_)) | None => 0,
+        }
         + run.math.as_ref().map_or(0, |m| {
             alloc_bytes::<layout::math::MathBox>(1) + m.heap_bytes()
         })

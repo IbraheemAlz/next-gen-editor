@@ -11,7 +11,7 @@
 //! opportunities. Acceptable for the PoC; Phase 3 will cache widths.
 
 use crate::boxes::{
-    LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, Size, SpanFace,
+    LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, ReadsAs, Size, SpanFace,
     StyleSpan, TextAttrs, VisualRun,
 };
 use crate::break_rules::{BreakRules, is_justify_space};
@@ -2368,7 +2368,7 @@ pub(crate) fn build_line(
                         fx: span.fx.only_raised(),
                     },
                     metrics_font: metrics_font.clone(),
-                    reads_as: Some(reads_as),
+                    reads_as: Some(ReadsAs::Symbol(reads_as)),
                     math: None,
                 });
                 continue;
@@ -2814,7 +2814,7 @@ fn shape_symbol(
             fx: span.fx.only_raised(),
         },
         metrics_font: None,
-        reads_as: Some(reads_as),
+        reads_as: Some(ReadsAs::Symbol(reads_as)),
         math: None,
     }
 }

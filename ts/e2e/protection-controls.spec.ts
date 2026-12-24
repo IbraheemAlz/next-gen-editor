@@ -145,23 +145,28 @@ test('read-only: no control is left enabled that only produces a refusal', async
     /* What a read-only document still lets the user do: open / save /
        export, look at a header or footer (entering a band is exempt - the
        edits in it are refused), toggle the field-code VIEW, zoom, go to a
-       page and the renderer / settings menu, search (Find opens the
-       Navigation pane, whose Replace buttons are locked themselves:
-       `find-replace.spec.ts`), and go to a bookmark (References, whose
-       other entries are locked: below). Anything else enabled here would
+       page, count the words, show or hide what stands around the page, search
+       (Find opens the Navigation pane, whose Replace buttons are locked
+       themselves: `find-replace.spec.ts`), copy, and go to a bookmark (the
+       dialog's Add and Delete are locked). Anything else enabled here would
        answer a click with a `Protected` toast. */
     const allowed = [
         /^File/,
+        /^Clipboard options$/,
         /^Find$/,
+        /^Bookmark$/,
         /^Edit header$/,
         /^Edit footer$/,
-        /Field$/,
+        /^Field$/,
         /Codes$/,
         /zoom/i,
-        /Fit page width/,
+        /^Fit page width$/,
+        /^100%$/,
         /Go to page$/,
+        /^Word Count$/,
+        /^(Show )?Comments$/,
+        /^(Ruler|Navigation|Dark Mode)$/,
         /^Settings/,
-        /^References$/,
     ];
     const surprising = enabled.filter((name) => !allowed.some((re) => re.test(name)));
     expect(surprising, `enabled under read-only protection: ${surprising.join(', ')}`).toEqual([]);

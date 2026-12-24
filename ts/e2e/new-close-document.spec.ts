@@ -1,7 +1,15 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, burst, documentText, scrollViewportTo, settle, viewportScroll } from './helpers/editor';
+import {
+    boot,
+    burst,
+    documentText,
+    ribbonTool,
+    scrollViewportTo,
+    settle,
+    viewportScroll,
+} from './helpers/editor';
 import { answerWith, holdReplies, releaseReplies } from './helpers/print';
 
 /* Issue #399 - File > New and File > Close leave a blank document in the
@@ -313,7 +321,7 @@ test('a file dropped while a dialog is open does nothing: the dialog is about th
 }) => {
     await boot(page);
     await typeInto(page, 'Unsaved work');
-    await page.getByRole('button', { name: 'Page setup' }).click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     const setup = page.getByRole('dialog', { name: 'Page Setup' });
     await expect(setup).toBeVisible();
     await drop(page, FIXTURE, 'Behind.docx');

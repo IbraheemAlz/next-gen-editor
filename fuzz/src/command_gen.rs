@@ -1816,7 +1816,8 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
 }
 
 /// Issue #866 — bookmarks (a few names, so adding, going to and deleting
-/// meet the same one; some are refused) and captions.
+/// meet the same one; some are refused) and captions. Issue #1050 — page
+/// numbers.
 fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
     let name = |u: &mut Unstructured| {
         let names = [
@@ -1830,7 +1831,29 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
         ];
         Some((*u.choose(&names).ok()?).to_string())
     };
-    Some(match small(u, 9) {
+    Some(match small(u, 12) {
+        10 => Command::InsertPageNumbers {
+            area: *u
+                .choose(&[HeaderFooterArea::Header, HeaderFooterArea::Footer])
+                .ok()?,
+            place: u.arbitrary().ok()?,
+            with_count: u.arbitrary().ok()?,
+            role: u.arbitrary().ok()?,
+        },
+        11 => Command::RemovePageNumbers,
+        12 => Command::SetPageNumbering {
+            format: (*u
+                .choose(&[
+                    "decimal",
+                    "lowerRoman",
+                    "numberInDash",
+                    "arabicAbjad",
+                    "none",
+                ])
+                .ok()?)
+            .to_string(),
+            start_at: u.arbitrary().ok()?,
+        },
         8 => Command::InsertReference {
             bookmark: Some(name(u)?),
             at: None,
@@ -2349,6 +2372,9 @@ classify_variants! {
     SetPageColor { .. } => false,
     SetWatermark { .. } => false,
     InsertHorizontalLine => false,
+    InsertPageNumbers { .. } => true, // gen_reference_command (#1050)
+    RemovePageNumbers => true, // gen_reference_command (#1050)
+    SetPageNumbering { .. } => true, // gen_reference_command (#1050)
 }
 
 thread_local! {
@@ -3149,7 +3175,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 159;
+        const EXPECTED_VARIANT_COUNT: usize = 162;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

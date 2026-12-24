@@ -2,7 +2,7 @@
  * open a hand-written `.docx` through the File menu, click a cell on the
  * page canvas, read the selection overlay's line boxes. */
 import { expect, type Page } from '@playwright/test';
-import { settle } from './editor';
+import { openTab, settle } from './editor';
 
 export type Step = { kind: 'BLOCK'; idx: number } | { kind: 'CELL'; row: number; col: number };
 
@@ -104,4 +104,11 @@ export async function selectionBoxes(page: Page, n: number): Promise<Rect[]> {
             .map((r) => ({ x: r.left, y: r.top, w: r.width, h: r.height }))
             .sort((a, b) => a.y - b.y || a.x - b.x),
     );
+}
+
+/** Insert > Table at the caret: the square `cols` x `rows` of its grid. */
+export async function pickTableSize(page: Page, cols = 3, rows = 3): Promise<void> {
+    await openTab(page, 'Insert');
+    await page.getByRole('button', { name: 'Insert table' }).click();
+    await page.getByRole('menuitem', { name: `${cols} × ${rows} table`, exact: true }).click();
 }

@@ -116,6 +116,8 @@ mod format_commands;
 mod formula;
 /// Issue #865 — page borders and line numbers by command.
 mod page_decor_commands;
+/// Issue #1050 — Insert > Page Numbers.
+mod page_number_commands;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
@@ -1546,6 +1548,9 @@ pub struct Engine {
     /// for every selection-moving command except the ones that set it
     /// from geometry.
     caret_line_hint: LineHint,
+    /// Issue #1050 — the kind of page the last `InsertPageNumbers` went to,
+    /// for the journal.
+    numbered_role: engine::HeaderFooterRole,
     /// Epic #555 row 35 (cursor memo §10) — the selection before and
     /// after each undo step, keyed by [`UndoStack::current_step`]: Undo
     /// restores the step's `before`, Redo its `after`. Recorded by
@@ -1726,6 +1731,7 @@ fn assemble_engine(
         lazy_layout: LazyLayoutState::default(),
         caret_affinity: CaretAffinity::default(),
         caret_line_hint: LineHint::default(),
+        numbered_role: Default::default(),
         undo_carets: HashMap::new(),
         pending_announcements: Vec::new(),
         reported_missing: layout::MissingText::default(),
@@ -2451,6 +2457,22 @@ fn band_owner_block(page_paths: &[Vec<EngineBlockPath>], page: usize) -> Option<
             engine::PathStep::Block(n) => Some(*n),
             engine::PathStep::Cell { .. } => None,
         })
+}
+
+fn hf_role_to_bridge(role: engine::HeaderFooterRole) -> bridge::BridgeHfRole {
+    match role {
+        engine::HeaderFooterRole::Default => bridge::BridgeHfRole::Default,
+        engine::HeaderFooterRole::First => bridge::BridgeHfRole::First,
+        engine::HeaderFooterRole::Even => bridge::BridgeHfRole::Even,
+    }
+}
+
+fn hf_role_to_engine(role: bridge::BridgeHfRole) -> engine::HeaderFooterRole {
+    match role {
+        bridge::BridgeHfRole::Default => engine::HeaderFooterRole::Default,
+        bridge::BridgeHfRole::First => engine::HeaderFooterRole::First,
+        bridge::BridgeHfRole::Even => engine::HeaderFooterRole::Even,
+    }
 }
 
 /// The slot a laid-out page's band shows, in the model's terms.
@@ -5526,7 +5548,7 @@ fn reshape_resolved_fields(
                 field_layout::splice_block_fields(sb, bb);
             }
             let content_w = page.size.width - page.margins.left - page.margins.right;
-            if let Some(new_band) = build_header_footer_box(
+            if let Some(mut new_band) = build_header_footer_box(
                 &spliced,
                 content_w,
                 fonts,
@@ -5537,6 +5559,11 @@ fn reshape_resolved_fields(
                 Some(&rid),
                 None,
             ) {
+                for ((fresh, placed), sb) in
+                    new_band.blocks.iter_mut().zip(&band.blocks).zip(source)
+                {
+                    field_layout::band_block_to_source(fresh, placed, sb);
+                }
                 if is_header {
                     page.header = Some(new_band);
                 } else {
@@ -12207,6 +12234,16 @@ impl Engine {
             Command::SetPageColor { color } => self.do_set_page_color(color),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
+            Command::InsertPageNumbers {
+                area,
+                place,
+                with_count,
+                role,
+            } => self.do_insert_page_numbers(area, place, with_count, role),
+            Command::RemovePageNumbers => self.do_remove_page_numbers(),
+            Command::SetPageNumbering { format, start_at } => {
+                self.do_set_page_numbering(&format, start_at)
+            }
             Command::InsertField { at, kind } => self.do_insert_field(at, kind),
             Command::InsertToc { at, switches } => self.do_insert_toc(at, switches),
             Command::InsertFootnote { at } => self.do_insert_note(at, engine::NoteKind::Footnote),
@@ -16905,11 +16942,7 @@ impl Engine {
             area,
             rid,
             page,
-            role: match role {
-                engine::HeaderFooterRole::Default => bridge::BridgeHfRole::Default,
-                engine::HeaderFooterRole::First => bridge::BridgeHfRole::First,
-                engine::HeaderFooterRole::Even => bridge::BridgeHfRole::Even,
-            },
+            role: hf_role_to_bridge(role),
             linked,
             section_index: section_index as u32,
         })
@@ -18724,6 +18757,8 @@ impl Engine {
             line_numbering: section
                 .line_numbering
                 .map(page_decor_commands::line_numbering_to_bridge),
+            page_number_format: section.page_num.format.token().to_owned(),
+            page_number_start: section.page_num.start,
             mirror_margins: self.undo.current().settings.mirror_margins,
         })
     }
@@ -20688,11 +20723,7 @@ impl Engine {
             Some(slot) => (
                 slot.section_block
                     .min(self.undo.current().block_count().saturating_sub(1)),
-                match slot.role {
-                    bridge::BridgeHfRole::Default => engine::HeaderFooterRole::Default,
-                    bridge::BridgeHfRole::First => engine::HeaderFooterRole::First,
-                    bridge::BridgeHfRole::Even => engine::HeaderFooterRole::Even,
-                },
+                hf_role_to_engine(slot.role),
             ),
             None => {
                 let target_y = Some(self.lazy_layout.min_target_y * self.scale());
@@ -21009,14 +21040,7 @@ impl Engine {
             reference's section but never re-anchors (no band slot). */
             StoryTarget::Note { section_block, .. }
             | StoryTarget::TextBox { section_block, .. } => (*section_block, None),
-            StoryTarget::Body => {
-                let block = self
-                    .selection
-                    .as_ref()
-                    .and_then(|s| bridge_to_engine_path(s.caret.path.clone()).last_block_index())
-                    .unwrap_or(0);
-                (block, None)
-            }
+            StoryTarget::Body => (self.caret_top_block(), None),
         }
     }
 
@@ -26174,6 +26198,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
@@ -27079,6 +27104,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
@@ -27151,6 +27177,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
@@ -27214,6 +27241,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
@@ -27359,6 +27387,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
@@ -28079,6 +28108,7 @@ mod tests {
                 lazy_layout: LazyLayoutState::default(),
                 caret_affinity: CaretAffinity::default(),
                 caret_line_hint: LineHint::default(),
+                numbered_role: Default::default(),
                 undo_carets: HashMap::new(),
                 pending_announcements: Vec::new(),
                 reported_missing: layout::MissingText::default(),
@@ -31876,6 +31906,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
@@ -37257,6 +37288,11 @@ mod ribbon_command_tests;
 /// Issues #860 / #1007 — the same commands over a real package or a layout.
 #[cfg(test)]
 mod page_marks_edit_tests;
+
+/// Issue #1050 — Insert > Page Numbers; issue #1051 — page numbers without
+/// a stored text.
+#[cfg(test)]
+mod page_number_commands_tests;
 /// Issue #191 — cropped, turned and mirrored pictures from the opened file to
 /// the display list, the PDF, the reported rects and the saved file.
 #[cfg(test)]

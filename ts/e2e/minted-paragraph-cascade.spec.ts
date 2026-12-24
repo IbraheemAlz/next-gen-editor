@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, documentText, settle } from './helpers/editor';
+import { pickTableSize } from './helpers/tables';
 
 /* Issue #560 — paragraphs the ENGINE creates (an inserted table's cells
  * and the paragraph after it) take the document's style cascade when they
@@ -54,7 +55,7 @@ test('an inserted table lays out the same before and after save + reopen', async
     const input = page.locator(INPUT);
     await input.focus();
     await page.keyboard.press('Control+End');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(mirror.locator('td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     const firstRow = await caretY(page);

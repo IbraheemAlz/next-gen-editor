@@ -2366,7 +2366,7 @@ fn emit_paragraph_text(
                 pen += run_advance(run);
                 continue;
             }
-            let src = RunSource::body(para, text, line, run, res.stack);
+            let src = RunSource::body(text, line, run, res.stack);
             pen += show_run(content, page_h, run, &src, line_x + pen, baseline, res);
         }
     }

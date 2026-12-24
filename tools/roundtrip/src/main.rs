@@ -50,6 +50,7 @@ mod package_families;
 mod package_rows;
 mod page_decor;
 mod page_marks;
+mod page_numbers;
 mod page_setup;
 mod paragraph_format;
 mod paragraph_spacing;
@@ -543,6 +544,8 @@ fn run_default() -> Result<()> {
     `styles.xml` changes only where one is first used or edited. */
     char_styles::run_character_styles_roundtrip()?;
 
+    /* Step 317 — issues #1050 / #1051: page numbers. */
+    page_numbers::run_page_numbers_roundtrip()?;
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;
 

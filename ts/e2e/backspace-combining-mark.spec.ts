@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { bandBox, pageCard } from './helpers/bands';
 import { boot, ribbonTool, settle } from './helpers/editor';
+import { pickTableSize } from './helpers/tables';
 
 /* Issue #776 (oracle row J4) — Backspace right after a letter and its
  * combining marks deletes the LAST mark alone, the next press the bare
@@ -132,7 +133,7 @@ test('the arrows, Delete and Ctrl+Backspace still step whole clusters and words'
 
 test('the same in a table cell and in a header', async ({ page }) => {
     await empty(page);
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     const cell = page.locator('.a11y-mirror td[role="gridcell"]').first();
     await expect(cell).toHaveCount(1);
     await page.locator('textarea[data-nge-hidden-input]').focus();

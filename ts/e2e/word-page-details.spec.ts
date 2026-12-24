@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 import { bandBox, pageCard } from './helpers/bands';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { saveThroughFileMenu } from './helpers/review';
@@ -164,7 +164,7 @@ for (const exact of [true, false]) {
         await expect.poll(() => documentText(page)).toContain('Start\nSecond');
 
         /* Page Setup shows the inch and leaves it exact. */
-        await page.getByRole('button', { name: 'Margins', exact: true }).click();
+        await (await ribbonTool(page, 'Layout', 'Margins')).click();
         await page.getByRole('menuitem', { name: /^Custom Margins/ }).click();
         const dialog = page.getByRole('dialog', { name: 'Page Setup' });
         await expect(dialog.getByLabel('Top')).toHaveValue('1');
