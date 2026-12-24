@@ -264,6 +264,7 @@ fn review_mode_records_the_move() {
         let mut e = open(&source);
         track(&mut e, true);
         edit(&mut e);
+        track(&mut e, false);
         let place = if in_header { HEADER } else { BODY };
         let [disk, ..] = EXTERNAL_PICTURES;
         let (_, there) = links(&before, place, disk);
