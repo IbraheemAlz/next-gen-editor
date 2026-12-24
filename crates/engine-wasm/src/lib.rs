@@ -89,6 +89,7 @@ mod live_place;
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
 mod missing_glyphs;
+mod note_nav;
 mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
@@ -5066,6 +5067,7 @@ fn layout_story_blocks_cut(
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
+                let para = &*cell_breaks::in_story(para);
                 /* Issue #80 — inline IME preview inside the note being
                 edited. The composition's `at` path is STORY-rooted
                 (`Block(i)` = the note body's i-th block); the caller
@@ -5883,6 +5885,7 @@ fn lay_out_header_footer_box(
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
+                let para = &*cell_breaks::in_story(para);
                 /* Issue #72 — inline IME preview inside a band. The
                 composition's `at` path is STORY-rooted (`Block(i)` =
                 the part's i-th block); splice exactly like the body
@@ -6888,6 +6891,7 @@ fn layout_table_box_uncached(
             closed: false,
             spaced: format.is_spaced(),
             changed: !row.props.revisions.is_empty(),
+            repeated: false,
         });
     }
 
@@ -11042,6 +11046,7 @@ fn build_a11y_nodes_of<'b>(
     for (i, b) in blocks.into_iter().enumerate() {
         push_a11y_block(&mut out, i, b, dirs, scope);
     }
+    cell_breaks::read_nodes(&mut out);
     out
 }
 
@@ -12346,6 +12351,7 @@ impl Engine {
             Command::InsertColumnBreak => self.do_insert_column_break(),
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
             Command::GoToChange { to } => self.do_go_to_change(to),
+            Command::GoToNote => self.do_go_to_note(),
             Command::ResolveSelectedChanges { accept, changes } => {
                 self.do_resolve_selected_changes(accept, changes)
             }
@@ -17983,6 +17989,9 @@ impl Engine {
             Ok(g) => g,
             Err(e) => return *e,
         };
+        if let Some(evt) = self.follow_note_mark(&geom, at) {
+            return evt;
+        }
         let (lo, hi) = self.unit_range_at(&geom, at, SelectionUnit::Word);
         self.select_unit_range(lo, hi, SelectionUnit::Word)
     }
@@ -20343,8 +20352,9 @@ impl Engine {
     /// `Command::InsertFootnote` / `Command::InsertEndnote` (issue #80)
     /// — splice a reference at `at`, mint the story, then enter it so
     /// typing lands in the note. One undo step (the insert); entering
-    /// is caret state. Body paragraphs only — the story gate rejects a
-    /// story caret, table cells are a follow-up (notes inside tables).
+    /// is caret state. The body's text, a table cell's at any depth too
+    /// (issue #131); the story gate rejects a story caret, as Word greys the
+    /// tool in a header, a note and a text box.
     fn do_insert_note(&mut self, at: BridgeLogicalPos, kind: engine::NoteKind) -> Event {
         let what = match kind {
             engine::NoteKind::Footnote => "footnote",
@@ -20354,12 +20364,6 @@ impl Engine {
             return Event::error_kind(
                 bridge::ErrorKind::InStory,
                 format!("Insert {what}: notes can only be inserted from the document body"),
-            );
-        }
-        if at.path.steps.len() != 1 {
-            return Event::error_kind(
-                bridge::ErrorKind::InTableCell,
-                format!("Insert {what}: notes inside table cells aren't supported yet"),
             );
         }
         /* Issue #512 - the position is validated AND snapped by the shared
@@ -21017,7 +21021,8 @@ impl Engine {
     ) -> String {
         let doc = self.undo.current();
         let new_rid = doc.fresh_hf_rid();
-        let seed = vec![engine::Block::Paragraph(doc.new_paragraph())];
+        let (doc, empty) = doc.with_paragraph_styled(if is_header { "Header" } else { "Footer" });
+        let seed = vec![engine::Block::Paragraph(empty)];
         let with_part = if is_header {
             doc.with_updated_header_part(&new_rid, seed)
         } else {
@@ -22935,7 +22940,10 @@ impl Engine {
         picture has no plain-text form: `plain` leaves its U+FFFC sentinel
         out (it travels in `html`). */
         let targets = self.format_targets_in(&doc, &start, &end);
-        let plain = doc.targets_plain_text(&targets);
+        let source = self.undo.current();
+        /* Issue #238 — a reference copies as the number the page shows. */
+        let labels = || self.painted_note_markers(source);
+        let plain = doc.targets_plain_text_with(&targets, &labels);
         /* Issue #617 — both rich flavours are written from ONE slice, over
         the very targets the plain text reads: the covered paragraphs, a
         table by the rows (or the rectangle) the selection covers, nested
@@ -22949,7 +22957,6 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
-        let source = self.undo.current();
         /* Issue #968 — a shape, a chart, a text box, a form field as the
         `.docx` markup of the story they stand in. */
         let from = self.active_story.package_part();
@@ -22957,7 +22964,7 @@ impl Engine {
         /* Issue #1086 — the notes it refers to. */
         let notes = source.copied_notes(&block_slice, false);
         let engine::html::ClipboardHtml { html, media } =
-            engine::html::to_clipboard_html_with(&block_slice, source, &objects, &notes);
+            engine::html::to_clipboard_html_with(&block_slice, source, &objects, &notes, &labels);
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
         let whole = doc.slice_with_hidden(&targets, &block_slice);
         let all = whole.as_deref().unwrap_or(&block_slice);
@@ -22965,7 +22972,7 @@ impl Engine {
         let hides = whole.is_some() || engine::html::CopiedNote::say_more(&all_notes, &notes);
         let own_html = hides.then(|| {
             let objects = objects.with_hidden_text();
-            engine::html::to_clipboard_html_with(all, source, &objects, &all_notes).html
+            engine::html::to_clipboard_html_with(all, source, &objects, &all_notes, &labels).html
         });
         let media = media
             .into_iter()
@@ -29066,8 +29073,9 @@ mod tests {
 
     /// Recorded on this change via `--nocapture` (issue #130). Issue #702
     /// — a word that fits only without its trailing space no longer wraps;
-    /// was `0xfb3118be9b2a6c44`.
-    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0xa3d1b562f5270883;
+    /// was `0xfb3118be9b2a6c44`. Issue #1069 — a new note is in Footnote
+    /// Text, 10 pt; was `0xa3d1b562f5270883`.
+    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0x6fc7f6cb1c2b6742;
 
     /* ================================================================
     Issue #129 — `<w:numRestart w:val="eachPage"/>` footnote numbering.
@@ -29091,7 +29099,7 @@ mod tests {
 
     /// Two pages (a FORM FEED ends page 1), two footnotes per page, the
     /// document-level footnote props restarting `eachPage`.
-    fn each_page_restart_doc(restart: engine::NoteNumRestart) -> Engine {
+    pub(super) fn each_page_restart_doc(restart: engine::NoteNumRestart) -> Engine {
         let mut d = DocumentTree::from_text("Page one body text.\u{000C}");
         d.blocks.push_back(para_of(
             "Page two body text.",
@@ -29164,8 +29172,9 @@ mod tests {
         );
     }
 
-    /// Recorded on this change via `--nocapture` (issue #129).
-    const PINNED_NOTE_EACH_PAGE: u64 = 0xa21954d2c06ba3bc;
+    /// Recorded on this change via `--nocapture` (issue #129). Issue #1069
+    /// — a new note is in Footnote Text, 10 pt; was `0xa21954d2c06ba3bc`.
+    const PINNED_NOTE_EACH_PAGE: u64 = 0xb4635dba41a370a8;
 
     /// Continuous stays the default: the same document numbers 1–4, and
     /// no relabelling pass runs (the rule table is empty).
@@ -29409,7 +29418,7 @@ mod tests {
         flush onto multiple fresh pages past the body's single page. */
         let long_text =
             "Sphinx of black quartz, judge my vow; pack my box with five dozen liquor jugs. "
-                .repeat(120);
+                .repeat(240);
         let typed = engine.do_insert_text_interactive(caret, long_text);
         assert!(matches!(typed, Event::SelectionChanged { .. }), "{typed:?}");
         let exited = engine.do_exit_header_footer();
@@ -35347,20 +35356,12 @@ mod tests {
             }
         }
         let mut engine = test_engine_with_doc(five_heading_doc());
-        let cell = BridgeLogicalPos {
-            path: BridgeBlockPath {
-                steps: vec![
-                    bridge::PathStep::Block { idx: 0 },
-                    bridge::PathStep::Cell { row: 0, col: 0 },
-                    bridge::PathStep::Block { idx: 0 },
-                ],
-            },
-            offset: 0,
-        };
+        engine.do_insert_note(bpos_top(0, 0), engine::NoteKind::Footnote);
         assert_eq!(
-            kind_of(engine.do_insert_note(cell, engine::NoteKind::Footnote)),
-            Some(K::InTableCell)
+            kind_of(engine.do_insert_note(bpos_top(0, 0), engine::NoteKind::Footnote)),
+            Some(K::InStory)
         );
+        engine.do_exit_header_footer();
         assert_eq!(
             kind_of(engine.do_insert_toc(bpos_top(99, 0), bridge::TocSwitches::default())),
             Some(K::UnsupportedHere)
@@ -37225,6 +37226,30 @@ mod a11y_object_tests;
 /// footer bands: numbering, band placement, a11y, HTML export.
 #[cfg(test)]
 mod note_container_tests;
+
+/// Issue #131 — notes referred to from table cells.
+#[cfg(test)]
+mod cell_note_tests;
+
+/// Issue #930 — page breaks in headers, footers, notes and text boxes.
+#[cfg(test)]
+mod story_break_tests;
+
+/// Issue #238 — a copy and an export number the notes as the page does.
+#[cfg(test)]
+mod note_label_tests;
+
+/// Issue #133 — between a reference and its note.
+#[cfg(test)]
+mod note_nav_tests;
+
+/// Issue #1069 — new headers, footers and notes have Word's styles.
+#[cfg(test)]
+mod story_style_tests;
+
+/// Issue #216 — the mirror's patches for notes and text boxes in cells.
+#[cfg(test)]
+mod a11y_region_tests;
 
 /// Issues #317 / #181 / #141 — the `#[ignore]`d whole-corpus note-band
 /// probe (one `.docx` per process, driven by `NGE_PROBE_FILE`).

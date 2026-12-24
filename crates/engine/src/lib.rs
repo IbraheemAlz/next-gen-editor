@@ -2023,6 +2023,11 @@ pub struct NoteAnchor {
     pub id: u32,
 }
 
+/// What the references to the notes show: the numbers of document order
+/// ([`DocumentTree::note_markers`]) or the ones on the pages (issue #238). A
+/// walk over the document, so asked only once a reference is written.
+pub type NoteLabels<'a> = &'a dyn Fn() -> std::collections::HashMap<NoteAnchor, String>;
+
 /// Issue #278 — the story container a note reference sits in. The
 /// numbering walk visits every container that paints; consumers that
 /// care (the a11y mirror, tests) key on it.
@@ -9296,7 +9301,7 @@ impl DocumentTree {
     /// is spliced into the paragraph at `pos` and a fresh story — one
     /// paragraph opening with the self-mark and a space, Word's empty-note
     /// shape — is created. Returns the new tree and the minted id. `pos`
-    /// must address a paragraph (the caller gates table cells).
+    /// must address a paragraph, in a table cell too.
     pub fn insert_note_at(&self, pos: LogicalPos, kind: NoteKind) -> (Self, u32) {
         let id = self.fresh_note_id(kind);
         let mut blocks = self.blocks.clone();
@@ -9325,23 +9330,18 @@ impl DocumentTree {
         if let Some(e) = edit {
             next.remap_text_edit_record(&target, e);
         }
-        /* Word styles note bodies `FootnoteText` / `EndnoteText`; adopt
-        the style when the document defines it so the body picks up the
-        smaller size the template intends. Issue #560 — through the
-        cascade: the body lays out with the style's paragraph properties
-        now, not only after save + reopen. */
+        /* Word styles note bodies `FootnoteText` / `EndnoteText`. Issue
+        #560 — through the cascade: the body lays out with the style's
+        paragraph properties now, not only after save + reopen. */
         let style_id = match kind {
             NoteKind::Footnote => "FootnoteText",
             NoteKind::Endnote => "EndnoteText",
         };
+        let (next, empty) = next.with_paragraph_styled(style_id);
         let mut body_para = Paragraph {
             text: format!("{}{}", '\u{FFFC}', ' '),
             dirty: true,
-            ..self.new_paragraph_in_style(
-                self.styles
-                    .contains_key(style_id)
-                    .then(|| style_id.to_string()),
-            )
+            ..empty
         };
         body_para.inline_objects.push(InlineObject {
             at: 0,
@@ -13105,7 +13105,7 @@ impl DocumentTree {
         {
             return String::new();
         }
-        self.targets_text(&self.range_targets(&start, &end), true)
+        self.targets_text(&self.range_targets(&start, &end), None)
     }
 
     /* ============================================================
