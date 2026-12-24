@@ -7017,6 +7017,7 @@ impl<'t> TablePlan<'t> {
             cells: cells_out.into(),
             header: props.header,
             cant_split: stays_whole(&props),
+            keep_next: keeps_with_next(row),
             source_row: ri as u32,
             first_paragraph: 0,
             exact_height,
@@ -7105,6 +7106,18 @@ impl<'t> TablePlan<'t> {
 /// an exact height (only a row that may grow can continue).
 fn stays_whole(row: &engine::RowFormat) -> bool {
     row.cant_split || matches!(row.height, Some(engine::RowHeight::Exact { .. }))
+}
+
+/// Issue #156 — whether the row stays on the page of the next one: "Keep with
+/// next" of the first paragraph in it (that of a cell merged from above is not
+/// shown).
+fn keeps_with_next(row: &engine::TableRow) -> bool {
+    let covered = |c: &&engine::TableCell| c.props.v_merge == engine::VMergeRole::Continue;
+    let first = row.cells.iter().find(|c| !covered(c)).or(row.cells.first());
+    let first = first.and_then(|c| c.blocks.first());
+    first
+        .and_then(engine::Block::as_paragraph)
+        .is_some_and(|p| p.props.keep_next_on())
 }
 
 /// Audit gap A.M8 — autofit two-pass column distribution.
@@ -37452,6 +37465,8 @@ mod table_place_tests;
 /// Issue #1053 — cells merged over several rows.
 #[cfg(test)]
 mod merged_cell_layout_tests;
+#[cfg(test)]
+mod table_page_break_tests;
 
 /// Issue #558 — the default character style formats runs naming none
 /// (spans, the paragraph mark, the caret read-back, layout).

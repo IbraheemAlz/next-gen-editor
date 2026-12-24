@@ -1360,6 +1360,9 @@ pub struct TableRowBox {
     /// flag. The layout pass also sets it for `<w:trHeight
     /// w:hRule="exact">` rows: an exact-height row never breaks.
     pub cant_split: bool,
+    /// Issue #156 — the row stays on the page of the next one: its first
+    /// paragraph says "Keep with next".
+    pub keep_next: bool,
     /// Issue #91 — index of the model row (`engine::Table::rows`) this
     /// box renders. Equal to the row's position in an unsplit table; a
     /// continuation fragment re-bases its rows and a repeated header

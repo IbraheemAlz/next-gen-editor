@@ -74,6 +74,7 @@ fn table(rng: &mut Rng, rows: usize, notes: &mut Notes) -> TableBox {
         let mut b = row(cells);
         b.header = r < headers;
         b.cant_split = rng.below(8) == 0;
+        b.keep_next = rng.below(4) == 0;
         b.source_row = r as u32;
         b.border_opening = 0.5;
         b.border_closing = 0.75;
@@ -119,16 +120,16 @@ fn paginate(blocks: &[LayoutBlock], page: f32, notes: &Notes) -> (Vec<PageBox>, 
     (pages, format!("{notes:?}"))
 }
 
-/// Whether a reader sees something of the rows of each table on `page` (a
-/// page can hold the copies of its heading rows alone: issue #157).
+/// Whether a reader sees something of the rows of each table on `page`, beside
+/// the copies of its heading rows (issue #157).
 fn shows_its_rows(page: &PageBox) -> bool {
     let mut tables = page.blocks.iter().filter_map(LayoutBlock::as_table);
     tables.all(|t| {
-        let mut rows = t.rows.iter().filter(|row| !row.repeated).peekable();
+        let mut rows = t.rows.iter().filter(|row| !row.repeated);
         let shows = |c: &TableCellBox| {
             c.v_merge != VMergeRole::Continue && crate::table_split::shows(&c.content)
         };
-        rows.peek().is_none() || rows.any(|row| row.cells.iter().any(shows))
+        rows.any(|row| row.cells.iter().any(shows))
     })
 }
 

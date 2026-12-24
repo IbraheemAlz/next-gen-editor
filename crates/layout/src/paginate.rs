@@ -35,6 +35,7 @@ use crate::table_merge::{
 };
 use crate::table_split::{
     CutNotes, RowSplit, SplitRule, cut_depths, cut_with_notes, restack_rows, split_row_in_cells,
+    table_parts,
 };
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use engine::{ColumnLayout, ColumnSpec};
@@ -45,9 +46,11 @@ use std::sync::Arc;
 mod flow_point;
 mod note_columns;
 mod page_valign;
+mod table_cut;
 mod table_rest;
 pub use flow_point::{FlowPoint, renumber_paragraphs};
 use note_columns::NoRoom;
+use table_cut::TableFit;
 
 #[path = "column_balance.rs"]
 mod column_balance;
@@ -1686,7 +1689,7 @@ impl<'r> Paginator<'r> {
                         return None;
                     }
                 }
-                self.push_table_split(t, after)
+                self.push_table_split(t, Vec::new(), after)
             }
         }
     }
@@ -2877,22 +2880,22 @@ impl<'r> Paginator<'r> {
     /// does not fit where it lands (the rest of the page, or a fresh
     /// one). The decisions, in order:
     ///
-    /// 1. **Fit units.** Rows are grouped into indivisible units (a
-    ///    vertical merge is one unit) and run through the #80 deadline
+    /// 1. **Fit units.** Rows are grouped into units (the rows a vertical
+    ///    merge ties together are one) and run through the #80 deadline
     ///    fitter, so a row's footnotes reserve band space when it lands
     ///    and a row whose note cannot fit moves on.
-    /// 2. **Split inside the first row that does not fit** (issue #155,
-    ///    Word's default "allow row to break across pages"): when it is a
-    ///    single body row that is not `<w:cantSplit>` and every cell with
+    /// 2. **Split inside the first unit that does not fit** (issue #155,
+    ///    Word's default "allow row to break across pages"; issue #168 for
+    ///    merged rows): when it is not `<w:cantSplit>` and every cell with
     ///    content keeps at least a line here, its first lines stay on this
     ///    page and the rest continues under the repeated headers — see
-    ///    [`Self::negotiate_row_split`] (footnotes negotiated first).
+    ///    [`Self::cut_unit`] (footnotes negotiated first).
     ///    Otherwise **split at a unit boundary** when at least one body
     ///    row fits under the header rows: the head stays here, the tail — the
     ///    header rows cloned on top (`<w:tblHeader>` repeat), then the
     ///    remaining rows — re-enters the flow on the next column / page.
-    ///    The row that did not fit moves whole: `<w:cantSplit>`, a merge
-    ///    group, or a row one of whose cells cannot place a line here.
+    ///    The unit that did not fit moves whole, and the rows in front of it
+    ///    that keep with the next one with it ([`Self::kept_from`]).
     /// 3. **No body row fits on a page that already holds content**: the
     ///    whole table moves (with a keep-with-next chain ending before
     ///    it), exactly the pre-#91 behaviour.
@@ -2909,7 +2912,15 @@ impl<'r> Paginator<'r> {
     /// loop (never pushed recursively) and is built by MOVING the rows
     /// that did not land: a table of N rows over P pages used to deep-clone
     /// its remainder about three times per page.
-    fn push_table_split(&mut self, table: TableBox, after: f32) -> Option<Repush> {
+    ///
+    /// Issue #157 — `copies`: the heading rows this page does without, for the
+    /// next one.
+    fn push_table_split(
+        &mut self,
+        table: TableBox,
+        copies: Vec<TableRowBox>,
+        after: f32,
+    ) -> Option<Repush> {
         let fresh = self.cur_blocks.is_empty();
         if table.rows.is_empty() {
             self.place_atomic(LayoutBlock::Table(table), after);
@@ -2917,6 +2928,10 @@ impl<'r> Paginator<'r> {
         }
         let budget = self.body_budget();
         let lead_headers = table.rows.iter().take_while(|r| r.header).count();
+        let repeat = match lead_headers {
+            0 => copies,
+            n => table.rows[..n].to_vec(),
+        };
         let units = row_units(&table.rows);
         /* Issue #666 — the fitter stops at the first unit that does not
         fit, so only the units up to it (included) are built: the note
@@ -2938,27 +2953,29 @@ impl<'r> Paginator<'r> {
                 break;
             }
         }
+        let fit = TableFit {
+            table: &table,
+            headers: lead_headers,
+            units: &units,
+            items: &items,
+            budget,
+            fresh,
+        };
         let mut plan = self.fit_items(&items, budget, fresh);
         let by_height = items.iter().take_while(|it| it.bottom <= budget).count();
         /* Issue #160 — the last unit fits by its height, but one of its notes
-        cannot even begin here: its lines stay as far as theirs do. Rows that
-        stay together move on, and are parted on a page of their own. */
+        cannot even begin here: its lines stay as far as theirs do. */
         if let Some(k) = plan.count.checked_sub(1).filter(|&k| k < by_height)
             && plan.leaves_a_note_out()
         {
             let above = self.fit_items(&items[..k], budget, fresh);
-            if let Some((s, split, cut_plan)) =
-                self.negotiate_row_split(&table, &units, &items, &above, k, budget, fresh)
-            {
-                self.commit_plan(cut_plan);
-                let repeat = table.rows[..lead_headers].to_vec();
-                let parts = Some((split.head, split.tail));
-                return self.emit_table_fragments(table, s + 1, parts, repeat, false, after);
+            if let Some(cut) = self.cut_unit(&fit, &above, k) {
+                return self.place_cut(table, repeat, cut, after);
             }
             let (s, e) = units[k];
             let alone = fresh && s <= lead_headers;
             if alone && e > s + 1 {
-                return self.push_table_split_fresh(table, lead_headers, &units, s, after);
+                return self.push_table_split_fresh(table, lead_headers, repeat, &units, s, after);
             }
             if !alone && (e > s + 1 || table.rows[s].cant_split) {
                 plan = above;
@@ -2968,22 +2985,21 @@ impl<'r> Paginator<'r> {
         by height as well as by the plan: the fresh-page note waiver can
         force an over-height first unit into the plan (#160). */
         let first_out = plan.count.min(by_height);
-        if first_out < units.len()
-            && let Some((s, split, cut_plan)) =
-                self.negotiate_row_split(&table, &units, &items, &plan, first_out, budget, fresh)
-        {
-            self.commit_plan(cut_plan);
-            let repeat = table.rows[..lead_headers].to_vec();
-            return self.emit_table_fragments(
-                table,
-                s + 1,
-                Some((split.head, split.tail)),
-                repeat,
-                false,
-                after,
-            );
+        let mut stay = first_out;
+        if first_out < units.len() {
+            let kept = self.kept_from(&fit, first_out);
+            let unit_keeps = kept.is_some() && table.rows[units[first_out].1 - 1].keep_next;
+            if !unit_keeps && let Some(cut) = self.cut_unit(&fit, &plan, first_out) {
+                return self.place_cut(table, repeat, cut, after);
+            }
+            /* Issue #156 — the rows in front of it that keep with the next
+            one go along. */
+            if let Some(from) = kept.filter(|&from| from < first_out) {
+                plan = self.fit_items(&items[..from], budget, fresh);
+                stay = from;
+            }
         }
-        let fitted_rows = first_out.checked_sub(1).map_or(0, |k| units[k].1);
+        let fitted_rows = stay.checked_sub(1).map_or(0, |k| units[k].1);
         if fitted_rows >= table.rows.len() {
             /* Everything fits with its notes (a caller re-routed a table
             that only overran by its note reservation, now resolved by
@@ -2994,7 +3010,6 @@ impl<'r> Paginator<'r> {
         }
         if fitted_rows > lead_headers {
             self.commit_plan(plan);
-            let repeat = table.rows[..lead_headers].to_vec();
             return self.emit_table_fragments(table, fitted_rows, None, repeat, false, after);
         }
         if !fresh {
@@ -3003,98 +3018,7 @@ impl<'r> Paginator<'r> {
             chain travels with it — issue #87). */
             return self.advance_with_keep_chain(LayoutBlock::Table(table), after);
         }
-        self.push_table_split_fresh(table, lead_headers, &units, fitted_rows, after)
-    }
-
-    /// Issue #155 — Word's default "allow row to break across pages": the
-    /// first unit that does not land whole (`units[k]`) is, when it is a
-    /// single splittable body row (not `<w:cantSplit>`, not a header, not
-    /// part of a vertical-merge group — groups move as units, #91), cut at
-    /// a line boundary so its first lines stay on this page. Returns the
-    /// cut row's index (every row before it stays whole), its two parts and
-    /// the note plan to commit — or `None` for "move the row whole" (the
-    /// caller's pre-#155 paths).
-    ///
-    /// The part left here is negotiated against the footnote band before
-    /// the cut is chosen (#160): [`cut_with_notes`] takes the deepest cut
-    /// whose notes, with those of every unit above it, stand here whole. The
-    /// lines below a note give way to it, as those of a paragraph do.
-    ///
-    /// The cut is only taken when every cell with content keeps at least
-    /// one line here ([`SplitRule::EveryCell`]) and something really
-    /// continues (a row that overruns only by its `<w:trHeight>` floor
-    /// moves whole). The fresh-page waiver is never used for the part
-    /// itself: a part that cannot fit with its notes falls back to the
-    /// existing paths ([`Self::push_table_split_fresh`] owns the waiver).
-    ///
-    /// Termination: a binary search over the line ends of the row; finding
-    /// nothing is the nominal "move the row whole" outcome, not a
-    /// degradation — the paths it falls back to report their own.
-    #[allow(clippy::too_many_arguments)]
-    fn negotiate_row_split(
-        &self,
-        table: &TableBox,
-        units: &[(usize, usize)],
-        items: &[FlowItem],
-        plan: &FitPlan,
-        k: usize,
-        budget: f32,
-        fresh: bool,
-    ) -> Option<(usize, RowSplit, FitPlan)> {
-        let (s, e) = units[k];
-        let row = &table.rows[s];
-        let lead_headers = table.rows.iter().take_while(|r| r.header).count();
-        if e != s + 1 || s < lead_headers || row.header || row.cant_split {
-            return None;
-        }
-        /* A note split above closed the band: nothing more lands here. */
-        if plan.count == k && plan.cuts_a_note() {
-            return None;
-        }
-        let used = k.checked_sub(1).map_or(0.0, |i| {
-            items[i].bottom - table.rows[units[i].1 - 1].closing_room()
-        });
-        /* Start from the room the notes already reserved above leave. */
-        let reserved = if plan.count == k {
-            self.reserved_by(plan)
-        } else {
-            0.0
-        };
-        /* The waiver may cover a unit above the part, never the part. */
-        let waive = fresh && k > 0;
-        let avail = budget - used - reserved;
-        if avail <= 0.0 {
-            return None;
-        }
-        let part = |avail: f32| {
-            let split = split_row_in_cells(row, avail, SplitRule::EveryCell, self.gap_rule);
-            let Some(split) = split.filter(|s| s.head.size.height > 0.0) else {
-                return CutNotes::TooHigh;
-            };
-            let mut fit = items[..k].to_vec();
-            fit.push(FlowItem {
-                bottom: used + split.head.size.height,
-                anchors: anchors_in_row(&split.head),
-            });
-            self.fit_items(&fit, budget, waive).of_cut(fit.len(), split)
-        };
-        let goes_on = |cut: &(RowSplit, FitPlan)| cut.0.tail.is_some();
-        let (split, plan) = match part(avail) {
-            CutNotes::TooHigh => return None,
-            CutNotes::Whole(cut) => goes_on(&cut).then_some(cut)?,
-            /* The notes ask for a shorter part. */
-            CutNotes::LastGoesOn(_) | CutNotes::TooDeep => cut_with_notes(
-                &cut_depths(std::slice::from_ref(row), avail),
-                |depth| match part(depth) {
-                    CutNotes::Whole(cut) | CutNotes::LastGoesOn(cut) if !goes_on(&cut) => {
-                        CutNotes::TooDeep
-                    }
-                    cut => cut,
-                },
-                |next, whole| next.1.notes.len() > whole.1.notes.len(),
-            )?,
-        };
-        Some((s, split, plan))
+        self.push_table_split_fresh(table, lead_headers, repeat, &units, fitted_rows, after)
     }
 
     /// Issue #91 — step (4) of [`Self::push_table_split`]: a fresh page
@@ -3111,14 +3035,14 @@ impl<'r> Paginator<'r> {
     ///   the rows of the group that fit, then the next one continued inside
     ///   its cells at a line boundary; what is merged across the cut goes on
     ///   below it ([`part_rows`]) — the header rows stay above the head
-    ///   fragment and repeat above the tail. A single row gets here only when
+    ///   fragment and repeat above the tail. They get here only when
     ///   the #155 cut (step 2 of [`Self::push_table_split`]) declined:
     ///   some cell cannot place a line even here, or the part's notes do
     ///   not fit without the fresh-page waiver — so ANY cell progressing
     ///   is accepted ([`SplitRule::AnyCell`]).
-    /// - **That row is `<w:cantSplit>` but fits a page without the
-    ///   headers**: the #87 release rule — the headers stay on this page
-    ///   and the continuation drops the repeat, so it strictly shrinks.
+    /// - **That row has room on a page without the headers**: copies of them
+    ///   give way on this page alone (issue #157), the header rows themselves
+    ///   stay here.
     /// - **That row is taller than a page and `<w:cantSplit>`, or no cell
     ///   can place a single line**: placed atomically under the headers,
     ///   clipping (`OversizeLine`); the rest of the table continues, the
@@ -3127,6 +3051,7 @@ impl<'r> Paginator<'r> {
         &mut self,
         mut table: TableBox,
         lead_headers: usize,
+        repeat: Vec<TableRowBox>,
         units: &[(usize, usize)],
         fitted_rows: usize,
         after: f32,
@@ -3137,8 +3062,10 @@ impl<'r> Paginator<'r> {
             .map(|r| r.size.height)
             .sum();
 
+        let copies = table.rows.iter().take_while(|r| r.repeated).count();
+
         /* The header rows do not all fit on a page of their own. */
-        if fitted_rows < lead_headers {
+        if fitted_rows < lead_headers && copies == 0 {
             let cut = if fitted_rows > 0 {
                 fitted_rows
             } else {
@@ -3162,17 +3089,28 @@ impl<'r> Paginator<'r> {
             self.place_atomic(LayoutBlock::Table(table), after);
             return None;
         };
-        let repeat = table.rows[..lead_headers].to_vec();
 
         /* A merge group, or one row, taller than the room a fresh page has
         under the header rows: cut where the notes above the cut have their
         room (issue #160). When not even its first lines have it, the waiver
         decides. */
         let gap = self.gap_rule;
+        let has_room = |avail: f32| {
+            let near = table_cut::rows_near(&table.rows[s..e], avail);
+            part_rows(
+                &mut table.rows[s..s + near].to_vec(),
+                0..near,
+                avail,
+                gap,
+                false,
+            )
+            .is_some()
+        };
+        let room_alone = lead_headers > 0 && !has_room(avail) && has_room(budget);
         let (depth, plan) = self
             .fresh_part_with_notes(&table, lead_headers, s..e, avail)
             .unwrap_or((avail, None));
-        if let Some(cut) = part_rows(&mut table.rows, s..e, depth, gap) {
+        if let Some(cut) = part_rows(&mut table.rows, s..e, depth, gap, false) {
             if let Some(plan) = plan {
                 self.commit_plan(plan);
             } else {
@@ -3187,13 +3125,20 @@ impl<'r> Paginator<'r> {
         let high = table.rows[s..=last]
             .iter()
             .fold(0.0, |h, r| h + r.size.height);
-        if lead_headers > 0 && high + table.rows[last].closing_room() <= budget {
-            /* A `cantSplit` row that fits a page only without the headers:
-            release rule — the headers stay here and the row gets a
-            headerless fresh page. */
+        if copies > 0 {
+            /* Issue #157 — copies of the heading rows give way: this page
+            does without them, the next one has them again. */
+            let copies = table.rows.drain(..copies).collect();
+            table.rows[0].open(&table.outer_borders);
+            table.size.height = restack_rows(&mut table.rows);
+            return self.push_table_split(table, copies, after);
+        }
+        let closed = high + table.rows[last].closing_room();
+        if lead_headers > 0 && (closed <= budget || room_alone) {
+            /* The heading rows themselves stay here alone when the row has
+            room on a page without them. */
             self.commit_forced_rows(&table.rows[..s], header_h, budget);
-            self.release_header_repeat(&table, s);
-            return self.emit_table_fragments(table, s, None, Vec::new(), false, after);
+            return self.emit_table_fragments(table, s, None, repeat, false, after);
         }
         /* A row taller than a whole page that must not (`cantSplit`) or
         cannot (no cell places a line) be cut: atomic under the header
@@ -3203,7 +3148,7 @@ impl<'r> Paginator<'r> {
         the next page. */
         let page = self.cur_page_index();
         self.watchdog.note(DegradeReason::OversizeLine, page);
-        part_merged_cells(&mut table.rows, last + 1, self.gap_rule);
+        part_merged_cells(&mut table.rows, last + 1, SplitRule::AnyCell, self.gap_rule);
         self.commit_forced_rows(&table.rows[..=last], header_h + high, budget);
         self.emit_table_fragments(table, last + 1, None, repeat, true, after)
     }
@@ -3224,22 +3169,15 @@ impl<'r> Paginator<'r> {
             .flat_map(anchors_in_row)
             .collect();
         let header_h: f32 = table.rows[..headers].iter().map(|r| r.size.height).sum();
-        /* The rows that can lie above the cut, and the one behind them. */
-        let mut deep = 0.0_f32;
-        let reach = table.rows[group.clone()].iter().take_while(|r| {
-            let begins_above = deep <= avail;
-            deep += r.size.height;
-            begins_above
-        });
-        let near = (group.start + reach.count() + 1).min(group.end);
-        let rows = &table.rows[group.start..near];
+        let rows = &table.rows[group];
+        let rows = &rows[..table_cut::rows_near(rows, avail)];
         if above.is_empty() && rows.iter().all(|r| anchors_in_row(r).is_empty()) {
             return None;
         }
         let part = |depth: f32| {
             let mut rows = rows.to_vec();
             let all = 0..rows.len();
-            let cut = part_rows(&mut rows, all, depth, self.gap_rule)?;
+            let cut = part_rows(&mut rows, all, depth, self.gap_rule, false)?;
             let mut item = FlowItem {
                 bottom: header_h,
                 anchors: above.clone(),
@@ -4057,30 +3995,16 @@ fn split_table_rows_at(
     if n >= t.rows.len() {
         return (Some(t.clone()), None);
     }
-    let mut head = t.rows.clone();
-    part_merged_cells(&mut head, n, gap);
-    let mut tail = head.split_off(n);
-    tail[0].open(&t.outer_borders);
-    let build = |mut rows: Vec<TableRowBox>| {
-        recompute_vmerge_spans(&mut rows);
-        close_last_row(&mut rows, &t.outer_borders);
-        let y = restack_rows(&mut rows);
-        TableBox {
-            origin: Point {
-                x: t.placement_dx,
-                y: 0.0,
-            },
-            size: Size {
-                width: t.size.width,
-                height: y,
-            },
-            columns: t.columns.clone(),
-            rows,
-            outer_borders: t.outer_borders.clone(),
-            placement_dx: t.placement_dx,
-        }
-    };
-    (Some(build(head)), Some(build(tail)))
+    let mut rows = t.rows.clone();
+    part_merged_cells(&mut rows, n, SplitRule::EveryCell, gap);
+    let (mut head, mut tail) = table_parts(t, rows, n);
+    for part in [&mut head, &mut tail] {
+        part.origin = Point {
+            x: t.placement_dx,
+            y: 0.0,
+        };
+    }
+    (Some(head), Some(tail))
 }
 
 /// Issue #129 — per-page ordinals for footnotes whose numbering restarts
@@ -6588,7 +6512,7 @@ mod tests {
         table clipping there. */
         (
             "tables_move_whole_and_atomic",
-            0xbce858d96a94ade0,
+            0x1dac84b5fc6c1e9f,
             &[(DegradeReason::OversizeLine, 2)],
         ),
         /* Issue #91 — recorded on the pre-#91 paginator: single-page
@@ -7070,7 +6994,7 @@ mod tests {
             (300.0, false),
             (300.0, false),
         ]);
-        if let Some(rest) = pag.push_table_split(table, 0.0) {
+        if let Some(rest) = pag.push_table_split(table, Vec::new(), 0.0) {
             pag.push_block_inner(rest.block, rest.before, rest.after, true);
         }
         let (pages, notes) = pag.finish_with_notes();
@@ -8000,13 +7924,12 @@ mod tests {
         }
     }
 
-    /// Issue #87 release rule × #91 — a `<w:cantSplit>` row that fits a
-    /// page on its own but not under the header row: the header stays on
-    /// its page, the continuation drops the repeat (it strictly shrinks),
-    /// and the row moves whole. A row taller than a page that cannot be
-    /// cut instead clips UNDER the header, which keeps repeating after it.
+    /// Issue #157 — a `<w:cantSplit>` row that fits a page on its own but
+    /// not under the header row: the header stays on its page, the row's page
+    /// does without a copy, and the next one has it again. A row taller than
+    /// a page that cannot be cut instead clips UNDER the header.
     #[test]
-    fn cant_split_row_that_fits_only_without_the_header_releases_the_repeat() {
+    fn a_page_has_no_header_copy_its_row_has_no_room_under() {
         let geom = a4_geometry();
         let mut pag = Paginator::with_default_bands(geom, None, None);
         pag.push_block(
@@ -8014,20 +7937,29 @@ mod tests {
                 fake_row(1, 100.0, true),
                 cant_split(fake_row(1, 650.0, false)),
                 fake_row(1, 20.0, false),
+                fake_row(1, 40.0, false),
+                cant_split(fake_row(1, 650.0, false)),
+                fake_row(1, 60.0, false),
             ])),
             0.0,
             0.0,
         );
         let (pages, notes) = pag.finish_with_notes();
-        assert_eq!(reasons(&notes), vec![DegradeReason::HeaderRepeatDropped]);
-        assert_eq!(pages.len(), 2);
-        let head = tables_on(&pages[0])[0];
-        assert_eq!(head.rows.len(), 1);
-        assert!(head.rows[0].header);
-        let tail = tables_on(&pages[1])[0];
-        assert_eq!(tail.rows.len(), 2);
-        assert!(!tail.rows[0].header, "repeat released");
-        assert_eq!(tail.rows[0].size.height, 650.0, "moved whole");
+        assert!(notes.is_empty(), "{notes:?}");
+        let heights = |p: &PageBox| -> Vec<(bool, f32)> {
+            let rows = tables_on(p)[0].rows.iter();
+            rows.map(|r| (r.repeated, r.size.height)).collect()
+        };
+        assert_eq!(
+            pages.iter().map(heights).collect::<Vec<_>>(),
+            vec![
+                vec![(false, 100.0)],
+                vec![(false, 650.0), (false, 20.0)],
+                vec![(true, 100.0), (false, 40.0)],
+                vec![(false, 650.0)],
+                vec![(true, 100.0), (false, 60.0)],
+            ]
+        );
 
         let mut pag = Paginator::with_default_bands(geom, None, None);
         pag.push_block(
@@ -8075,11 +8007,11 @@ mod tests {
         }
     }
 
-    /// Issue #91 — a vertical merge group moves as one unit: splitting
-    /// between its rows would leave the merged cell hanging past its
-    /// fragment. The unmerged control splits between the same rows.
+    /// Issue #168 — rows that a vertical merge ties together part at the end
+    /// of a page where rows without one do; the merged cell is as tall as the
+    /// rows it has on each page.
     #[test]
-    fn vertical_merge_group_moves_as_a_unit() {
+    fn vertical_merge_group_parts_where_other_rows_do() {
         let geom = a4_geometry();
         let run = |first: engine::VMergeRole, second: engine::VMergeRole| {
             let mut pag =
@@ -8105,22 +8037,19 @@ mod tests {
                 .flat_map(|t| t.rows.iter().map(|r| r.source_row))
                 .collect()
         };
-        assert_eq!(
-            src(&merged[0]),
-            vec![0],
-            "58 pt left: the 40 pt group moves"
-        );
-        assert_eq!(src(&merged[1]), vec![1, 2]);
-        assert_eq!(tables_on(&merged[1])[0].rows[0].cells[0].size.height, 40.0);
         let plain = run(Plain, Plain);
-        assert_eq!(src(&plain[0]), vec![0, 1]);
-        assert_eq!(src(&plain[1]), vec![2]);
+        for pages in [merged, plain] {
+            assert_eq!(src(&pages[0]), vec![0, 1], "58 pt left");
+            assert_eq!(src(&pages[1]), vec![2]);
+            assert_eq!(tables_on(&pages[0])[0].rows[1].cells[0].size.height, 20.0);
+            assert_eq!(tables_on(&pages[1])[0].rows[0].cells[0].size.height, 20.0);
+        }
     }
 
     /// Issue #91 — a merge group taller than a page is cut at a row
-    /// boundary (the only cut inside a group): the merged cell shrinks to
-    /// its fragment and the continuation opens with an empty stub cell
-    /// that paints the merged region's frame.
+    /// boundary: the merged cell shrinks to its fragment and the
+    /// continuation opens with an empty stub cell that paints the merged
+    /// region's frame.
     #[test]
     fn vertical_merge_group_taller_than_a_page_is_cut_with_a_stub() {
         let geom = a4_geometry();
