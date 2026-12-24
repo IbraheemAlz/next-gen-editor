@@ -38,7 +38,12 @@ impl Engine {
         at: Option<BridgeLogicalPos>,
         run: impl FnOnce(&mut Self, BridgeLogicalPos) -> Event,
     ) -> Event {
-        self.placed(at, |e| Some(e.live_ends()?.1), run)
+        self.placed(at, Self::behind_selection, run)
+    }
+
+    /// The place of [`Self::at_caret`].
+    pub(crate) fn behind_selection(&self) -> Option<BridgeLogicalPos> {
+        Some(self.live_ends()?.1)
     }
 
     /// A section break goes in front of the selected text (Word's
@@ -48,7 +53,12 @@ impl Engine {
         at: Option<BridgeLogicalPos>,
         run: impl FnOnce(&mut Self, BridgeLogicalPos) -> Event,
     ) -> Event {
-        self.placed(at, |e| Some(e.live_ends()?.0), run)
+        self.placed(at, Self::front_of_selection, run)
+    }
+
+    /// The place of [`Self::before_selection`].
+    pub(crate) fn front_of_selection(&self) -> Option<BridgeLogicalPos> {
+        Some(self.live_ends()?.0)
     }
 
     /// Formatting reaches what is selected.

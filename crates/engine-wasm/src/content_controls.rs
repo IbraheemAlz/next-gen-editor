@@ -596,7 +596,8 @@ impl Engine {
 
     /// What a command that is no typing takes the place of when it puts
     /// something in: the selection, as typing does, or nothing (the range is
-    /// empty). `None`: it puts nothing in.
+    /// empty). `None`: it puts nothing in. A command that names no place acts
+    /// where `live_place` says.
     fn insertion_range(&self, cmd: &Command) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
         let selection = self.selection.as_ref();
         let selected = || selection.map(|s| ordered(s.anchor.clone(), s.caret.clone()));
@@ -604,23 +605,29 @@ impl Engine {
             Command::InsertHorizontalLine | Command::InsertReference { .. } => return selected(),
             Command::InsertPageBreak { at } => match selected() {
                 Some((start, end)) if start != end => return Some((start, end)),
-                _ => at.clone(),
+                _ => at.clone().or_else(|| self.behind_selection())?,
             },
             Command::InsertImage { at, .. } => match selected() {
-                Some((start, end)) if start == *at || end == *at => return Some((start, end)),
-                _ => at.clone(),
+                Some((start, end)) if at.as_ref().is_none_or(|at| start == *at || end == *at) => {
+                    return Some((start, end));
+                }
+                _ => at.clone()?,
             },
             Command::InsertField { at, .. }
             | Command::SetFieldInstruction { at, .. }
             | Command::InsertFootnote { at }
             | Command::InsertEndnote { at }
             | Command::InsertTextBox { at, .. }
-            | Command::InsertSectionBreak { at, .. }
-            | Command::InsertToc { at, .. }
-            | Command::InsertCaption {
-                picture: Some(at), ..
+            | Command::InsertToc { at, .. } => at.clone().or_else(|| self.behind_selection())?,
+            Command::InsertSectionBreak { at, .. } => {
+                at.clone().or_else(|| self.front_of_selection())?
             }
-            | Command::SetDropCap { at, .. } => at.clone(),
+            Command::InsertCaption {
+                picture: Some(at), ..
+            } => at.clone(),
+            Command::SetDropCap { at, .. } => {
+                at.clone().or_else(|| self.shown_paragraph_start())?
+            }
             Command::InsertTable { .. }
             | Command::InsertTableAtCaret { .. }
             | Command::InsertCaption { .. }

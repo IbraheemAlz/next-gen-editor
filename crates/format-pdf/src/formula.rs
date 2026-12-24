@@ -12,7 +12,7 @@ use crate::text_map::UnicodeMap;
 use crate::{
     ArtifactKind, FAUX_ITALIC_SHEAR, Res, artifact_begin, artifact_end, fill_decoration_rect,
 };
-use layout::math::{MathBox, MathGlyph, MathGlyphRun};
+use layout::math::{MathBox, MathGlyphRun};
 use layout::{ParagraphBox, VisualRun};
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Content, Name, Str, TextStr};

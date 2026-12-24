@@ -151,7 +151,7 @@ impl Engine {
         let (tree, scope, look) = match prompt {
             Some((tree, at, look)) => {
                 let scope = tree.link_scope(Some(&at), &[]);
-                (tree, scope, look)
+                (tree, scope, look.map(TypingFormat::from))
             }
             None => {
                 let scope = self.link_scope(&tree);
