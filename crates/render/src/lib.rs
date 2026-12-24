@@ -11,6 +11,7 @@ pub mod atlas;
 pub mod backend;
 pub mod canvas2d_backend;
 mod canvas2d_path;
+mod canvas2d_text;
 mod color_canvas;
 pub mod dirty;
 #[cfg(test)]

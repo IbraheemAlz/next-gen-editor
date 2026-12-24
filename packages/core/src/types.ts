@@ -358,6 +358,9 @@ export interface PreviousSessionInfo {
     /** Issue #1022 - no unsaved edits: a document that another one replaced
      *  after it was saved as a download. Offered once. */
     replaced?: boolean;
+    /** Issue #653 - how many sessions nobody had decided on were given up for
+     *  this one: only the latest are kept. */
+    gaveWay?: number;
 }
 
 /** Issue #333 - see `EngineClientLike.checkpointStatus`. */

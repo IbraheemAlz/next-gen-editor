@@ -408,8 +408,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         });
 
     const onPickFile = async (picked: PickedFile) => {
-        const evt = await openFile(picked);
+        /* First, like every other entry (issue #1044): a large file takes a
+         * while, and a menu opened meanwhile is not this one's to close. */
         closeAll();
+        const evt = await openFile(picked);
         /* Else picking the same file again would be no change. */
         if (fileInput) fileInput.value = '';
         if (typeof evt === 'string') {

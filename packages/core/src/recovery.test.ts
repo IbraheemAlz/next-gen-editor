@@ -262,4 +262,12 @@ describe('previousSessionNotice (#388)', () => {
         const [n] = previousSessionNotice(info({ lastEditAt: undefined }), fmt);
         expect(n?.detail).toContain('last edit around t100');
     });
+
+    it('says how many older ones are gone, when any is (#653)', () => {
+        const detail = (...gaveWay: number[]) =>
+            previousSessionNotice(gaveWay.map((n) => info({ gaveWay: n })), fmt)[0]?.detail;
+        expect(detail(0, 0, 0)).toBe('3 earlier documents were kept aside (the newest: last edit around t50).');
+        expect(detail(1, 0, 0)).toContain(' An older one is gone: only the latest are kept.');
+        expect(detail(1, 1, 0)).toContain(' 2 older ones are gone: only the latest are kept.');
+    });
 });

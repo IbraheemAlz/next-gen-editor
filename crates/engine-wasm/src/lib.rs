@@ -12777,14 +12777,15 @@ impl Engine {
         `render_document`; its painted record no longer holds. */
         self.forget_painted_pages();
         if let Some(ctx) = &self.ctx {
-            if let Err(e) = render::canvas2d_backend::paint_alpha_glyph(
-                ctx,
-                &raster,
-                POC_BASELINE_X,
-                POC_BASELINE_Y,
-                [0, 0, 0],
-                None,
-            ) {
+            let glyphs = vec![render::scene::RunGlyph {
+                glyph_id: font.glyph_id(ch).unwrap_or(0),
+                x: POC_BASELINE_X,
+                y: POC_BASELINE_Y,
+            }];
+            let atlas = &mut self.atlas;
+            if let Err(e) =
+                render::canvas2d_backend::paint_glyphs(ctx, &font, px_size, glyphs, atlas)
+            {
                 return Event::error_kind(bridge::ErrorKind::Internal, format!("paint: {e:?}"));
             }
         }
@@ -12825,32 +12826,23 @@ impl Engine {
         self.forget_painted_pages();
         if let Some(ctx) = &self.ctx {
             let mut pen_x = POC_BASELINE_X;
-            let pen_y = POC_BASELINE_Y;
+            let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
             for g in &shaped.glyphs {
-                if g.glyph_id == 0 {
-                    pen_x += g.x_advance as f64;
-                    continue;
-                }
-                let raster = match font.rasterize_glyph(g.glyph_id as u16, px_size) {
-                    Ok(r) => r,
-                    Err(_) => {
-                        pen_x += g.x_advance as f64;
-                        continue;
-                    }
-                };
-                let dx = pen_x + g.x_offset as f64;
-                let dy = pen_y - g.y_offset as f64;
-                if let Err(e) = render::canvas2d_backend::paint_alpha_glyph(
-                    ctx,
-                    &raster,
-                    dx,
-                    dy,
-                    [0, 0, 0],
-                    None,
-                ) {
-                    return Event::error_kind(bridge::ErrorKind::Internal, format!("paint: {e:?}"));
+                /* glyph id 0 is .notdef: it moves the pen and shows nothing. */
+                if g.glyph_id != 0 {
+                    glyphs.push(render::scene::RunGlyph {
+                        glyph_id: g.glyph_id as u16,
+                        x: pen_x + g.x_offset as f64,
+                        y: POC_BASELINE_Y - g.y_offset as f64,
+                    });
                 }
                 pen_x += g.x_advance as f64;
+            }
+            let atlas = &mut self.atlas;
+            if let Err(e) =
+                render::canvas2d_backend::paint_glyphs(ctx, &font, px_size, glyphs, atlas)
+            {
+                return Event::error_kind(bridge::ErrorKind::Internal, format!("paint: {e:?}"));
             }
         }
 
@@ -38939,6 +38931,10 @@ mod text_cursor_tests;
 /// and paragraph spacing belongs to its paragraph (cursor memo §2).
 #[cfg(test)]
 mod click_hit_tests;
+
+/// Issue #900 — every letter is whole on the page canvas.
+#[cfg(all(test, target_arch = "wasm32"))]
+mod letters_on_canvas_tests;
 
 /// Issue #378 — the doors of the model nesting bound: restore, paste, and a
 /// document at the bound through every whole-document walker.

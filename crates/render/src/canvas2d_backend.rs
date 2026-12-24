@@ -1,134 +1,63 @@
 //! Canvas2D backend — interprets a [`DisplayList`] onto an `OffscreenCanvas`.
 //!
-//! `paint_alpha_glyph` (the low-level alpha-mask blit) is retained as the
-//! shared primitive: [`render_canvas2d`] calls it, and the Phase 1 PoC paths
-//! (`RasterizeGlyph` / `ShapeAndRasterize`) still call it directly.
+//! Text goes through `canvas2d_text` (one image per run), paths through
+//! `canvas2d_path`, colour emoji through `color_canvas`. [`paint_glyphs`] is
+//! for the Phase 1 harness commands (`RasterizeGlyph` / `ShapeAndRasterize`),
+//! which draw without a display list.
 
-use crate::atlas::{GlyphAtlas, GlyphKey};
-use crate::canvas2d_path::{Painted, RunStamp, draw_path, trace};
-use crate::scene::{DisplayCmd, DisplayList, GlyphRun, Paint};
+use crate::atlas::GlyphAtlas;
+use crate::canvas2d_path::{draw_path, trace};
+use crate::canvas2d_text::{Painted, Stamp, merge_run};
+use crate::scene::{DisplayCmd, DisplayList, GlyphRun, Paint, RunGlyph};
 use kurbo::{Affine, Rect};
 use std::sync::Arc;
-use text_pipeline::{LoadedFont, RasterizedGlyph};
-use wasm_bindgen::Clamped;
+use text_pipeline::LoadedFont;
 use wasm_bindgen::JsValue;
 
-/// Paint the glyph's alpha mask onto the canvas at the given baseline origin.
-///
-/// `origin_x`, `origin_y` is the baseline pen position. `swash`'s `placement.left`
-/// and `placement.top` are offsets relative to that origin (left → x, top is
-/// distance above baseline → subtracted from y because canvas y grows down).
-///
-/// `color` is RGB applied uniformly; the per-pixel alpha comes from `glyph.alpha`.
-///
-/// When `bg` is set the glyph is composited over that background colour and
-/// the output is fully opaque — `put_image_data` replaces pixels wholesale, so
-/// a transparent surround would punch a hole through a background highlight
-/// (Backlog #1). With `bg == None` the surround stays transparent as before.
-pub fn paint_alpha_glyph(
-    ctx: &web_sys::OffscreenCanvasRenderingContext2d,
-    glyph: &RasterizedGlyph,
-    origin_x: f64,
-    origin_y: f64,
-    color: [u8; 3],
-    bg: Option<[u8; 4]>,
-) -> Result<(), JsValue> {
-    paint_alpha_glyph_cropped(ctx, glyph, origin_x, origin_y, color, bg, None)
-}
+/// A run that spreads over more pixels than this (64 MB of image: letters as
+/// tall as the page, a hostile stack of marks) is filled from its outlines.
+const MAX_RUN_PX: f64 = 16_777_216.0;
 
-/// [`paint_alpha_glyph`] cropped to `crop` (canvas pixels). Issue #169 —
-/// `put_image_data` ignores the canvas clip path, so a glyph straddling a
-/// [`DisplayCmd::PushClip`] rect (an exact-height table row, a text box)
-/// would overflow it; the dirty-rect form of `putImageData` writes only
-/// the part inside the clip. `None` is the historical uncropped blit,
-/// byte-identical to [`paint_alpha_glyph`].
-fn paint_alpha_glyph_cropped(
+/// Paint black glyphs on bare paper.
+pub fn paint_glyphs(
     ctx: &web_sys::OffscreenCanvasRenderingContext2d,
-    glyph: &RasterizedGlyph,
-    origin_x: f64,
-    origin_y: f64,
-    color: [u8; 3],
-    bg: Option<[u8; 4]>,
-    crop: Option<Rect>,
+    font: &LoadedFont,
+    px_size: f32,
+    glyphs: Vec<RunGlyph>,
+    atlas: &mut GlyphAtlas,
 ) -> Result<(), JsValue> {
-    if glyph.width == 0 || glyph.height == 0 {
-        return Ok(());
-    }
-    let dx = origin_x + glyph.left as f64;
-    let dy = origin_y - glyph.top as f64;
-    let dirty = match crop {
-        None => None,
-        Some(c) => {
-            let hit = c.intersect(Rect::new(
-                dx,
-                dy,
-                dx + f64::from(glyph.width),
-                dy + f64::from(glyph.height),
-            ));
-            if hit.width() <= 0.0 || hit.height() <= 0.0 {
-                return Ok(());
-            }
-            Some(Rect::new(
-                hit.x0 - dx,
-                hit.y0 - dy,
-                hit.x1 - dx,
-                hit.y1 - dy,
-            ))
-        }
+    let canvas = ctx.canvas();
+    let page = Rect::new(
+        0.0,
+        0.0,
+        f64::from(canvas.width()),
+        f64::from(canvas.height()),
+    );
+    let run = GlyphRun {
+        font: font.id().to_string(),
+        px_size,
+        paint: Paint::solid(peniko::Color::BLACK),
+        glyphs,
+        faux_bold: false,
+        faux_italic: false,
+        x_scale: 1.0,
+        bg_color: None,
+        composite: false,
+        overlaps: false,
     };
-    let pixel_count = (glyph.width as usize) * (glyph.height as usize);
-    let mut rgba = Vec::with_capacity(pixel_count * 4);
-    match bg {
-        Some([br, bg_g, bb, _]) => {
-            for &a in &glyph.alpha {
-                let t = f32::from(a) / 255.0;
-                let mix =
-                    |fg: u8, bk: u8| (f32::from(fg) * t + f32::from(bk) * (1.0 - t)).round() as u8;
-                rgba.push(mix(color[0], br));
-                rgba.push(mix(color[1], bg_g));
-                rgba.push(mix(color[2], bb));
-                rgba.push(255);
-            }
-        }
-        None => {
-            for &a in &glyph.alpha {
-                rgba.push(color[0]);
-                rgba.push(color[1]);
-                rgba.push(color[2]);
-                rgba.push(a);
-            }
-        }
+    match merge_run(&run, [0; 3], font, atlas, page) {
+        Some(img) => Stamp::default().put(ctx, img, &mut Painted::default()),
+        None => Ok(()),
     }
-    let image_data = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-        Clamped(&rgba),
-        glyph.width,
-        glyph.height,
-    )?;
-    match dirty {
-        None => ctx.put_image_data(&image_data, dx, dy)?,
-        Some(d) => ctx.put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
-            &image_data,
-            dx,
-            dy,
-            d.x0,
-            d.y0,
-            d.width(),
-            d.height(),
-        )?,
-    }
-    Ok(())
 }
 
 /// Interpret a [`DisplayList`] onto a Canvas2D context, clipped to the dirty
 /// `clip` region (D3.8). `resolve_font` maps a `FontId` to its `LoadedFont`.
 ///
-/// Fills and strokes are bounded by the canvas clip path. Glyphs are blitted
-/// with `put_image_data`, which the Canvas2D spec exempts from the clip — so a
-/// glyph run whose bounding box misses `clip` is culled in the loop instead.
-///
-/// A `clip` covering the whole page is a no-op: every run intersects it and
-/// nothing is excluded, so a full repaint is byte-identical to the unclipped
-/// path.
+/// Fills and strokes are bounded by the canvas clip path. Text is written with
+/// `put_image_data`, which the Canvas2D spec exempts from the clip — so a run
+/// whose bounding box misses `clip` is culled in the loop, and the image of
+/// any other is cut to it.
 pub fn render_canvas2d(
     ctx: &web_sys::OffscreenCanvasRenderingContext2d,
     list: &DisplayList,
@@ -156,57 +85,65 @@ pub fn render_canvas2d(
     ctx.rect(clip.x0, clip.y0, clip.width(), clip.height());
     ctx.clip();
 
-    /* Issue #169 — the active `PushClip` rects, intersected, so glyph
-    blits (which ignore the canvas clip) can be cropped to them. A clip
+    /* Issue #169 — the active `PushClip` rects, intersected, so the images
+    of text (which ignore the canvas clip) can be cut to them. A clip
     pushed under a transform needs no such help: text there is filled from
     its outlines, which the canvas clips itself. */
     let mut push_clips: Vec<Rect> = Vec::new();
     /* The active transforms, each folded with the ones around it. */
     let mut transforms: Vec<Affine> = Vec::new();
     let mut painted = Painted::default();
-    let mut stamp = RunStamp::default();
+    let mut stamp = Stamp::default();
 
     for cmd in &list.cmds {
         match cmd {
             DisplayCmd::FillRect { rect, paint } => {
                 ctx.set_fill_style_str(&css_color(paint));
                 ctx.fill_rect(rect.x0, rect.y0, rect.width(), rect.height());
+                match transforms.last() {
+                    Some(t) => painted.add(t.transform_rect_bbox(*rect), None),
+                    /* What a clip leaves of it: nothing else has its colour. */
+                    None => {
+                        let shown = push_clips.last().map_or(*rect, |c| c.intersect(*rect));
+                        painted.add(shown, Some(paint_rgb(paint)));
+                    }
+                }
             }
             DisplayCmd::StrokeRect { rect, paint, width } => {
                 ctx.set_stroke_style_str(&css_color(paint));
                 ctx.set_line_width(*width);
                 ctx.stroke_rect(rect.x0, rect.y0, rect.width(), rect.height());
+                let outer = rect.inflate(width / 2.0, width / 2.0);
+                painted.add(on_canvas(&transforms, outer), None);
             }
             DisplayCmd::DrawGlyphRun(run) => {
+                let Some(bbox) = run_bbox(run).map(|b| on_canvas(&transforms, b)) else {
+                    continue;
+                };
                 /* `put_image_data` ignores the clip — cull off-region runs. */
-                let bbox = run_bbox(run).map(|b| match transforms.last() {
-                    Some(t) => t.transform_rect_bbox(b),
-                    None => b,
-                });
-                if let Some(bbox) = bbox {
-                    let hit = clip.intersect(bbox);
-                    if hit.width() <= 0.0 || hit.height() <= 0.0 {
-                        continue;
-                    }
+                let hit = clip.intersect(bbox);
+                if hit.width() <= 0.0 || hit.height() <= 0.0 {
+                    continue;
                 }
                 let Some(font) = resolve_font(&run.font) else {
                     continue;
                 };
                 if font.is_color() {
                     crate::color_canvas::paint_run(ctx, &font, run)?;
+                    painted.add(bbox, None);
                     continue;
                 }
-                let rgb = paint_rgb(&run.paint);
-                let crop = push_clips.last().copied();
                 /* Issue #436 — past the mask rasterizer's cap the glyph is
                 filled from its outline instead of being skipped. So is one
-                a mask cannot show: one that stands in another's box (issue
-                #858), a horizontally scaled one (#855: a mask has the
-                glyph's own width), turned / scaled text (#856). */
+                a mask cannot show: a horizontally scaled one (#855: a mask
+                has the glyph's own width), turned / scaled text (#856). And
+                the parts of a formula (#858), which stand inside each other
+                at every size. */
                 if run.overlaps
                     || crate::outline::use_outline(run.px_size)
                     || run.x_scale != 1.0
                     || !transforms.is_empty()
+                    || hit.area() > MAX_RUN_PX
                 {
                     for g in &run.glyphs {
                         match crate::outline::glyph_path(
@@ -227,27 +164,13 @@ pub fn render_canvas2d(
                             Err(_) => atlas.note_refused(),
                         }
                     }
+                    painted.add(bbox, None);
                     continue;
                 }
-                /* Issues #856 / #936 — a blit would cut each letter's box
-                out of what is under it, unless that is the paper or the one
-                colour the masks are mixed with. */
-                if run.composite || bbox.is_some_and(|b| painted.meets(b)) {
-                    let within = crop.map_or(clip, |c| c.intersect(clip));
-                    stamp.draw(ctx, run, rgb, &font, atlas, within)?;
-                    continue;
-                }
-                for g in &run.glyphs {
-                    let key = GlyphKey::new(
-                        run.font.clone(),
-                        g.glyph_id,
-                        run.px_size,
-                        run.faux_bold,
-                        run.faux_italic,
-                    );
-                    if let Some(raster) = atlas.get_or_rasterize(&key, &font, run.px_size) {
-                        paint_alpha_glyph_cropped(ctx, raster, g.x, g.y, rgb, run.bg_color, crop)?;
-                    }
+                let within = push_clips.last().map_or(clip, |c| c.intersect(clip));
+                let rgb = paint_rgb(&run.paint);
+                if let Some(img) = merge_run(run, rgb, &font, atlas, within) {
+                    stamp.put(ctx, img, &mut painted)?;
                 }
             }
             DisplayCmd::DrawPageCard { rect, color } => {
@@ -263,11 +186,11 @@ pub fn render_canvas2d(
                 let paper = Paint::solid(*color);
                 ctx.set_fill_style_str(&css_color(&paper));
                 ctx.fill_rect(rect.x0, rect.y0, rect.width(), rect.height());
-                /* Issue #860 — the element's white shows through the clear
-                box a glyph blit leaves: on coloured paper every run is
-                composited instead. */
+                /* Issue #860 — bare paper is the element's white, which shows
+                through the clear parts of a run's image. Coloured paper is a
+                ground like any other. */
                 if paint_rgb(&paper) != [0xff; 3] {
-                    painted.add(*rect);
+                    painted.add(*rect, Some(paint_rgb(&paper)));
                 }
             }
             DisplayCmd::DrawImage {
@@ -305,26 +228,18 @@ pub fn render_canvas2d(
                     }
                 }
                 ctx.set_global_alpha(1.0);
-                /* Text over a picture (behind the text, a watermark) is
-                composited: a glyph blit would cut its box out of it. */
-                painted.add(match transforms.last() {
-                    Some(t) => t.transform_rect_bbox(*rect),
-                    None => *rect,
-                });
+                painted.add(on_canvas(&transforms, *rect), None);
             }
             DisplayCmd::DrawPath { item, at } => {
                 let Some(rect) = crate::path::painted_rect(item, *at) else {
                     continue;
                 };
-                let rect = match transforms.last() {
-                    Some(t) => t.transform_rect_bbox(rect),
-                    None => rect,
-                };
+                let rect = on_canvas(&transforms, rect);
                 if !clip.overlaps(rect) {
                     continue;
                 }
                 draw_path(ctx, item, *at)?;
-                painted.add(rect);
+                painted.add(rect, None);
             }
             DisplayCmd::PushClip { rect } => {
                 ctx.save();
@@ -353,6 +268,11 @@ pub fn render_canvas2d(
 
     ctx.restore();
     Ok(())
+}
+
+/// The canvas px `r` covers under the innermost of `transforms`.
+fn on_canvas(transforms: &[Affine], r: Rect) -> Rect {
+    transforms.last().map_or(r, |t| t.transform_rect_bbox(r))
 }
 
 /// Issue #191 — draw the part of `bitmap` that `crop` leaves into the part of
