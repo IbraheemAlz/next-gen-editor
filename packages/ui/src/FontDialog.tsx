@@ -22,10 +22,11 @@
  * Apply: only the fields the user changed go out, those of both sections and
  * the effects as ONE `APPLY_FORMATTING_PATCHES` (`cmd.setSlotFormats`): one
  * undo step (issue #1345), and a mixed selection keeps every attribute nobody
- * touched. A changed family is loaded just in time first
- * (`registry.ensureFont`). The range is the engine's live selection; a
- * collapsed caret arms the formatting for the next keystroke. An
- * `Event::Error` reply is shown inline and the dialog stays open.
+ * touched. A changed family goes the way of the ribbon's (issue #1349): the
+ * text is in it at once, its file comes behind (`registry.bringFont`), and one
+ * that does not come is named in the bar under the ribbon. The range is the
+ * engine's live selection; a collapsed caret arms the formatting for the next
+ * keystroke. An `Event::Error` reply is shown inline and the dialog stays open.
  *
  * Issues #857 / #855 — below them, for text of every script: the Hidden
  * box and Word's "Advanced" values the engine lays out (scale, spacing,
@@ -53,7 +54,7 @@ import {
     type FontSlot,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { effectsPatch, effectsProblem, effectsSeed, NO_EFFECTS } from './fontEffects';
 import { FontEffectsSection } from './FontEffectsSection';
 import {
@@ -142,8 +143,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     });
     const [effects, setEffects] = createSignal(NO_EFFECTS);
     const [effectsWere, setEffectsWere] = createSignal(NO_EFFECTS);
-    const [busy, setBusy] = createSignal(false);
-    const [error, setError] = createSignal<string | null>(null);
+    const { problem, say, busy, send } = createAnswer(() => props.onClose());
 
     const seedOf = (key: SlotKey): SlotSeed => {
         const format = state.slotFormats()?.[key];
@@ -168,7 +168,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
             const shown = effectsSeed(state.attrsAtCaret(), state.attrsMixed());
             setEffectsWere(shown);
             setEffects(shown);
-            setError(null);
+            say('');
         });
     });
 
@@ -183,37 +183,28 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         );
     };
 
-    const apply = async () => {
+    const refusal = (): string | null => {
         for (const { key, legend } of SLOTS) {
             const refused = sizeProblem(seeds()[key], drafts[key]);
+            if (refused !== null) return `${t(legend)}: ${refused}`;
+        }
+        return effectsProblem(effects(), effectsWere());
+    };
+    const apply = () =>
+        send(() => {
+            const refused = refusal();
             if (refused !== null) {
-                setError(`${t(legend)}: ${refused}`);
-                return;
+                say(refused);
+                return false;
             }
-        }
-        const problem = effectsProblem(effects(), effectsWere());
-        if (problem !== null) {
-            setError(problem);
-            return;
-        }
-        setBusy(true);
-        setError(null);
-        try {
             const formats = changes();
             for (const [, format] of formats) {
                 if (format.fontFamily === undefined) continue;
-                await registry.ensureFont(format.fontFamily);
+                void registry.bringFont(format.fontFamily);
                 format.fontFamily = registry.nameOf(format.fontFamily);
             }
-            const evt = formats.length > 0 && (await cmd.setSlotFormats(formats));
-            if (evt && evt.type === 'ERROR') throw new Error(refusalText(evt));
-            props.onClose();
-        } catch (e) {
-            setError(e instanceof Error ? e.message : String(e));
-        } finally {
-            setBusy(false);
-        }
-    };
+            return formats.length > 0 ? cmd.setSlotFormats(formats) : undefined;
+        });
 
     return (
         <Dialog
@@ -274,9 +265,9 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                     draft={effects()}
                     onChange={(patch) => setEffects((e) => ({ ...e, ...patch }))}
                 />
-                <Show when={error()}>
+                <Show when={problem()}>
                     <div class="nge-form__hint nge-font-dialog__error" role="alert">
-                        {error()}
+                        {problem()}
                     </div>
                 </Show>
             </form>

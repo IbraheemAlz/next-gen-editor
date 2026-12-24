@@ -14,6 +14,7 @@ import {
 } from 'solid-js';
 import { createEditorCommands, createEditorState, useFontRegistry } from '@nge/core';
 import { Dialog } from './Dialog';
+import { createAnswer } from './dialogAnswer';
 import {
     DROP_CAP_KINDS,
     dropCapDraft,
@@ -22,7 +23,6 @@ import {
     MAX_DISTANCE_PT,
     type DropCapDraft,
 } from './dropCapModel';
-import { refusalText } from './ErrorToast';
 import { FontOptions } from './FontOptions';
 import { t } from './language';
 import { readCount } from './lineNumbersModel';
@@ -41,12 +41,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
     const registry = useFontRegistry();
     const id = createUniqueId();
     const [draft, setDraft] = createSignal<DropCapDraft>(dropCapDraft(undefined));
-    const [message, setMessage] = createSignal('');
-    const [busy, setBusy] = createSignal(false);
-    /* An entry refused by the very key or press that also means OK keeps the
-       dialog open: the user has not seen yet that the value went back. */
-    let refused = false;
-    const newPress = () => (refused = false);
+    const { problem, say, refuse, newPress, busy, send } = createAnswer(() => props.onClose());
 
     /* The paragraph as the dialog opens; later selection events must not
        take the user's draft away. */
@@ -56,7 +51,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
             (open) => {
                 if (!open) return;
                 setDraft(dropCapDraft(state.dropCap()));
-                setMessage('');
+                say('');
                 newPress();
             },
         ),
@@ -64,11 +59,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
 
     const edit = (change: Partial<DropCapDraft>) => {
         setDraft({ ...draft(), ...change });
-        setMessage('');
-    };
-    const refuse = (text: string) => {
-        refused = true;
-        setMessage(text);
+        say('');
     };
 
     const onLines = (input: HTMLInputElement) => {
@@ -105,21 +96,28 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
         if (props.open && fontEl && fontEl.value !== font) fontEl.value = font;
     });
 
-    const apply = async () => {
-        if (refused || busy()) return;
-        setBusy(true);
+    /** The letter is measured in its font: that one has to be there first. */
+    const fontIsThere = async (font: string): Promise<boolean> => {
         try {
-            const d = draft();
-            if (d.kind !== 'None' && offered(d.font)) await registry.ensureFont(d.font);
-            const evt = await cmd.setDropCap(dropCapOf({ ...d, font: registry.nameOf(d.font) }));
-            if (evt.type === 'ERROR') setMessage(refusalText(evt));
-            else props.onClose();
-        } catch (e) {
-            setMessage(e instanceof Error ? e.message : String(e));
-        } finally {
-            setBusy(false);
+            await registry.ensureFont(font);
+            return true;
+        } catch {
+            say(
+                t(
+                    'The font “{name}” could not be loaded. Check your internet connection, or choose another font.',
+                    { name: registry.nameOf(font) },
+                ),
+            );
+            return false;
         }
     };
+    const apply = () =>
+        send(async () => {
+            const d = draft();
+            const needed = d.kind !== 'None' && offered(d.font);
+            if (needed && !(await fontIsThere(d.font))) return false;
+            return cmd.setDropCap(dropCapOf({ ...d, font: registry.nameOf(d.font) }));
+        });
 
     return (
         <Dialog
@@ -226,7 +224,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                     />
                 </fieldset>
                 <p class="nge-form__message" role="alert">
-                    <bdi>{message()}</bdi>
+                    <bdi>{problem()}</bdi>
                 </p>
             </form>
         </Dialog>
