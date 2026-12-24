@@ -1215,6 +1215,41 @@ fn an_undo_behind_the_steps_of_the_base_is_counted() {
     assert_eq!(cold.undo.current().to_plain_text(), whole);
 }
 
+/// Issue #1427 — typing and deleting that go on behind the base belong to the
+/// step they began in, and no pause ends it: live one Undo took back all of it,
+/// the replay from that base has only the rest. That is counted too; the older
+/// base has the whole step.
+#[test]
+fn an_undo_of_a_step_the_base_cuts_in_two_is_counted() {
+    let erase = || Command::DeleteAtCaret {
+        forward: true,
+        by_word: false,
+    };
+    for (first, rest) in [(type_text("ab"), type_text("cd")), (erase(), erase())] {
+        let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+        s.run(open_text(&["line"; 1_300].join("\n")));
+        let whole = s.text();
+        let older = s.e.snapshot_bytes().expect("the older snapshot");
+        let behind_older = s.journal.len();
+        s.run(first);
+        let half = s.text();
+        assert_ne!(half, whole);
+        let newest = s.e.snapshot_bytes().expect("the newest snapshot");
+        let behind_newest = s.journal.len();
+        s.run(rest);
+        s.run(Command::Undo);
+        assert_eq!(s.text(), whole, "one step");
+
+        let (cold, evt) = recover_from(&newest, &s.journal[behind_newest..]);
+        assert_eq!(cold.undo.current().to_plain_text(), half);
+        assert_eq!(counts(&evt), (1, 0, 1, 0), "{evt:?}");
+
+        let (cold, evt) = recover_from(&older, &s.journal[behind_older..]);
+        assert_eq!(cold.undo.current().to_plain_text(), whole);
+        assert_eq!(counts(&evt), (3, 0, 0, 0), "{evt:?}");
+    }
+}
+
 /// Issue #1427 — Ctrl+Z with nothing to take back is journalled too. Where
 /// the base holds every step there was, it is no loss and nobody is told.
 #[test]

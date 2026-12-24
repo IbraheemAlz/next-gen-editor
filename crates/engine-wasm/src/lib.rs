@@ -613,7 +613,9 @@ struct EngineSnapshotV1 {
     /// recorded), with the typing burst the CURRENT step still collects:
     /// a recovered session undoes to the same carets and continues a burst
     /// exactly as the live one would have (a replayed keystroke amends the
-    /// restored step instead of pushing one). Empty when no entry has
+    /// restored step instead of pushing one; behind a cut history that holds
+    /// this step alone it pushes the rest of it, which
+    /// [`UndoStack::undoes_less`] knows, #1427). Empty when no entry has
     /// carets (and in pre-#774 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     undo_carets: Vec<Option<UndoCarets>>,
@@ -14294,11 +14296,12 @@ impl Engine {
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
             /* Issue #1427 — this Undo took a step back live that the base
-            does not hold: here it takes nothing back. */
+            does not hold, or not from its beginning: here it takes back
+            nothing, or less. */
             let behind_history = history_cut
                 && !tail_replaced_document
                 && matches!(cmd, Command::Undo)
-                && !self.undo.can_undo();
+                && self.undo.undoes_less();
             let reply = Box::pin(self.apply(cmd)).await;
             let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
