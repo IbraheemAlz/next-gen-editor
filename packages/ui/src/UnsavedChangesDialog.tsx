@@ -8,7 +8,7 @@
  * leaves the document where it is; when another place may take it (a full disk,
  * a file the browser may not change, issue #895), the box offers that too.
  */
-import { Show, type Component } from 'solid-js';
+import { createEffect, on, Show, type Component } from 'solid-js';
 import { Dialog } from './Dialog';
 import { LEAVE_TITLE, leaveQuestion, type LeaveReason } from './leaveDocument';
 import './UnsavedChangesDialog.css';
@@ -30,57 +30,70 @@ export interface UnsavedChangesDialogProps {
     onCancel: () => void;
 }
 
-export const UnsavedChangesDialog: Component<UnsavedChangesDialogProps> = (props) => (
-    <Dialog
-        open={props.reason !== undefined}
-        title={LEAVE_TITLE}
-        onClose={props.onCancel}
-        footer={
-            <>
-                <button class="nge-btn" type="button" onClick={props.onCancel}>
-                    Cancel
-                </button>
-                <button
-                    class="nge-btn"
-                    type="button"
-                    disabled={props.saving}
-                    onClick={props.onDiscard}
-                >
-                    Don’t save
-                </button>
-                <Show when={props.onSaveAs}>
+export const UnsavedChangesDialog: Component<UnsavedChangesDialogProps> = (props) => {
+    let saveButton: HTMLButtonElement | undefined;
+    /* Greyed out during the save, it lost the focus. */
+    createEffect(
+        on(
+            () => props.saving,
+            (saving, was) => {
+                if (was && !saving && props.reason !== undefined) saveButton?.focus();
+            },
+        ),
+    );
+    return (
+        <Dialog
+            open={props.reason !== undefined}
+            title={LEAVE_TITLE}
+            onClose={props.onCancel}
+            footer={
+                <>
+                    <button class="nge-btn" type="button" onClick={props.onCancel}>
+                        Cancel
+                    </button>
                     <button
                         class="nge-btn"
                         type="button"
                         disabled={props.saving}
-                        onClick={() => props.onSaveAs?.()}
+                        onClick={props.onDiscard}
                     >
-                        Save as…
+                        Don’t save
                     </button>
-                </Show>
-                <button
-                    class="nge-btn nge-btn--primary"
-                    type="button"
-                    autofocus
-                    disabled={props.saving}
-                    onClick={props.onSave}
-                >
-                    {props.saving ? 'Saving…' : 'Save'}
-                </button>
-            </>
-        }
-    >
-        <Show when={props.reason}>
-            {(reason) => (
-                <p class="nge-unsaved__text">
-                    {leaveQuestion(reason(), props.documentName, props.known)}
+                    <Show when={props.onSaveAs}>
+                        <button
+                            class="nge-btn"
+                            type="button"
+                            disabled={props.saving}
+                            onClick={() => props.onSaveAs?.()}
+                        >
+                            Save as…
+                        </button>
+                    </Show>
+                    <button
+                        ref={saveButton}
+                        class="nge-btn nge-btn--primary"
+                        type="button"
+                        autofocus
+                        disabled={props.saving}
+                        onClick={props.onSave}
+                    >
+                        {props.saving ? 'Saving…' : 'Save'}
+                    </button>
+                </>
+            }
+        >
+            <Show when={props.reason}>
+                {(reason) => (
+                    <p class="nge-unsaved__text">
+                        {leaveQuestion(reason(), props.documentName, props.known)}
+                    </p>
+                )}
+            </Show>
+            <Show when={props.error}>
+                <p class="nge-unsaved__error" role="alert">
+                    {props.error}
                 </p>
-            )}
-        </Show>
-        <Show when={props.error}>
-            <p class="nge-unsaved__error" role="alert">
-                {props.error}
-            </p>
-        </Show>
-    </Dialog>
-);
+            </Show>
+        </Dialog>
+    );
+};

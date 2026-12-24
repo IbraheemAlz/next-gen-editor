@@ -15,6 +15,7 @@ const open = (password?: string): Command => ({
     type: 'OPEN_DOCUMENT',
     bytes: new Uint8Array([1]),
     format: 'docx',
+    name: undefined,
     ...(password === undefined ? {} : { password }),
 });
 const insert: Command = { type: 'INSERT_TEXT', text: 'a' } as Command;

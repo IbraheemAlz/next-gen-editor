@@ -17,7 +17,7 @@
 //!
 //! Consumers:
 //! - the engine's `story_gate` reads [`CommandMeta::story`];
-//! - the TS worker (`shouldLogCommand`, the #268 pinning set) and
+//! - the TS worker (`isJournalled`, the #268 pinning set) and
 //!   `EngineClient.writesInFlight` read the generated
 //!   `packages/core/src/commandMeta.generated.ts` ([`render_ts_module`];
 //!   `cargo test -p bridge` fails when the committed file is stale —
