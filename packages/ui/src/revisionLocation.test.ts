@@ -39,7 +39,7 @@ describe('placeLabel (issue #1206)', () => {
     it('is said in Arabic', () => {
         setInterfaceLanguage('ar');
         expect(placeLabel(rev({ page: 4 }))).toBe('الصفحة 4');
-        expect(placeLabel(rev({ page: 4, row: 1 }))).toBe('الصفحة 4، صف الجدول 2');
+        expect(placeLabel(rev({ page: 4, row: 1 }))).toBe('الصفحة 4، الصف 2 من الجدول');
     });
 });
 
