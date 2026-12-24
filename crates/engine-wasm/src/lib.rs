@@ -19,6 +19,7 @@ use bridge::{
 use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
 double-click and the drag by words read it through `Paragraph::word_bounds`). */
+use engine::text_ground::automatic_text_color;
 use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
@@ -28,8 +29,8 @@ use engine::{
 use hidden_view::{CaretWalk, OBJECT_LEN};
 use kurbo::Rect;
 use layout::{
-    A4Page, ComplexScriptAttrs, LayoutBlock, LineBox, PageBox, ParagraphBox, ParagraphConfig,
-    Point, Size, StyleSpan, TableBox, TableCellBox, TableRowBox, layout_paragraph,
+    A4Page, LayoutBlock, LineBox, PageBox, ParagraphBox, ParagraphConfig, Point, Size, StyleSpan,
+    TableBox, TableCellBox, TableRowBox, layout_paragraph,
     paginate::{PageGeometry as PaginatorGeometry, Paginator},
 };
 use lru::LruCache;
@@ -52,6 +53,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
+mod block_paths;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
 mod break_commands;
@@ -78,12 +80,14 @@ mod hidden_view;
 mod incremental_layout;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
+mod list_marker;
 /// Issue #964 — where a command that names no place acts.
 mod live_place;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
 mod missing_glyphs;
+mod note_separators;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
 mod open_error;
 /// Issue #922 — what is asked of every laid-out page, read off it once.
@@ -113,6 +117,7 @@ mod replay_journal;
 mod review_nav;
 mod review_view;
 mod review_wire;
+mod run_marks;
 mod save_report;
 mod section_start;
 mod shape_layout;
@@ -152,6 +157,8 @@ mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #893 — a typed address becomes a link.
+mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
 use undo_burst::OpenBurst;
@@ -588,7 +595,7 @@ struct BeforeStep {
 /// An in-progress IME composition (PHASE_4_HEADLESS_UI.md §6). Tracked
 /// between `BeginComposition` and `EndComposition`; the latest `text` is
 /// committed on a committing end. The on-canvas inline preview shipped in
-/// Phase 5 sprint 11 (`composition_layout_spans`).
+/// Phase 5 sprint 11 (`composition_preview`).
 #[derive(Clone)]
 struct CompositionState {
     at: BridgeLogicalPos,
@@ -1266,6 +1273,23 @@ enum StoryTarget {
 }
 
 impl StoryTarget {
+    /// The part of the package this story is written in: the ids in its
+    /// markup are the ids of that part.
+    fn package_part(&self) -> format_docx::StoryPart {
+        use format_docx::StoryPart;
+        match self {
+            /* A text box is part of the paragraph it stands in; only the body
+            has boxes that can be entered. */
+            StoryTarget::Body | StoryTarget::TextBox { .. } => StoryPart::Body,
+            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
+            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
+            StoryTarget::Note { kind, .. } => match kind {
+                engine::NoteKind::Footnote => StoryPart::Footnotes,
+                engine::NoteKind::Endnote => StoryPart::Endnotes,
+            },
+        }
+    }
+
     /// The story this target edits (`None` for the body), as the engine
     /// addresses it — what a story transaction reads and writes back
     /// (`DocumentTree::story_blocks` / `with_story_blocks`). Two targets
@@ -2272,6 +2296,11 @@ struct RevisionOut {
     /// length); address it by `revision_id`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     para_props: bool,
+    /// What a `format` change is about when that is neither text nor a
+    /// paragraph: `section` (issue #967; `path` = its last block). Address it
+    /// by `revision_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    formatted: Option<&'static str>,
     /// Issue #304 — the revision's stable id
     /// (`DocumentTree::revision_entries`): what `AcceptRevision` /
     /// `RejectRevision` take as `revision_id`. Unique per row, unchanged
@@ -2338,7 +2367,13 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 _ => None,
             };
             let para_props = matches!(e.at.slot, engine::RevisionSlot::Props);
-            let (start, end) = if mark {
+            let formatted = match e.at.slot {
+                engine::RevisionSlot::Section | engine::RevisionSlot::BodySection => {
+                    Some("section")
+                }
+                _ => None,
+            };
+            let (start, end) = if mark || formatted.is_some() {
                 let end = e.paragraph.map_or(0, |p| p.text.len() as u32);
                 (end, end)
             } else if para_props {
@@ -2359,6 +2394,7 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 mark,
                 row,
                 para_props,
+                formatted,
                 revision_id: e.id,
                 path: engine_to_bridge_path(e.at.path.clone()),
                 depth,
@@ -3187,6 +3223,15 @@ fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
     })
 }
 
+/// Give `span` the colour of an overlay, unless its run names one of its own;
+/// plain black does not count as one.
+fn tint(span: &mut StyleSpan, color: [u8; 4]) {
+    if span.fx.automatic || span.color == [0, 0, 0, 255] {
+        span.color = color;
+        span.fx.automatic = false;
+    }
+}
+
 /// Phase 8b — overlay each revision range so insertions render with
 /// `underline = true` + the insert colour and deletions render with
 /// `strike = true` + the delete colour. The base span list is split at
@@ -3197,11 +3242,7 @@ fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
 /// overlay). Nested revisions (insertion inside a deletion) stack
 /// additively for underline / strike — the inner revision's colour
 /// wins last.
-fn apply_revision_overlay(
-    spans: Vec<StyleSpan>,
-    revisions: &[engine::Revision],
-    default_color: [u8; 4],
-) -> Vec<StyleSpan> {
+fn apply_revision_overlay(spans: Vec<StyleSpan>, revisions: &[engine::Revision]) -> Vec<StyleSpan> {
     if revisions.is_empty() {
         return spans;
     }
@@ -3233,15 +3274,11 @@ fn apply_revision_overlay(
                 match r.kind {
                     engine::RevisionKind::Insert => {
                         sub.underline = engine::UnderlineStyle::Single;
-                        if sub.color == default_color {
-                            sub.color = REVISION_INSERT_COLOR;
-                        }
+                        tint(&mut sub, REVISION_INSERT_COLOR);
                     }
                     engine::RevisionKind::Delete => {
                         sub.strike = true;
-                        if sub.color == default_color {
-                            sub.color = REVISION_DELETE_COLOR;
-                        }
+                        tint(&mut sub, REVISION_DELETE_COLOR);
                     }
                     /* Issue #247 — a move's source half reads like a
                     deletion, its destination like an insertion (double
@@ -3249,15 +3286,11 @@ fn apply_revision_overlay(
                     advances do not change. */
                     engine::RevisionKind::MoveFrom => {
                         sub.strike = true;
-                        if sub.color == default_color {
-                            sub.color = REVISION_MOVE_COLOR;
-                        }
+                        tint(&mut sub, REVISION_MOVE_COLOR);
                     }
                     engine::RevisionKind::MoveTo => {
                         sub.underline = engine::UnderlineStyle::Double;
-                        if sub.color == default_color {
-                            sub.color = REVISION_MOVE_COLOR;
-                        }
+                        tint(&mut sub, REVISION_MOVE_COLOR);
                     }
                     /* Sprint 14 (#14) — FormatChange has no text-wrap
                     visual; the style change itself is the visible
@@ -3278,7 +3311,6 @@ fn apply_revision_overlay(
 fn apply_hyperlink_overlay(
     spans: Vec<StyleSpan>,
     hyperlinks: &[engine::Hyperlink],
-    default_color: [u8; 4],
 ) -> Vec<StyleSpan> {
     /* Issue #81 — an internal `w:anchor` link (a TOC entry) renders in
     the run's own formatting, as Word does: its look comes from the
@@ -3320,9 +3352,7 @@ fn apply_hyperlink_overlay(
                 carries the plain default colour — explicit `<w:rPr>`
                 colour wins (matches Word's behaviour where a hand-tinted
                 hyperlink keeps its custom colour). */
-                if sub.color == default_color {
-                    sub.color = HYPERLINK_BLUE;
-                }
+                tint(&mut sub, HYPERLINK_BLUE);
             }
             out.push(sub);
         }
@@ -3854,7 +3884,7 @@ fn lay_text_box_frame(
     let defaults = shape_layout::text_defaults(ctx.sctx, tb.source.text_color);
     let sctx = StyleContext {
         run_defaults: defaults.as_ref().unwrap_or(ctx.sctx.run_defaults),
-        ..ctx.sctx
+        ..ctx.sctx.on(tb.source.ground)
     };
     let lay = |plan: &layout::WrapPlan, cache: &mut LayoutCache| {
         layout_story_blocks_cut(
@@ -3926,11 +3956,15 @@ fn lay_text_box_frame(
         }
         let story_paths: Vec<EngineBlockPath> =
             (0..blocks.len() as u32).map(EngineBlockPath::top).collect();
+        let inside = TextBoxLayoutCtx {
+            sctx: ctx.sctx.on(tb.source.ground),
+            ..*ctx
+        };
         for nf in nested.iter_mut().filter(|nf| nf.text_box.is_some()) {
             let inner_comp = nested_comp.and_then(|(h, a, c)| {
                 (nf.at == a && float_host_path(&story_paths, nf).as_ref() == Some(h)).then_some(c)
             });
-            lay_text_box_frame(nf, ctx, cache, inner_comp, None, depth + 1, notes);
+            lay_text_box_frame(nf, &inside, cache, inner_comp, None, depth + 1, notes);
         }
     }
     let used = blocks
@@ -3962,18 +3996,25 @@ fn lay_text_box_frame(
 /// text table: append the story's paragraph texts to `texts` and stamp
 /// the frame's laid-out paragraphs (cells included) with their indices
 /// (`base` = the table's length before `texts`), in the same walk order;
-/// then every nested box, depth-first.
-fn stamp_text_box_texts(tb: &mut layout::TextBoxFrame, base: usize, texts: &mut Vec<String>) {
+/// then every nested box, depth-first. `read_story` gets every story as its
+/// texts join.
+fn stamp_text_box_texts(
+    tb: &mut layout::TextBoxFrame,
+    base: usize,
+    texts: &mut Vec<String>,
+    read_story: &mut dyn FnMut(&[engine::Block]),
+) {
     let next = (base + texts.len()) as u32;
     let mut story_texts: Vec<&str> = Vec::new();
     for b in &tb.source.story.body {
         walk_block_texts(b, &mut story_texts);
     }
     texts.extend(story_texts.into_iter().map(str::to_string));
+    read_story(&tb.source.story.body);
     stamp_block_texts(&mut tb.blocks, next);
     for f in tb.floats.iter_mut() {
         if let Some(inner) = f.text_box.as_deref_mut() {
-            stamp_text_box_texts(inner, base, texts);
+            stamp_text_box_texts(inner, base, texts, read_story);
         }
     }
 }
@@ -4038,6 +4079,7 @@ fn text_box_glyph(
         inline,
         note_anchors: text_box_note_anchors(story, sctx),
         text_color: None,
+        ground: story.fill,
     }
 }
 
@@ -4099,11 +4141,18 @@ struct StyleContext<'a> {
     para_defaults: &'a engine::ParaProperties,
     /// Issue #857 — what the document hides.
     hidden: engine::HiddenText<'a>,
+    /// Issues #885 / #886 — the document's lists: how a level sets its
+    /// number and what tab stops it brings ([`Self::list_level`]).
+    lists: Option<&'a engine::numbering::NumberingDefinitions>,
     /// Issue #859 — the document's charts, by part name.
     charts: Option<&'a engine::chart::ChartTable>,
     /// Issue #882 — the paragraphs are those of a table cell
     /// ([`Self::in_cell`]).
     table_cell: bool,
+    /// Issue #1019 — the colour the paragraphs stand on, `None` for white
+    /// paper: the page's, then the innermost text box's or cell's that has one
+    /// ([`Self::on`]).
+    ground: Ground,
     /// See [`Self::measuring`].
     measuring: bool,
 }
@@ -4117,8 +4166,10 @@ impl<'a> StyleContext<'a> {
             para_defaults: &doc.style_defaults,
             charts: doc.charts.as_deref(),
             table_cell: false,
+            ground: page_ground(doc),
             cascade: doc.style_cascade(),
             hidden: doc.hidden_text(),
+            lists: Some(&doc.numbering),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
             note_self_mark: None,
@@ -4131,6 +4182,22 @@ impl<'a> StyleContext<'a> {
                 h.finish()
             }),
         }
+    }
+
+    /// Issue #1019 — this context for what stands on `fill`; `None` and a
+    /// transparent colour let what is behind through.
+    fn on(self, fill: Option<[u8; 4]>) -> Self {
+        let fill = fill.filter(|&[_, _, _, alpha]| alpha != 0);
+        StyleContext {
+            ground: fill.or(self.ground),
+            ..self
+        }
+    }
+
+    /// Issue #1019 — the colour of `para`'s text where a run names none and
+    /// has no shading of its own (list markers too).
+    fn automatic_color(&self, para: &engine::Paragraph) -> [u8; 4] {
+        automatic_text_color(self.on(para.props.shading).ground)
     }
 
     /// Issue #826 — how two neighbouring paragraphs' spacing combines in
@@ -4189,10 +4256,8 @@ impl<'a> StyleContext<'a> {
 
     /// Issue #355 — the layout font ids for a cascade-merged run style:
     /// `(Latin slot, complex-script slot)`, theme bindings resolved
-    /// through the document theme (`SpanStyle::resolve_font`). The Latin
-    /// id becomes the layout span's `font_family`, the complex-script id
-    /// its complex-script twin's (`ComplexScriptAttrs::font_family`,
-    /// issues #359 / #249), which every complex-script piece shapes with.
+    /// through the document theme (`SpanStyle::resolve_font`). Which of the
+    /// two a run shows is [`Self::run_face`]'s to say.
     ///
     /// `text` (the run's own characters) picks both: its non-complex
     /// characters the Latin slot — `ascii` for ASCII text, `hAnsi` for
@@ -4226,6 +4291,30 @@ impl<'a> StyleContext<'a> {
             id(latin, None),
             id(engine::FontClass::ComplexScript, Some(script)),
         )
+    }
+
+    /// Issue #852 — the size, weight, slant and face of a run whose
+    /// cascade-merged style is `style`. A run holds two sets of them and
+    /// shows all its characters in ONE: the complex-script set when it is
+    /// marked (`SpanStyle::forces_complex_script`), whatever script its
+    /// letters are in, else the Latin one. A value the set does not name is
+    /// the document's default, never the other set's.
+    fn run_face(&self, style: &engine::SpanStyle, text: &str) -> RunFace {
+        let (latin, cs) = self.run_font_ids(style, text);
+        match style.forces_complex_script() {
+            true => RunFace {
+                size: style.font_size_cs,
+                bold: style.bold_cs.unwrap_or(false),
+                italic: style.italic_cs.unwrap_or(false),
+                family: cs,
+            },
+            false => RunFace {
+                size: style.font_size,
+                bold: style.bold.unwrap_or(false),
+                italic: style.italic.unwrap_or(false),
+                family: latin,
+            },
+        }
     }
 
     /// Issue #603 — how this document's break characters shape the lines
@@ -4329,11 +4418,28 @@ impl<'a> StyleContext<'a> {
     }
 }
 
+/// Issue #1019 — the colour text stands on; `None` is white paper.
+type Ground = Option<[u8; 4]>;
+
+/// The page's colour as text sees it.
+fn page_ground(doc: &engine::DocumentTree) -> Ground {
+    doc.settings
+        .shown_page_color()
+        .map(|[r, g, b]| [r, g, b, 255])
+}
+
+/// What a run is shown in ([`StyleContext::run_face`]).
+struct RunFace {
+    size: Option<f32>,
+    bold: bool,
+    italic: bool,
+    family: Option<String>,
+}
+
 /// One layout span for `style` over `[start, end)` of `para_text`: the
 /// size (with the `<w:vertAlign>` shrink), colour, flags, resolved font
-/// ids and complex-script twins — before any caps split
-/// ([`push_caps_spans`]). Returns the span and its Latin base px (the
-/// caps split's reference size).
+/// id and order — before any caps split ([`push_caps_spans`]). Returns the
+/// span and its base px (the caps split's reference size).
 #[allow(clippy::too_many_arguments)]
 fn materialize_span(
     para_text: &str,
@@ -4342,12 +4448,11 @@ fn materialize_span(
     end: u32,
     sctx: StyleContext,
     default_size: f32,
-    default_color: [u8; 4],
     scale: f32,
 ) -> (StyleSpan, f32) {
     let text = para_text.get(start as usize..end as usize).unwrap_or("");
-    let (font_family, font_family_cs) = sctx.run_font_ids(style, text);
-    let raw_base_px = style.font_size.unwrap_or(default_size) * scale;
+    let face = sctx.run_face(style, text);
+    let raw_base_px = face.size.unwrap_or(default_size) * scale;
     let vert = style.vert_align.unwrap_or(engine::VertAlign::Baseline);
     let (px_factor, shift_factor) = match vert {
         engine::VertAlign::Baseline => (1.0_f32, 0.0_f32),
@@ -4355,54 +4460,44 @@ fn materialize_span(
         engine::VertAlign::Subscript => (0.65, -0.15),
     };
     let base_px = (raw_base_px * px_factor).max(1.0);
-    let baseline_shift_px = raw_base_px * shift_factor;
-    let template = StyleSpan {
+    /* Issue #355 — a theme colour supersedes the cached `w:val`. Issue #1019
+    — text without a colour takes the one that shows on what it stands on. */
+    let named = style.resolve_color(sctx.theme);
+    let ground = sctx.on(style.fill()).ground;
+    let span = StyleSpan {
         start,
         end,
         px_size: base_px,
-        /* Issue #355 — a theme colour supersedes the cached `w:val`. */
-        color: style.resolve_color(sctx.theme).unwrap_or(default_color),
-        bold: style.bold.unwrap_or(false),
-        italic: style.italic.unwrap_or(false),
+        color: named.unwrap_or_else(|| automatic_text_color(ground)),
+        bold: face.bold,
+        italic: face.italic,
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
         bg_color: style.shading(),
-        font_family,
+        font_family: face.family,
         caps_transform: false,
-        baseline_shift_px,
+        baseline_shift_px: raw_base_px * shift_factor,
         cs: None,
         fx: layout::SpanFx {
             hidden: sctx.hidden.hides(style),
             spacing_px: style.advanced.spacing_pt() * scale,
             x_scale: style.advanced.scale(),
             raise_px: style.advanced.raise_pt() * scale,
+            order: Some(style.run_order()),
+            automatic: named.is_none(),
             ..Default::default()
         },
     };
-    /* Issues #359 / #104 / #249 — the complex-script twins, resolved
-    through the same cascade (an unset twin takes the document
-    default, never the Latin value — Word's rule); the family is the
-    `cs` slot as `run_font_ids` resolved it (theme binding incl. the
-    script's supplemental face, else `w:cs`). */
-    let raw_cs_px = style.font_size_cs.unwrap_or(default_size) * scale;
-    let cs = ComplexScriptAttrs {
-        px_size: (raw_cs_px * px_factor).max(1.0),
-        baseline_shift_px: raw_cs_px * shift_factor,
-        bold: style.bold_cs.unwrap_or(false),
-        italic: style.italic_cs.unwrap_or(false),
-        font_family: font_family_cs,
-        whole_span: style.forces_complex_script(),
-    };
-    (template.with_cs(cs), base_px)
+    (span, base_px)
 }
 
 fn build_style_spans(
     para: &engine::Paragraph,
     sctx: StyleContext,
     default_size: f32,
-    default_color: [u8; 4],
     scale: f32,
 ) -> Vec<StyleSpan> {
+    let sctx = sctx.on(para.props.shading);
     let len = para.text.len() as u32;
     let mut spans: Vec<StyleSpan> = Vec::new();
     let mut cursor = 0_u32;
@@ -4416,16 +4511,8 @@ fn build_style_spans(
     let run_base = sctx.run_base(para.style_id.as_deref());
     let plain = sctx.text_style(&run_base, None);
     let emit = |style: &engine::SpanStyle, start: u32, end: u32, out: &mut Vec<StyleSpan>| {
-        let (template, base_px) = materialize_span(
-            &para.text,
-            style,
-            start,
-            end,
-            sctx,
-            default_size,
-            default_color,
-            scale,
-        );
+        let (template, base_px) =
+            materialize_span(&para.text, style, start, end, sctx, default_size, scale);
         push_caps_spans(&para.text, style, &template, base_px, out);
     };
     for run in &para.spans {
@@ -4495,20 +4582,12 @@ fn push_caps_spans(
     }
     let slice = &para_text[lo..hi];
     let small_px = (base_px * 0.8).max(1.0);
-    /* Issue #359 — a shrunk (originally-lowercase) piece shrinks its
-    complex-script twin by the same factor. */
-    let piece = |start: u32, end: u32, lower: bool| {
-        let mut s = StyleSpan {
-            start,
-            end,
-            px_size: if lower { small_px } else { base_px },
-            caps_transform: true,
-            ..template.clone()
-        };
-        if lower && let Some(cs) = s.cs.as_mut() {
-            cs.px_size = (cs.px_size * 0.8).max(1.0);
-        }
-        s
+    let piece = |start: u32, end: u32, lower: bool| StyleSpan {
+        start,
+        end,
+        px_size: if lower { small_px } else { base_px },
+        caps_transform: true,
+        ..template.clone()
     };
     let mut sub_start = lo as u32;
     let mut sub_is_lower: Option<bool> = None;
@@ -4531,108 +4610,33 @@ fn push_caps_spans(
     }
 }
 
-/// Hyperlink + revision ranges for a paragraph with an IME composition
-/// of `comp_len` bytes spliced in at `off` — shifted exactly like
-/// [`composition_layout_spans`] shifts the style spans, so the overlays
-/// cut the SPLICED text on the same boundaries. Issue #115 (fuzz-found):
-/// the unshifted model offsets used to cut the spliced text `comp_len`
-/// bytes early, landing mid-scalar in Arabic / emoji text and panicking
-/// the width probe (`measure_text`). A range that ends at `off` stays
-/// before the composition; one that straddles `off` covers it.
-fn composition_overlay_ranges(
-    para: &engine::Paragraph,
-    off: u32,
-    comp_len: u32,
-) -> (Vec<engine::Hyperlink>, Vec<engine::Revision>) {
-    /* Issue #283 — the engine's one range rule, on copies (the preview
-    text is never stored). */
-    let edit = engine::TextEdit {
-        at: off,
-        removed: 0,
-        inserted: comp_len,
-    };
-    (
-        engine::hyperlinks_through_edit(&para.hyperlinks, edit),
-        engine::revisions_through_edit(&para.revisions, edit),
-    )
-}
-
-/// Style spans for a paragraph with the IME composition `composed` spliced
-/// in at `off`.
-///
-/// The committed spans are shifted — and split where one straddles `off` — to
-/// make room for the composed bytes. The composed text has the spans it will
-/// have once committed (issue #1008: through the same fold, styles and
-/// document defaults included), and an underline, the on-canvas preview
-/// marker (Backlog #8). It shows even where the commit hides it: nobody can
-/// compose what they do not see.
-///
-/// `st` is the own formatting it commits with ([`composition_style`]); the
-/// styles are folded under it here.
-fn composition_layout_spans(
-    para: &engine::Paragraph,
-    sctx: StyleContext,
-    off: u32,
-    composed: &str,
-    st: &engine::SpanStyle,
-    default_size: f32,
-    scale: f32,
-) -> Vec<StyleSpan> {
-    let comp_len = composed.len() as u32;
-    let base = build_style_spans(para, sctx, default_size, [0, 0, 0, 255], scale);
-    let mut out: Vec<StyleSpan> = Vec::with_capacity(base.len() + 2);
-    for s in base {
-        if s.end <= off {
-            out.push(s);
-        } else if s.start >= off {
-            out.push(StyleSpan {
-                start: s.start + comp_len,
-                end: s.end + comp_len,
-                ..s
-            });
-        } else {
-            /* One committed span straddles `off` — split it so the
-            composition span slots cleanly into the gap. */
-            out.push(StyleSpan {
-                end: off,
+/// `spans` with the look of a live IME composition over `composed`, its text
+/// in them: an underline, the on-canvas preview marker (Backlog #8). It shows
+/// even where the commit hides it: nobody can compose what they do not see.
+fn with_composition_look(spans: Vec<StyleSpan>, composed: std::ops::Range<u32>) -> Vec<StyleSpan> {
+    /* A composition that has only removed a selection so far has no text. */
+    if composed.is_empty() {
+        return spans;
+    }
+    let mut out = Vec::with_capacity(spans.len() + 2);
+    for s in spans {
+        for part in [0..composed.start, composed.clone(), composed.end..u32::MAX] {
+            let (start, end) = (s.start.max(part.start), s.end.min(part.end));
+            if start >= end {
+                continue;
+            }
+            let mut piece = StyleSpan {
+                start,
+                end,
                 ..s.clone()
-            });
-            out.push(StyleSpan {
-                start: off + comp_len,
-                end: s.end + comp_len,
-                ..s
-            });
+            };
+            if part == composed {
+                piece.underline = engine::UnderlineStyle::Single;
+                piece.fx.hidden = false;
+            }
+            out.push(piece);
         }
     }
-    /* Issue #571 — a composition that has only removed a selection so far
-    has no text of its own to style. */
-    if comp_len == 0 {
-        return out;
-    }
-    let style = sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(st));
-    let (template, base_px) = materialize_span(
-        composed,
-        &style,
-        0,
-        comp_len,
-        sctx,
-        default_size,
-        [0, 0, 0, 255],
-        scale,
-    );
-    let mut own = Vec::new();
-    push_caps_spans(composed, &style, &template, base_px, &mut own);
-    out.extend(own.into_iter().map(|s| StyleSpan {
-        start: s.start + off,
-        end: s.end + off,
-        underline: engine::UnderlineStyle::Single,
-        fx: layout::SpanFx {
-            hidden: false,
-            ..s.fx
-        },
-        ..s
-    }));
-    out.sort_by_key(|s| s.start);
     out
 }
 
@@ -4746,24 +4750,37 @@ fn composition_preview<'a>(
         let mark = base.mark_of_first_text(style.clone());
         base.to_mut().mark_style = Some(Box::new(mark));
     }
-    let b = base.as_ref();
-    let at = (off as usize).min(b.text.len());
-    let mut text = String::with_capacity(b.text.len() + c.text.len());
-    text.push_str(&b.text[..at]);
-    text.push_str(&c.text);
-    text.push_str(&b.text[at..]);
-    /* Issue #283 — the overlays shift past the preview text. */
-    let (links, revs) = composition_overlay_ranges(b, off, ins);
+    /* The paragraph the commit makes (`Engine::typed_over`), its runs marked
+    as the commit marks them. */
+    let mut shown = base.as_ref().clone();
+    if ins > 0 {
+        if typed_text_direction(holds_no_text(&shown.text), shown.props.direction, &c.text)
+            == Some(engine::TextDirection::Rtl)
+        {
+            shown.props.direction = Some(engine::TextDirection::Rtl);
+        }
+        let none = engine::CharacterStyles::new();
+        let styles = sctx.cascade.character_styles().unwrap_or(&none);
+        shown.insert_inheriting(off, &c.text, styles);
+        shown = shown.set_style(off, off + ins, style);
+    }
+    let shown = sctx
+        .cascade
+        .paragraph_with_run_marks(sctx.run_defaults, para, shown);
+    if base.mark_style != shown.mark_style {
+        base.to_mut().mark_style = shown.mark_style.clone();
+    }
+    let spans = build_style_spans(&shown, sctx, default_size, scale);
+    let spans = with_composition_look(spans, off..off + ins);
     let spans = apply_revision_overlay(
-        apply_hyperlink_overlay(
-            composition_layout_spans(b, sctx, off, &c.text, &style, default_size, scale),
-            &links,
-            [0, 0, 0, 255],
-        ),
-        &revs,
-        [0, 0, 0, 255],
+        apply_hyperlink_overlay(spans, &shown.hyperlinks),
+        &shown.revisions,
     );
-    CompositionPreview { base, text, spans }
+    CompositionPreview {
+        base,
+        text: shown.text,
+        spans,
+    }
 }
 
 /// OOXML twips → layout px, the single conversion every twips-valued
@@ -4833,14 +4850,13 @@ fn paragraph_line_rule(
     scale: f32,
     sctx: StyleContext,
     fonts: &FontStack,
-    base_direction: ShapingDirection,
 ) -> (f32, bool, Option<layout::FontLinePitch>) {
     let (lh_px, exact) = resolve_line_height(para.props.line_height, cfg.line_height, scale);
     if exact {
         return (lh_px, exact, None);
     }
-    let empty = mark_line_extents(para, cfg, scale, sctx, fonts, base_direction)
-        .unwrap_or((lh_px * 0.82, lh_px * 0.18));
+    let empty =
+        mark_line_extents(para, cfg, scale, sctx, fonts).unwrap_or((lh_px * 0.82, lh_px * 0.18));
     let (multiple, at_least) = match para.props.line_height {
         Some(engine::LineHeight::Auto { twips }) => {
             let (lo, hi) = WORD_LINE_MULTIPLE_RANGE;
@@ -4867,9 +4883,9 @@ fn paragraph_line_rule(
 /// Issue #329 — `(ascent + line gap, descent)` in layout px of one line in
 /// the paragraph MARK's face (Word sizes a line with no text from the
 /// mark's run properties): the style chain's run base under the mark's own
-/// formatting, its complex-script set in an RTL paragraph, resolved
-/// through the font stack exactly like a text run (substitution and the
-/// substitute's metrics face included). `None` when the stack holds no
+/// formatting, its complex-script set when it is marked right-to-left,
+/// resolved through the font stack exactly like a text run (substitution and
+/// the substitute's metrics face included). `None` when the stack holds no
 /// face.
 fn mark_line_extents(
     para: &engine::Paragraph,
@@ -4877,9 +4893,8 @@ fn mark_line_extents(
     scale: f32,
     sctx: StyleContext,
     fonts: &FontStack,
-    base_direction: ShapingDirection,
 ) -> Option<(f32, f32)> {
-    mark_line_metrics(para, cfg, scale, sctx, fonts, base_direction).map(|(m, px)| m.scaled(px))
+    mark_line_metrics(para, cfg, scale, sctx, fonts).map(|(m, px)| m.scaled(px))
 }
 
 /// Issue #557 — the caret's `(ascent, descent)` in layout px on a line with
@@ -4892,10 +4907,8 @@ fn mark_caret_extents(
     scale: f32,
     sctx: StyleContext,
     fonts: &FontStack,
-    base_direction: ShapingDirection,
 ) -> Option<(f32, f32)> {
-    mark_line_metrics(para, cfg, scale, sctx, fonts, base_direction)
-        .map(|(m, px)| m.caret_extents(px))
+    mark_line_metrics(para, cfg, scale, sctx, fonts).map(|(m, px)| m.caret_extents(px))
 }
 
 /// The paragraph mark's face metrics and its size in layout px — the ONE
@@ -4907,7 +4920,6 @@ fn mark_line_metrics(
     scale: f32,
     sctx: StyleContext,
     fonts: &FontStack,
-    base_direction: ShapingDirection,
 ) -> Option<(text_pipeline::LineMetrics, f32)> {
     /* Issue #558 — the mark is a run too: the default character style
     formats it unless it names another. */
@@ -4915,33 +4927,17 @@ fn mark_line_metrics(
         &sctx.run_base(para.style_id.as_deref()),
         para.mark_style.as_deref(),
     );
-    let (latin, cs) = sctx.run_font_ids(&style, "");
-    let complex = matches!(base_direction, ShapingDirection::Rtl) || style.forces_complex_script();
-    let (script, family, size, bold, italic) = if complex {
-        (
-            text_pipeline::Script::Arabic,
-            cs,
-            style.font_size_cs,
-            style.bold_cs,
-            style.italic_cs,
-        )
-    } else {
-        (
-            text_pipeline::Script::Latin,
-            latin,
-            style.font_size,
-            style.bold,
-            style.italic,
-        )
+    let face = sctx.run_face(&style, "");
+    let script = match style.forces_complex_script() {
+        true => text_pipeline::Script::Arabic,
+        false => text_pipeline::Script::Latin,
     };
-    let r = fonts.resolve_detailed(
-        script,
-        family.as_deref(),
-        bold.unwrap_or(false),
-        italic.unwrap_or(false),
-    )?;
-    let face = r.metrics_id.and_then(|id| fonts.face(id)).unwrap_or(r.face);
-    Some((face.line_metrics(), size.unwrap_or(cfg.px_size) * scale))
+    let r = fonts.resolve_detailed(script, face.family.as_deref(), face.bold, face.italic)?;
+    let measured = r.metrics_id.and_then(|id| fonts.face(id)).unwrap_or(r.face);
+    Some((
+        measured.line_metrics(),
+        face.size.unwrap_or(cfg.px_size) * scale,
+    ))
 }
 
 /// Issue #80 — lay out one note story's blocks at `content_width` into
@@ -5112,8 +5108,7 @@ fn layout_note_paragraph_with_composition(
     /* Issue #731 — previews in the direction the commit gives the
     paragraph it lands in (the replaced selection taken out). */
     let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
-    let (lh_px, lh_exact, font_line) =
-        paragraph_line_rule(&preview.base, cfg, scale, sctx, fonts, base_direction);
+    let (lh_px, lh_exact, font_line) = paragraph_line_rule(&preview.base, cfg, scale, sctx, fonts);
     layout_paragraph(ParagraphConfig {
         text: &text,
         fonts,
@@ -5127,10 +5122,10 @@ fn layout_note_paragraph_with_composition(
         indent_end_px: ind_e,
         first_line_indent_px: ind_fl,
         hanging_indent_px: ind_h,
-        marker_text: para.resolved_marker.clone(),
+        marker_text: list_marker::list_marker(para, cfg, scale, sctx),
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &infos,
-        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
+        tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: None,
@@ -5218,12 +5213,13 @@ fn build_note_bodies(
 fn page_restart_note_markers(
     base: &HashMap<engine::NoteAnchor, String>,
     rules: &HashMap<engine::NoteAnchor, (u32, engine::PageNumFormat)>,
+    language: engine::DateLanguage,
     pages: &[PageBox],
 ) -> HashMap<engine::NoteAnchor, String> {
     let mut out = base.clone();
     for (anchor, n) in layout::page_note_ordinals(pages, |a| rules.get(&a).map(|r| r.0)) {
         if let Some((_, fmt)) = rules.get(&anchor) {
-            out.insert(anchor, fmt.render(n));
+            out.insert(anchor, fmt.render(n, language));
         }
     }
     out
@@ -5311,7 +5307,6 @@ struct DropCapCarry {
     /// alignment has nothing to move.
     indent: f32,
     frame: ParagraphBox,
-    path: EngineBlockPath,
 }
 
 impl DropCapCarry {
@@ -5489,7 +5484,7 @@ fn apply_page_decor(
         px_size: number_run.font_size.unwrap_or(base_px) * scale,
         color: number_run
             .resolve_color(sctx.theme)
-            .unwrap_or([0, 0, 0, 255]),
+            .unwrap_or_else(|| automatic_text_color(sctx.ground)),
         bold: number_run.bold.unwrap_or(false),
         italic: number_run.italic.unwrap_or(false),
     };
@@ -5743,7 +5738,7 @@ fn transplant_reshaped_paragraph(
     placed.direction = direction;
     placed.marker = marker;
     placed.set_borders(borders);
-    paragraph_decor::stamp_fill_and_mark(placed, source, scale);
+    paragraph_decor::stamp_fill_and_marks(placed, source, scale);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5849,21 +5844,14 @@ fn lay_out_header_footer_box(
                 let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
                 let shown: &engine::Paragraph = preview.as_ref().map_or(para, |p| &p.base);
                 let (mut lh_px, lh_exact, font_line) =
-                    paragraph_line_rule(shown, cfg, scale, sctx, fonts, base_direction);
+                    paragraph_line_rule(shown, cfg, scale, sctx, fonts);
                 let (text, spans) = if let Some(p) = &preview {
                     (p.text.clone(), p.spans.clone())
                 } else {
                     /* Issue #370 — an empty band paragraph is sized by
                     its mark, like the body's. */
-                    let (spans, mark_lh) = paragraph_layout_spans(
-                        para,
-                        sctx,
-                        fonts,
-                        cfg,
-                        scale,
-                        base_direction,
-                        lh_px,
-                    );
+                    let (spans, mark_lh) =
+                        paragraph_layout_spans(para, sctx, fonts, cfg, scale, lh_px);
                     /* Issue #329 — Word's font pitch sizes the mark's
                     line from its face already. */
                     if font_line.is_none() {
@@ -5897,10 +5885,10 @@ fn lay_out_header_footer_box(
                     indent_end_px: ind_e,
                     first_line_indent_px: ind_fl,
                     hanging_indent_px: ind_h,
-                    marker_text: para.resolved_marker.clone(),
+                    marker_text: list_marker::list_marker(para, cfg, scale, sctx),
                     px_size_for_marker: cfg.px_size * scale,
                     inline_objects: &inline_infos,
-                    tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
+                    tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
                     default_tab_px: sctx.default_tab_px(scale),
                     font_line,
                     hyphenation: None,
@@ -5998,56 +5986,6 @@ fn scaled_paginator_geometry(section: &engine::Section, scale: f32) -> Paginator
         header_offset: geom.header_offset * scale,
         footer_offset: geom.footer_offset * scale,
         exact: section.exact_margins(),
-    }
-}
-
-/// Phase 6 — sync `page_paths` with the paginator's pages after one
-/// `push_block`, so `page_paths[i][j]` is the engine path of
-/// `pages[i].blocks[j]` (`page_paths.last()` is the in-progress page).
-///
-/// Issue #95 — rebuilt EXACTLY from the paginator's block lists rather
-/// than predicted from the page-count delta. A push can place fragments
-/// of the pushed block on the in-progress page and on every page it
-/// emits, but it can also MOVE earlier blocks: a keep-with-next chain
-/// travels to the next page with its follower (issue #87), so the old
-/// in-progress page loses its tail blocks and the next page opens with
-/// them. The in-progress page's surviving blocks are a prefix of what
-/// it held (a chain is drained from the end); every block the push
-/// placed is either a fragment of the pushed block or a relocated chain
-/// paragraph, recognised by its `source_paragraph_id` in `para_paths`
-/// (every body paragraph is registered there before it is pushed).
-fn attach_block_paths(
-    paginator: &Paginator,
-    prev_emitted: usize,
-    page_paths: &mut Vec<Vec<EngineBlockPath>>,
-    path: &EngineBlockPath,
-    para_paths: &std::collections::HashMap<u32, EngineBlockPath>,
-) {
-    let emitted = paginator.emitted_pages();
-    let blocks_of = |pi: usize| -> &[LayoutBlock] {
-        emitted
-            .get(pi)
-            .map_or(paginator.current_blocks(), |p| p.blocks.as_slice())
-    };
-    let path_of = |b: &LayoutBlock| -> EngineBlockPath {
-        match b {
-            LayoutBlock::Paragraph(p) => para_paths
-                .get(&p.source_paragraph_id)
-                .cloned()
-                .unwrap_or_else(|| path.clone()),
-            LayoutBlock::Table(_) => path.clone(),
-        }
-    };
-    /* Pages flushed outside a block push (trailing endnotes) carry no
-    body paths; pad so index `prev_emitted` is the old in-progress page. */
-    page_paths.resize_with(prev_emitted + 1, Vec::new);
-    let old_blocks = blocks_of(prev_emitted);
-    let old = &mut page_paths[prev_emitted];
-    old.truncate(old_blocks.len());
-    let kept = old.len();
-    old.extend(old_blocks[kept..].iter().map(path_of));
-    for pi in prev_emitted + 1..=emitted.len() {
-        page_paths.push(blocks_of(pi).iter().map(path_of).collect());
     }
 }
 
@@ -6246,21 +6184,52 @@ fn in_word_2013_mode(mut doc: DocumentTree) -> DocumentTree {
     doc
 }
 
+impl Engine {
+    /// Issue #932 — `doc` for a package of its own, saying what the screen
+    /// shows: a page a host seeds with `RenderPage` names no size and no
+    /// font, and is laid out with the configured ones. A reader of the file
+    /// would take its own ([`engine::word_defaults`]).
+    fn with_shown_look(&self, mut doc: DocumentTree) -> DocumentTree {
+        let named = &doc.style_run_defaults;
+        if doc.source_package.is_some() || named.font_size.is_some() {
+            return doc;
+        }
+        let Some(cfg) = &self.layout_cfg else {
+            return doc;
+        };
+        let stack = self.font_stack(&cfg.font_id);
+        let shown = |script| {
+            let (_, face, _) = stack.resolve(script, None, false, false)?;
+            engine::FontFamily::from_display_name(face.family_names().first()?)
+        };
+        doc.style_run_defaults = SpanStyle {
+            font_size: Some(cfg.px_size),
+            font_size_cs: Some(cfg.px_size),
+            font_family: shown(text_pipeline::Script::Latin),
+            font_family_cs: shown(text_pipeline::Script::Arabic),
+            ..SpanStyle::default()
+        }
+        .merged_with(doc.style_run_defaults);
+        doc
+    }
+}
+
 /// Issue #731 — the one-paragraph document `RenderPage` seeds: `text`
 /// typed into a fresh document's empty paragraph, so the typing rule
 /// ([`typed_text_direction`]) decides its direction — an Arabic seed is an
-/// explicitly RTL paragraph, as if the user had typed it.
+/// explicitly RTL paragraph, as if the user had typed it — and its runs are
+/// marked like typed ones (#852).
 fn seeded_document(text: &str) -> DocumentTree {
     let top = BridgeBlockPath {
         steps: vec![BridgePathStep::Block { idx: 0 }],
     };
-    with_typed_direction(
+    run_marks::as_typed(with_typed_direction(
         in_word_2013_mode(DocumentTree::from_text(text)),
         &top,
         &top,
         typed_text_direction(true, None, text),
         None,
-    )
+    ))
 }
 
 /// `path` with its last `Block` step moved `by` blocks forward — the
@@ -6300,12 +6269,16 @@ fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, 
 /// takes the document's sign along (issue #881), and one that is the only
 /// stop of a table cell's paragraph leads its lines (issue #882). Sorted
 /// ascending by position. The paragraph cache key hashes the answer.
+///
+/// Issue #885 — the stops of `para`'s text: its own and those of the list
+/// level it is in ([`engine::Paragraph::tab_stops_with`]).
 fn tab_stops_to_layout_px(
-    stops: &[engine::TabStop],
+    para: &engine::Paragraph,
     scale: f32,
     sctx: StyleContext,
 ) -> Vec<layout::paragraph::TabStopPx> {
-    let mut out: Vec<layout::paragraph::TabStopPx> = stops
+    let mut out: Vec<layout::paragraph::TabStopPx> = para
+        .tab_stops_with(sctx.list_level(para))
         .iter()
         .filter_map(|s| {
             let engine::TabStop {
@@ -6398,8 +6371,9 @@ struct TableLayout<'r, 'a> {
     sctx: StyleContext<'a>,
     /// The paragraph LRU + the content-keyed table cache.
     cache: &'r mut LayoutCache,
-    /// `(inner table address, available width bits)` → its laid-out box.
-    boxes: HashMap<(usize, u32), TableBox>,
+    /// `(inner table address, available width bits, what it stands on)` →
+    /// its laid-out box.
+    boxes: HashMap<(usize, u32, Ground), TableBox>,
     /// `(table address, available width bits, grid role)` → the autofit
     /// column widths.
     columns: HashMap<(usize, u32, GridRole), Vec<f32>>,
@@ -6420,12 +6394,13 @@ struct TableLayout<'r, 'a> {
     flat_intrinsic: HashMap<usize, (f32, f32)>,
     /// A table past [`MAX_TABLE_LAYOUT_DEPTH`] was flattened.
     nesting_capped: bool,
-    /// Issue #379 — `(table address, depth)` → its content key and
-    /// nesting-cap flag ([`table_cache::table_content_key`]).
-    content_keys: HashMap<(usize, u32), (u64, bool)>,
-    /// Issue #379 — `(cell blocks address, block count, depth)` → their
-    /// content key and nesting-cap flag ([`table_cache::cell_blocks_key`]).
-    cell_keys: HashMap<(usize, usize, u32), (u64, bool)>,
+    /// Issue #379 — `(table address, depth, what it stands on)` → its content
+    /// key and nesting-cap flag ([`table_cache::table_content_key`]).
+    content_keys: HashMap<(usize, u32, Ground), (u64, bool)>,
+    /// Issue #379 — `(cell blocks address, block count, depth, what they
+    /// stand on)` → their content key and nesting-cap flag
+    /// ([`table_cache::cell_blocks_key`]).
+    cell_keys: HashMap<(usize, usize, u32, Ground), (u64, bool)>,
 }
 
 /// Issue #607 — what an autofit solve takes a table's `<w:tblGrid>` widths
@@ -6540,7 +6515,11 @@ fn layout_table_box_at(
     available_width_px: f32,
     depth: u32,
 ) -> TableBox {
-    let key = (node_addr(table), available_width_px.to_bits());
+    let key = (
+        node_addr(table),
+        available_width_px.to_bits(),
+        tl.sctx.ground,
+    );
     if let Some(hit) = tl.boxes.get(&key) {
         if cached_table_is_consistent(hit, table) {
             return hit.clone();
@@ -6716,6 +6695,10 @@ fn layout_table_box_uncached(
             content, the text starts beside a line, never on it. */
             let pad = rooms.padding(table, (ri, ci), scale);
             let content_width = (cell_width - pad.start - pad.end).max(0.0);
+            /* Issue #1019 — the cell's shading is what its text, and a table
+            in it, stands on. */
+            let around = tl.sctx.ground;
+            tl.sctx = tl.sctx.on(format.cell(ri, ci).and_then(|f| f.shading));
             let inner_blocks = layout_cell_blocks(
                 tl,
                 &cell.blocks,
@@ -6723,6 +6706,7 @@ fn layout_table_box_uncached(
                 depth + 1,
                 format.layer(ri, ci),
             );
+            tl.sctx.ground = around;
             let content_height = layout::stacked_height(&inner_blocks);
             /* `VMergeRole::Continue` cells contribute zero — the matching
             `Restart` cell visually owns the merged region. */
@@ -7609,35 +7593,25 @@ fn layout_paragraph_cached(
 /// preview) and its line pitch: the style spans with the hyperlink /
 /// revision overlays for text, or — issue #370 — for an EMPTY paragraph
 /// its paragraph MARK ([`empty_paragraph_mark`]), which sizes its line.
-#[allow(clippy::too_many_arguments)]
 fn paragraph_layout_spans(
     para: &engine::Paragraph,
     sctx: StyleContext,
     fonts: &FontStack,
     cfg: &RenderConfig,
     scale: f32,
-    base_direction: ShapingDirection,
     line_height_px: f32,
 ) -> (Vec<StyleSpan>, f32) {
-    if let Some((mark, lh)) = empty_paragraph_mark(
-        para,
-        sctx,
-        fonts,
-        cfg.px_size,
-        scale,
-        base_direction,
-        line_height_px,
-    ) {
+    if let Some((mark, lh)) =
+        empty_paragraph_mark(para, sctx, fonts, cfg.px_size, scale, line_height_px)
+    {
         return (vec![mark], lh);
     }
     let spans = apply_revision_overlay(
         apply_hyperlink_overlay(
-            build_style_spans(para, sctx, cfg.px_size, [0, 0, 0, 255], scale),
+            build_style_spans(para, sctx, cfg.px_size, scale),
             &para.hyperlinks,
-            [0, 0, 0, 255],
         ),
         &para.revisions,
-        [0, 0, 0, 255],
     );
     (spans, line_height_px)
 }
@@ -7656,8 +7630,8 @@ fn paragraph_layout_spans(
 /// a mark smaller than the default scales the floor down, a larger one
 /// grows the line only by its glyph extents, like a line of text.
 /// `exact` / `atLeast` are absolute and stay as resolved. The
-/// complex-script twins measure an RTL paragraph's mark. `None` for a
-/// paragraph with text.
+/// complex-script twins measure a mark that is marked right-to-left. `None`
+/// for a paragraph with text.
 ///
 /// A mark formatted like the document default (an unstyled paragraph
 /// with no mark properties — the common case) keeps the resolved pitch:
@@ -7668,7 +7642,6 @@ fn empty_paragraph_mark(
     fonts: &FontStack,
     default_size: f32,
     scale: f32,
-    base_direction: ShapingDirection,
     line_height_px: f32,
 ) -> Option<(StyleSpan, f32)> {
     if !para.text.is_empty() {
@@ -7682,14 +7655,13 @@ fn empty_paragraph_mark(
         ..m.clone()
     });
     let mark = sctx.text_style(&run_base, own_mark.as_ref());
-    let black = [0, 0, 0, 255];
     let doc_default = sctx.text_style(&sctx.run_base(None), None);
-    let (base_span, _) = materialize_span("", &doc_default, 0, 0, sctx, default_size, black, scale);
-    let (mark_span, _) = materialize_span("", &mark, 0, 0, sctx, default_size, black, scale);
-    let rtl = matches!(base_direction, ShapingDirection::Rtl);
+    let (base_span, _) = materialize_span("", &doc_default, 0, 0, sctx, default_size, scale);
+    let (mark_span, _) = materialize_span("", &mark, 0, 0, sctx, default_size, scale);
+    let complex = mark.forces_complex_script();
     let pitch = match para.props.line_height {
         None | Some(engine::LineHeight::Auto { .. }) => {
-            layout::empty_mark_pitch(fonts, line_height_px, &base_span, &mark_span, rtl)
+            layout::empty_mark_pitch(fonts, line_height_px, &base_span, &mark_span, complex)
         }
         Some(engine::LineHeight::Exact { .. } | engine::LineHeight::AtLeast { .. }) => {
             line_height_px
@@ -7734,8 +7706,7 @@ fn cuts_meet(
     }
     let (start, end, first, hanging) = effective_layout_indents(para, scale);
     let outside = (-start).max(0.0) + (-end).max(0.0) + first.abs() + hanging.abs();
-    let base_direction = resolve_base_direction(para, cfg, sctx);
-    let (line_height, ..) = paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
+    let (line_height, ..) = paragraph_line_rule(para, cfg, scale, sctx, fonts);
     layout::cuts_meet(cuts, whole, line_height, outside)
 }
 
@@ -7774,10 +7745,8 @@ fn with_paragraph_config<R>(
     let base_direction = resolve_base_direction(para, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
     let inline_infos = build_inline_object_infos(para, fonts, cfg, scale, max_width, sctx);
-    let (lh_px, lh_exact, font_line) =
-        paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
-    let (spans, mark_lh) =
-        paragraph_layout_spans(para, sctx, fonts, cfg, scale, base_direction, lh_px);
+    let (lh_px, lh_exact, font_line) = paragraph_line_rule(para, cfg, scale, sctx, fonts);
+    let (spans, mark_lh) = paragraph_layout_spans(para, sctx, fonts, cfg, scale, lh_px);
     /* Issues #370 / #329 / #475 — the mark-resolved nominal pitch for an
     `exact` paragraph (the only rule without a font pitch); Word's font
     pitch already sizes the mark's line from its face
@@ -7808,10 +7777,10 @@ fn with_paragraph_config<R>(
         indent_end_px: ind_e,
         first_line_indent_px: ind_fl,
         hanging_indent_px: ind_h,
-        marker_text: para.resolved_marker.clone(),
+        marker_text: list_marker::list_marker(para, cfg, scale, sctx),
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &inline_infos,
-        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
+        tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
@@ -8353,17 +8322,18 @@ fn collect_paragraph_line_geom(
     a float shares it). */
     let claim_top = para_y - frame.claim.0;
     let claim_bottom = para_y + para_box.size.height + frame.claim.1;
-    let first_row = para_box
-        .lines
+    /* Issue #885 — a number alone on its line holds no caret: the text
+    below it owns that line. */
+    let text_lines = para_box.text_lines();
+    let first_row = text_lines
         .iter()
         .map(|l| l.origin.y)
         .fold(f32::INFINITY, f32::min);
-    let last_row = para_box
-        .lines
+    let last_row = text_lines
         .iter()
         .map(|l| l.origin.y + l.height)
         .fold(f32::NEG_INFINITY, f32::max);
-    for line in &para_box.lines {
+    for line in text_lines {
         let line_x = para_x + line.origin.x;
         let line_y = para_y + line.origin.y;
         let line_bottom = line_y + line.height;
@@ -9714,12 +9684,14 @@ struct CaretStyle {
     direct: SpanStyle,
     /// Issue #801 — the character style it is in (`None`: the default one).
     char_style: Option<String>,
-    /// The caret's text reads the complex-script twins (Arabic / Hebrew /
-    /// … text, or a `<w:rtl/>` / `<w:cs/>` run).
+    /// The caret's text reads the complex-script twins: a run marked
+    /// `<w:rtl/>` / `<w:cs/>`.
     complex: bool,
     /// The theme's supplemental script entry the complex-script slot
     /// resolves through (`Arab`, `Hebr`, …).
     script_hint: &'static str,
+    /// Issue #1019 — the colour of its text where nothing names one.
+    automatic_color: [u8; 4],
 }
 
 /// Issues #423 / #420 — `Engine::font_slots_of`'s result: the per-slot
@@ -9758,35 +9730,11 @@ fn caret_script_tag(para: &engine::Paragraph, offset: u32) -> &'static str {
 /// caret's complex script.
 const SCRIPT_TAG_SCAN: usize = 256;
 
-/// Issues #359 / #104 / #249 — `true` when the character the toolbar
-/// read-back at `offset` stands for is complex script, so it reports the
-/// complex-script twins. The character is the one the attributes come
-/// from — for a caret the one typing continues (before it; at the
-/// paragraph start the one after it), for a range its first — and a
-/// script-neutral one (space, digit, punctuation) takes the class of the
-/// nearest real-script character, the way layout segmentation absorbs it.
-/// No real-script character at all (an empty paragraph): an RTL
-/// paragraph predicts complex-script typing.
-fn reads_complex_script(para: &engine::Paragraph, offset: u32, collapsed: bool) -> bool {
-    use text_pipeline::{Script, is_complex_script, script_of};
-    let text = para.text.as_str();
-    let mut at = (offset as usize).min(text.len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    let (before, after) = text.split_at(at);
-    let real = |c: &char| script_of(*c) != Script::Common;
-    let back = || before.chars().rev().find(real);
-    let fwd = || after.chars().find(real);
-    let pick = if collapsed && at > 0 {
-        back().or_else(fwd)
-    } else {
-        fwd().or_else(back)
-    };
-    match pick {
-        Some(c) => is_complex_script(c),
-        None => matches!(para.props.direction, Some(engine::TextDirection::Rtl)),
-    }
+/// Issue #852 — a caret in a paragraph without text reads the
+/// complex-script set where the paragraph reads from right to left: what is
+/// about to be typed there is marked so.
+fn awaits_complex_script(para: &engine::Paragraph) -> bool {
+    para.text.is_empty() && matches!(para.props.direction, Some(engine::TextDirection::Rtl))
 }
 
 /// Flat list of every paragraph path in document order (top-level
@@ -9794,19 +9742,18 @@ fn reads_complex_script(para: &engine::Paragraph, offset: u32, collapsed: bool) 
 /// PoC and the small-table common case; cache when editing lands.
 /// Sample every distinct `SpanStyle` covered by `[lo, hi)` in `para` —
 /// the maximal segments coming out of the same per-byte walk
-/// `serialize_paragraph` uses — with the RAW span style and the script
-/// slot it is read in (`true` = the complex-script twins), so a caller
-/// can fold the paragraph's style-chain cascade UNDER the direct style
-/// before choosing the slot (issue #509: `ToggleFormatting` over a range
-/// reads the cascaded value, as the toolbar and the renderer do; issue
-/// #773: `attrs_mixed_over` too). A default-styled gap between explicit
+/// `serialize_paragraph` uses — as the RAW span style: a caller folds the
+/// paragraph's style-chain cascade UNDER it, and only then knows the set the
+/// run shows (issue #509: `ToggleFormatting` over a range reads the cascaded
+/// value, as the toolbar and the renderer do; issue #773:
+/// `attrs_mixed_over` too). A default-styled gap between explicit
 /// spans counts as `SpanStyle::default()`; the empty range yields
 /// nothing.
 fn sample_paragraph_segments(
     para: &engine::Paragraph,
     lo: u32,
     hi: u32,
-    record: &mut dyn FnMut(SpanStyle, bool),
+    record: &mut dyn FnMut(SpanStyle),
 ) {
     if lo >= hi {
         return;
@@ -9817,31 +9764,9 @@ fn sample_paragraph_segments(
     if lo == hi {
         /* Empty paragraph clipped to nothing — record the default so
         the toolbar still reports a uniform-default state. */
-        record(SpanStyle::default(), false);
+        record(SpanStyle::default());
         return;
     }
-    /* Issues #359 / #104 — each script class present in a segment samples
-    the attribute set it is laid out with: Latin text the Latin slots,
-    complex-script text (or every character of a `<w:rtl/>` run) the
-    complex-script twins. */
-    let mut emit = |style: SpanStyle, a: u32, b: u32| {
-        let slice = para.text.get(a as usize..b as usize).unwrap_or("");
-        let forced = style.forces_complex_script();
-        let (mut latin, mut cs) = (false, false);
-        for (_, _, complex) in text_pipeline::segment_by_script_class(slice) {
-            if complex || forced {
-                cs = true;
-            } else {
-                latin = true;
-            }
-        }
-        if cs {
-            record(style.clone(), true);
-        }
-        if latin || !cs {
-            record(style, false);
-        }
-    };
     let mut cursor = lo;
     for run in &para.spans {
         if run.end <= cursor {
@@ -9853,15 +9778,15 @@ fn sample_paragraph_segments(
         let rs = run.start.max(cursor);
         let re = run.end.min(hi);
         if rs > cursor {
-            emit(SpanStyle::default(), cursor, rs);
+            record(SpanStyle::default());
         }
         if re > rs {
-            emit(run.style.clone(), rs, re);
+            record(run.style.clone());
         }
         cursor = re;
     }
     if cursor < hi {
-        emit(SpanStyle::default(), cursor, hi);
+        record(SpanStyle::default());
     }
 }
 
@@ -10728,30 +10653,49 @@ fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
 }
 
 /// Append a non-empty `[s, e)` slice of `text` as an accessibility run.
-fn push_run(runs: &mut Vec<A11yRun>, text: &str, s: u32, e: u32, style: SpanStyle) {
-    if s < e {
-        runs.push(A11yRun {
-            /* Issue #730 — a run in a symbol font reads as the characters
-            its codes stand for (U+F0B7 in Symbol: `•`); the stored text
-            is untouched. */
-            text: engine::run_content::displayed_run_text(
-                Some(&style),
-                &text[s as usize..e as usize],
-            )
-            .into_owned(),
-            bold: style.bold.unwrap_or(false),
-            italic: style.italic.unwrap_or(false),
-            underline: style
-                .underline
-                .unwrap_or(engine::UnderlineStyle::None)
-                .is_visible(),
-            note_ref: None,
-            object: None,
-        });
+/// `text_end` is where the last one ends: text that goes on there and reads
+/// the same joins it (issue #852 — a change of direction, or of colour, is
+/// nothing to read out).
+fn push_run(
+    runs: &mut Vec<A11yRun>,
+    text_end: &mut u32,
+    text: &str,
+    (s, e): (u32, u32),
+    style: &SpanStyle,
+    link: Option<&bridge::A11yLink>,
+) {
+    if s >= e {
+        return;
     }
+    let run = A11yRun {
+        /* Issue #730 — a run in a symbol font reads as the characters
+        its codes stand for (U+F0B7 in Symbol: `•`); the stored text
+        is untouched. */
+        text: engine::run_content::displayed_run_text(Some(style), &text[s as usize..e as usize])
+            .into_owned(),
+        bold: style.bold.unwrap_or(false),
+        italic: style.italic.unwrap_or(false),
+        underline: style
+            .underline
+            .unwrap_or(engine::UnderlineStyle::None)
+            .is_visible(),
+        note_ref: None,
+        object: None,
+        link: link.cloned(),
+    };
+    let reads_like = |r: &A11yRun| {
+        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline)
+            && r.link == run.link
+    };
+    match runs.last_mut() {
+        Some(last) if *text_end == s && reads_like(last) => last.text.push_str(&run.text),
+        _ => runs.push(run),
+    }
+    *text_end = e;
 }
 
-/// Split a paragraph into gap-free accessibility runs by its style spans.
+/// Split a paragraph into gap-free accessibility runs where its bold, italic
+/// or underline changes.
 ///
 /// Issue #203 / #215 — `subs` are the paragraph's sentinel marks (each a
 /// U+FFFC placeholder byte offset, the display text, and the optional note
@@ -10779,38 +10723,69 @@ fn a11y_runs(
     };
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
-    let push = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
+    let links = para.links();
+    let mut text_end = 0;
+    let mut push = |s: u32, e: u32, style: &SpanStyle| {
         /* Issue #857 — hidden text is not read out. */
-        if sctx.is_some_and(|c| c.hidden.hides(&style)) {
+        if sctx.is_some_and(|c| c.hidden.hides(style)) {
             return;
         }
-        let mut cursor = s;
-        for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
-            push_run(runs, &para.text, cursor, m.at, style.clone());
-            runs.push(A11yRun {
-                text: m.text.clone(),
-                bold: style.bold.unwrap_or(false),
-                italic: style.italic.unwrap_or(false),
-                underline: style
-                    .underline
-                    .unwrap_or(engine::UnderlineStyle::None)
-                    .is_visible(),
-                note_ref: m.note_ref.clone(),
-                object: m.object.clone(),
-            });
-            let stood_for = para.text[m.at as usize..].chars().next();
-            cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
+        /* Issue #892 — the pieces end where links do. */
+        let mut edges = vec![s, e];
+        let inside = |at: &u32| s < *at && *at < e;
+        edges.extend(links.iter().flat_map(|l| [l.start, l.end]).filter(inside));
+        edges.sort_unstable();
+        edges.dedup();
+        for piece in edges.windows(2) {
+            let (s, e) = (piece[0], piece[1]);
+            let link = links
+                .iter()
+                .find(|l| l.start <= s && s < l.end)
+                .map(a11y_delta::a11y_link);
+            let link = link.as_ref();
+            let mut cursor = s;
+            for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
+                push_run(
+                    &mut runs,
+                    &mut text_end,
+                    &para.text,
+                    (cursor, m.at),
+                    style,
+                    link,
+                );
+                runs.push(A11yRun {
+                    text: m.text.clone(),
+                    bold: style.bold.unwrap_or(false),
+                    italic: style.italic.unwrap_or(false),
+                    underline: style
+                        .underline
+                        .unwrap_or(engine::UnderlineStyle::None)
+                        .is_visible(),
+                    note_ref: m.note_ref.clone(),
+                    object: m.object.clone(),
+                    link: link.cloned(),
+                });
+                let stood_for = para.text[m.at as usize..].chars().next();
+                cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
+            }
+            push_run(
+                &mut runs,
+                &mut text_end,
+                &para.text,
+                (cursor, e),
+                style,
+                link,
+            );
         }
-        push_run(runs, &para.text, cursor, e, style);
     };
     let gap = effective(None);
     let mut cursor = 0_u32;
     for sr in &para.spans {
-        push(&mut runs, cursor, sr.start, gap.clone());
-        push(&mut runs, sr.start, sr.end, effective(Some(&sr.style)));
+        push(cursor, sr.start, &gap);
+        push(sr.start, sr.end, &effective(Some(&sr.style)));
         cursor = sr.end;
     }
-    push(&mut runs, cursor, len, gap);
+    push(cursor, len, &gap);
     runs
 }
 
@@ -11177,7 +11152,7 @@ fn push_a11y_paragraph(
         /* Issue #628 — a heading by its outline level or style; issue
         #758 — a list item with the marker the page shows. */
         heading: dirs.headings.level(p),
-        list: a11y_delta::a11y_list_item(p),
+        list: a11y_delta::a11y_list_item(p, hidden),
         runs: a11y_runs(
             p,
             &a11y_inline_marks(p, scope, path, dirs.charts),
@@ -11345,7 +11320,8 @@ fn build_a11y_table(
 /// default, Word's ribbon) both.
 fn patch_to_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
     let style = patch_to_latin_span_style(attrs);
-    let style = text_effects::with_patch(style, attrs.effects);
+    let style = text_effects::with_patch(style, attrs.effects)
+        .with_color_behind(attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
     match attrs.font_slot.unwrap_or_default() {
         bridge::FontSlot::Both => style.with_cs_twins(),
         bridge::FontSlot::Latin => style,
@@ -11364,7 +11340,8 @@ fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
         /* Bridge → engine underline variant mapping (1:1 by name). */
         underline: attrs.underline.map(bridge_to_engine_underline),
         strike: attrs.strike,
-        bg_color: attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]),
+        bg_color: None,
+        highlight: None,
         font_family: attrs.font_family.as_deref().and_then(parse_font_family),
         /* Audit gap A.H3 — closed: `TextAttrsPatch` now carries
         `caps` / `small_caps` so the toolbar's Caps controls
@@ -11397,6 +11374,7 @@ fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
         font_bindings: None,
         color_theme: None,
         lang: None,
+        rtl: None,
         /* Issues #359 / #104 / #249 — the complex-script twins and the
         character style are filled by the slot routing
         (`patch_to_span_style`); a patch never names a character style. */
@@ -11594,6 +11572,22 @@ impl Engine {
         the gates, the line-hint reset, the caret reveal and the error
         attribution all see the resolved command. */
         let cmd = self.resolve_tab_key(cmd);
+        /* Issue #893 — a keystroke that ends an address makes it a link, in
+        a step of its own. */
+        let address = self.address_ended_by(&cmd);
+        let revision = self.undo.revision();
+        let evt = self.apply_one(cmd).await;
+        match address {
+            Some(address) if self.undo.revision() != revision => {
+                self.link_typed_address(address, evt)
+            }
+            _ => evt,
+        }
+    }
+
+    /// One command with the bookkeeping every command gets (undo carets,
+    /// bursts, revision, reveal).
+    async fn apply_one(&mut self, cmd: Command) -> Event {
         let seq_before = self.mutation_seq;
         let revision_before = self.undo.revision();
         /* Issue #387 — classified once, in `bridge::meta`. */
@@ -11662,18 +11656,25 @@ impl Engine {
         before the bump above lands, so stamp the revision the command
         actually left the document at. Issue #387 — and whether the
         shell should scroll the caret it reports into view. */
+        if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
+            *reveal_caret = reveals_caret;
+        }
+        self.stamp_revisions(&mut evt);
+        evt
+    }
+
+    /// Issue #260 — the revision `evt` reports is the one the document is at
+    /// now.
+    fn stamp_revisions(&self, evt: &mut Event) {
         if let Event::SelectionChanged {
             document_revision,
             page_revision,
-            reveal_caret,
             ..
-        } = &mut evt
+        } = evt
         {
             *document_revision = self.mutation_seq;
             *page_revision = self.page_revision();
-            *reveal_caret = reveals_caret;
         }
-        evt
     }
 
     /// Epic #555 row 35 — the session before `cmd`, for the undo step it
@@ -12035,9 +12036,11 @@ impl Engine {
                     byte): the same table as typed text. */
                     let text = decode_text_file(&bytes);
                     let text = engine::text_input::sanitize_input_text_lossy(&text);
+                    let mut warnings = Vec::new();
                     let doc = if matches!(format, DocFormat::Html) {
                         let parsed = engine::html::from_html_document(&text);
-                        if parsed.blocks.is_empty() {
+                        warnings = read_report::pictures_not_loaded_warnings(&parsed.skipped);
+                        let doc = if parsed.blocks.is_empty() {
                             DocumentTree::from_text("")
                         } else {
                             /* Issue #579 — the file's `data:` pictures
@@ -12049,12 +12052,14 @@ impl Engine {
                             if let Some(styled) = &parsed.styled {
                                 doc.adopt_styles_of(styled);
                             }
-                            doc.with_list_markers_refreshed()
-                        }
+                            doc
+                        };
+                        doc.with_new_document_look(true)
                     } else {
                         DocumentTree::from_paragraphs(plain_text_paragraphs(&text))
+                            .with_new_document_look(false)
                     };
-                    self.open_synthesized_document(doc, defaults)
+                    self.open_synthesized_document(doc, defaults, warnings)
                 }
                 DocFormat::Pdf => Event::error_kind(
                     bridge::ErrorKind::UnsupportedHere,
@@ -12545,9 +12550,14 @@ impl Engine {
                 start_pt,
                 end_pt,
                 first_line_pt,
-            } => self.over_selection(range, |e, r| {
-                e.do_set_paragraph_indent(r, start_pt, end_pt, first_line_pt)
-            }),
+            } => {
+                let sides = engine::IndentPatch {
+                    start_pt,
+                    end_pt,
+                    first_line_pt,
+                };
+                self.over_selection(range, |e, r| e.do_set_paragraph_indent(r, sides))
+            }
             Command::SetTabStops { range, stops } => {
                 self.over_selection(range, |e, r| e.do_set_tab_stops(r, stops))
             }
@@ -12823,7 +12833,7 @@ impl Engine {
         let at_path = engine_to_bridge_path(pos.path.clone());
         let new_doc = self.undo.current().insert_text(pos, &text);
         let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed, None);
-        self.undo.push(new_doc);
+        self.push_edit(new_doc);
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -12915,7 +12925,7 @@ impl Engine {
         /* Issue #783 — formatting every covered character (and mark)
         already has is no edit: no undo step (the redo branch survives),
         no repaint, `mutation_seq` unchanged; the reply is the same. */
-        if self.undo.push_if_changed(new_doc) {
+        if self.push_edit_if_changed(new_doc) {
             self.dirty.invalidate(full_page_rect(self.scale()));
             if let Err(e) = self.maybe_repaint_result() {
                 return *e;
@@ -14452,7 +14462,12 @@ impl Engine {
                 layout::DegradeReason::NoteRestartCap,
                 |stamp| match wrap_converged(Some(stamp)) {
                     Ok(b) => {
-                        let observed = page_restart_note_markers(&base, &restart_rules, &b.0);
+                        let observed = page_restart_note_markers(
+                            &base,
+                            &restart_rules,
+                            doc.text_language(),
+                            &b.0,
+                        );
                         last = Some(b);
                         observed
                     }
@@ -14478,7 +14493,12 @@ impl Engine {
         let frame_markers = if restart_rules.is_empty() {
             doc.note_markers()
         } else {
-            page_restart_note_markers(&doc.note_markers(), &restart_rules, &built.0)
+            page_restart_note_markers(
+                &doc.note_markers(),
+                &restart_rules,
+                doc.text_language(),
+                &built.0,
+            )
         };
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
@@ -14698,6 +14718,8 @@ impl Engine {
                 .map(|id| (engine::NoteAnchor { kind: *kind, id }, c)),
             _ => None,
         };
+        let separators =
+            note_separators::of_document(&doc, &font_stack, &cfg, scale, sctx, &mut cache);
         /* The width of the table the live paginator draws from. */
         let mut note_width = sections
             .first()
@@ -14721,14 +14743,8 @@ impl Engine {
             blocks: std::cell::RefCell::new(HashMap::new()),
         };
         let mut paginator: Option<Paginator> = None;
-        let mut page_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
-        /* Issue #95 — `source_paragraph_id` → engine path of every body
-        paragraph pushed so far (see `attach_block_paths`). */
-        let mut para_paths: std::collections::HashMap<u32, EngineBlockPath> =
-            std::collections::HashMap::new();
-        /* Track the page index at the start of the current paginator's
-        accumulated `cur_blocks` so we know where to attach paths emitted
-        by `push_block` (paginator may emit prior pages first). */
+        /* Issue #95 — whose paragraphs the ids are. */
+        let mut block_paths = block_paths::BlockPaths::default();
         let mut emitted_pages: Vec<PageBox> = Vec::new();
         let mut emitted_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
         /* Issue #927 — what the last of them counts as
@@ -14822,8 +14838,7 @@ impl Engine {
             ($placed:expr) => {
                 &mut incremental_layout::Flow {
                     paginator: &mut paginator,
-                    page_paths: &mut page_paths,
-                    para_paths: &mut para_paths,
+                    block_paths: &mut block_paths,
                     emitted_pages: &mut emitted_pages,
                     emitted_paths: &mut emitted_paths,
                     number_in_front: &mut number_in_front,
@@ -14865,11 +14880,7 @@ impl Engine {
                 let (mut pages, notes, number) = p.finish_counted();
                 number_in_front = number;
                 degradations.extend(notes.into_iter().map(bridge_degradation));
-                let consume = pages.len();
                 emitted_pages.append(&mut pages);
-                let mut paths_taken: Vec<Vec<EngineBlockPath>> = std::mem::take(&mut page_paths);
-                paths_taken.resize_with(consume, Vec::new);
-                emitted_paths.append(&mut paths_taken);
             }
             /* Issues #74 / #876 — an even / odd page section on the wrong
             side, or (in a two-sided document) a restarted number of the
@@ -14902,6 +14913,7 @@ impl Engine {
                 let nominal = sections.get(sect_idx - 1).map_or(geom.margins, |s| {
                     scaled_paginator_geometry(s, scale).margins
                 });
+                blank_sheets.push(emitted_pages.len());
                 emitted_pages.push(PageBox {
                     size: filler_geom.0,
                     margins: nominal.for_page(incoming, doc.settings.mirror_margins),
@@ -14918,8 +14930,6 @@ impl Engine {
                     floats: Vec::new(),
                     decor: Default::default(),
                 });
-                blank_sheets.push(emitted_paths.len());
-                emitted_paths.push(Vec::new());
             }
             /* Phase 6b — resolve header / footer text the parser stashed
             on `doc.headers` / `doc.footers` (keyed by `r:id`) into laid-
@@ -14981,14 +14991,9 @@ impl Engine {
                 let pag = paginator
                     .as_mut()
                     .expect("continuous: paginator must exist");
-                /* L2.3 (#8) — column balance pass. Runs BEFORE
-                `set_section_cursor` / `set_columns` so the prior
-                multi-column section's column descriptor is still
-                installed on the paginator. The pass redistributes
-                the prior section's `cur_blocks` so all columns end
-                near the average height and updates `cur_y` to the
-                deepest column's bottom edge — the new section's
-                first block then lands cleanly below that edge. */
+                /* L2.3 (#8) — the section in front ends on this page: its
+                columns become even, before the new section's take over,
+                which starts below the deepest of them. */
                 pag.balance_current_section_columns();
                 pag.set_section_cursor(geom);
                 pag.set_section_bands(headers, footers, section.title_pg);
@@ -15063,6 +15068,7 @@ impl Engine {
                         id: e.id,
                     })
                 }))
+                .with_note_separators(separators)
                 .with_note_bodies(note_bodies)
                 .with_continuation_notice(continuation_notice)
                 /* Issue #43 / #77 — DATE / TIME / FILENAME / AUTHOR
@@ -15086,8 +15092,6 @@ impl Engine {
                         .position,
                 );
                 paginator = Some(pag);
-                page_paths.clear();
-                page_paths.push(Vec::new());
             }
 
             /* Issue #857 — the section's hidden paragraphs take no part in
@@ -15201,18 +15205,11 @@ impl Engine {
                             sctx,
                             &mut cache,
                         );
+                        block_paths.begin(next_para_id, block_idx);
                         assign_source_ids_table(&mut tb, &mut next_para_id);
                         placed = Some(block_idx);
-                        let prev_pages_in_pag = pag.page_count_emitted();
                         pag.push_block(LayoutBlock::Table(tb), 0.0, 0.0);
                         after_keep_next = false;
-                        attach_block_paths(
-                            pag,
-                            prev_pages_in_pag,
-                            &mut page_paths,
-                            &para_path,
-                            &para_paths,
-                        );
                         processed_blocks += 1;
                     }
                     engine::Block::Paragraph(para) => {
@@ -15295,16 +15292,9 @@ impl Engine {
                                 composition_base_direction(&preview_base, &c.text, &cfg, sctx);
                             let (ind_s, ind_e, ind_fl, ind_h) =
                                 effective_layout_indents(para, scale);
-                            let tab_stops_px =
-                                tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx);
-                            let (lh_px, lh_exact, font_line) = paragraph_line_rule(
-                                &preview_base,
-                                &cfg,
-                                scale,
-                                sctx,
-                                &font_stack,
-                                base_direction,
-                            );
+                            let tab_stops_px = tab_stops_to_layout_px(para, scale, sctx);
+                            let (lh_px, lh_exact, font_line) =
+                                paragraph_line_rule(&preview_base, &cfg, scale, sctx, &font_stack);
                             let text: &str = preview_text.insert(text);
                             lay_out_wrapped(
                                 ParagraphConfig {
@@ -15323,7 +15313,7 @@ impl Engine {
                                     indent_end_px: ind_e,
                                     first_line_indent_px: ind_fl,
                                     hanging_indent_px: ind_h,
-                                    marker_text: para.resolved_marker.clone(),
+                                    marker_text: list_marker::list_marker(para, &cfg, scale, sctx),
                                     px_size_for_marker: cfg.px_size * scale,
                                     inline_objects: &[],
                                     tab_stops_px: &tab_stops_px,
@@ -15378,23 +15368,14 @@ impl Engine {
                             before the paragraph is one before its cap. */
                             c.frame.flow.page_break_before |= para.props.page_break_before;
                             paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
-                            let prev_pages_in_pag = pag.page_count_emitted();
-                            let cap_path = c.path.clone();
                             cap_bottom = c.bottom_in_text(&probe, &font_stack);
                             let mut frame = c.into_frame(&probe, &font_stack);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                             pag.push_block(LayoutBlock::Paragraph(frame), before_px, 0.0);
-                            attach_block_paths(
-                                pag,
-                                prev_pages_in_pag,
-                                &mut page_paths,
-                                &cap_path,
-                                &para_paths,
-                            );
                             before_px = 0.0;
                         }
                         para_box.source_paragraph_id = next_para_id;
-                        para_paths.insert(next_para_id, para_path.clone());
+                        block_paths.begin(next_para_id, block_idx);
                         next_para_id += 1;
                         /* Phase 2 audit (gap D.1) — propagate complex-field
                         overlays so the paginator can re-evaluate PAGE /
@@ -15454,7 +15435,6 @@ impl Engine {
                                     start + first - hang
                                 },
                                 frame: para_box,
-                                path: para_path.clone(),
                             });
                             /* The cull never stops between the frame and
                             its anchor (it would drop the cap). */
@@ -15472,17 +15452,9 @@ impl Engine {
                         /* Issue #865 — a letter taller than its text: what
                         follows begins below it. */
                         let room = cap_bottom.map_or(0.0, |b| b - para_box.size.height);
-                        let prev_pages_in_pag = pag.page_count_emitted();
                         let gaps = (before_px, after_px.max(room));
                         let laid = preview_text.as_deref();
                         column_breaks::push(pag, para, laid, para_box, gaps, sctx);
-                        attach_block_paths(
-                            pag,
-                            prev_pages_in_pag,
-                            &mut page_paths,
-                            &para_path,
-                            &para_paths,
-                        );
                         processed_blocks += 1;
                     }
                 }
@@ -15554,12 +15526,9 @@ impl Engine {
         if let Some(p) = paginator.take() {
             let (mut pages, notes) = p.finish_with_notes();
             degradations.extend(notes.into_iter().map(bridge_degradation));
-            let consume = pages.len();
             emitted_pages.append(&mut pages);
-            let mut paths_taken: Vec<Vec<EngineBlockPath>> = std::mem::take(&mut page_paths);
-            paths_taken.resize_with(consume, Vec::new);
-            emitted_paths.append(&mut paths_taken);
         }
+        block_paths.follow(&emitted_pages, &mut emitted_paths);
 
         /* Issue #922 — what is left to do is done for the pages laid out
         just now; the others have it behind them. */
@@ -15992,9 +15961,7 @@ impl Engine {
         let mut para_texts: Vec<&str> = Vec::new();
         /* Issue #360 — the semantic side table (headings → outline,
         hyperlinks + bookmarks → link annotations) is indexed like
-        `para_texts`: every walk below runs beside the matching
-        `walk_block_texts`; stories that carry no semantics (header /
-        footer bands, text boxes) are padded with defaults. */
+        `para_texts`: every story below joins both. */
         let mut semantics = format_pdf::PdfSemantics {
             metadata: pdf_semantics::document_metadata(doc),
             ..Default::default()
@@ -16002,14 +15969,24 @@ impl Engine {
         let hidden = doc.hidden_text();
         for b in doc.blocks.iter() {
             walk_block_texts(b, &mut para_texts);
-            pdf_semantics::walk_block_semantics(
+        }
+        pdf_semantics::walk_story_semantics(
+            doc,
+            &hidden,
+            &doc.blocks,
+            pdf_semantics::Story::Body,
+            &mut semantics.paragraphs,
+        );
+        /* Issue #1017 — a link in a header, a footer or a text box is one. */
+        let aside = |blocks: &[engine::Block], out: &mut Vec<_>| {
+            pdf_semantics::walk_story_semantics(
                 doc,
                 &hidden,
-                b,
-                pdf_semantics::Story::Body,
-                &mut semantics.paragraphs,
+                blocks,
+                pdf_semantics::Story::Aside,
+                out,
             );
-        }
+        };
         /* Issue #71 — band paragraphs join the SAME table: per
         referenced part (headers rid-sorted, then footers — the
         deterministic `for_each_referenced_story` order) append the
@@ -16023,6 +16000,7 @@ impl Engine {
             for b in blocks {
                 walk_block_texts(b, &mut para_texts);
             }
+            aside(blocks, &mut semantics.paragraphs);
         });
         for page in pages.iter_mut() {
             for is_header in [true, false] {
@@ -16076,21 +16054,10 @@ impl Engine {
                     }
                     _ => continue,
                 }
-                /* Issue #360 — header / footer entries (artifacts, no
-                semantics) pad the side table up to this story's base. */
-                semantics
-                    .paragraphs
-                    .resize_with(para_texts.len(), Default::default);
                 for b in &story.body {
                     walk_block_texts(b, &mut para_texts);
-                    pdf_semantics::walk_block_semantics(
-                        doc,
-                        &hidden,
-                        b,
-                        pdf_semantics::Story::Note,
-                        &mut semantics.paragraphs,
-                    );
                 }
+                aside(&story.body, &mut semantics.paragraphs);
             }
         }
         let notice_len = doc
@@ -16164,11 +16131,14 @@ impl Engine {
         for page in pages.iter_mut() {
             for f in page.floats.iter_mut() {
                 if let Some(tb) = f.text_box.as_deref_mut() {
-                    stamp_text_box_texts(tb, para_texts.len(), &mut tb_texts);
+                    stamp_text_box_texts(tb, para_texts.len(), &mut tb_texts, &mut |story| {
+                        aside(story, &mut semantics.paragraphs);
+                    });
                 }
             }
         }
         para_texts.extend(tb_texts.iter().map(String::as_str));
+        debug_assert_eq!(semantics.paragraphs.len(), para_texts.len());
         let mut bytes: Vec<u8> = Vec::new();
         /* Issue #121 — images embed from the document's media parts. A
         skipped image (missing / Tier-3 format / corrupt) is a note on the
@@ -16628,8 +16598,9 @@ impl Engine {
             second: self.render_clock.and_then(|(_, _, s)| s),
             document_name: self.document_name.clone(),
             author: self.undo.current().settings.author.clone(),
-            /* Issue #782 — per field: `FieldEnv::with_language`. */
-            language: engine::DateLanguage::default(),
+            /* The document's, for a page number in words (issue #889); a
+            date field has its own: `FieldEnv::with_language` (#782). */
+            language: self.undo.current().text_language(),
         }
     }
 
@@ -16991,7 +16962,7 @@ impl Engine {
                 "SetFieldInstruction: no field at the caret",
             );
         };
-        self.undo.push(new_doc);
+        self.push_edit(new_doc);
         if let Some(sel) = self.selection.clone() {
             let doc = self.undo.current();
             self.selection = Some(SelectionState {
@@ -17020,7 +16991,7 @@ impl Engine {
             return self.selection_changed();
         }
         let old_doc = self.undo.current().clone();
-        self.undo.push(new_doc);
+        self.push_edit(new_doc);
         if let Some(sel) = self.selection.clone() {
             /* Issue #81 — a regenerated TOC changes the body's block
             count: carry a body caret across the regions first. */
@@ -18606,7 +18577,7 @@ impl Engine {
             Some(part) => write_story(self.undo.current(), &part, &grown),
             None => grown,
         };
-        self.undo.push(grown);
+        self.push_edit(grown);
         true
     }
 
@@ -18778,6 +18749,7 @@ impl Engine {
             is_tracking_changes: self.tracking_changes,
             undo_depth: self.undo.depth(),
             list_ilvl: self.list_ilvl_for_caret(&shown),
+            list_kind: self.list_kind_over(&start, &end),
             paragraph_borders: self.paragraph_borders_for_caret(&shown),
             editing_story: self.bridge_story_ref(),
             field_code_view: self.field_code_view,
@@ -19142,11 +19114,11 @@ impl Engine {
         let styles = doc.style_cascade();
         let theme = self.undo.current().theme.as_deref();
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        /* The toggles compare across scripts (each read in its own slot);
-        the size and the family compare within ONE script slot: Arabic
+        /* The toggles compare across the runs (each read in the set it
+        shows); the size and the family compare within ONE set: Arabic
         text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
-        mixed size, each script is uniform (the box shows the first
-        character's slot, as for a caret). */
+        mixed size, each set is uniform (the box shows the first
+        character's, as for a caret). */
         type Flags = (bool, bool, engine::UnderlineStyle, bool);
         type Face = (f32, Option<engine::FontFamily>);
         /* What shows and, apart from it, the hidden text (issue #857): that
@@ -19154,7 +19126,9 @@ impl Engine {
         let mut firsts: [Option<Flags>; 2] = [None, None];
         let mut first_faces: [[Option<Face>; 2]; 2] = Default::default();
         let mut mixes = [bridge::AttrsMixed::default(); 2];
-        let mut record = |s: SpanStyle, complex: bool| {
+        let mut record = |full: SpanStyle| {
+            let complex = full.forces_complex_script();
+            let s = full.shown_set();
             let hidden = usize::from(s.vanish == Some(true));
             let (first, first_face) = (&mut firsts[hidden], &mut first_faces[hidden]);
             let mixed = &mut mixes[hidden];
@@ -19191,16 +19165,11 @@ impl Engine {
                 continue;
             };
             let base = styles.run(&doc.style_run_defaults, p.style_id.as_deref());
-            sample_paragraph_segments(p, t.lo, t.hi, &mut |raw, complex| {
-                let full = styles.text_style(&base, Some(&raw));
-                if complex {
-                    record(full.complex_script_view(), true);
-                } else {
-                    record(full, false);
-                }
+            sample_paragraph_segments(p, t.lo, t.hi, &mut |raw| {
+                record(styles.text_style(&base, Some(&raw)));
             });
             if t.mark && p.text.is_empty() {
-                record(styles.text_style(&base, p.mark_style.as_deref()), false);
+                record(styles.text_style(&base, p.mark_style.as_deref()));
             }
         }
         let [shown, hidden] = mixes;
@@ -19218,8 +19187,8 @@ impl Engine {
     /// `[start, end]` (Word's rule for a toggle button over a range: all
     /// on -> clear it, anything else -> set it)? Reads the cascaded
     /// values the toolbar and the renderer read (paragraph style chain
-    /// under the direct span style, the complex-script twins for
-    /// complex-script text), over the same paragraphs the formatting
+    /// under the direct span style, the complex-script twins for a run
+    /// marked so), over the same paragraphs the formatting
     /// itself reaches ([`Self::format_targets_in`]). `None` when the
     /// range holds nothing to read.
     fn range_flags(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> Option<RangeFlags> {
@@ -19234,16 +19203,12 @@ impl Engine {
             };
             /* Issue #356 — a table cell's style layer included. */
             let base = doc.run_cascade_at(&t.path, p.style_id.as_deref());
-            sample_paragraph_segments(p, t.lo, t.hi, &mut |raw, complex| {
-                let full = styles.text_style(&base, Some(&raw));
-                samples.push(if complex {
-                    full.complex_script_view()
-                } else {
-                    full
-                });
+            sample_paragraph_segments(p, t.lo, t.hi, &mut |raw| {
+                samples.push(styles.text_style(&base, Some(&raw)).shown_set());
             });
             if t.mark && p.text.is_empty() {
-                samples.push(styles.text_style(&base, p.mark_style.as_deref()));
+                let mark = styles.text_style(&base, p.mark_style.as_deref());
+                samples.push(mark.shown_set());
             }
         }
         if samples.is_empty() {
@@ -19394,9 +19359,27 @@ impl Engine {
         document_base_direction(self.undo.current(), self.layout_base_direction())
     }
 
+    /// Issue #863 — `SelectionChanged.list_kind`: what a list key would take
+    /// away.
+    fn list_kind_over(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Option<bridge::ListKind> {
+        use engine::numbering::ListSynthesisKind as Kind;
+        self.with_selection_doc(|d| {
+            d.shown_list_kind(&self.format_targets_in(d, start, end))
+                .map(|kind| match kind {
+                    Kind::Bullet => bridge::ListKind::Bullet,
+                    Kind::Number => bridge::ListKind::Number,
+                })
+        })
+    }
+
     /// Issue #815 — the space before / after the paragraphs the range
     /// reaches (the ones a paragraph command over it changes: a cell
-    /// rectangle's, any depth) — each `None` where they differ.
+    /// rectangle's, any depth), their line spacing and indents — each
+    /// `None` where they differ.
     fn paragraph_spacing_over(
         &self,
         start: &BridgeLogicalPos,
@@ -19404,23 +19387,32 @@ impl Engine {
     ) -> bridge::BridgeParagraphSpacing {
         let doc = &self.selection_doc();
         let paths = self.formatted_paragraphs_in(doc, start, end);
-        let mut gaps = paths.iter().filter_map(|p| doc.paragraph_gaps_at(p));
-        let Some(first) = gaps.next() else {
-            return bridge::BridgeParagraphSpacing::default();
-        };
-        let (mut before, mut after) = (Some(first.before_twips), Some(first.after_twips));
-        for g in gaps {
-            before = before.filter(|v| *v == g.before_twips);
-            after = after.filter(|v| *v == g.after_twips);
-            if before.is_none() && after.is_none() {
+        let pt = |twips: i32| Some(twips as f32 / 20.0);
+        let mut each = paths.iter().filter_map(|path| {
+            let shown = doc.paragraph_measures_at(path)?;
+            Some(bridge::BridgeParagraphSpacing {
+                before_pt: pt(shown.gaps.before_twips),
+                after_pt: pt(shown.gaps.after_twips),
+                line: shown.line.map(|twips| twips as f32 / 240.0),
+                start_pt: pt(shown.indent.start_twips),
+                end_pt: pt(shown.indent.end_twips),
+            })
+        });
+        let mut shared = each.next().unwrap_or_default();
+        for next in each {
+            let same = |a: Option<f32>, b: Option<f32>| a.filter(|_| a == b);
+            shared = bridge::BridgeParagraphSpacing {
+                before_pt: same(shared.before_pt, next.before_pt),
+                after_pt: same(shared.after_pt, next.after_pt),
+                line: same(shared.line, next.line),
+                start_pt: same(shared.start_pt, next.start_pt),
+                end_pt: same(shared.end_pt, next.end_pt),
+            };
+            if shared == bridge::BridgeParagraphSpacing::default() {
                 break;
             }
         }
-        let pt = |twips: i32| twips as f32 / 20.0;
-        bridge::BridgeParagraphSpacing {
-            before_pt: before.map(pt),
-            after_pt: after.map(pt),
-        }
+        shared
     }
 
     /// Tri-state paragraph direction across the selection: `Some(dir)`
@@ -19546,13 +19538,10 @@ impl Engine {
         let engine_path = bridge_to_engine_path(path.clone());
         self.with_selection_doc(|doc| {
             let para = doc.paragraph_at_path(&engine_path)?;
-            /* Issue #356 — an empty styled cell's mark takes its layer,
-            and so does its direction (#731: the layer feeds the cascade's
-            `direction`). */
+            /* Issue #356 — an empty styled cell's mark takes its layer. */
             let layer = doc.table_layer_at(&engine_path);
             let sctx = sctx.in_cell(layer.as_ref());
-            let direction = resolve_base_direction(para, &cfg, sctx);
-            mark_caret_extents(para, &cfg, scale, sctx, &fonts, direction)
+            mark_caret_extents(para, &cfg, scale, sctx, &fonts)
         })
     }
 
@@ -19563,50 +19552,66 @@ impl Engine {
         values the renderer paints (Heading 1 reports bold even with
         zero direct formatting). Phase 3 (#39) — story-aware doc. */
         let pending = self.pending_format.clone().filter(|_| collapsed);
-        let (full, direct, char_style, complex, script_hint) = self.with_selection_doc(|doc| {
-            let Some(p) = doc.paragraph_at_path(&engine_path) else {
-                let armed = pending.unwrap_or_default().patch;
-                return (armed.clone(), armed, None, false, "Arab");
-            };
-            /* Backlog #11 — formatting armed for typing is the next text's
-            own; issue #801 — the character style among it brings its look. */
-            let mut styles = std::borrow::Cow::Borrowed(doc);
-            let direct = if collapsed {
-                let layer = doc.table_layer_at(&engine_path);
-                let hidden = doc.hidden_text().in_table_cell(layer.as_ref());
-                let own = hidden.typing_style(p, pos.offset, &doc.char_styles);
-                match pending {
-                    Some(mut armed) => {
-                        styles = char_style::defined_for(doc, &mut armed.patch);
-                        armed.over(own, p, &hidden)
+        let (full, direct, char_style, complex, script_hint, around) =
+            self.with_selection_doc(|doc| {
+                let Some(p) = doc.paragraph_at_path(&engine_path) else {
+                    let armed = pending.unwrap_or_default().patch;
+                    return (armed.clone(), armed, None, false, "Arab", None);
+                };
+                /* Backlog #11 — formatting armed for typing is the next text's
+                own; issue #801 — the character style among it brings its look. */
+                let mut styles = std::borrow::Cow::Borrowed(doc);
+                let direct = if collapsed {
+                    let layer = doc.table_layer_at(&engine_path);
+                    let hidden = doc.hidden_text().in_table_cell(layer.as_ref());
+                    let own = hidden.typing_style(p, pos.offset, &doc.char_styles);
+                    match pending {
+                        Some(mut armed) => {
+                            styles = char_style::defined_for(doc, &mut armed.patch);
+                            armed.over(own, p, &hidden)
+                        }
+                        None => own,
                     }
-                    None => own,
-                }
-            } else {
-                p.style_at(pos.offset)
-            };
-            (
-                /* Issue #558 — with the default character style;
-                issue #356 — and a table cell's style layer. */
-                styles.resolve_text_style_at(&engine_path, p.style_id.as_deref(), Some(&direct)),
-                direct.clone(),
-                direct
-                    .char_style
-                    .filter(|id| styles.char_styles.get(id).is_some_and(|s| !s.is_default)),
-                reads_complex_script(p, pos.offset, collapsed),
-                caret_script_tag(p, pos.offset),
-            )
-        });
-        /* Issues #359 / #104 / #249 — complex-script text reports (and
-        toggles against) the twins it is laid out with, as Word's ribbon
-        does: a caret in `w:sz="22" w:szCs="28"` Arabic shows 14 pt. */
+                } else {
+                    p.style_at(pos.offset)
+                };
+                (
+                    /* Issue #558 — with the default character style;
+                    issue #356 — and a table cell's style layer. */
+                    styles.resolve_text_style_at(
+                        &engine_path,
+                        p.style_id.as_deref(),
+                        Some(&direct),
+                    ),
+                    direct.clone(),
+                    direct
+                        .char_style
+                        .filter(|id| styles.char_styles.get(id).is_some_and(|s| !s.is_default)),
+                    awaits_complex_script(p),
+                    caret_script_tag(p, pos.offset),
+                    doc.text_ground_at(&engine_path),
+                )
+            });
+        /* Issues #359 / #104 / #249 — marked text reports (and toggles
+        against) the twins it is laid out with, as Word's ribbon does: a
+        caret in `w:sz="22" w:szCs="28"` Arabic shows 14 pt. */
         let complex = complex || full.forces_complex_script();
+        /* Issue #1019 — as `materialize_span` colours the text. */
+        let doc = self.undo.current();
+        let (box_color, box_ground) = self
+            .active_story
+            .part()
+            .map_or((None, None), |at| doc.text_box_look(&at));
+        let ground = full.fill().or(around).or(box_ground);
+        let automatic_color =
+            box_color.unwrap_or_else(|| automatic_text_color(ground.or_else(|| page_ground(doc))));
         CaretStyle {
             full,
             direct,
             char_style,
             complex,
             script_hint,
+            automatic_color,
         }
     }
 
@@ -19619,7 +19624,7 @@ impl Engine {
             caret.full.clone()
         };
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let [r, g, b, a] = style.color.unwrap_or([0, 0, 0, 255]);
+        let [r, g, b, a] = style.color.unwrap_or(caret.automatic_color);
         let underline =
             engine_to_bridge_underline(style.underline.unwrap_or(engine::UnderlineStyle::None));
         TextAttrs {
@@ -19833,7 +19838,7 @@ impl Engine {
         anchor: BridgeLogicalPos,
         caret: BridgeLogicalPos,
     ) -> Event {
-        self.undo.push(new_doc);
+        self.push_edit(new_doc);
         let anchor = clamp_pos(self.undo.current(), anchor);
         let caret = clamp_pos(self.undo.current(), caret);
         /* Audit gap B.M4 — a content edit (type, paste, delete) is a
@@ -19888,7 +19893,7 @@ impl Engine {
             );
         };
         let new_real = write_story(self.undo.current(), &target, mutated);
-        self.undo.push(new_real);
+        self.push_edit(new_real);
         let (anchor, caret) =
             self.with_selection_doc(|d| (clamp_pos(d, anchor), clamp_pos(d, caret)));
         self.caret_affinity = CaretAffinity::default();
@@ -20035,7 +20040,7 @@ impl Engine {
             it) — commit manually rather than through commit_story_edit. */
             let target = self.active_story.part().expect("guarded by caller");
             let new_real = write_story(self.undo.current(), &target, new_doc);
-            self.undo.push(new_real);
+            self.push_edit(new_real);
         }
         let kind = self
             .selection
@@ -20408,7 +20413,7 @@ impl Engine {
         let (new_doc, id) = doc.insert_note_at(to_engine_pos(at.clone()), kind);
         let new_doc = self.recorded_insertion(new_doc, doc, &at, OBJECT_LEN);
         let new_doc = hidden_view::shown_insertion(new_doc, &at, OBJECT_LEN);
-        self.undo.push(new_doc);
+        self.push_edit(new_doc);
         self.invalidate_layout_snapshot();
         /* The body caret lands right after the new reference so exiting
         the note returns there. `at.offset` is snapped (<= the paragraph's
@@ -20756,7 +20761,7 @@ impl Engine {
         };
         let new_doc = self.recorded_insertion(new_doc, doc, &anchor, OBJECT_LEN);
         let new_doc = hidden_view::shown_insertion(new_doc, &anchor, OBJECT_LEN);
-        self.undo.push(new_doc);
+        self.push_edit(new_doc);
         self.invalidate_layout_snapshot();
         /* The body caret lands right after the anchor so leaving the box
         returns there. */
@@ -21061,7 +21066,7 @@ impl Engine {
             offset: 0,
         };
         let with_ref = with_part.set_section_hf_ref_at(sect_pos, is_header, role, Some(&new_rid));
-        self.undo.push(with_ref);
+        self.push_edit(with_ref);
         self.dirty.invalidate(full_page_rect(self.scale()));
         new_rid
     }
@@ -21185,7 +21190,7 @@ impl Engine {
             let (with_part, new_rid) = doc.with_copied_part(is_header, &cur_rid);
             let with_ref =
                 with_part.set_section_hf_ref_at(sect_pos, is_header, role, Some(&new_rid));
-            self.undo.push(with_ref);
+            self.push_edit(with_ref);
             match &mut self.active_story {
                 StoryTarget::Header { rid, .. } | StoryTarget::Footer { rid, .. } => {
                     *rid = new_rid;
@@ -21208,7 +21213,7 @@ impl Engine {
             let doc = self.undo.current();
             let cleared = doc.try_set_section_hf_ref_at(sect_pos, is_header, role, None);
             /* Issue #812 — already linked: nothing to clear. */
-            if !self.undo.push_if_changed(cleared) {
+            if !self.push_edit_if_changed(cleared) {
                 return self.selection_changed();
             }
             self.dirty.invalidate(full_page_rect(self.scale()));
@@ -21271,7 +21276,7 @@ impl Engine {
             .try_set_section_title_pg_at(pos, enabled);
         /* Issue #812 — already so: no step, and the open story stays as it
         is (no role can have flipped). */
-        if !self.undo.push_if_changed(doc) {
+        if !self.push_sections(doc) {
             return self.selection_changed();
         }
         self.invalidate_layout_snapshot();
@@ -21298,7 +21303,7 @@ impl Engine {
         let (_, story) = self.section_anchor_for_toggles();
         let doc = self.undo.current().try_with_even_odd_headers(enabled);
         /* Issue #812 — see `do_set_title_page`. */
-        if !self.undo.push_if_changed(doc) {
+        if !self.push_edit_if_changed(doc) {
             return self.selection_changed();
         }
         self.invalidate_layout_snapshot();
@@ -21511,6 +21516,8 @@ impl Engine {
             bridge::FieldKind::Time => ("TIME \\@ \"h:mm am/pm\"", "12:00 am"),
             bridge::FieldKind::FileName => ("FILENAME", "Document1"),
             bridge::FieldKind::Author => ("AUTHOR", self.review_author.as_str()),
+            bridge::FieldKind::LongDate => ("DATE \\@ \"d MMMM yyyy\"", "1/1/2026"),
+            bridge::FieldKind::HijriDate => ("DATE \\u \\@ \"d MMMM yyyy\"", "1/1/1448"),
         };
         let cached = story
             .as_ref()
@@ -21595,7 +21602,7 @@ impl Engine {
             return self.selection_changed();
         };
         let new_real = write_story(self.undo.current(), &target, &mutated);
-        self.undo.push(new_real);
+        self.push_edit(new_real);
         if preserve_selection {
             if let Some(sel) = self.selection.clone() {
                 let clamped = self.with_selection_doc(|d| SelectionState {
@@ -21804,6 +21811,7 @@ impl Engine {
         let end = clamp_pos(tree, end);
         let armed = c.origin.pending.clone();
         let (shown, start) = self.typed_over(tree, &at, end, &c.text, armed).ok()?;
+        let shown = self.with_run_marks(tree, shown);
         /* It shows even where the commit hides it: nobody can compose what
         they do not see. */
         let look = SpanStyle {
@@ -23093,12 +23101,18 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
+        let source = self.undo.current();
+        /* Issue #968 — a shape, a chart, a text box, a form field as the
+        `.docx` markup of the story they stand in. */
+        let from = self.active_story.package_part();
+        let objects = format_docx::ObjectCopier::new(source, &from);
         let engine::html::ClipboardHtml { html, media } =
-            engine::html::to_clipboard_html(&block_slice, self.undo.current());
+            engine::html::to_clipboard_html_with(&block_slice, source, &objects);
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
-        let own_html = doc
-            .slice_with_hidden(&targets, &block_slice)
-            .map(|whole| engine::html::to_clipboard_html(&whole, self.undo.current()).html);
+        let own_html = doc.slice_with_hidden(&targets, &block_slice).map(|whole| {
+            let objects = objects.with_hidden_text();
+            engine::html::to_clipboard_html_with(&whole, source, &objects).html
+        });
         let media = media
             .into_iter()
             .map(|(key, blob)| bridge::ClipboardMedia {
@@ -23121,10 +23135,9 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let source = self.undo.current();
-            let fragment_doc = source.clipboard_fragment(block_slice);
-            let source_package = source.source_package.clone();
-            format_docx::build_clipboard_fragment_docx(&fragment_doc, source_package.as_deref())
+            let fragment_doc = self.with_shown_look(source.clipboard_fragment(block_slice));
+            let package = source.source_package.as_deref();
+            format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -23276,9 +23289,11 @@ impl Engine {
         let (blocks_in, mut adopted) = {
             let doc = self.undo.current();
             let room = doc.text_area_at(&to_engine_pos(at.clone()).path);
+            let objects = format_docx::ObjectPaster::new(doc);
             let mut target = engine::html::HtmlTarget::new(doc)
                 .with_text_width(room.width_twips())
-                .with_formula_reader(format_docx::pasted_formula);
+                .with_formula_reader(format_docx::pasted_formula)
+                .with_object_reader(&objects);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
@@ -23314,6 +23329,11 @@ impl Engine {
         still free in `base`. The numbering is the current tree's plus
         the lists the fragment needed (a deletion changes no definition). */
         base.media.extend(adopted.media);
+        if !adopted.charts.is_empty() {
+            let mut charts = base.charts.as_deref().cloned().unwrap_or_default();
+            charts.extend(adopted.charts);
+            base.charts = Some(std::sync::Arc::new(charts));
+        }
         if let Some(numbering) = adopted.numbering {
             base.numbering = numbering;
         }
@@ -23364,7 +23384,7 @@ impl Engine {
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -23406,7 +23426,7 @@ impl Engine {
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -23510,6 +23530,7 @@ impl Engine {
                 format!("{command}: there is no such tracked change"),
             );
         };
+        let resolved = (resolved.0.with_run_marks(doc, None), resolved.1);
         self.commit_resolved_revisions(
             resolved,
             if accept {
@@ -23532,6 +23553,12 @@ impl Engine {
             return self.selection_changed();
         }
         let resolved = doc.resolve_revisions_mapped(accept, &engine::RevisionPick::All);
+        let resolved = if accept {
+            /* Rejected, every run is as it was, its mark included. */
+            (resolved.0.with_run_marks(doc, None), resolved.1)
+        } else {
+            resolved
+        };
         self.commit_resolved_revisions(
             resolved,
             if accept {
@@ -23545,7 +23572,8 @@ impl Engine {
     /// Push a revision resolution (some or all) as ONE undo step and
     /// repaint. The story being edited stays open where it still is one
     /// ([`Self::settle_story_after_resolution`]), and the selection stays on
-    /// the same text; where that went, on the place it left.
+    /// the same text; where that went, on the place it left. The caller
+    /// marked its runs: a resolution is no edit to record.
     fn commit_resolved_revisions(
         &mut self,
         (new_doc, map): (DocumentTree, engine::ResolveMap),
@@ -23601,7 +23629,7 @@ impl Engine {
             author,
             date,
         );
-        self.undo.push(new_doc);
+        self.push_edit(new_doc);
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -23624,7 +23652,7 @@ impl Engine {
             );
         }
         let new_doc = self.undo.current().delete_comment(id);
-        self.undo.push(new_doc);
+        self.push_edit(new_doc);
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -23649,7 +23677,7 @@ impl Engine {
         };
         let new_doc =
             (def.resolved != resolved).then(|| current.set_comment_resolved(id, resolved));
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.announce(
@@ -23680,7 +23708,7 @@ impl Engine {
                 format!("ReplyToComment: unknown parent comment id {parent_id}"),
             );
         };
-        self.undo.push(new_doc);
+        self.push_edit(new_doc);
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -23694,21 +23722,17 @@ impl Engine {
     fn do_set_paragraph_indent(
         &mut self,
         range: BridgeLogicalRange,
-        start_pt: f32,
-        end_pt: f32,
-        first_line_pt: f32,
+        sides: engine::IndentPatch,
     ) -> Event {
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| {
-            d.try_set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
-        };
+        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_indent(s, e, sides);
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -23765,7 +23789,7 @@ impl Engine {
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -23799,7 +23823,7 @@ impl Engine {
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -23884,7 +23908,8 @@ impl Engine {
                 strike: r.strike,
                 font_size: r.font_size,
                 color: r.color.map(|c| [c.r, c.g, c.b, c.a]),
-                bg_color: r.bg_color.map(|c| [c.r, c.g, c.b, c.a]),
+                bg_color: None,
+                highlight: None,
                 font_family: r
                     .font_family
                     .as_deref()
@@ -23900,12 +23925,14 @@ impl Engine {
                 font_bindings: None,
                 color_theme: None,
                 lang: None,
+                rtl: None,
                 font_size_cs: None,
                 bold_cs: None,
                 italic_cs: None,
                 font_family_cs: None,
                 char_style: None,
             }
+            .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
             .with_cs_twins()
         });
         let based_on = if props.clear_based_on == Some(true) {
@@ -23926,7 +23953,7 @@ impl Engine {
             doc.try_modify_char_style(&style_id, run_patch, based_on, props.display_name)
         };
         /* Issue #812 — the style already says all of it. */
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -23951,7 +23978,7 @@ impl Engine {
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -23977,7 +24004,7 @@ impl Engine {
             return self.format_story_paragraphs(&start, &end, edit);
         }
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -24002,7 +24029,7 @@ impl Engine {
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -24044,7 +24071,7 @@ impl Engine {
             return self.format_story_paragraphs(&start, &end, edit);
         }
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -24076,7 +24103,7 @@ impl Engine {
             return self.format_story_paragraphs(&start, &end, edit);
         }
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -24112,7 +24139,7 @@ impl Engine {
             return self.story_mutate_changed(move |d| edit(d, &path), at, true);
         }
         let new_doc = edit(self.undo.current(), &path);
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -24131,7 +24158,7 @@ impl Engine {
     /// caches are keyed by content and width: a new width misses, undo hits
     /// again).
     fn commit_page_setup(&mut self, new_doc: Option<DocumentTree>) -> Event {
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_sections(new_doc) {
             return self.selection_changed();
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -24139,6 +24166,16 @@ impl Engine {
             return *e;
         }
         self.selection_changed()
+    }
+
+    /// Make `new_doc` the document, if there is one: a command that changes
+    /// sections made it of the current one. Review mode records what each
+    /// section was (issue #967). Returns whether there was one.
+    fn push_sections(&mut self, new_doc: Option<DocumentTree>) -> bool {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let settled = new_doc.map(|d| d.settle_section_changes(self.undo.current(), review));
+        self.undo.push_if_changed(settled)
     }
 
     /// Issue #51 / #338 / #339 — install `doc` as a brand-new document:
@@ -24220,8 +24257,9 @@ impl Engine {
         &mut self,
         doc: DocumentTree,
         defaults: Option<DocumentDefaults>,
+        warnings: Vec<bridge::ReadWarning>,
     ) -> Event {
-        self.open_built_document(in_word_2013_mode(doc), defaults, true, true, Vec::new())
+        self.open_built_document(in_word_2013_mode(doc), defaults, true, true, warnings)
     }
 
     /// [`Self::open_synthesized_document`]'s body. `host_page_setup`:
@@ -24244,6 +24282,7 @@ impl Engine {
         apply_host_defaults(&mut doc, defaults, host_page_setup);
         if auto_directions {
             stamp_auto_directions(&mut doc);
+            doc = run_marks::as_typed(doc);
         }
         let paragraph_count = doc.paragraph_count();
         if let Err(e) = self.install_new_document(doc) {
@@ -24294,10 +24333,10 @@ impl Engine {
     }
 
     /// Issue #338 — `Command::CloseDocument` (File > New and File >
-    /// Close, issue #399): back to the seeded empty document (the
-    /// interactive boot's `RenderPage { text: "" }` tree — one empty
-    /// paragraph, one section), keeping the session (fonts, layout config,
-    /// zoom, review identity, render clock). The page is the host's
+    /// Close, issue #399; the program's start page): a new empty document
+    /// in Word's look for one (`DocumentTree::new_document`, issue #932),
+    /// keeping the session (fonts, layout config, zoom, review identity,
+    /// render clock). The page is the host's
     /// (`defaults`, the shape `OpenDocument` takes: `None` = A4).
     /// Selection, undo history, comments, revisions, media, the retained
     /// source package (#134 — the next save goes through the
@@ -24312,12 +24351,16 @@ impl Engine {
         at the commit point (the gate no longer exits for us). */
         self.exit_story_to_body();
         self.document_name = None;
-        let mut doc = in_word_2013_mode(DocumentTree::from_text(""));
+        let mut doc = in_word_2013_mode(DocumentTree::new_document());
         apply_host_defaults(&mut doc, defaults, true);
         if let Err(e) = self.install_new_document(doc) {
             return *e;
         }
-        self.announce(AnnouncementPriority::Polite, "Document closed");
+        /* The start of the program is this command too, sent before
+        anything can be painted: no document was closed then. */
+        if self.layout_cfg.is_some() {
+            self.announce(AnnouncementPriority::Polite, "Document closed");
+        }
         self.selection_changed()
     }
 
@@ -24438,12 +24481,16 @@ impl Engine {
         reader that never evaluates fields still shows current text.
         The in-memory document is untouched — F9 is the user's explicit
         update; this is the file's. */
-        let (mut doc, _changed) = self.restamped_document(false);
+        let (mut doc, changed) = self.restamped_document(false);
+        if changed {
+            doc = doc.with_run_marks(self.undo.current(), None);
+        }
         /* Issue #354 — review mode is engine state (no undo step); the
         file's Track Changes setting is stamped from it here, and the
         writer patches `settings.xml` only when it differs from the
         source part. */
         doc.settings.track_revisions = self.saved_track_revisions(&doc);
+        let doc = self.with_shown_look(doc);
         /* Issue #134 — a document opened from `.docx` saves against its
         retained source package (`write_docx`: every sibling part
         byte-identical); an engine-authored one through the minimal-package
@@ -24743,7 +24790,7 @@ impl Engine {
                 "Image edit: the story chain addresses no text box",
             );
         };
-        if !self.undo.push_if_changed(changed.then_some(new_doc)) {
+        if !self.push_edit_if_changed(changed.then_some(new_doc)) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -24884,7 +24931,7 @@ impl Engine {
         let new_doc = self.fold_changed_pieces(&start, &end, edit);
         /* Issue #783 — a command that sets what every paragraph already
         has answers the selection: no undo step, no repaint. */
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -25389,7 +25436,7 @@ impl Engine {
         new_doc: engine::DocumentTree,
         caret: Option<BridgeLogicalPos>,
     ) -> Event {
-        self.undo.push(new_doc);
+        self.push_edit(new_doc);
         let doc = self.undo.current();
         let resolved = match (caret, self.selection.clone()) {
             (Some(c), _) => {
@@ -26679,6 +26726,7 @@ mod tests {
                 underline: false,
                 note_ref: None,
                 object: None,
+                link: None,
             }],
         })
     }
@@ -26764,35 +26812,27 @@ mod tests {
         );
     }
 
+    /// The layout spans of `p` with `text` being composed at `at`.
+    fn composed_spans(p: &engine::Paragraph, at: u32, text: &str) -> Vec<StyleSpan> {
+        let c = CompositionState {
+            at: bpos_top(0, at),
+            text: text.into(),
+            replaces: None,
+            origin: CompositionOrigin::default(),
+        };
+        composition_preview(p, &c, at, None, empty_sctx(), 16.0, 1.0).spans
+    }
+
     /// Backlog #8 — the IME composition is spliced into the layout spans:
     /// committed spans shift past it, the composition itself is underlined.
     #[test]
     fn composition_spans_splice_and_underline() {
         let p = engine::Paragraph {
             text: "abcdef".to_string(),
-            spans: Vec::new(),
-            props: engine::ParaProperties::default(),
-            list_item: None,
-            resolved_marker: None,
-            resolved_list_indent: None,
-            dirty: false,
-            source_xml: None,
-            inline_objects: Vec::new(),
-            hyperlinks: Vec::new(),
-            revisions: Vec::new(),
-            fields: Vec::new(),
-            style_id: None,
-            direct_overrides: engine::ParaProperties::default(),
-            section_end: None,
-            bookmarks: Vec::new(),
-            body_xml: None,
-            source_markup: None,
-            mark_revisions: Vec::new(),
-            changed: Vec::new(),
-            mark_style: None,
+            ..Default::default()
         };
         /* Compose 3 bytes at offset 3 — splits the one committed span. */
-        let spans = composition_layout_spans(&p, empty_sctx(), 3, "ime", &p.style_at(3), 16.0, 1.0);
+        let spans = composed_spans(&p, 3, "ime");
         assert_eq!(spans.len(), 3, "split + composition span");
         assert_eq!((spans[0].start, spans[0].end), (0, 3));
         assert!(!spans[0].underline.is_visible());
@@ -26811,28 +26851,9 @@ mod tests {
     fn composition_spans_at_paragraph_end() {
         let p = engine::Paragraph {
             text: "abc".to_string(),
-            spans: Vec::new(),
-            props: engine::ParaProperties::default(),
-            list_item: None,
-            resolved_marker: None,
-            resolved_list_indent: None,
-            dirty: false,
-            source_xml: None,
-            inline_objects: Vec::new(),
-            hyperlinks: Vec::new(),
-            revisions: Vec::new(),
-            fields: Vec::new(),
-            style_id: None,
-            direct_overrides: engine::ParaProperties::default(),
-            section_end: None,
-            bookmarks: Vec::new(),
-            body_xml: None,
-            source_markup: None,
-            mark_revisions: Vec::new(),
-            changed: Vec::new(),
-            mark_style: None,
+            ..Default::default()
         };
-        let spans = composition_layout_spans(&p, empty_sctx(), 3, "im", &p.style_at(3), 16.0, 1.0);
+        let spans = composed_spans(&p, 3, "im");
         assert_eq!(spans.len(), 2);
         assert_eq!((spans[0].start, spans[0].end), (0, 3));
         assert_eq!((spans[1].start, spans[1].end), (3, 5));
@@ -27374,6 +27395,7 @@ mod tests {
                 Box::leak(Box::default()),
                 Box::leak(Box::default()),
             ),
+            lists: None,
             run_defaults: Box::leak(Box::default()),
             note_markers: None,
             note_self_mark: None,
@@ -27384,6 +27406,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             charts: None,
             table_cell: false,
+            ground: None,
             measuring: false,
         }
     }
@@ -27420,6 +27443,7 @@ mod tests {
                 &run_defaults,
                 Box::leak(Box::default()),
             ),
+            lists: None,
             run_defaults: &run_defaults,
             note_markers: None,
             note_self_mark: None,
@@ -27430,6 +27454,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             charts: None,
             table_cell: false,
+            ground: None,
             measuring: false,
         };
         let mut para = engine::Paragraph {
@@ -27446,7 +27471,7 @@ mod tests {
                 ..Default::default()
             },
         });
-        let spans = build_style_spans(&para, sctx, 12.0, [0, 0, 0, 255], 1.0);
+        let spans = build_style_spans(&para, sctx, 12.0, 1.0);
         assert_eq!(spans.len(), 2);
         assert!(spans[0].bold && spans[0].italic, "direct folds OVER style");
         assert!((spans[0].px_size - 16.0).abs() < 0.01, "style size applies");
@@ -27489,14 +27514,18 @@ mod tests {
             .by_script
             .insert("Arab".into(), "Noto Naskh Arabic".into());
         let styles = std::collections::HashMap::new();
-        let ctx = |theme: Option<&'static engine::DocumentTheme>, key| StyleContext {
+        let ctx = |theme: Option<&'static engine::DocumentTheme>, key, rtl| StyleContext {
             cascade: engine::StyleCascade::new(Box::leak(Box::new(styles.clone()))),
             hidden: engine::HiddenText::new(
                 engine::StyleCascade::new(Box::leak(Box::new(styles.clone()))),
                 Box::leak(Box::new(run_defaults.clone())),
                 Box::leak(Box::default()),
             ),
-            run_defaults: Box::leak(Box::new(run_defaults.clone())),
+            lists: None,
+            run_defaults: Box::leak(Box::new(engine::SpanStyle {
+                rtl,
+                ..run_defaults.clone()
+            })),
             note_markers: None,
             note_self_mark: None,
             theme,
@@ -27506,6 +27535,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             charts: None,
             table_cell: false,
+            ground: None,
             measuring: false,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
@@ -27523,23 +27553,19 @@ mod tests {
             }
             .with_cs_twins(),
         });
-        /* (Latin slot, complex-script slot) — the family a Latin piece
-        and a complex-script piece of each span shape with. */
-        let ids = |spans: &[StyleSpan]| -> Vec<(Option<String>, Option<String>)> {
-            spans
-                .iter()
-                .map(|s| {
-                    (
-                        s.face_for(false).font_family.map(str::to_string),
-                        s.face_for(true).font_family.map(str::to_string),
-                    )
-                })
-                .collect()
+        /* (Latin slot, complex-script slot) — the family each span shapes
+        with as it is, and where the text is marked right-to-left. */
+        let ids = |p: &engine::Paragraph, theme, key| -> Vec<(Option<String>, Option<String>)> {
+            let families = |rtl| {
+                build_style_spans(p, ctx(theme, key, rtl), 12.0, 1.0)
+                    .into_iter()
+                    .map(|s| s.font_family)
+            };
+            families(None).zip(families(Some(true))).collect()
         };
         let pair = |l: &str, c: &str| (Some(l.to_string()), Some(c.to_string()));
-        let spans = build_style_spans(&para, ctx(Some(theme), 1), 12.0, [0, 0, 0, 255], 1.0);
         assert_eq!(
-            ids(&spans),
+            ids(&para, Some(theme), 1),
             [pair("liberation", "noto-naskh"), pair("amiri", "amiri")]
         );
         /* Issue #249 — a Latin-only family claims `ascii` / `hAnsi`
@@ -27549,14 +27575,15 @@ mod tests {
             font_family: Some(engine::FontFamily::Amiri),
             ..Default::default()
         };
-        let spans = build_style_spans(&latin_only, ctx(Some(theme), 1), 12.0, [0, 0, 0, 255], 1.0);
-        assert_eq!(ids(&spans)[1], pair("amiri", "noto-naskh"));
-        let bare = build_style_spans(&para, ctx(None, 0), 12.0, [0, 0, 0, 255], 1.0);
-        assert_eq!(ids(&bare)[0], (None, None), "no theme part: fallback");
+        assert_eq!(
+            ids(&latin_only, Some(theme), 1)[1],
+            pair("amiri", "noto-naskh")
+        );
+        assert_eq!(ids(&para, None, 0)[0], (None, None), "no theme part");
         let cfg = autofit_test_cfg();
         assert_ne!(
-            paragraph_layout_key(&para, &cfg, 1.0, 451.0, ctx(Some(theme), 1)),
-            paragraph_layout_key(&para, &cfg, 1.0, 451.0, ctx(Some(theme), 2)),
+            paragraph_layout_key(&para, &cfg, 1.0, 451.0, ctx(Some(theme), 1, None)),
+            paragraph_layout_key(&para, &cfg, 1.0, 451.0, ctx(Some(theme), 2, None)),
             "another theme must not hit a cached box"
         );
     }
@@ -27697,7 +27724,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("\u{2022}".to_string()),
+            marker_text: Some("\u{2022}".into()),
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -27708,12 +27735,12 @@ mod tests {
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert!(
-            (marker.origin.x - 18.0).abs() < 0.01,
+            (marker.line.origin.x - 18.0).abs() < 0.01,
             "marker leading edge sits at start - hanging: got {}",
-            marker.origin.x
+            marker.line.origin.x
         );
         assert!(
-            marker.run.glyphs.iter().any(|g| g.id != 0),
+            marker.line.runs[0].glyphs.iter().any(|g| g.id != 0),
             "bullet must map to a real glyph"
         );
         assert!(
@@ -27723,12 +27750,12 @@ mod tests {
         );
     }
 
-    /// Issue #50 review follow-up — a marker WIDER than the hanging gutter
-    /// ("viii." deep in a roman list) must shift away from the text instead
-    /// of bleeding under the first glyph; the text lines stay pinned at the
-    /// start indent.
+    /// Issues #50 / #885 — a marker WIDER than the hanging gutter ("viii."
+    /// deep in a roman list) starts where every number of the list does and
+    /// takes its text to the next tab stop, as in Word; it never bleeds
+    /// under the first glyph.
     #[test]
-    fn oversized_marker_shifts_out_of_the_text_zone() {
+    fn oversized_marker_takes_its_text_to_the_next_stop() {
         let stack = test_font_stack();
         let text = "item";
         let spans = [full_span(text.len() as u32)];
@@ -27745,7 +27772,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("viii.".to_string()),
+            marker_text: Some("viii.".into()),
             px_size_for_marker: 16.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -27756,19 +27783,19 @@ mod tests {
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert!(
-            marker.width > 18.0,
+            marker.line.width > 18.0,
             "precondition: this marker must overflow the 18 px gutter (got {})",
-            marker.width
+            marker.line.width
         );
         assert!(
-            marker.origin.x + marker.width <= 36.0 - 16.0 * 0.125 + 0.01,
-            "marker trailing edge must clear the text start: origin {} width {}",
-            marker.origin.x,
-            marker.width
+            (marker.line.origin.x - 18.0).abs() < 0.01,
+            "it starts where every number of the list does: got {}",
+            marker.line.origin.x
         );
         assert!(
-            (para.lines[0].origin.x - 36.0).abs() < 0.01,
-            "text stays pinned at the start indent"
+            (para.lines[0].origin.x - 72.0).abs() < 0.01,
+            "the text goes on to the next automatic stop: got {}",
+            para.lines[0].origin.x
         );
     }
 
@@ -27795,7 +27822,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("\u{2022}".to_string()),
+            marker_text: Some("\u{2022}".into()),
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -27805,13 +27832,13 @@ mod tests {
             breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
-        let trailing_edge = marker.origin.x + marker.width;
+        let trailing_edge = marker.line.origin.x + marker.line.width;
         assert!(
             (trailing_edge - (300.0 - 18.0)).abs() < 0.01,
             "marker leading (right) edge sits at max_width - (start - hanging): got {trailing_edge}"
         );
         assert!(
-            marker.origin.x + marker.width <= 300.0,
+            marker.line.origin.x + marker.line.width <= 300.0,
             "marker must stay inside the paragraph box"
         );
         /* Issue #778 — and clear of the text: the line ends `start` from
@@ -27823,9 +27850,9 @@ mod tests {
             "the RTL text is indented from the right: ends at {text_right}"
         );
         assert!(
-            marker.origin.x >= text_right,
+            marker.line.origin.x >= text_right,
             "the marker ({}) must not overlap the text (ends {text_right})",
-            marker.origin.x
+            marker.line.origin.x
         );
     }
 
@@ -27880,7 +27907,7 @@ mod tests {
                 indent_end_px: 36.0,
                 first_line_indent_px: 0.0,
                 hanging_indent_px: 18.0,
-                marker_text: Some(bullet.to_string()),
+                marker_text: Some(bullet.to_string().into()),
                 px_size_for_marker: 12.0,
                 inline_objects: &[],
                 tab_stops_px: &[],
@@ -27891,12 +27918,12 @@ mod tests {
             });
             let marker = para.marker.as_ref().expect("marker box");
             assert!(
-                marker.run.glyphs.iter().any(|g| g.id != 0),
+                marker.line.runs[0].glyphs.iter().any(|g| g.id != 0),
                 "RTL bullet U+{:04X} must map to a real glyph, not .notdef",
                 bullet as u32
             );
             assert_eq!(
-                marker.run.font, "test-latin",
+                marker.line.runs[0].font, "test-latin",
                 "the marker must swap to the covering Latin face for U+{:04X}",
                 bullet as u32
             );
@@ -27945,7 +27972,7 @@ mod tests {
             indent_end_px: 36.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("\u{2022}".to_string()),
+            marker_text: Some("\u{2022}".into()),
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -27956,10 +27983,10 @@ mod tests {
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert_eq!(
-            marker.run.font, "test-arabic",
+            marker.line.runs[0].font, "test-arabic",
             "a covered marker must stay on the direction-derived face"
         );
-        assert!(marker.run.glyphs.iter().any(|g| g.id != 0));
+        assert!(marker.line.runs[0].glyphs.iter().any(|g| g.id != 0));
     }
 
     /// Issue #50 — `effective_layout_indents`: the numbering level's
@@ -28158,14 +28185,14 @@ mod tests {
             ..Default::default()
         };
         let k_before = paragraph_layout_key(&para, &cfg, 1.0, 300.0, empty_sctx());
-        let before = build_style_spans(&para, empty_sctx(), 12.0, [0, 0, 0, 255], 1.0);
+        let before = build_style_spans(&para, empty_sctx(), 12.0, 1.0);
         assert!(before.iter().all(|s| !s.caps_transform));
         let patch = engine::SpanStyle {
             caps: Some(true),
             ..Default::default()
         };
         let capped = para.apply_style(0, 5, patch);
-        let spans = build_style_spans(&capped, empty_sctx(), 12.0, [0, 0, 0, 255], 1.0);
+        let spans = build_style_spans(&capped, empty_sctx(), 12.0, 1.0);
         assert!(
             !spans.is_empty() && spans.iter().any(|s| s.caps_transform),
             "caps must materialize as caps_transform spans"
@@ -28194,13 +28221,13 @@ mod tests {
             ..Default::default()
         });
 
-        let base_spans = build_style_spans(&para, empty_sctx(), 24.0, [0, 0, 0, 255], 1.0);
+        let base_spans = build_style_spans(&para, empty_sctx(), 24.0, 1.0);
         assert_eq!(
             base_spans.len(),
             1,
             "an unstyled paragraph still gets one gap-fill span for apply_hyperlink_overlay to split"
         );
-        let overlaid = apply_hyperlink_overlay(base_spans, &para.hyperlinks, [0, 0, 0, 255]);
+        let overlaid = apply_hyperlink_overlay(base_spans, &para.hyperlinks);
         let linked_span = overlaid
             .iter()
             .find(|s| s.start == 10 && s.end == 17)
@@ -28480,7 +28507,7 @@ mod tests {
         );
         let bytes = std::fs::read(path).expect("read long_single_section.docx fixture");
         let archive = format_docx::read_docx(&bytes).expect("parse long_single_section.docx");
-        let engine = test_engine_with_doc(archive.document);
+        let engine = test_engine_with_doc(with_config_look(archive.document));
 
         /* A ~2-page band must NOT lay out the whole document. The runway
         slack admits a few pages past the target, but two dozen means the
@@ -29513,12 +29540,9 @@ mod tests {
         assert!(matches!(direct, Event::Error { .. }));
     }
 
-    /// Issue #180(b) — `attach_block_paths` rebuilds `page_paths` from the
-    /// paginator's emitted pages (issue #95) and PADS any page a trailing
-    /// document-end endnote flushes on its own with an empty `Vec` (the
-    /// endnote band lives in `PageBox::endnotes`, outside `page.blocks`,
-    /// so a body-less page legitimately has zero paths) — nothing
-    /// exercised that directly. A single oversized endnote forces several
+    /// Issue #180(b) — the paths are read off the finished pages (issue #95),
+    /// and a page a trailing document-end endnote flushes on its own has none
+    /// (the endnote band lives in `PageBox::endnotes`, outside `page.blocks`). A single oversized endnote forces several
     /// endnote-only pages past the body; every page must still carry a
     /// path-per-block (`page_paths.len() == pages.len()` in lockstep,
     /// none missing, none extra) and a hit-test on the LAST page must
@@ -29570,8 +29594,7 @@ mod tests {
         assert_eq!(
             page_paths.len(),
             pages.len(),
-            "every page must have a path-list entry — none missing from the \
-             trailing-endnote pad"
+            "every page has a path-list entry"
         );
         for (pi, page) in pages.iter().enumerate() {
             assert_eq!(
@@ -30139,7 +30162,8 @@ mod tests {
     }
 
     fn text_box_engine() -> Engine {
-        let mut engine = test_engine_with_doc(text_box_doc());
+        /* Issue #852 — its Arabic marked as Word marks it. */
+        let mut engine = test_engine_with_doc(run_marks::as_typed(text_box_doc()));
         let bytes = include_bytes!("../../../ts/fonts/NotoNaskhArabic-Regular.ttf").to_vec();
         let font = LoadedFont::parse("test-arabic".to_string(), bytes).expect("arabic font");
         engine
@@ -31809,6 +31833,29 @@ mod tests {
             .as_str()
     }
 
+    /// Issue #932 — `doc` as if nothing named a size, a font or a spacing
+    /// for the document: laid out with the layout config's. The geometry
+    /// pinned over files that name none was taken like that, before such a
+    /// file got the look Word gives it.
+    pub(crate) fn with_config_look(mut doc: DocumentTree) -> DocumentTree {
+        doc.style_run_defaults = SpanStyle::default();
+        doc.style_defaults = engine::ParaProperties::default();
+        let (styles, defaults) = (doc.styles.clone(), doc.style_defaults.clone());
+        for p in engine::rendered_paragraphs_mut(doc.blocks.iter_mut()) {
+            engine::recompute_paragraph_props(p, &styles, &defaults);
+        }
+        for story in doc
+            .footnote_stories
+            .values_mut()
+            .chain(doc.endnote_stories.values_mut())
+        {
+            for p in engine::rendered_paragraphs_mut(story.body.iter_mut()) {
+                engine::recompute_paragraph_props(p, &styles, &defaults);
+            }
+        }
+        doc
+    }
+
     /// Shared scaffold: a native Engine over `doc` with a real Latin font
     /// and a cached layout config, mirroring the interactive boot state.
     pub(crate) fn test_engine_with_doc(doc: DocumentTree) -> Engine {
@@ -31908,7 +31955,7 @@ mod tests {
             archive.document.paragraph_count()
         );
 
-        let mut engine = test_engine_with_doc(archive.document);
+        let mut engine = test_engine_with_doc(with_config_look(archive.document));
 
         let doc = engine.undo.current().clone();
         let t = Instant::now();
@@ -33848,7 +33895,10 @@ mod tests {
         );
         let bytes = std::fs::read(path).expect("read long_single_section.docx fixture");
         let archive = format_docx::read_docx(&bytes).expect("parse long_single_section.docx");
-        let engine = test_engine_with_doc(with_widow_control(archive.document, widow));
+        let engine = test_engine_with_doc(with_widow_control(
+            with_config_look(archive.document),
+            widow,
+        ));
         let mut out = Vec::new();
         let (pages, _, _, info) = engine.build_pages(2.0, false, None).expect("full");
         out.push(("50p_full_x2", pages, info.degradations));
@@ -33934,7 +33984,10 @@ mod tests {
         );
         let bytes = std::fs::read(path).expect("read long_single_section.docx fixture");
         let archive = format_docx::read_docx(&bytes).expect("parse long_single_section.docx");
-        let engine = test_engine_with_doc(with_widow_control_default(archive.document, default_on));
+        let engine = test_engine_with_doc(with_widow_control_default(
+            with_config_look(archive.document),
+            default_on,
+        ));
         let mut out = Vec::new();
         let (pages, _, _, info) = engine.build_pages(2.0, false, None).expect("full");
         out.push(("50p_full_x2", pages, info.degradations));
@@ -36606,9 +36659,8 @@ mod snapshot_tests {
             "the style definition itself resolves"
         );
 
-        /* A document with no retained package never gains a styles.xml —
-        the no-package path stays exactly `build_minimal_docx`'s output. */
-        let mut plain = engine();
+        /* A document with no retained package: the no-package path. */
+        let mut plain = super::tests::test_engine_with_doc(DocumentTree::from_text(""));
         let evt = apply(&mut plain, insert("hello world"));
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
         plain.selection = Some(SelectionState {
@@ -36624,11 +36676,12 @@ mod snapshot_tests {
         else {
             panic!("expected ClipboardPayload");
         };
-        assert!(
-            !zip_entries(&plain_fragment)
-                .iter()
-                .any(|(n, _)| n == "word/styles.xml"),
-            "a document with no retained package never gains a styles.xml"
+        let reread = format_docx::read_docx(&plain_fragment).expect("re-read");
+        let shown = plain.layout_cfg.as_ref().expect("a layout config").px_size;
+        assert_eq!(
+            reread.document.style_run_defaults.font_size,
+            Some(shown),
+            "a document that names no size is copied with the one on screen (#932)"
         );
     }
 
@@ -37090,6 +37143,7 @@ fn pictures_not_pasted(
                 PictureSkip::WebAddress => bridge::PictureSkipReason::WebAddress,
                 PictureSkip::LinkedFile => bridge::PictureSkipReason::LinkedFile,
                 PictureSkip::NoData => bridge::PictureSkipReason::NoData,
+                PictureSkip::Drawing => bridge::PictureSkipReason::Drawing,
             },
             count,
         })
@@ -37128,10 +37182,21 @@ mod clipboard_hidden_tests;
 /// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_field_tests;
+/// Issues #933 / #950 — the `.docx` flavour is a document of its own
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_fragment_tests;
 /// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_media_tests;
+/// Issue #968 — shapes, charts, text boxes and form fields cross the
+/// clipboard whole (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_object_tests;
+/// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod open_html_tests;
 /// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -37174,6 +37239,11 @@ mod page_marks_tests;
 /// Issue #860 — the commands that set them (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_marks_command_tests;
+
+/// Issue #863 — page numbers, one-sided indents and what the ribbon shows of
+/// the selection (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod ribbon_command_tests;
 
 /// Issues #860 / #1007 — the same commands over a real package or a layout.
 #[cfg(test)]
@@ -37260,12 +37330,18 @@ mod paragraph_border_tests;
 /// read-back.
 #[cfg(test)]
 mod page_setup_layout_tests;
+/// Issue #863 — Layout > Size (`SetPageSetup.paper`), page and file.
+#[cfg(test)]
+mod paper_size_tests;
 /* Issues #998 / #974 - the sections a page setup command is for. */
 #[cfg(test)]
 mod page_setup_scope_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;
+
+#[cfg(test)]
+mod pdf_link_tests;
 /// Issue #460 — uneven `<w:cols>`, the line between and RTL sections, end
 /// to end.
 #[cfg(test)]
@@ -37397,6 +37473,11 @@ mod snapshot_version_tests;
 /// layout time (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod typed_direction_tests;
+
+/// Issue #852 — text that enters the document is marked right-to-left on its
+/// runs, whatever command brings it (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod run_marks_tests;
 /// Issue #603 — layout facts measured in Word's page rendering, end to end
 /// from a `.docx`.
 #[cfg(test)]
@@ -37405,6 +37486,14 @@ mod word_layout_tests;
 /// Issue #1003 — sections that share a page.
 #[cfg(test)]
 mod shared_page_tests;
+
+/// Issue #1056 — the columns of a section that ends on its page.
+#[cfg(test)]
+mod balanced_columns_tests;
+
+/// Issue #928 — the separator over a page's notes.
+#[cfg(test)]
+mod note_separator_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]
@@ -37598,6 +37687,20 @@ mod style_gallery;
 /// Issue #658 — the gallery reply through `Engine::apply`.
 #[cfg(test)]
 mod style_gallery_tests;
+
+/// Issues #932 / #1016 — the look of a file that says none and of a new
+/// document, laid out and read back.
+#[cfg(test)]
+mod word_look_tests;
+
+/// Issues #1019 / #1026 — automatic text colour, and highlights beside
+/// shading.
+#[cfg(test)]
+mod text_ground_tests;
+
+/// Issue #913 — toggle properties set in several styles.
+#[cfg(test)]
+mod toggle_levels_tests;
 
 /// Issue #407 — the command-boundary finiteness guard (`InvalidArgument`).
 #[cfg(test)]
@@ -38025,17 +38128,29 @@ mod wire_validation_tests {
             ],
             ..Default::default()
         };
-        let (links, revs) = composition_overlay_ranges(&para, 6, 2);
-        assert_eq!((revs[0].start, revs[0].end), (12, 13));
+        let c = CompositionState {
+            at: bpos_top(0, 6),
+            text: "ا".into(),
+            replaces: None,
+            origin: CompositionOrigin::default(),
+        };
+        let doc = DocumentTree::default();
+        let preview = composition_preview(&para, &c, 6, None, StyleContext::of(&doc), 16.0, 1.0);
+        let text = &preview.text;
+        assert_eq!(text, "ورحامة ");
+        let covered = |of: &dyn Fn(&StyleSpan) -> bool| {
+            let spans = preview.spans.iter().filter(|s| of(s));
+            let edges: Vec<u32> = spans.flat_map(|s| [s.start, s.end]).collect();
+            assert!(edges.iter().all(|&at| text.is_char_boundary(at as usize)));
+            (edges[0], edges[edges.len() - 1])
+        };
+        let link = |s: &StyleSpan| s.color == HYPERLINK_BLUE;
+        let black = [0, 0, 0, 255];
+        assert_eq!(covered(&|s| !link(s) && s.color != black), (12, 13));
         assert_eq!(
-            (links[0].start, links[0].end),
-            (0, 6),
-            "ends at off: stays before"
-        );
-        assert_eq!(
-            (links[1].start, links[1].end),
-            (2, 10),
-            "straddles: covers it"
+            covered(&link),
+            (0, 10),
+            "both links, the composed text in one"
         );
     }
 
@@ -38681,6 +38796,14 @@ mod hidden_view_tests;
 #[cfg(test)]
 mod composition_style_tests;
 
+/// Issue #893 — typed addresses become links.
+#[cfg(test)]
+mod typed_links_tests;
+
+/// Issue #892 — links in the screen-reader mirror.
+#[cfg(test)]
+mod a11y_link_tests;
+
 /// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
 #[cfg(test)]
 mod undo_burst_tests;
@@ -38740,6 +38863,14 @@ mod field_cell_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod field_clock_tests;
 
+/// Issues #827 / #828 — the date of an Arabic document.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod date_calendar_field_tests;
+
+/// Issue #889 — numbers in words: which language they are in.
+#[cfg(test)]
+mod counter_language_tests;
+
 /// Issue #858 — formulas: drawn, one step for the caret, kept in the PDF, the
 /// clipboard and the accessibility tree.
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -38794,6 +38925,10 @@ mod live_place_tests;
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]
 mod review_record_tests;
+
+/// ... of a command that changes sections (issue #967).
+#[cfg(test)]
+mod review_section_tests;
 
 /// Issue #922 — random documents for the equality tests of the shortcuts.
 #[cfg(test)]

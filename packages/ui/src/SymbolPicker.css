@@ -1,45 +1,15 @@
-.nge-symbols {
-    position: relative;
-    display: inline-flex;
-}
-
-.nge-symbols__trigger {
-    gap: var(--nge-space-1);
-}
-
-.nge-symbols__icon {
-    font-size: 14px;
-    line-height: 1;
-}
-
-.nge-symbols__label {
-    font-size: var(--nge-font-size-sm);
-}
-
 .nge-symbols__box {
-    position: absolute;
-    top: calc(100% + var(--nge-space-1));
-    inset-inline-start: 0;
-    z-index: var(--nge-z-popover);
-    box-sizing: border-box;
-    width: 372px;
-    max-width: calc(100vw - 2 * var(--nge-space-4));
-    padding: var(--nge-space-3);
-    background: var(--nge-color-bg);
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-md);
-    box-shadow: var(--nge-shadow-md);
-    color: var(--nge-color-text);
-    font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+    gap: 0;
+    width: 380px;
 }
 
 .nge-symbols__search {
     box-sizing: border-box;
     width: 100%;
-    height: 30px;
+    height: 32px;
     padding: 0 var(--nge-space-2);
     border: 1px solid var(--nge-color-border-strong);
-    border-radius: var(--nge-radius-sm);
+    border-radius: var(--nge-radius-md);
     background: var(--nge-color-bg);
     color: var(--nge-color-text);
     font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
@@ -93,6 +63,12 @@
     white-space: nowrap;
     overflow: hidden;
     cursor: pointer;
+}
+
+/* The system's own emoji first: the host's face is megabytes. */
+[data-table='emoji'] .nge-symbols__symbol {
+    font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji',
+        var(--nge-font-emoji, var(--nge-font-ui));
 }
 
 .nge-symbols__symbol:hover {

@@ -19,8 +19,8 @@
 import { Show, createMemo, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { focusEditorInput } from './focus';
+import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
-import './NoteButtons.css';
 
 export const NoteButtons: Component = () => {
     const cmd = createEditorCommands();
@@ -62,53 +62,47 @@ export const NoteButtons: Component = () => {
     };
 
     return (
-        <div class="nge-notes" role="group" aria-label="Footnotes and endnotes">
-            <Show
-                when={noteArea()}
-                fallback={
-                    <>
-                        <button
-                            class="nge-btn nge-notes__btn"
-                            type="button"
-                            aria-label="Insert footnote"
-                            title={why() ?? 'Insert a footnote at the caret'}
-                            disabled={!canInsert()}
-                            onClick={() => void insert('Footnote')}
-                        >
-                            <span class="nge-notes__icon" aria-hidden="true">
-                                ab¹
-                            </span>
-                            <span>Footnote</span>
-                        </button>
-                        <button
-                            class="nge-btn nge-notes__btn"
-                            type="button"
-                            aria-label="Insert endnote"
-                            title={why() ?? 'Insert an endnote at the caret'}
-                            disabled={!canInsert()}
-                            onClick={() => void insert('Endnote')}
-                        >
-                            <span class="nge-notes__icon" aria-hidden="true">
-                                abⁱ
-                            </span>
-                            <span>Endnote</span>
-                        </button>
-                    </>
-                }
-            >
-                {(area) => (
+        <Show
+            when={noteArea()}
+            fallback={
+                <>
                     <button
-                        class="nge-btn nge-notes__btn nge-notes__btn--close"
+                        class="nge-btn"
                         type="button"
-                        aria-label={`Close ${area().toLowerCase()} editing`}
-                        title={`Return to the document body (Esc)`}
-                        onClick={() => void close()}
+                        aria-label="Insert footnote"
+                        title={why() ?? 'Insert a footnote at the caret'}
+                        disabled={!canInsert()}
+                        onClick={() => void insert('Footnote')}
                     >
-                        <span aria-hidden="true">✕</span>
-                        <span>Close {area()}</span>
+                        <Icon name="footnote" />
+                        <span class="nge-btn__word">Footnote</span>
                     </button>
-                )}
-            </Show>
-        </div>
+                    <button
+                        class="nge-btn"
+                        type="button"
+                        aria-label="Insert endnote"
+                        title={why() ?? 'Insert an endnote at the caret'}
+                        disabled={!canInsert()}
+                        onClick={() => void insert('Endnote')}
+                    >
+                        <Icon name="endnote" />
+                        <span class="nge-btn__word">Endnote</span>
+                    </button>
+                </>
+            }
+        >
+            {(area) => (
+                <button
+                    class="nge-btn"
+                    type="button"
+                    aria-label={`Close ${area().toLowerCase()} editing`}
+                    title={`Return to the document body (Esc)`}
+                    onClick={() => void close()}
+                >
+                    <Icon name="close" />
+                    <span class="nge-btn__word">Close {area()}</span>
+                </button>
+            )}
+        </Show>
     );
 };

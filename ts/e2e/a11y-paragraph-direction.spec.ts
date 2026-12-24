@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { ribbonTool } from './helpers/editor';
 
 /* Issue #195 — the screen-reader mirror sets `dir` on every `<p>` from
  * that paragraph's OWN resolved base direction (explicit bidi → its
@@ -109,7 +110,7 @@ test('text-box region paragraphs resolve on their own; regions carry no dir', as
         await dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'مرحبا' });
         await dispatch({ type: 'SET_SELECTION', range: { start: at, end: at }, caret: at });
     }, top(0, 4));
-    await page.getByRole('button', { name: 'Insert text box' }).click();
+    await (await ribbonTool(page, 'Insert', 'Insert text box')).click();
     await expect(page.getByRole('button', { name: 'Close text box editing' })).toBeVisible();
     await page.evaluate(async () => {
         const w = window as any;

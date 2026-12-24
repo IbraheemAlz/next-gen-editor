@@ -15,6 +15,12 @@
 //!   [`DocumentTree::continue_numbering_at`]): the item and the rest of its
 //!   list move to a fresh `<w:num>` (with start overrides), or to the list
 //!   of the closest previous item of the same kind.
+//! - Issue #932 — a paragraph in `Normal` that becomes an item goes into
+//!   Word's "List Paragraph" style, so the items of one list stand close
+//!   while the list keeps the document's gap around it. The list button and
+//!   Enter in an empty item put it back into `Normal`; Backspace does with
+//!   the step that takes its indent (measured in Word for the web,
+//!   2026-12-24).
 //!
 //! Every list membership change is direct formatting through
 //! [`crate::StyleCascade::bind_list`] (issue #630) and the markers are
@@ -22,9 +28,10 @@
 
 use std::sync::Arc;
 
+use crate::builtin_styles::LIST_PARAGRAPH;
 use crate::{
-    BlockPath, DocumentTree, Indent, ListItem, mutate_changed_paragraphs_in_top, numbering,
-    visit_rendered_paragraphs,
+    BlockPath, DocumentTree, Indent, ListItem, Paragraph, mutate_changed_paragraphs_in_top,
+    numbering, visit_rendered_paragraphs,
 };
 
 /// Word's default tab stop, 0.5 in (twips): a Backspace at the start of
@@ -33,6 +40,46 @@ use crate::{
 pub const INDENT_STOP_TWIPS: i32 = 720;
 
 impl DocumentTree {
+    /// Is `para` in the document's default paragraph style (`Normal`)?
+    pub(crate) fn is_unstyled(&self, para: &Paragraph) -> bool {
+        let Some(id) = para.style_id.as_deref() else {
+            return true;
+        };
+        self.styles.get(id).is_some_and(|s| s.is_default)
+    }
+
+    /// Is `para` in Word's "List Paragraph", under whatever id the document
+    /// has it?
+    pub(crate) fn is_list_paragraph(&self, para: &Paragraph) -> bool {
+        let Some(id) = para.style_id.as_deref() else {
+            return false;
+        };
+        id == LIST_PARAGRAPH
+            || self
+                .styles
+                .get(id)
+                .is_some_and(|s| s.name.eq_ignore_ascii_case("List Paragraph"))
+    }
+
+    /// `self` with "List Paragraph" defined, and its id here, when one of
+    /// the paragraphs `paths` that `becomes_item` needs it
+    /// ([`Self::is_unstyled`]); else `self` as it is.
+    pub(crate) fn with_list_paragraph_style(
+        &self,
+        paths: &[BlockPath],
+        becomes_item: impl Fn(&Paragraph) -> bool,
+    ) -> (Self, Option<String>) {
+        let needed = paths
+            .iter()
+            .filter_map(|path| self.paragraph_at_path(path))
+            .any(|p| self.is_unstyled(p) && becomes_item(p));
+        if !needed {
+            return (self.clone(), None);
+        }
+        let (doc, id) = self.with_style_for(LIST_PARAGRAPH);
+        (doc, Some(id))
+    }
+
     /// Every paragraph list numbering visits, in its document order
     /// (top-level paragraphs and, depth first, table cells), with its list
     /// binding.
@@ -82,8 +129,11 @@ impl DocumentTree {
     /// paragraph at `path` undo formatting ([`Self::backspace_outdent_at`])
     /// instead of joining it to the previous paragraph?
     pub fn backspace_outdents_at(&self, path: &BlockPath) -> bool {
-        self.paragraph_at_path(path)
-            .is_some_and(|p| p.list_item.is_some() || p.direct_overrides.indent.start_twips > 0)
+        self.paragraph_at_path(path).is_some_and(|p| {
+            p.list_item.is_some()
+                || p.direct_overrides.indent.start_twips > 0
+                || self.is_list_paragraph(p)
+        })
     }
 
     /// Issue #752 — Backspace at the start of the paragraph at `path`,
@@ -93,8 +143,9 @@ impl DocumentTree {
     /// marker goes); a paragraph with a direct start indent steps it back
     /// to the previous [`INDENT_STOP_TWIPS`] stop (a level-2 item's text
     /// at 1080 twips goes to 720, the level-1 text position, then to the
-    /// margin). `None` when neither applies — the caller joins the
-    /// paragraph to the previous one, as before.
+    /// margin, and with that step out of "List Paragraph"). `None` when
+    /// neither applies — the caller joins the paragraph to the previous one,
+    /// as before.
     pub fn backspace_outdent_at(&self, path: &BlockPath) -> Option<Self> {
         if !self.backspace_outdents_at(path) {
             return None;
@@ -103,9 +154,8 @@ impl DocumentTree {
         let cascade = self.style_cascade();
         /* Issue #819 — the style's own indent ("List Paragraph" has one):
         a zero is spelled where it must be held off. */
-        let inherited = cascade
-            .para(&self.style_defaults, para.style_id.as_deref())
-            .indent;
+        let inherited_from = |style: Option<&str>| cascade.para(&self.style_defaults, style).indent;
+        let inherited = inherited_from(para.style_id.as_deref());
         let mut blocks = self.blocks.clone();
         if para.list_item.is_some() {
             /* What layout showed, without the marker's gutter. */
@@ -127,7 +177,16 @@ impl DocumentTree {
         }
         let start = para.direct_overrides.indent.start_twips;
         let stepped = ((start - 1) / INDENT_STOP_TWIPS) * INDENT_STOP_TWIPS;
+        let out_of_style = stepped <= 0 && self.is_list_paragraph(para);
+        let inherited = if out_of_style {
+            inherited_from(None)
+        } else {
+            inherited
+        };
         mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, p| {
+            if out_of_style {
+                p.style_id = None;
+            }
             let own = &mut p.direct_overrides.indent;
             own.set_start(stepped);
             own.zero.start &= inherited.start_twips != 0;

@@ -25,9 +25,11 @@
 }
 
 /* A plus-shaped edge diagram: top/bottom span the middle column,
-   left/right sit on the sides, an inert center cell in the middle. */
+   left/right sit on the sides, an inert center cell in the middle. Left is
+   left on the page, also in a right-to-left window. */
 .nge-borders__grid {
     display: grid;
+    direction: ltr;
     grid-template-columns: 28px 40px 28px;
     grid-template-rows: 28px 40px 28px;
     gap: 2px;
@@ -52,7 +54,7 @@
 .nge-borders__edge--on {
     background: var(--nge-color-primary);
     border-color: var(--nge-color-primary);
-    color: #ffffff;
+    color: var(--nge-color-on-primary);
 }
 
 .nge-borders__edge--top {

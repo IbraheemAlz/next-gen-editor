@@ -14,9 +14,9 @@ mod draw;
 mod scale;
 
 /// Rebuild [`DocumentTree::charts`] of a restored history from the package it
-/// re-attached: every part any step shows is read once and shared. A history
-/// whose package was lost keeps its chart objects, which then paint as
-/// labelled frames.
+/// re-attached and the charts a paste brought (`DocumentTree::media`): every
+/// part any step shows is read once and shared. A history whose package was
+/// lost keeps its chart objects, which then paint as labelled frames.
 pub(crate) fn restore_charts(history: &mut [DocumentTree]) {
     let mut parts = std::collections::BTreeSet::new();
     for d in history.iter() {
@@ -25,15 +25,20 @@ pub(crate) fn restore_charts(history: &mut [DocumentTree]) {
     if parts.is_empty() {
         return;
     }
-    let Some((package, theme)) = history
-        .iter()
-        .find_map(|d| Some((d.source_package.clone()?, d.theme.clone())))
-    else {
-        return;
-    };
+    let package = history.iter().find_map(|d| d.source_package.clone());
+    let theme = history.iter().find_map(|d| d.theme.clone());
+    /* A part name is never given twice in one history (`ObjectPaster`). */
+    let mut pasted = std::collections::HashMap::new();
+    for d in history.iter() {
+        let mine = parts.iter().filter_map(|p| Some((p, d.media.get(p)?)));
+        pasted.extend(mine.map(|(p, blob)| (p.clone(), blob.data.clone())));
+    }
     let table = format_docx::parts::chart::read_chart_table(
         &parts,
-        |name| package.entry(name),
+        |name| {
+            let package = package.as_ref().and_then(|p| p.entry(name));
+            package.or_else(|| pasted.get(name).map(|data| &data[..]))
+        },
         theme.as_deref(),
     );
     for d in history {

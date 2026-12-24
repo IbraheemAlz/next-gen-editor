@@ -16,12 +16,14 @@ pub const ALL_CHANGED: (u32, u32) = (0, u32::MAX);
 
 impl Paragraph {
     /// The places of its text tracked changes touched. `(n, n)`: something
-    /// went there, or the mark (at the text's end) changed.
+    /// went there, or the mark (at the text's end) or the section it ends
+    /// changed.
     pub fn changed_places(&self) -> Vec<(u32, u32)> {
         let end = self.text.len() as u32;
         let mut out = self.changed.clone();
         out.extend(self.revisions.iter().map(|r| (r.start, r.end)));
-        out.extend((!self.mark_revisions.is_empty()).then_some((end, end)));
+        let at_end = !self.mark_revisions.is_empty() || self.section_change().is_some();
+        out.extend(at_end.then_some((end, end)));
         out.extend(self.props_change().map(|_| ALL_CHANGED));
         out
     }
@@ -94,6 +96,14 @@ fn places_after(
             vec![(at.path, (at.offset, at.offset))]
         }
         RevisionSlot::Props => vec![(place(path, 0).path, ALL_CHANGED)],
+        RevisionSlot::Section | RevisionSlot::BodySection => {
+            /* A section is the body's. */
+            let end = doc.section_ends_at(path);
+            let at = end.map(|end| place(&end.path, end.offset));
+            at.into_iter()
+                .map(|at| (at.path, (at.offset, at.offset)))
+                .collect()
+        }
         RevisionSlot::Row { row, .. } => {
             let cells = row_paragraphs(doc, story, path, row);
             if entry.revision.kind.removes_text(true) {

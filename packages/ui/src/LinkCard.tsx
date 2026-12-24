@@ -2,7 +2,8 @@
  * LinkCard — the card under a link that was clicked (issue #846): where it
  * leads, and Copy / Edit / Remove. Mount it once: it is drawn inside the
  * positioned page element the click fell in (`data-page-index`), so it
- * scrolls and zooms with the text.
+ * scrolls and zooms with the text. With it comes the tip of a link the pointer
+ * rests on ({@link LinkTip}, issue #891).
  *
  * The full stored address is always shown (`shownAddress`): a link's text can
  * say anything.
@@ -14,7 +15,7 @@ import { Portal } from 'solid-js/web';
 import {
     createEditorCommands,
     createEditorState,
-    deviceRatioFor,
+    onUiRequest,
     openExternalLink,
     shownAddress,
     useEngine,
@@ -22,32 +23,21 @@ import {
 } from '@nge/core';
 import { focusEditorInput } from './focus';
 import { linkDialogFor } from './linkDialogState';
+import { deadLink, linkBox, onBox, pageOf, placeBy } from './linkPlace';
+import { LinkTip } from './LinkTip';
 import { protectionGate } from './protectionGate';
 import './LinkCard.css';
 
 /** Pointer travel (CSS px) past which a press-release is a drag. */
 const CLICK_SLOP_PX = 4;
 
-/** Where the visible part of `el` ends (client px). */
-function visibleBottom(el: HTMLElement): number {
-    let bottom = window.innerHeight;
-    for (let up = el.parentElement; up; up = up.parentElement) {
-        if (getComputedStyle(up).overflowY === 'visible') continue;
-        bottom = Math.min(bottom, up.getBoundingClientRect().bottom);
-    }
-    return bottom;
-}
-
 const shortAddress = (url: string): string => url.replace(/^(?:https?:\/\/|mailto:|tel:)/i, '');
-
-/** The page card an event fell in. */
-const pageOf = (target: EventTarget | null): HTMLElement | undefined =>
-    (target instanceof Element && target.closest<HTMLElement>('[data-page-index]')) || undefined;
 
 export const LinkCard: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const dialog = linkDialogFor(useEngine());
+    const engine = useEngine();
+    const dialog = linkDialogFor(engine);
     const editGate = protectionGate(state, 'setLink');
     const removeGate = protectionGate(state, 'removeLink');
     /** The page whose link was clicked, until the card is dismissed. */
@@ -55,38 +45,17 @@ export const LinkCard: Component = () => {
     const [copied, setCopied] = createSignal(false);
     let cardEl: HTMLDivElement | undefined;
 
-    /* The part of the caret's link on the caret's line, in CSS px of `on`;
-       `undefined` when it is on another page. */
-    const boxIn = (on: HTMLElement, link: LinkInfo | undefined) => {
-        if (link?.rect === undefined) return undefined;
-        const idx = Number(on.dataset['pageIndex']);
-        const geo = state.pageGeometry();
-        const top = geo.tops[idx] ?? (idx === 0 ? 0 : undefined);
-        const height = geo.heights[idx] ?? Number.POSITIVE_INFINITY;
-        const { x, y, w, h } = link.rect;
-        if (top === undefined || y < top || y >= top + height) return undefined;
-        const ratio = deviceRatioFor(state.zoom(), window.devicePixelRatio || 1);
-        return { x: x / ratio, y: (y - top) / ratio, w: w / ratio, h: h / ratio };
-    };
     const shown = createMemo(() => {
         const on = page();
         const link = on && state.linkAtCaret();
-        const box = on && boxIn(on, link);
+        const box = on && linkBox(state, on, link);
         return link && box ? { on, link, box } : undefined;
     });
 
-    /* Under the link; above it when the view ends there, and never past the
-       page's right edge (in a right-to-left text most links start there). */
     const [at, setAt] = createSignal({ x: 0, y: 0 });
     createEffect(() => {
         const now = shown();
-        if (!now || !cardEl) return;
-        const below = now.box.y + now.box.h;
-        const end = now.on.getBoundingClientRect().top + below + cardEl.offsetHeight;
-        setAt({
-            x: Math.max(0, Math.min(now.box.x, now.on.clientWidth - cardEl.offsetWidth)),
-            y: end > visibleBottom(now.on) ? now.box.y - cardEl.offsetHeight : below,
-        });
+        if (now && cardEl) setAt(placeBy(now.on, now.box, cardEl));
     });
 
     const hide = (): void => {
@@ -123,9 +92,8 @@ export const LinkCard: Component = () => {
                that placed none (a picture, another story) misses the link's
                box. */
             void cmd.getLinkContext().then(() => {
-                const box = act === acts ? boxIn(on, state.linkAtCaret()) : undefined;
-                if (!box || x < box.x || x > box.x + box.w) return;
-                if (y >= box.y && y <= box.y + box.h) setPage(on);
+                const box = act === acts ? linkBox(state, on, state.linkAtCaret()) : undefined;
+                if (box && onBox(box, x, y)) setPage(on);
             });
         };
         const onKey = (e: KeyboardEvent): void => {
@@ -141,6 +109,13 @@ export const LinkCard: Component = () => {
             acts += 1;
             hide();
         };
+        /* Alt+Enter on a link that leads nowhere: the card says why. */
+        const show = (): void => {
+            const link = state.linkAtCaret();
+            const pages = document.querySelectorAll<HTMLElement>('[data-page-index]');
+            setPage([...pages].find((on) => linkBox(state, on, link) !== undefined));
+        };
+        onCleanup(onUiRequest(engine, 'link-card', show));
         window.addEventListener('pointerdown', onDown, true);
         window.addEventListener('click', onClick);
         window.addEventListener('keydown', onKey, true);
@@ -175,50 +150,49 @@ export const LinkCard: Component = () => {
         const to = () => p.link.destination;
         return (
             <>
-                <Show when={to().type === 'URL' ? (to() as { url: string }).url : undefined}>
-                    {(url) => (
-                        <a
-                            class="nge-linkcard__title"
-                            href={url()}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            dir="ltr"
-                            onClick={(e) => {
-                                e.preventDefault();
-                                openExternalLink(url());
-                            }}
-                        >
-                            {shortAddress(shownAddress(url()))}
-                        </a>
-                    )}
-                </Show>
-                <Show when={to().type === 'PLACE' ? (to() as { name: string; title?: string }) : undefined}>
-                    {(place) => (
-                        <button
-                            type="button"
-                            class="nge-linkcard__title"
-                            dir="auto"
-                            onClick={() => {
-                                hide();
-                                void cmd.goToPlace({ type: 'BOOKMARK', name: place().name });
-                                focusEditorInput();
-                            }}
-                        >
-                            {place().title ?? place().name}
-                        </button>
-                    )}
-                </Show>
-                <Show when={to().type === 'MISSING'}>
-                    <span class="nge-linkcard__dead">This place is not in the document</span>
-                </Show>
-                <Show when={to().type === 'BLOCKED'}>
-                    <span class="nge-linkcard__dead">This address cannot be opened from here</span>
-                </Show>
+                    <Show when={to().type === 'URL' ? (to() as { url: string }).url : undefined}>
+                        {(url) => (
+                            <a
+                                class="nge-linkcard__title"
+                                href={url()}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                dir="ltr"
+                                onClick={(e) => {
+                                    e.preventDefault();
+                                    openExternalLink(url());
+                                }}
+                            >
+                                {shortAddress(shownAddress(url()))}
+                            </a>
+                        )}
+                    </Show>
+                    <Show when={to().type === 'PLACE' ? (to() as { name: string; title?: string }) : undefined}>
+                        {(place) => (
+                            <button
+                                type="button"
+                                class="nge-linkcard__title"
+                                dir="auto"
+                                onClick={() => {
+                                    hide();
+                                    void cmd.goToPlace({ type: 'BOOKMARK', name: place().name });
+                                    focusEditorInput();
+                                }}
+                            >
+                                {place().title ?? place().name}
+                            </button>
+                        )}
+                    </Show>
+                    <Show when={deadLink(to())}>
+                        {(why) => <span class="nge-linkcard__dead">{why()}</span>}
+                    </Show>
             </>
         );
     };
 
     return (
+        <>
+        <LinkTip quiet={shown() !== undefined} />
         <Show when={shown()}>
             {(now) => (
                 <Portal mount={now().on}>
@@ -271,5 +245,6 @@ export const LinkCard: Component = () => {
                 </Portal>
             )}
         </Show>
+        </>
     );
 };

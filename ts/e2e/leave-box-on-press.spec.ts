@@ -70,11 +70,13 @@ test('a size goes to the text it was typed for, not to the place clicked', async
 
 test('a gap typed for a footnote does not land in the body text clicked', async ({ page }) => {
     const other = await wordSelected(page);
+    await openTab(page, 'Layout');
     const old = await after(page).inputValue();
     await openTab(page, 'References');
     await page.getByRole('button', { name: 'Insert footnote' }).click();
     await page.keyboard.type('note');
     await settle(page);
+    await openTab(page, 'Layout');
     await after(page).fill('30');
     const applied = await replyTo(page, ['SET_PARAGRAPH_SPACING'], () =>
         page.mouse.click(other.x, other.y),

@@ -242,7 +242,7 @@ fn a_document_made_here_holds_the_pictures_it_shows() {
     let all = entries(&saved);
     let mut names = media_names(&all);
     names.sort_unstable();
-    assert_eq!(names, ["word/media/image1.png", "word/media/image2.webp"]);
+    assert_eq!(names, ["word/media/image1.webp", "word/media/image2.png"]);
     let types = String::from_utf8_lossy(entry(&all, "[Content_Types].xml")).into_owned();
     for (extension, there) in [("png", 1), ("webp", 1), ("gif", 0)] {
         let default = format!("Extension=\"{extension}\" ContentType=\"image/{extension}\"");
@@ -251,6 +251,6 @@ fn a_document_made_here_holds_the_pictures_it_shows() {
     let rels = parse_relationships(entry(&all, "word/_rels/document.xml.rels")).expect("rels");
     assert_eq!(rels.by_type(IMAGE_REL).count(), 2);
     let back = read_docx(&saved).expect("read").document;
-    assert_eq!(back.media["word/media/image1.png"].data, b"image/png");
-    assert_eq!(back.media["word/media/image2.webp"].data, b"image/webp");
+    assert_eq!(back.media["word/media/image1.webp"].data, b"image/webp");
+    assert_eq!(back.media["word/media/image2.png"].data, b"image/png");
 }

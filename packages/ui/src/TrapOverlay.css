@@ -30,7 +30,7 @@
     gap: var(--nge-space-3);
     padding: var(--nge-space-4);
     background: var(--nge-color-danger);
-    color: #ffffff;
+    color: var(--nge-color-on-primary);
 }
 
 .nge-trap__icon {
@@ -39,7 +39,7 @@
     justify-content: center;
     width: 32px;
     height: 32px;
-    background: rgba(255, 255, 255, 0.18);
+    background: color-mix(in srgb, currentColor 18%, transparent);
     border-radius: 999px;
     font-weight: 700;
     font-size: 18px;

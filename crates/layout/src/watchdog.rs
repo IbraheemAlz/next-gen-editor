@@ -742,10 +742,10 @@ pub fn geometry_fingerprint(pages: &[PageBox]) -> u64 {
             (page.decor.line_numbers.len() as u64).hash(&mut h);
             for n in &page.decor.line_numbers {
                 n.text.hash(&mut h);
-                hash_f32(&mut h, n.origin.x);
-                hash_f32(&mut h, n.origin.y);
-                hash_f32(&mut h, n.baseline);
-                hash_f32(&mut h, n.width);
+                hash_f32(&mut h, n.line.origin.x);
+                hash_f32(&mut h, n.line.origin.y);
+                hash_f32(&mut h, n.line.baseline);
+                hash_f32(&mut h, n.line.width);
             }
         }
         /* Issue #460 — the column geometry is already in the blocks'
@@ -820,9 +820,9 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox) {
     p.source_paragraph_id.hash(h);
     p.marker.is_some().hash(h);
     if let Some(m) = &p.marker {
-        hash_f32(h, m.origin.x);
-        hash_f32(h, m.origin.y);
-        hash_f32(h, m.width);
+        hash_f32(h, m.line.origin.x);
+        hash_f32(h, m.line.origin.y);
+        hash_f32(h, m.line.width);
     }
     (p.lines.len() as u64).hash(h);
     for l in &p.lines {

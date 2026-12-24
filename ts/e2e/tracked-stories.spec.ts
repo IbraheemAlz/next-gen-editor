@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { pageCard } from './helpers/bands';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle, type RibbonTab } from './helpers/editor';
 import {
     decide,
     decideAll,
@@ -70,7 +70,8 @@ interface Story {
     enter: (page: Page) => Promise<void>;
 }
 
-const button = (name: string) => (page: Page) => page.getByRole('button', { name }).click();
+const button = (tab: RibbonTab, name: string) => async (page: Page) =>
+    (await ribbonTool(page, tab, name)).click();
 
 const STORIES: Story[] = [
     { badge: 'Header', area: 'Header', part: 'word/header1.xml', opens: '', enter: enterHeader },
@@ -79,21 +80,21 @@ const STORIES: Story[] = [
         area: 'Footnote',
         part: 'word/footnotes.xml',
         opens: ' ',
-        enter: button('Insert footnote'),
+        enter: button('References', 'Insert footnote'),
     },
     {
-        badge: 'Endnote 1',
+        badge: 'Endnote i',
         area: 'Endnote',
         part: 'word/endnotes.xml',
         opens: ' ',
-        enter: button('Insert endnote'),
+        enter: button('References', 'Insert endnote'),
     },
     {
         badge: 'Text box',
         area: 'TextBox',
         part: 'word/document.xml',
         opens: '',
-        enter: button('Insert text box'),
+        enter: button('Insert', 'Insert text box'),
     },
 ];
 

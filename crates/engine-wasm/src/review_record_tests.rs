@@ -306,3 +306,19 @@ fn a_page_break_is_recorded() {
     };
     check_rejected(&letter(), &edit, assert_reads_the_same);
 }
+
+#[test]
+fn a_new_paragraph_is_recorded() {
+    let id = "<w:p xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" \
+              w14:paraId=\"1A2B3C4D\"><w:r><w:t>With an id.</w:t></w:r></w:p>";
+    let known = fixtures::settings_docx(&format!("{id}{}", p("last")), A4, "", "");
+    let places = [(0, 9), (1, 0), (1, 2), (1, 4), (1, 9), (1, 19), (2, 0)];
+    let places = places.map(|(block, offset)| (letter(), block, offset));
+    let known = [0, 4, 11].map(|offset| (known.clone(), 0, offset));
+    for (source, block, offset) in places.into_iter().chain(known) {
+        check(&source, &|e| {
+            caret(e, block, offset);
+            done(apply(e, Command::SplitParagraph { at: None }));
+        });
+    }
+}

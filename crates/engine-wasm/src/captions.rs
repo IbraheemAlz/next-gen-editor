@@ -121,11 +121,13 @@ impl Engine {
             Ok(s) => s,
             Err(e) => return *e,
         };
-        let labels = self.undo.current().caption_labels(&subject.beside);
+        let doc = self.undo.current();
+        let labels = doc.caption_labels(&subject.beside);
+        let language = doc.text_language();
         let spelled = |n: u32| -> Vec<String> {
             NUMBERS
                 .iter()
-                .map(|f| number_format(*f).render(n))
+                .map(|f| number_format(*f).render(n, language))
                 .collect()
         };
         Event::CaptionContext {

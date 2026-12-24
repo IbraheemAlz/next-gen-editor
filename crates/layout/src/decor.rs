@@ -8,8 +8,8 @@ use crate::border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 use crate::boxes::{
-    LayoutBlock, MarkerBox, PageBorderBox, PageBox, Point, PositionedGlyph, Size, TextAttrs,
-    VisualRun,
+    LayoutBlock, LineBox, LineHyphen, MarkerBox, PageBorderBox, PageBox, Point, PositionedGlyph,
+    Size, TextAttrs, VisualRun,
 };
 use crate::page::Margins;
 use text_pipeline::{FontStack, Script, ShapingDirection, shape_text};
@@ -146,7 +146,7 @@ pub fn shape_gutter_run(
             glyphs,
             font: font_id.clone(),
             direction: ShapingDirection::Ltr,
-            source_range: 0..0,
+            source_range: 0..text.len() as u32,
             attrs: TextAttrs {
                 px_size,
                 color,
@@ -225,13 +225,21 @@ pub fn number_page_lines(
                 left + para.origin.x - distance - width
             };
             out.push(MarkerBox {
-                origin: Point {
-                    x: x.max(0.0),
-                    y: top + para.origin.y + line.origin.y,
+                line: LineBox {
+                    origin: Point {
+                        x: x.max(0.0),
+                        y: top + para.origin.y + line.origin.y,
+                    },
+                    baseline: line.baseline,
+                    height: line.height,
+                    width,
+                    runs: vec![run].into(),
+                    alignment: text_pipeline::Alignment::Start,
+                    source_start: 0,
+                    segments: Vec::new(),
+                    segment: 0,
+                    hyphen: LineHyphen::None,
                 },
-                baseline: line.baseline,
-                run,
-                width,
                 text,
             });
         }

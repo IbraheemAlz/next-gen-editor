@@ -119,6 +119,7 @@ import {
     type LeaveQuestion,
     type LeaveReason,
 } from './leaveDocument';
+import { Chevron } from './icons';
 import { openErrorMessage } from './openErrorCopy';
 import { openPickedFile } from './openFile';
 import { createPdfMaker } from './pdfMaker';
@@ -583,15 +584,15 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     type="button"
                     {...fileMenu.trigger}
                 >
-                    <span>File</span>
-                    <span class="nge-fm__chevron" aria-hidden="true">▾</span>
+                    File
+                    <Chevron />
                 </button>
 
                 <Show when={fileMenu.open()}>
-                    <ul class="nge-fm__menu" {...fileMenu.list}>
+                    <ul class="nge-menu nge-fm__menu" {...fileMenu.list}>
                         <li role="none">
                             <button
-                                class="nge-fm__item"
+                                class="nge-menu__item nge-fm__item"
                                 type="button"
                                 role="menuitem"
                                 data-nge-command="CLOSE_DOCUMENT"
@@ -602,83 +603,83 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                         </li>
                         <li role="none">
                             <button
-                                class="nge-fm__item"
+                                class="nge-menu__item nge-fm__item"
                                 type="button"
                                 role="menuitem"
                                 data-nge-command="OPEN_DOCUMENT"
                                 onClick={() => void leaveDocument('open')}
                             >
                                 <span>Open…</span>
-                                <span class="nge-fm__shortcut">.docx · .doc · .txt · .html</span>
+                                <span class="nge-menu__aside">.docx · .doc · .txt · .html</span>
                             </button>
                         </li>
                         <li role="none">
                             <button
-                                class="nge-fm__item"
+                                class="nge-menu__item nge-fm__item"
                                 type="button"
                                 role="menuitem"
                                 data-nge-command="SAVE_DOCUMENT"
                                 onClick={() => onSave(false)}
                             >
                                 <span>Save</span>
-                                <span class="nge-fm__shortcut">Ctrl+S</span>
+                                <kbd class="nge-menu__aside">Ctrl+S</kbd>
                             </button>
                         </li>
                         <Show when={boxes.askPlace}>
                             <li role="none">
                                 <button
-                                    class="nge-fm__item"
+                                    class="nge-menu__item nge-fm__item"
                                     type="button"
                                     role="menuitem"
                                     data-nge-command="SAVE_DOCUMENT"
                                     onClick={() => onSave(true)}
                                 >
                                     <span>Save as…</span>
-                                    <span class="nge-fm__shortcut">Ctrl+Shift+S</span>
+                                    <kbd class="nge-menu__aside">Ctrl+Shift+S</kbd>
                                 </button>
                             </li>
                         </Show>
-                        <li class="nge-fm__separator" role="separator" />
+                        <li class="nge-menu__separator" role="separator" />
                         <li role="none">
                             <button
-                                class="nge-fm__item"
+                                class="nge-menu__item nge-fm__item"
                                 type="button"
                                 role="menuitem"
                                 data-nge-command="EXPORT_PDF"
                                 onClick={onPrint}
                             >
                                 <span>Print…</span>
-                                <span class="nge-fm__shortcut">Ctrl+P</span>
+                                <kbd class="nge-menu__aside">Ctrl+P</kbd>
                             </button>
                         </li>
-                        <li role="none" class="nge-fm__submenu-anchor">
+                        <li role="none" class="nge-menu__anchor">
                             <button
-                                class="nge-fm__item"
+                                class="nge-menu__item nge-fm__item"
                                 type="button"
                                 role="menuitem"
                                 {...exportMenu.trigger}
                             >
                                 <span>Export</span>
-                                <span class="nge-fm__submenu-arrow" aria-hidden="true">▸</span>
+                                <span class="nge-menu__more" aria-hidden="true" />
                             </button>
                             <Show when={exportMenu.open()}>
-                                <ul class="nge-fm__menu nge-fm__submenu" {...exportMenu.list}>
+                                <ul class="nge-menu nge-menu--sub nge-fm__menu nge-fm__submenu" {...exportMenu.list}>
                                     <li role="none">
                                         <button
-                                            class="nge-fm__item"
+                                            class="nge-menu__item nge-fm__item"
                                             type="button"
                                             role="menuitem"
                                             {...pdfMenu.trigger}
                                         >
                                             <span>PDF…</span>
-                                            <span class="nge-fm__submenu-arrow" aria-hidden="true">▸</span>
+                                            <span class="nge-menu__more" aria-hidden="true" />
                                         </button>
                                         <Show when={pdfMenu.open()}>
-                                            <ul class="nge-fm__menu nge-fm__submenu" {...pdfMenu.list}>
+                                            <ul class="nge-menu nge-menu--sub nge-fm__menu nge-fm__submenu" {...pdfMenu.list}>
                                                 {PDF_CONFORMANCES.map((c) => (
                                                     <li role="none">
                                                         <button
-                                                            class="nge-fm__item nge-fm__item--stacked"
+                                                            class="nge-menu__item nge-fm__item nge-fm__item--stacked"
                                                             type="button"
                                                             role="menuitem"
                                                             data-nge-command="EXPORT_PDF"
@@ -686,7 +687,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                                             onClick={() => void onExportPdf(c.value)}
                                                         >
                                                             <span class="nge-fm__label">{c.label}</span>
-                                                            <span class="nge-fm__hint">{c.hint}</span>
+                                                            <span class="nge-menu__hint">{c.hint}</span>
                                                         </button>
                                                     </li>
                                                 ))}
@@ -695,35 +696,35 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                     </li>
                                     <li role="none">
                                         <button
-                                            class="nge-fm__item"
+                                            class="nge-menu__item nge-fm__item"
                                             type="button"
                                             role="menuitem"
                                             data-nge-command="SAVE_DOCUMENT"
                                             onClick={() => void onExport('html')}
                                         >
                                             <span>HTML</span>
-                                            <span class="nge-fm__shortcut">.html</span>
+                                            <span class="nge-menu__aside">.html</span>
                                         </button>
                                     </li>
                                     <li role="none">
                                         <button
-                                            class="nge-fm__item"
+                                            class="nge-menu__item nge-fm__item"
                                             type="button"
                                             role="menuitem"
                                             data-nge-command="SAVE_DOCUMENT"
                                             onClick={() => void onExport('plain_text')}
                                         >
                                             <span>Plain Text</span>
-                                            <span class="nge-fm__shortcut">.txt</span>
+                                            <span class="nge-menu__aside">.txt</span>
                                         </button>
                                     </li>
                                 </ul>
                             </Show>
                         </li>
-                        <li class="nge-fm__separator" role="separator" />
+                        <li class="nge-menu__separator" role="separator" />
                         <li role="none">
                             <button
-                                class="nge-fm__item"
+                                class="nge-menu__item nge-fm__item"
                                 type="button"
                                 role="menuitem"
                                 data-nge-command="CLOSE_DOCUMENT"

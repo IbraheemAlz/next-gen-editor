@@ -366,7 +366,7 @@ fn every_character_attribute_reaches_every_cell_of_a_rectangle() {
                 bg_color: Some(yellow),
                 ..patch()
             },
-            |s| s.bg_color == Some([255, 255, 0, 255]),
+            |s| s.highlight == Some([255, 255, 0, 255]),
         ),
         (
             "superscript",
@@ -717,7 +717,8 @@ fn a_bullet_on_a_cell_paragraph_gets_a_marker_that_paints_inside_the_cell() {
     let laid = laid_out_cell_paragraph(&pages, 0, 1);
     let marker = laid.marker.as_ref().expect("a laid-out marker");
     assert_eq!(marker.text, "\u{2022}");
-    assert!(!marker.run.glyphs.is_empty(), "the marker is shaped");
+    let marker = &marker.line;
+    assert!(!marker.runs[0].glyphs.is_empty(), "the marker is shaped");
     assert!(
         marker.origin.x >= 0.0 && marker.origin.x + marker.width <= laid.size.width,
         "the marker sits inside the paragraph box: x {} w {} of {}",
@@ -856,9 +857,9 @@ fn paragraph_formatting_reaches_cell_paragraphs_singly_and_over_a_rectangle() {
         &mut e,
         Command::SetParagraphIndent {
             range: Some(range(at.clone(), at.clone())),
-            start_pt: 36.0,
-            end_pt: 0.0,
-            first_line_pt: 0.0,
+            start_pt: Some(36.0),
+            end_pt: Some(0.0),
+            first_line_pt: Some(0.0),
         },
     );
     ok(

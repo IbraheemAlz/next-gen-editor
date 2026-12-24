@@ -9,76 +9,115 @@
 //! `ParagraphBox::source_paragraph_id` — so every walk here mirrors the
 //! `walk_block_texts` call it sits beside, entry for entry.
 
+use engine::{BlockPath, PathStep};
 use format_pdf::{
     CellSemantics, LinkSpan, LinkTarget, ListSemantics, ObjectSemantics, ParagraphSemantics,
 };
+use std::collections::HashMap;
 
 /// Which document facts a story contributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Story {
     /// The main body: headings feed the outline.
     Body,
-    /// A footnote / endnote story: links and bookmarks only (a heading
-    /// style inside a note is not a document heading — the TOC agrees).
-    Note,
+    /// A header, a footer, a note, a text box: links and bookmarks only (a
+    /// heading style in one is not a document heading — the TOC agrees).
+    Aside,
 }
 
-/// One entry per paragraph of `block`, in `walk_block_texts` order (table
-/// rows × cells × cell blocks, `VMergeRole::Continue` cells skipped).
+/// One entry per paragraph of the story `blocks`, in `walk_block_texts` order
+/// (table rows × cells × cell blocks, `VMergeRole::Continue` cells skipped).
 /// `hidden` is what `doc` hides (issue #857).
-pub(crate) fn walk_block_semantics(
+pub(crate) fn walk_story_semantics<'b>(
     doc: &engine::DocumentTree,
     hidden: &engine::HiddenText<'_>,
-    block: &engine::Block,
+    blocks: impl IntoIterator<Item = &'b engine::Block> + Copy,
     story: Story,
     out: &mut Vec<ParagraphSemantics>,
 ) {
-    walk_in_cells(doc, hidden, block, story, &mut Vec::new(), out);
+    /* A bookmark that opens mid-paragraph still resolves to the paragraph's
+    top: a PDF `/Dest` is a page position, and that is where a reader jumping
+    to it wants to land. */
+    let mut bookmarks: HashMap<BlockPath, Vec<String>> = HashMap::new();
+    for b in engine::bookmarks_of(blocks) {
+        bookmarks.entry(b.start.path).or_default().push(b.name);
+    }
+    let mut walk = Walk {
+        doc,
+        story,
+        bookmarks,
+        steps: Vec::new(),
+        cells: Vec::new(),
+        out,
+    };
+    walk.blocks(hidden, blocks);
 }
 
-/// [`walk_block_semantics`] with the stack of table cells enclosing
-/// `block` (outermost first) — every paragraph records it for tagging.
-fn walk_in_cells(
-    doc: &engine::DocumentTree,
-    hidden: &engine::HiddenText<'_>,
-    block: &engine::Block,
+/// Where [`walk_story_semantics`] is in its story.
+struct Walk<'a> {
+    doc: &'a engine::DocumentTree,
     story: Story,
-    cells: &mut Vec<CellSemantics>,
-    out: &mut Vec<ParagraphSemantics>,
-) {
-    match block {
-        engine::Block::Paragraph(p) => {
-            let mut sem = paragraph_semantics(doc, hidden, p, story);
-            sem.cells = cells.clone();
-            out.push(sem);
-        }
-        engine::Block::Table(t) => {
-            /* Any value unique among sibling tables at this depth: the
-            side-table index of the table's first paragraph. */
-            let table = out.len() as u32;
-            /* Issue #716 — the ONE reading of a vertical merge. */
-            let row_spans = t.row_spans();
-            let layers = hidden.table_layers(t);
-            for (r, row) in t.rows.iter().enumerate() {
-                for (c, cell) in row.cells.iter().enumerate() {
-                    if cell.props.v_merge == engine::VMergeRole::Continue {
-                        continue;
-                    }
-                    cells.push(CellSemantics {
-                        table,
-                        row: r as u32,
-                        cell: c as u32,
-                        header: row.props.header,
-                        col_span: u32::from(cell.props.grid_span.max(1)),
-                        row_span: row_spans[r][c],
-                    });
-                    let layer = layers.as_ref().and_then(|f| f.layer(r, c));
-                    let hidden = (*hidden).in_table_cell(layer);
-                    for b in &cell.blocks {
-                        walk_in_cells(doc, &hidden, b, story, cells, out);
-                    }
-                    cells.pop();
+    /// The names of the bookmarks that start in a paragraph, by its place.
+    bookmarks: HashMap<BlockPath, Vec<String>>,
+    steps: Vec<PathStep>,
+    /// The table cells around, outermost first: every paragraph records them
+    /// for tagging.
+    cells: Vec<CellSemantics>,
+    out: &'a mut Vec<ParagraphSemantics>,
+}
+
+impl Walk<'_> {
+    fn blocks<'b>(
+        &mut self,
+        hidden: &engine::HiddenText<'_>,
+        blocks: impl IntoIterator<Item = &'b engine::Block>,
+    ) {
+        for (i, block) in blocks.into_iter().enumerate() {
+            self.steps.push(PathStep::Block(i as u32));
+            match block {
+                engine::Block::Paragraph(p) => {
+                    let mut sem = paragraph_semantics(self.doc, hidden, p, self.story);
+                    sem.cells = self.cells.clone();
+                    let here = BlockPath {
+                        steps: self.steps.clone(),
+                    };
+                    sem.bookmarks = self.bookmarks.remove(&here).unwrap_or_default();
+                    self.out.push(sem);
                 }
+                engine::Block::Table(t) => self.table(hidden, t),
+            }
+            self.steps.pop();
+        }
+    }
+
+    fn table(&mut self, hidden: &engine::HiddenText<'_>, t: &engine::Table) {
+        /* Any value unique among sibling tables at this depth: the
+        side-table index of the table's first paragraph. */
+        let table = self.out.len() as u32;
+        /* Issue #716 — the ONE reading of a vertical merge. */
+        let row_spans = t.row_spans();
+        let layers = hidden.table_layers(t);
+        for (r, row) in t.rows.iter().enumerate() {
+            for (c, cell) in row.cells.iter().enumerate() {
+                if cell.props.v_merge == engine::VMergeRole::Continue {
+                    continue;
+                }
+                self.cells.push(CellSemantics {
+                    table,
+                    row: r as u32,
+                    cell: c as u32,
+                    header: row.props.header,
+                    col_span: u32::from(cell.props.grid_span.max(1)),
+                    row_span: row_spans[r][c],
+                });
+                self.steps.push(PathStep::Cell {
+                    row: r as u32,
+                    col: c as u32,
+                });
+                let layer = layers.as_ref().and_then(|f| f.layer(r, c));
+                self.blocks(&(*hidden).in_table_cell(layer), &cell.blocks);
+                self.steps.pop();
+                self.cells.pop();
             }
         }
     }
@@ -92,7 +131,7 @@ fn outline_title(
     p: &engine::Paragraph,
 ) -> String {
     let text = engine::toc::entry_text(p, hidden);
-    match doc.heading_number(p) {
+    match doc.heading_number(p, hidden) {
         Some(number) if !text.is_empty() => format!("{number} {text}"),
         _ => text,
     }
@@ -107,7 +146,7 @@ fn paragraph_semantics(
 ) -> ParagraphSemantics {
     let heading = match story {
         Story::Body => doc.outline_heading_level(p),
-        Story::Note => None,
+        Story::Aside => None,
     };
     ParagraphSemantics {
         heading,
@@ -126,10 +165,10 @@ fn paragraph_semantics(
                 },
             })
             .collect(),
-        bookmarks: bookmark_names(p),
+        bookmarks: Vec::new(),
         list: p.list_item.as_ref().map(|li| ListSemantics {
             level: li.ilvl,
-            marker: p.resolved_marker.clone().unwrap_or_default(),
+            marker: hidden.marker(p).unwrap_or_default().to_string(),
         }),
         cells: Vec::new(),
         lang: paragraph_lang(doc, p),
@@ -261,14 +300,6 @@ pub(crate) fn default_lang(doc: &engine::DocumentTree, key: &str) -> Option<Stri
     run_lang(&doc.style_run_defaults.grab_bag, key)
 }
 
-/// Every bookmark name anchored in `p` ([`engine::Paragraph::bookmarks_at`]).
-/// A bookmark that opens mid-paragraph still resolves to the paragraph's
-/// top — a PDF `/Dest` is a page position, and the paragraph top is where a
-/// reader jumping to it wants to land.
-pub(crate) fn bookmark_names(p: &engine::Paragraph) -> Vec<String> {
-    p.bookmarks_at().into_iter().map(|(name, _)| name).collect()
-}
-
 /// The unescaped value of attribute `key` in a start tag's attribute text.
 fn attr(tag: &str, key: &str) -> Option<String> {
     let mut rest = tag;
@@ -296,37 +327,4 @@ fn unescape(s: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&amp;", "&")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bookmark_names_come_from_model_markers_and_block_fragments() {
-        let mut p = engine::Paragraph {
-            text: "Body".into(),
-            bookmarks: vec![engine::Bookmark {
-                name: "_Toc1".into(),
-                id: Some(1),
-            }],
-            ..Default::default()
-        };
-        p.source_markup = Some(Box::new(engine::SourceMarkup {
-            text_len: 4,
-            markers: vec![engine::SourceMarker::verbatim(
-                2,
-                br#"<w:bookmarkStart w:id="7" w:name="Mid&amp;Way"/>"#.to_vec(),
-            )],
-            ..Default::default()
-        }));
-        p.body_xml = Some(Box::new(engine::BodyPassthrough {
-            before: vec![engine::BodyFragment::Verbatim {
-                xml: br#"<w:bookmarkStart w:name='Before' w:id="3"/><w:bookmarkEnd w:id="3"/>"#
-                    .to_vec(),
-            }],
-            ..Default::default()
-        }));
-        assert_eq!(bookmark_names(&p), ["Before", "_Toc1", "Mid&Way"]);
-    }
 }

@@ -26,9 +26,7 @@
        so the shadow has room to fall without clipping at the viewport
        edge. Horizontal padding keeps the page off the side rails. */
     padding: 40px 32px;
-    /* Match the canvas's own "desk" colour from `scene::desk_background_color()`
-       so the CSS shell and the painted canvas are visually continuous. */
-    background: #e8eaed;
+    background: var(--nge-color-desk);
 }
 
 /* The A4 page — width + height land at the engine's `PageGeometry::a4()`
@@ -75,6 +73,9 @@
        ratio), so a zoom or a landscape section resizes the card. */
     width: 794px;
     height: 1123px;
+    /* The page is paper, also in the dark theme (issue #863), and what lies
+       on it (a content control's list, the picture tools) is drawn for it. */
+    color-scheme: light;
     background: #ffffff;
     /* Drop shadow follows the page like a real sheet on a desk. */
     box-shadow: 0 1px 3px rgba(60, 64, 67, 0.15), 0 4px 16px rgba(60, 64, 67, 0.18);
@@ -112,8 +113,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #f6f6f6;
-    color: #555;
+    background: var(--nge-color-surface);
+    color: var(--nge-color-text-muted);
     font: 15px / 1.5 system-ui, sans-serif;
 }
 
@@ -475,6 +476,15 @@
     unicode-range: U+20C1, U+FD40-FD4F, U+FDFE-FDFF;
 }
 
+/* Issue #863 - the same for Insert > Emoji: the face the page paints them
+   with. Until it is there the system's own emoji stand in. */
+@font-face {
+    font-family: "NGE Emoji";
+    src: url("/fonts/NotoColorEmoji.ttf") format("truetype");
+    font-display: swap;
+}
+
 :root {
     --nge-font-symbols: "NGE Symbols", ui-sans-serif, system-ui, sans-serif;
+    --nge-font-emoji: "NGE Emoji", ui-sans-serif, system-ui, sans-serif;
 }

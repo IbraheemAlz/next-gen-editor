@@ -234,32 +234,64 @@ impl DocumentTree {
         }
     }
 
-    /// The text box `at` ends in: its width in EMU and its story.
-    fn text_box_of(&self, at: &StoryRef) -> Option<(i64, &TextBoxStory)> {
-        let mut found: Option<(i64, &TextBoxStory)> = None;
+    /// The text boxes `at` goes through, outermost first, each with its
+    /// story; empty when one of them is gone.
+    fn text_boxes_to(&self, at: &StoryRef) -> Vec<(&InlineObject, &TextBoxStory)> {
+        let mut found: Vec<(&InlineObject, &TextBoxStory)> = Vec::new();
         for (host, byte) in &at.boxes {
-            let (&PathStep::Block(n), inner) = host.steps.split_first()? else {
-                return None;
-            };
-            let n = n as usize;
-            let block = match (found, &at.root) {
-                (Some((_, story)), _) => story.body.get(n),
-                (None, StoryRoot::Body) => self.blocks.get(n),
-                (None, part) => self.part_blocks(part)?.get(n),
-            }?;
-            found = block_at_descend(block, inner)?
-                .as_paragraph()?
-                .inline_objects
-                .iter()
-                .find_map(|io| match &io.kind {
-                    InlineKind::TextBox {
-                        width_emu, story, ..
-                    } if io.at == *byte => Some((*width_emu, story.as_ref())),
-                    _ => None,
-                });
-            found?;
+            let next = (|| {
+                let (&PathStep::Block(n), inner) = host.steps.split_first()? else {
+                    return None;
+                };
+                let n = n as usize;
+                let block = match (found.last(), &at.root) {
+                    (Some((_, story)), _) => story.body.get(n),
+                    (None, StoryRoot::Body) => self.blocks.get(n),
+                    (None, part) => self.part_blocks(part)?.get(n),
+                }?;
+                block_at_descend(block, inner)?
+                    .as_paragraph()?
+                    .inline_objects
+                    .iter()
+                    .find_map(|io| match &io.kind {
+                        InlineKind::TextBox { story, .. } if io.at == *byte => {
+                            Some((io, story.as_ref()))
+                        }
+                        _ => None,
+                    })
+            })();
+            match next {
+                Some(next) => found.push(next),
+                None => return Vec::new(),
+            }
         }
         found
+    }
+
+    /// The text box `at` ends in: its width in EMU and its story.
+    fn text_box_of(&self, at: &StoryRef) -> Option<(i64, &TextBoxStory)> {
+        let (io, story) = self.text_boxes_to(at).pop()?;
+        match io.kind {
+            InlineKind::TextBox { width_emu, .. } => Some((width_emu, story)),
+            _ => None,
+        }
+    }
+
+    /// Issue #1019 — what a text box gives text that names no colour: its
+    /// shape's own text colour, and the colour it stands on, that of the
+    /// nearest box around it that is filled with one.
+    pub fn text_box_look(&self, at: &StoryRef) -> (Option<[u8; 4]>, Option<[u8; 4]>) {
+        let boxes = self.text_boxes_to(at);
+        let shape = |io: &InlineObject| {
+            let drawing = io.drawing.as_deref()?;
+            drawing.shapes.iter().find(|s| s.own_story).cloned()
+        };
+        let color = boxes.last().and_then(|(io, _)| shape(io)?.text_color);
+        let ground = boxes.iter().rev().find_map(|(io, story)| {
+            let fill = shape(io).map_or(story.fill, |s| s.ground());
+            fill.filter(|&[_, _, _, alpha]| alpha != 0)
+        });
+        (color, ground)
     }
 
     /// The page the story at `at` stands on, its side margins as far apart as

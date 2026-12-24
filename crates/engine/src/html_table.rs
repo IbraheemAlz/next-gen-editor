@@ -336,6 +336,8 @@ pub struct CellContent<'t> {
     pub layer: Option<&'t TableCellLayer>,
     /// The columns run from the right.
     pub rtl: bool,
+    /// The colour behind it, where the cell has one.
+    pub shading: Option<[u8; 4]>,
 }
 
 /// Write `t`: the ONE table writer of the clipboard and of an exported file.
@@ -402,6 +404,7 @@ pub fn push_table(
                 blocks: &cell.blocks,
                 layer: painted.as_ref().and_then(|p| p.painted.layer(r, c)),
                 rtl,
+                shading: shown.shading.filter(|&[_, _, _, alpha]| alpha != 0),
             };
             content(inside, out);
             out.push_str("</td>");

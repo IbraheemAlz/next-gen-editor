@@ -149,7 +149,7 @@ fn every_kind_is_read_from_its_opener() {
     assert_eq!(date.full_date, Some((2026, 12, 24)));
     assert_eq!(date.format, "dd/MM/yyyy");
     assert_eq!(date.language, "ar-SA");
-    assert_eq!(date.calendar, ControlCalendar::Hijri);
+    assert_eq!(date.calendar, DateCalendar::Hijri);
 }
 
 #[test]

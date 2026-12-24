@@ -9,6 +9,7 @@ import { createEffect, onCleanup, onMount } from 'solid-js';
 import {
     formatPainterFor,
     headingShortcut,
+    onUiRequest,
     requestUi,
     shortcutChord,
     type EngineHandle,
@@ -31,6 +32,7 @@ import {
     selectedImageForKeys,
     type SelectedImageForKeys,
 } from '../state/engine-store';
+import { followLinkAtCaret } from '../input/link-follow';
 import { editShortcut } from '../input/edit-shortcuts';
 import {
     isModifierOnly,
@@ -103,16 +105,17 @@ const TYPES_AT_CARET: ReadonlySet<Command['type']> = new Set([
 export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
     let ref: HTMLTextAreaElement | undefined;
 
-    /* Issue #846 — a selected picture is the shell's; the link dialog asks
-       the engine about its selection. */
+    /* Issue #846 — a selected picture is the shell's; the link dialog and
+       the key that follows a link ask the engine about its selection. */
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
-    linkDialog.beforeShow = () => {
+    const handOverPicture = (): void => {
         const img = selectedImageForKeys();
         if (!img || !storyMatches(img, activeStoryForKeys())) return;
         void props.client.dispatch(pictureSelection(img)).catch((err: unknown) => {
             console.error('select the picture failed', err);
         });
     };
+    linkDialog.beforeShow = handOverPicture;
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
        selected move the object selection / the view, never the caret; so do
        the arrows with a floating one (issue #853). */
@@ -298,6 +301,15 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         if (shortcut === 'link') {
             e.preventDefault();
             linkDialog.show();
+            return;
+        }
+        if (shortcut === 'follow-link') {
+            e.preventDefault();
+            handOverPicture();
+            const explain = (): void => requestUi(props.client, 'link-card');
+            void followLinkAtCaret(props.client, explain).catch((err: unknown) =>
+                console.error('follow link failed', err),
+            );
             return;
         }
         const formats = headingShortcut(e) !== undefined || typeof shortcut === 'object';
@@ -576,15 +588,17 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         return props.client.dispatch(pictureSelection(picture));
     };
 
-    const onCopy = (e: ClipboardEvent): void => {
-        e.preventDefault();
+    /* Issue #863 — the ribbon's Cut, Copy and Paste ask here too, without an
+       event: then only the asynchronous clipboard is left. */
+    const copyHere = (e?: ClipboardEvent): void => {
+        e?.preventDefault();
         const picture = selectedImageForKeys();
         if (picture && !selectPictureInEngine(picture)) return;
         /* Issue #57 — cache hit: setData synchronously, no await, no
            focus dependency. A miss falls through to the #48 async path
            unchanged. */
         const hit = picture ? null : prefetch.take();
-        if (hit && (isEmptyPayload(hit) || writeSync(e, hit))) return;
+        if (hit && (isEmptyPayload(hit) || (e && writeSync(e, hit)))) return;
         copy(props.client).catch((err: unknown) => {
             /* Only a ClipboardWriteError means the BROWSER blocked the
                write — anything else is an engine/dispatch failure and
@@ -597,8 +611,8 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             );
         });
     };
-    const onCut = (e: ClipboardEvent): void => {
-        e.preventDefault();
+    const cutHere = (e?: ClipboardEvent): void => {
+        e?.preventDefault();
         const reportCutFailure = (err: unknown): void => {
             /* ClipboardWriteError ⇒ the write was blocked and the delete
                was skipped (write-before-delete), so "nothing was deleted"
@@ -642,7 +656,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            that was just written. */
         const hit = prefetch.take();
         if (hit && isEmptyPayload(hit)) return;
-        if (hit && writeSync(e, hit)) {
+        if (hit && e && writeSync(e, hit)) {
             props.client
                 .dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false })
                 .catch(() => {
@@ -695,6 +709,25 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            readable only now, inside the event. */
         void pasteHere({ data: e.clipboardData });
     };
+    /* A button's paste reads the clipboard itself, which the browser may not
+       allow; a key's paste brings the data along. */
+    const pasteByButton = (forcePlain: boolean): void => {
+        pasteHere({ forcePlain }).catch(() => {
+            props.store.setUiError(
+                'Paste failed — the browser did not let the page read the clipboard. ' +
+                    'Allow it, or press Ctrl+V in the document.',
+            );
+        });
+    };
+    const answers = {
+        cut: () => cutHere(),
+        copy: () => copyHere(),
+        paste: () => pasteByButton(false),
+        'paste-text': () => pasteByButton(true),
+    } as const;
+    for (const request of ['cut', 'copy', 'paste', 'paste-text'] as const) {
+        onCleanup(onUiRequest(props.client, request, answers[request]));
+    }
 
     return (
         <textarea
@@ -725,8 +758,8 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             onCompositionEnd={onCompositionEnd}
             onBeforeInput={onBeforeInput}
             onKeyDown={onKeyDown}
-            onCopy={onCopy}
-            onCut={onCut}
+            onCopy={copyHere}
+            onCut={cutHere}
             onPaste={onPaste}
         />
     );

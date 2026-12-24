@@ -106,8 +106,8 @@ fn word_symbol_bullets_stamp_readable_markers_and_the_stored_text_is_untouched()
 fn the_engine_restamp_reads_the_same_markers() {
     let archive = read_docx(&symbol_bullets_docx()).expect("read");
     let doc = &archive.document;
-    let items: Vec<_> = paragraphs(doc).iter().map(|p| p.list_item).collect();
-    let stamped = engine::numbering::compute_markers(&items, &doc.numbering);
+    let language = |p: &engine::Paragraph| doc.marker_language(p);
+    let stamped = engine::numbering::compute_markers(paragraphs(doc), &doc.numbering, language);
     for i in 0..5 {
         assert_eq!(
             stamped[i].0.as_deref(),
@@ -132,7 +132,10 @@ fn only_symbol_faces_are_read_through_the_table() {
         <w:rPr><w:rFonts w:ascii=\"symbol\"/></w:rPr></w:lvl>\
         </w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num></w:numbering>";
     let defs = parse_numbering_xml(xml.as_bytes()).expect("parse");
-    let marker = |ilvl: u8| engine::numbering::render_marker(&defs, 1, ilvl, &[]);
+    let marker = |ilvl: u8| {
+        let item = engine::ListItem { num_id: 1, ilvl };
+        engine::numbering::render_marker(&defs, item, &[], Default::default)
+    };
     assert_eq!(marker(0).as_deref(), Some("\u{F0B7}"));
     assert_eq!(marker(1).as_deref(), Some("\u{F0B7}"));
     assert_eq!(

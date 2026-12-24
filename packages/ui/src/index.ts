@@ -1,15 +1,25 @@
 /**
  * @nge/ui — public barrel.
  *
- * Consumers must also import the theme stylesheet exactly once at the
- * app root, e.g.
- *
- *   import '@nge/ui/theme.css';
- *
+ * The theme stylesheet comes with it, in front of every component's own: of
+ * two rules that weigh the same the component's wins over the shared one.
  * Every component below applies its own per-component stylesheet via a
- * sibling .css import — no consumer wiring needed beyond the theme.
+ * sibling .css import — no consumer wiring needed.
  */
+import './theme.css';
 export { focusEditorInput } from './focus';
+
+/* The ribbon (issue #863): the strip, its tabs and groups; what stands in them
+ * is below, one component per control or small set of controls. */
+export { Ribbon, RibbonGroup, RibbonTab } from './Ribbon';
+export type { RibbonGroupProps, RibbonProps, RibbonTabProps } from './Ribbon';
+export { Chevron, Icon, ICON_NAMES, Tick } from './icons';
+export type { IconName, IconProps } from './icons';
+export { chooseTheme, startTheme, themeChoice } from './theme';
+export type { ThemeChoice } from './theme';
+export { createPopover } from './createPopover';
+export type { FocusAfter, PopoverController, PopoverOptions } from './createPopover';
+
 export { createMenu } from './createMenu';
 export type {
     CloseOptions as MenuCloseOptions,
@@ -24,7 +34,10 @@ export type { FocusTrapOptions } from './focusTrap';
 export { DevHud } from './DevHud';
 export type { DevHudProps } from './DevHud';
 
-export { ZoomControls } from './ZoomControls';
+export { FullSizeButton, ZoomControls, ZoomMenu } from './ZoomControls';
+export { RulerButton, rulerShown, startRuler, ThemeMenu } from './ViewControls';
+export { WordCountButton } from './WordCountButton';
+export { ClipboardButton } from './ClipboardButton';
 
 export { UnderlineStyleDropdown } from './UnderlineStyleDropdown';
 export type { UnderlineStyleDropdownProps } from './UnderlineStyleDropdown';
@@ -36,6 +49,8 @@ export type { InsertImageButtonProps } from './InsertImageButton';
 
 export { ImageWrapPicker } from './ImageWrapPicker';
 export type { ImageWrapPickerProps, ImageWrapTarget } from './ImageWrapPicker';
+export { PictureSizeBoxes, WrapTextMenu } from './PictureTabTools';
+export type { PictureTarget, PictureToolProps } from './PictureTabTools';
 export { PictureTools } from './PictureTools';
 export { AltTextDialog } from './AltTextDialog';
 export type { AltTextDialogProps } from './AltTextDialog';
@@ -60,24 +75,32 @@ export type { CommentHighlightsProps } from './CommentHighlights';
 export { ContentControls } from './ContentControls';
 export type { ContentControlsProps } from './ContentControls';
 export { CommentConnectors } from './CommentConnectors';
-export { NavigationPane, FindButton } from './NavigationPane';
+export { NavigationPane, FindButton, NavigationButton } from './NavigationPane';
 export type { NavigationPaneProps } from './NavigationPane';
 export { FindHighlights } from './FindHighlights';
 export type { FindHighlightsProps } from './FindHighlights';
 export { commentFocusFor } from './commentFocus';
-export type { CommentFocus } from './commentFocus';
+export type { CommentFocus, CommentList, CommentPlace } from './commentFocus';
+export { ReviewColumn } from './ReviewColumn';
+export { reviewPaneFor } from './reviewPane';
+export type { ReviewPane } from './reviewPane';
 
 export { TableContextMenu } from './TableContextMenu';
 export type { TableContextMenuProps } from './TableContextMenu';
 
-export { LayoutControls } from './LayoutControls';
+export {
+    BreaksMenu,
+    PageBreakButton,
+    PageSetupButton,
+    PageSetupMenus,
+    ParagraphBordersButton,
+} from './LayoutControls';
 export { PageColorMenu } from './PageColorMenu';
 export { WatermarkMenu } from './WatermarkMenu';
 export { PageNumbersMenu } from './PageNumbersMenu';
 export { PageNumberingDialog } from './PageNumberingDialog';
 export type { PageNumberingDialogProps } from './PageNumberingDialog';
 export { HorizontalLineButton } from './HorizontalLineButton';
-export type { LayoutControlsProps } from './LayoutControls';
 
 export { ColumnsMenu } from './ColumnsMenu';
 export type { ColumnsMenuProps } from './ColumnsMenu';
@@ -119,12 +142,27 @@ export { SizeMenu } from './SizeMenu';
 export type { SizeMenuProps } from './SizeMenu';
 
 export { StylesDropdown } from './StylesDropdown';
-export { ListButtons } from './ListButtons';
-export { ParagraphControls } from './ParagraphControls';
-export { ReviewControls } from './ReviewControls';
+export { ListButtons, RemoveListButton } from './ListButtons';
+export {
+    IndentBoxes,
+    IndentButtons,
+    LineSpacingMenu,
+    ParagraphShadingButton,
+    SpacingBoxes,
+} from './ParagraphControls';
+export {
+    AllRevisionsButtons,
+    CommentTools,
+    EditingModeMenu,
+    NewCommentButton,
+    ReviewIdentity,
+    ShowCommentsButton,
+    TrackChangesButton,
+} from './ReviewControls';
+export { MarkupViewMenu } from './MarkupViewMenu';
+export { ChangeButtons } from './ChangeButtons';
 export { ChangeBars } from './ChangeBars';
 export type { ChangeBarsProps } from './ChangeBars';
-export type { ReviewControlsProps } from './ReviewControls';
 
 export { StatusBar } from './StatusBar';
 export type { StatusBarProps } from './StatusBar';
@@ -150,25 +188,51 @@ export { OpenWarningsBanner } from './OpenWarningsBanner';
 export { Ruler } from './Ruler';
 export type { RulerProps } from './Ruler';
 
-export { TextFormatButtons } from './TextFormatButtons';
-export { FontPickers } from './FontPickers';
+export {
+    BoldItalicButtons,
+    ChangeCaseMenu,
+    ClearFormattingButton,
+    FontStepButtons,
+    FormatPainterButton,
+    StrikeButton,
+} from './TextFormatButtons';
+export { FontDialogButton, FontPickers } from './FontPickers';
 export { FontDialog } from './FontDialog';
 export type { FontDialogProps } from './FontDialog';
 export { ColorPickers } from './ColorPickers';
-export { AlignmentButtons } from './AlignmentButtons';
+export { AlignmentButtons, DirectionButtons } from './AlignmentButtons';
 export { InsertTableButton } from './InsertTableButton';
-export { SymbolPicker } from './SymbolPicker';
+export { InsertTableDialog } from './InsertTableDialog';
+export type { InsertTableDialogProps } from './InsertTableDialog';
+export { EmojiPicker, SymbolPicker } from './SymbolPicker';
 export type { SymbolPickerProps } from './SymbolPicker';
 export { TableDesignButton } from './TableDesignButton';
-export { TableLayoutButton } from './TableLayoutButton';
+export { TableCellButtons, TableLayoutButton } from './TableLayoutButton';
 export { TablePropertiesDialog } from './TablePropertiesDialog';
 export type { TablePropertiesDialogProps } from './TablePropertiesDialog';
 export { SortTableDialog } from './SortTableDialog';
 export type { SortTableDialogProps } from './SortTableDialog';
-export { HeaderFooterButtons } from './HeaderFooterButtons';
-export { FieldButtons } from './FieldButtons';
-export { ReferencesMenu } from './ReferencesMenu';
-export type { ReferencesMenuProps } from './ReferencesMenu';
+export {
+    CloseHeaderFooterButton,
+    editedBand,
+    HeaderFooterButtons,
+    HeaderFooterTools,
+} from './HeaderFooterButtons';
+export {
+    FieldAtCaret,
+    FieldButtons,
+    FieldCodesButton,
+    TocButton,
+    UpdateFieldsButton,
+} from './FieldButtons';
+export {
+    BookmarkButton,
+    CaptionButton,
+    CrossReferenceButton,
+    FiguresButton,
+    ReferenceDialogs,
+} from './ReferenceButtons';
+export type { ReferenceDialogsProps } from './ReferenceButtons';
 export { LinkButton } from './LinkButton';
 export { LinkDialog } from './LinkDialog';
 export type { LinkDialogProps } from './LinkDialog';

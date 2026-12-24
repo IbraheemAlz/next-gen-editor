@@ -9,6 +9,7 @@ use super::{assert_document_xml_well_formed, entry_bytes, extract_doc_xml, read_
 use anyhow::{Context, Result, anyhow, bail};
 use engine::{
     BlockPath, ColumnDef, ColumnSpec, DocumentTree, LogicalPos, PageMargins, PageSetupChange,
+    PaperSize,
 };
 use format_docx::test_fixtures::{
     GUTTER_TEXTS, gutter_docx, package_with_sect_extra, page_margins_docx,
@@ -212,19 +213,23 @@ pub(super) fn run_column_bound_roundtrip() -> Result<()> {
     Ok(())
 }
 
-/// Step 251 — a turned page, new margins, the section direction and mirrored
-/// margins from ONE visit to Page Setup: the `<w:sectPr>` says the first
-/// three, `settings.xml` gains exactly `<w:mirrorMargins/>`, and nothing else
-/// changes. The same setup on the re-read document is no change.
+/// Step 251 — a turned page, A4 paper (issue #863), new margins, the section
+/// direction and mirrored margins from ONE visit to Page Setup: the
+/// `<w:sectPr>` says the first four, `settings.xml` gains exactly
+/// `<w:mirrorMargins/>`, and nothing else changes. The same setup on the
+/// re-read document is no change.
 pub(super) fn run_page_setup_roundtrip() -> Result<()> {
     let fixture = gutter_docx(false, false);
     let archive = read_docx(&fixture).context("read gutter fixture")?;
     let change = PageSetupChange {
         landscape: Some(true),
+        paper: Some(PaperSize {
+            width: 595.3,
+            height: 841.9,
+        }),
         rtl: Some(true),
         margins: PageMargins::all(36.0, 54.0, 36.0, 90.0),
         mirror_margins: Some(true),
-        ..PageSetupChange::default()
     };
     let set_up = |doc: &DocumentTree| {
         doc.try_set_page_setup_at(start(), &change)
@@ -235,7 +240,7 @@ pub(super) fn run_page_setup_roundtrip() -> Result<()> {
     only_the_section_changed(
         &doc_xml(&fixture)?,
         &saved,
-        "<w:sectPr><w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/>\
+        "<w:sectPr><w:pgSz w:w=\"16838\" w:h=\"11906\" w:orient=\"landscape\"/>\
          <w:pgMar w:top=\"720\" w:right=\"1080\" w:bottom=\"720\" w:left=\"1800\" \
          w:header=\"720\" w:footer=\"720\" w:gutter=\"720\"/>\
          <w:cols w:space=\"720\"/><w:bidi/><w:docGrid w:linePitch=\"360\"/></w:sectPr>",

@@ -2,6 +2,7 @@
  * TableLayoutButton — issue #864: "Table layout": repeat header rows, row
  * breaks, distribute, AutoFit, the nine-button cell alignment, Sort and
  * Table Properties, for the table the selection is in.
+ * `TableCellButtons` — issue #863: rows and columns in and out, merge, split.
  */
 import { createEffect, createSignal, For, Show, type Component } from 'solid-js';
 import {
@@ -13,6 +14,7 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { createTableTools } from './createTableTools';
+import { Chevron, Icon, Tick, type IconName } from './icons';
 import { protectionGate } from './protectionGate';
 import { SortTableDialog } from './SortTableDialog';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
@@ -58,13 +60,14 @@ export const TableLayoutButton: Component = () => {
     ) => (
         <li role="none">
             <button
-                class="nge-tlayout__item"
+                class="nge-menu__item"
                 type="button"
                 role="menuitem"
                 disabled={p.disabled ?? false}
                 title={p.title}
                 onClick={() => p.onPick()}
             >
+                <Tick on={false} />
                 {p.label}
             </button>
         </li>
@@ -72,26 +75,25 @@ export const TableLayoutButton: Component = () => {
     const Check: Component<{ label: string; title: string; on: boolean; onPick: () => void }> = (p) => (
         <li role="none">
             <button
-                class="nge-tlayout__item"
+                class="nge-menu__item"
                 type="button"
                 role="menuitemcheckbox"
                 aria-checked={p.on}
                 title={p.title}
                 onClick={() => p.onPick()}
             >
-                <span class="nge-tlayout__check" aria-hidden="true">
-                    {p.on ? '✓' : ''}
-                </span>
+                <Tick on={p.on} />
                 {p.label}
             </button>
         </li>
     );
 
     return (
-        <div class="nge-tlayout">
+        <div class="nge-menu-button">
             <button
                 class="nge-btn"
                 type="button"
+                aria-label="Table layout"
                 disabled={!tools.inTable() || gate.locked()}
                 title={gate.title(
                     tools.inTable()
@@ -100,10 +102,12 @@ export const TableLayoutButton: Component = () => {
                 )}
                 {...menu.trigger}
             >
-                Table layout
+                <Icon name="table-layout" />
+                <span class="nge-btn__word">Table Layout</span>
+                <Chevron />
             </button>
             <Show when={menu.open()}>
-                <ul class="nge-tlayout__menu" {...menu.list}>
+                <ul class="nge-menu" {...menu.list}>
                     <li role="none" class="nge-tlayout__align">
                         <span class="nge-tlayout__group" aria-hidden="true">
                             Align
@@ -130,7 +134,7 @@ export const TableLayoutButton: Component = () => {
                             </For>
                         </span>
                     </li>
-                    <li role="separator" class="nge-tlayout__separator" />
+                    <li role="separator" class="nge-menu__separator" />
                     <Check
                         label="Repeat Header Rows"
                         title="Repeat the rows up to this one at the top of every page"
@@ -143,7 +147,7 @@ export const TableLayoutButton: Component = () => {
                         on={table()?.allow_break === true}
                         onPick={() => run(tools.toggleAllowBreak)}
                     />
-                    <li role="separator" class="nge-tlayout__separator" />
+                    <li role="separator" class="nge-menu__separator" />
                     <Item
                         label="Distribute Rows"
                         disabled={(table()?.row_count ?? 0) < 2}
@@ -156,7 +160,7 @@ export const TableLayoutButton: Component = () => {
                         title="Make the selected columns (or all of them) equally wide"
                         onPick={() => run(() => tools.distribute('Columns'))}
                     />
-                    <li role="separator" class="nge-tlayout__separator" />
+                    <li role="separator" class="nge-menu__separator" />
                     <Item
                         label="AutoFit Contents"
                         onPick={() => run(() => tools.autoFit('Contents'))}
@@ -166,7 +170,7 @@ export const TableLayoutButton: Component = () => {
                         label="Fixed Column Width"
                         onPick={() => run(() => tools.autoFit('Fixed'))}
                     />
-                    <li role="separator" class="nge-tlayout__separator" />
+                    <li role="separator" class="nge-menu__separator" />
                     <Item
                         label="Sort…"
                         disabled={table()?.sortable === false || (table()?.row_count ?? 0) < 2}
@@ -183,5 +187,125 @@ export const TableLayoutButton: Component = () => {
             <TablePropertiesDialog table={properties()} onClose={() => setProperties(undefined)} />
             <SortTableDialog table={sorting()} onClose={() => setSorting(undefined)} />
         </div>
+    );
+};
+
+export const TableCellButtons: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const tools = createTableTools(cmd, state);
+    const menu = createMenu();
+    /* Issue #449 — the protection modes refuse every table edit. */
+    const gate = protectionGate(
+        state,
+        'insertRow',
+        'insertColumn',
+        'deleteRow',
+        'deleteColumn',
+        'deleteTable',
+        'mergeCells',
+        'splitCell',
+    );
+    const run = (action: () => Promise<void>) => {
+        menu.close();
+        void action();
+    };
+
+    const Button: Component<{
+        label: string;
+        word: string;
+        title?: string;
+        icon: IconName;
+        disabled?: boolean;
+        onPick: () => Promise<void>;
+    }> = (p) => (
+        <button
+            class="nge-btn"
+            type="button"
+            aria-label={p.label}
+            title={gate.title(p.title ?? p.label)}
+            disabled={!tools.inTable() || gate.locked() || p.disabled === true}
+            onClick={() => void p.onPick()}
+        >
+            <Icon name={p.icon} />
+            <span class="nge-btn__word">{p.word}</span>
+        </button>
+    );
+    const Delete: Component<{ label: string; onPick: () => Promise<void> }> = (p) => (
+        <li role="none">
+            <button
+                class="nge-menu__item"
+                type="button"
+                role="menuitem"
+                onClick={() => run(p.onPick)}
+            >
+                {p.label}
+            </button>
+        </li>
+    );
+
+    return (
+        <>
+            <Button
+                label="Insert row above"
+                word="Above"
+                icon="row-above"
+                onPick={() => tools.insertRow('Before')}
+            />
+            <Button
+                label="Insert row below"
+                word="Below"
+                icon="row-below"
+                onPick={() => tools.insertRow('After')}
+            />
+            <Button
+                label="Insert column left"
+                word="Left"
+                icon="column-left"
+                onPick={() => tools.insertColumn('Left')}
+            />
+            <Button
+                label="Insert column right"
+                word="Right"
+                icon="column-right"
+                onPick={() => tools.insertColumn('Right')}
+            />
+            <div class="nge-menu-button">
+                <button
+                    class="nge-btn"
+                    type="button"
+                    title={gate.title('Delete the row, the column or the table')}
+                    disabled={!tools.inTable() || gate.locked()}
+                    {...menu.trigger}
+                >
+                    <Icon name="delete-cells" />
+                    <span class="nge-btn__word">Delete</span>
+                    <Chevron />
+                </button>
+                <Show when={menu.open()}>
+                    <ul class="nge-menu" {...menu.list}>
+                        <Delete label="Delete row" onPick={tools.deleteRow} />
+                        <Delete label="Delete column" onPick={tools.deleteColumn} />
+                        <Delete label="Delete table" onPick={tools.deleteTable} />
+                    </ul>
+                </Show>
+            </div>
+            <Button
+                label="Merge cells"
+                word="Merge Cells"
+                title={tools.canMerge() ? 'Merge the selected cells' : 'Select several cells to merge'}
+                icon="merge-cells"
+                disabled={!tools.canMerge()}
+                onPick={tools.merge}
+            />
+            <Button
+                label="Split cell"
+                word="Split Cell"
+                title={tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split'}
+                icon="split-cell"
+                disabled={!tools.canSplit()}
+                onPick={tools.split}
+            />
+        </>
     );
 };

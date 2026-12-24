@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { bandBox, pageCard } from './helpers/bands';
 import { copied } from './helpers/clipboard';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { pickTableSize } from './helpers/tables';
 
 /* Issue #615 — the Word for the web oracle (2026-12-23), through the REAL
@@ -341,14 +341,14 @@ test('Delete in an empty paragraph above a table goes to the end of the paragrap
 
     /* Review mode: the line is struck, not removed, until it is accepted. */
     await emptyLine();
-    const track = page.getByRole('button', { name: 'Track changes', exact: true });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
     await page.locator(INPUT).focus();
     await page.keyboard.press('Delete');
     await expect.poll(async () => (await selection(page)).end).toBe('B0@6');
     expect(await texts()).toEqual(['Before', '', 'After']);
-    await page.getByRole('button', { name: 'Accept all revisions' }).click();
+    await (await ribbonTool(page, 'Review', 'Accept all revisions')).click();
     await expect.poll(texts).toEqual(['Before', 'After']);
     expect(rows((await mirror(page)).cells)).toEqual(ORIGINAL);
 });
@@ -385,13 +385,13 @@ test('the same over a table in a header, with and without review mode (#756)', a
     await expect.poll(shown).toEqual(before);
 
     /* Review mode strikes the cells' text; once accepted the row is empty. */
-    const track = page.getByRole('button', { name: 'Track changes', exact: true });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
     await page.locator(INPUT).focus();
     await page.keyboard.type('X');
     await expect.poll(async () => (await shown()).slice(0, 5)).toEqual(['XHead', 'a1', 'a2', 'a3', 'b1']);
-    await page.getByRole('button', { name: 'Accept all revisions' }).click();
+    await (await ribbonTool(page, 'Review', 'Accept all revisions')).click();
     await expect.poll(async () => (await shown()).slice(0, 5)).toEqual(['X', '', '', '', 'b1']);
     await expect(banner.locator('td')).toHaveCount(9);
 });

@@ -287,12 +287,13 @@ impl DocumentTree {
     /// Every `SEQ` field shows the number it has now; `None` when all do.
     pub fn renumber_sequences(&self) -> Option<Self> {
         let mut numbers: HashMap<StoryRef, HashMap<(BlockPath, usize), String>> = HashMap::new();
+        let language = self.text_language();
         for c in self.counted_sequences() {
             if let Some(format) = c.sequence.format {
                 numbers
                     .entry(c.story)
                     .or_default()
-                    .insert((c.path, c.index), format.render(c.number));
+                    .insert((c.path, c.index), format.render(c.number, language));
             }
         }
         if numbers.is_empty() {

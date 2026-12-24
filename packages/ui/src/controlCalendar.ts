@@ -3,12 +3,14 @@
  *
  * Days travel as Gregorian year / month / day, the way `SET_CONTROL_VALUE`
  * takes them; only what is SHOWN is in the control's own calendar and
- * language. The Hijri calendar is the tabular one (`islamic-tbla`), which is
- * what Word writes and what the engine computes
- * (`engine::control_date::hijri_from_gregorian`).
+ * language. Which day it is in a Hijri calendar is counted here by the rules
+ * of `engine::DateCalendar` (issue #827), so a day in the grid is the day the
+ * engine writes; the browser's own calendars differ from it by a day in some
+ * years and give only the names of the months.
  *
  * DOM-free: unit-tested in `controlCalendar.test.ts`.
  */
+import { UMM_AL_QURA, UMM_AL_QURA_FIRST_YEAR } from './ummAlQura.generated';
 
 export interface Ymd {
     year: number;
@@ -18,7 +20,8 @@ export interface Ymd {
 }
 
 export interface CalendarLook {
-    hijri: boolean;
+    /** `umm-al-qura`: the civil calendar of Saudi Arabia. */
+    calendar: 'gregorian' | 'hijri' | 'umm-al-qura';
     /** BCP 47 tag; an empty or unknown one falls back to the browser's. */
     language: string;
 }
@@ -71,40 +74,72 @@ export const today = (now: Date = new Date()): Ymd => ({
     day: now.getDate(),
 });
 
-const HIJRI = new Intl.DateTimeFormat('en-u-ca-islamic-tbla-nu-latn', {
-    timeZone: 'UTC',
-    year: 'numeric',
-    month: 'numeric',
-    day: 'numeric',
-});
+const dayNumber = (d: Ymd): number => Math.round(toDate(d).getTime() / DAY_MS);
 
-/** `d` in the calendar shown. */
-export function shownDate(d: Ymd, hijri: boolean): Ymd {
-    if (!hijri) return d;
-    const out: Ymd = { year: 0, month: 0, day: 0 };
-    for (const p of HIJRI.formatToParts(toDate(d))) {
-        if (p.type === 'year' || p.type === 'month' || p.type === 'day') {
-            out[p.type] = Number(p.value);
+const HIJRI_START = dayNumber({ year: 622, month: 7, day: 18 });
+const UMM_AL_QURA_START = dayNumber({ year: 1900, month: 4, day: 30 });
+
+const hijriYearStart = (year: number): number =>
+    HIJRI_START + 354 * (year - 1) + Math.floor((11 * year + 4) / 30);
+
+/** The calculated calendar: months of 30 and 29 days in turn. */
+function hijri(n: number): Ymd {
+    let year = Math.floor((30 * (n - HIJRI_START)) / 10_631) + 1;
+    if (hijriYearStart(year) > n) year -= 1;
+    else if (hijriYearStart(year + 1) <= n) year += 1;
+    const left = n - hijriYearStart(year);
+    const month = Math.min(Math.floor(left / 29.5), 11);
+    return { year, month: month + 1, day: left - Math.ceil(month * 29.5) + 1 };
+}
+
+/** The published calendar, and the calculated one outside its years. */
+function ummAlQura(n: number): Ymd {
+    let left = n - UMM_AL_QURA_START;
+    if (left < 0) return hijri(n);
+    for (const [i, months] of UMM_AL_QURA.entries()) {
+        for (let month = 0; month < 12; month += 1) {
+            const days = 29 + ((months >> month) & 1);
+            if (left < days) {
+                return { year: UMM_AL_QURA_FIRST_YEAR + i, month: month + 1, day: left + 1 };
+            }
+            left -= days;
         }
     }
-    return out;
+    return hijri(n);
+}
+
+/** `d` in the calendar shown. */
+export function shownDate(d: Ymd, look: Pick<CalendarLook, 'calendar'>): Ymd {
+    switch (look.calendar) {
+        case 'gregorian':
+            return d;
+        case 'hijri':
+            return hijri(dayNumber(d));
+        case 'umm-al-qura':
+            return ummAlQura(dayNumber(d));
+    }
 }
 
 /** The first day of the shown month `d` lies in, and its length. */
-function monthOf(d: Ymd, hijri: boolean): { first: Ymd; days: number } {
-    const first = addDays(d, 1 - shownDate(d, hijri).day);
-    /* Day 29 exists in every month of both calendars. */
-    let days = 28;
-    while (shownDate(addDays(first, days), hijri).day !== 1) days += 1;
+function monthOf(d: Ymd, look: Pick<CalendarLook, 'calendar'>): { first: Ymd; days: number } {
+    const { year, month } = shownDate(d, look);
+    const inside = (other: Ymd): boolean => {
+        const o = shownDate(other, look);
+        return o.year === year && o.month === month;
+    };
+    let first = d;
+    while (inside(addDays(first, -1))) first = addDays(first, -1);
+    let days = 1;
+    while (inside(addDays(first, days))) days += 1;
     return { first, days };
 }
 
 /** The same day `n` months on (the month's last day when it has no such day). */
-export function addMonths(d: Ymd, n: number, hijri: boolean): Ymd {
-    const wanted = shownDate(d, hijri).day;
-    let month = monthOf(d, hijri);
+export function addMonths(d: Ymd, n: number, look: Pick<CalendarLook, 'calendar'>): Ymd {
+    const wanted = shownDate(d, look).day;
+    let month = monthOf(d, look);
     for (let i = 0; i < Math.abs(n); i += 1) {
-        month = monthOf(addDays(month.first, n > 0 ? month.days : -1), hijri);
+        month = monthOf(addDays(month.first, n > 0 ? month.days : -1), look);
     }
     return addDays(month.first, Math.min(wanted, month.days) - 1);
 }
@@ -127,31 +162,40 @@ export function firstWeekday(language: string): number {
 const format = (look: CalendarLook, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat =>
     new Intl.DateTimeFormat(locale(look.language), {
         ...options,
-        calendar: look.hijri ? 'islamic-tbla' : 'gregory',
+        calendar: look.calendar === 'gregorian' ? 'gregory' : 'islamic-tbla',
         timeZone: 'UTC',
     });
 
 /** The month around `anchor`, whole weeks. */
 export function monthView(anchor: Ymd, look: CalendarLook): MonthView {
-    const { first, days } = monthOf(anchor, look.hijri);
+    const { first, days } = monthOf(anchor, look);
     const lead = (toDate(first).getUTCDay() - firstWeekday(look.language) + 7) % 7;
     const start = addDays(first, -lead);
     const cells = Math.ceil((lead + days) / 7) * 7;
     const digits = new Intl.NumberFormat(locale(look.language), { useGrouping: false });
     const named = format(look, { dateStyle: 'full' });
-    const all = Array.from({ length: cells }, (_, i): DayCell => {
-        const date = addDays(start, i);
-        return {
-            date,
-            label: digits.format(shownDate(date, look.hijri).day),
-            name: named.format(toDate(date)),
-            inMonth: i >= lead && i < lead + days,
-        };
-    });
     const short = format(look, { weekday: 'narrow' });
     const long = format(look, { weekday: 'long' });
+    /* The browser names the month of a day in its middle, whichever of the
+       Hijri calendars it counts by. */
+    const middle = (date: Ymd): Date => toDate(addDays(date, 15 - shownDate(date, look).day));
+    const all = Array.from({ length: cells }, (_, i): DayCell => {
+        const date = addDays(start, i);
+        const label = digits.format(shownDate(date, look).day);
+        const name = named
+            .formatToParts(middle(date))
+            .map((p) =>
+                p.type === 'day'
+                    ? label
+                    : p.type === 'weekday'
+                      ? long.format(toDate(date))
+                      : p.value,
+            )
+            .join('');
+        return { date, label, name, inMonth: i >= lead && i < lead + days };
+    });
     return {
-        title: format(look, { month: 'long', year: 'numeric' }).format(toDate(first)),
+        title: format(look, { month: 'long', year: 'numeric' }).format(middle(first)),
         weekdays: all.slice(0, 7).map((c) => ({
             short: short.format(toDate(c.date)),
             long: long.format(toDate(c.date)),
@@ -184,9 +228,9 @@ export function dayAfterKey(
         case 'End':
             return addDays(d, 6 - inWeek);
         case 'PageDown':
-            return addMonths(d, 1, look.hijri);
+            return addMonths(d, 1, look);
         case 'PageUp':
-            return addMonths(d, -1, look.hijri);
+            return addMonths(d, -1, look);
         default:
             return undefined;
     }

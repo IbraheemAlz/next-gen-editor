@@ -227,6 +227,7 @@ function pageSetupCommand(setup: PageSetupPatch, at?: LogicalPos): Command {
                 ...(margins.left !== undefined && { left_pt: margins.left }),
             },
         }),
+        ...(paper && { paper: { width_pt: paper.width, height_pt: paper.height } }),
         ...(mirrorMargins !== undefined && { mirror_margins: mirrorMargins }),
     };
 }
@@ -761,10 +762,10 @@ export interface EditorCommands {
     setListNumbering(mode: ListNumbering, at?: LogicalPos): Promise<Event>;
 
     /* Paragraph formatting (Sprint 6 UI Edition). Units are points. */
+    /** The indents of the selected paragraphs; a side left out stays what each
+     *  of them has (issue #863). A negative first line is a hanging indent. */
     setParagraphIndent(
-        startPt: number,
-        endPt: number,
-        firstLinePt: number,
+        sides: { startPt?: number; endPt?: number; firstLinePt?: number },
         range?: LogicalRange,
     ): Promise<Event>;
     /** `formatSelection('IndentMore')` / `('IndentLess')`: each paragraph
@@ -918,8 +919,7 @@ export interface EditorCommands {
     /** Issue #865 — Word's Layout > Page Borders: change the lines around
      *  the page (`borders`; a field left out keeps what is there, and a
      *  line choice on a page without a border draws the box) and give them
-     *  to `pages` (default: the whole document). All sides off = no border.
-     *  Refused (`CannotTrackChange`) while Track Changes is on. */
+     *  to `pages` (default: the whole document). All sides off = no border. */
     setPageBorders(
         borders: PageBordersPatch,
         pages?: PageBorderPages,
@@ -927,8 +927,7 @@ export interface EditorCommands {
     ): Promise<Event>;
     /** Issue #865 — Word's Layout > Line Numbers for the section at `at`
      *  (default: the selected ones): `undefined` stops numbering, a field left
-     *  out keeps the section's value. Refused (`CannotTrackChange`) while
-     *  Track Changes is on. */
+     *  out keeps the section's value. */
     setLineNumbering(
         numbering: LineNumberingPatch | undefined,
         at?: LogicalPos,
@@ -1414,13 +1413,13 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 mode,
             }),
 
-        setParagraphIndent: (start_pt, end_pt, first_line_pt, range) =>
+        setParagraphIndent: ({ startPt, endPt, firstLinePt }, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_INDENT',
                 ...over(range),
-                start_pt,
-                end_pt,
-                first_line_pt,
+                start_pt: startPt,
+                end_pt: endPt,
+                first_line_pt: firstLinePt,
             }),
         increaseIndent: () => dispatch({ type: 'FORMAT_SELECTION', op: 'IndentMore' }),
         decreaseIndent: () => dispatch({ type: 'FORMAT_SELECTION', op: 'IndentLess' }),

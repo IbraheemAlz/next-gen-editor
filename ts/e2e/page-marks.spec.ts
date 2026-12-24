@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle, documentText } from './helpers/editor';
+import { boot, documentText, openTab, ribbonTool, settle } from './helpers/editor';
 import { clickRect, images, pixels, waitForImages } from './helpers/images';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 
@@ -63,6 +63,7 @@ async function markedPoints(page: Page, paper: Rgb = WHITE): Promise<Rgb[]> {
 /** The editor with `text` in place of its seed text. */
 async function start(page: Page, text: string): Promise<void> {
     await boot(page);
+    await openTab(page, 'Layout');
     await page.locator(INPUT).focus();
     await page.keyboard.press('Control+a');
     await page.keyboard.type(text);
@@ -203,7 +204,7 @@ test('Watermark puts a text behind every page and takes it away again', async ({
 test('Horizontal Line goes in at the caret and is an object', async ({ page }) => {
     await start(page, 'Above');
     await page.keyboard.press('Enter');
-    await menu(page, 'Horizontal line').click();
+    await (await ribbonTool(page, 'Insert', 'Horizontal line')).click();
     let [line] = await waitForImages(page, 1);
     const { w } = await pageSize(page);
     /* As wide as the text: the page without its margins. */

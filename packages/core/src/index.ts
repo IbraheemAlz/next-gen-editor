@@ -108,6 +108,7 @@ export { createFontRegistry, normalizeScriptDefaults, SCRIPT_KEYS } from './crea
 export type { OnDemandFont } from './onDemandFonts';
 export type {
     FontRegistry,
+    DocumentFont,
     FontDescriptor,
     FontManifest,
     FontLoadState,
@@ -312,6 +313,7 @@ export type {
     A11yListItem,
     A11yNote,
     A11yNoteKind,
+    A11yLink,
     A11yNoteRef,
     A11yObjectKind,
     A11yObjectRef,
@@ -333,6 +335,7 @@ export type {
     BridgeWatermark,
     PageNumberPlace,
     BridgePageMargins,
+    PaperSize,
     BridgeCellProperties,
     TableCellAddress,
     BridgeTabStop,

@@ -30,6 +30,9 @@ describe('describePictureNotPasted (#616)', () => {
         expect(describePictureNotPasted(note('NO_DATA', 1))).toBe(
             '1 picture carried no picture data.',
         );
+        expect(describePictureNotPasted(note('DRAWING', 2))).toBe(
+            '2 drawings are of a kind that cannot be copied yet (SmartArt, an embedded object); only the text was pasted.',
+        );
     });
 });
 
@@ -48,6 +51,17 @@ describe('pictureNotPastedCount / pasteNotices (#616)', () => {
         expect(n?.title).toBe('3 pictures were not pasted');
         expect(n?.lines).toEqual(notes.map(describePictureNotPasted));
         expect(pasteNotices([note('NO_DATA', 1)])[0]?.title).toBe('1 picture was not pasted');
+        expect(n?.action).toContain('Insert \u2192 Image');
+    });
+
+    it('calls a drawing a drawing (#968)', () => {
+        const [one] = pasteNotices([note('DRAWING', 1)]);
+        expect(one?.title).toBe('1 drawing was not pasted');
+        expect(one?.action).toBe('To move a drawing inside its document, cut it and paste it.');
+        const [both] = pasteNotices([note('NO_DATA', 1), note('DRAWING', 1)]);
+        expect(both?.title).toBe('2 pictures and drawings were not pasted');
+        expect(both?.action).toContain('Insert \u2192 Image.');
+        expect(both?.action).toContain('cut it and paste it.');
     });
 });
 

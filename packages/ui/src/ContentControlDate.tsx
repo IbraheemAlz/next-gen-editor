@@ -82,7 +82,7 @@ export const DatePopup: Component<DatePopupProps> = (props) => {
         focusMarked();
     };
     const month = (n: number): void => {
-        setMarked((d) => addMonths(d, n, props.look.hijri));
+        setMarked((d) => addMonths(d, n, props.look));
     };
 
     return (

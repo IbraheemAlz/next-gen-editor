@@ -37,7 +37,7 @@ use std::hash::{Hash, Hasher};
 pub(crate) fn stamp_paragraph_decor(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
     pb.set_borders(borders_of(para, pb.direction, scale));
     pb.bars = bars_of(para, scale);
-    stamp_fill_and_mark(pb, para, scale);
+    stamp_fill_and_marks(pb, para, scale);
 }
 
 /// The `<w:shd>` fill of `para`, from indent to indent (issue #822).
@@ -76,7 +76,7 @@ fn bars_of(para: &engine::Paragraph, scale: f32) -> Vec<f32> {
 }
 
 /// The paint-only half of [`stamp_paragraph_decor`].
-pub(crate) fn stamp_fill_and_mark(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
+pub(crate) fn stamp_fill_and_marks(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
     /* Sprint 6 (UI Edition) — `<w:shd>` paragraph shading. */
     pb.shading = fill_of(para, pb.direction, scale);
     pb.review_mark = marks_of(para);

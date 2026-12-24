@@ -85,7 +85,9 @@ test('colouring one letter of an Arabic word keeps the word joined (#701)', asyn
     const bar = async (offset: number) => {
         await select(page, offset, offset);
         return page.evaluate(
-            () => getComputedStyle(document.querySelector<HTMLElement>('.nge-color__bar')!).backgroundColor,
+            () => getComputedStyle(document.querySelector<HTMLElement>(
+                        'button[aria-label="Text colour"] .nge-color__bar',
+                    )!).backgroundColor,
         );
     };
     expect(await bar(bytes(text, 2))).toBe('rgb(255, 0, 0)');

@@ -152,8 +152,10 @@ discipline.
 - **Per-component `.css` sibling** imported from the `.tsx`. Component
   CSS extends the theme — never hard-codes colours, radii, or font
   stacks.
-- **`@nge/ui/theme.css`** is the entry stylesheet consumers import
-  once at the app root.
+- **`theme.css` is loaded by `@nge/ui` itself, before every component**
+  (`src/index.ts`): the shared looks (`Shell.css`, `Menu.css`) come first,
+  a component's sheet after them. The ribbon and its rules:
+  `.claude/rules/ribbon.md`.
 - **Zero Tailwind. Zero Shadcn. Zero MUI / Chakra / Mantine / Radix.**
   Native HTML elements + scoped CSS only. Modals via
   `solid-js/web` `<Portal>` to escape the canvas z-index context.
@@ -185,7 +187,8 @@ discipline.
   outside-press dismissal. Never re-add `onMouseLeave` or a `focusout` close
   (the shell's hidden input re-grabs focus on `pointerup`, before an item's
   click) and never hand-roll `aria-expanded` / Escape on a menu. A popover of
-  mixed controls is not a menu: give it `role="dialog"` + an `aria-label`.
+  mixed controls is not a menu: `createPopover()` (`role="dialog"`, an
+  `aria-label` of yours).
   A modal's focus trap is `createFocusTrap` (`focusTrap.ts`), shared by
   `Dialog` and `TrapOverlay` (issue #683: focus seeds on "Reload engine", no
   Escape binding on a crash overlay). e2e: `ts/e2e/menu-keyboard.spec.ts`.
@@ -206,9 +209,10 @@ discipline.
 - **Disabled states** must not visually disappear — `disabled` + reduced
   opacity + accessible `title` tooltip explaining why.
 - **Review mode (issue #865).** A control whose change the engine refuses to
-  make unrecorded (`CannotTrackChange`, #967) is closed while Track Changes is
-  on, with `untrackedReason(state)` (`packages/ui/src/reviewGate.ts`) as its
-  `title`, beside the `protectionGate`.
+  make unrecorded (`CannotTrackChange`: a drop cap, a page number's line,
+  #967) is closed while Track Changes is on, with `untrackedReason(state)`
+  (`packages/ui/src/reviewGate.ts`) as its `title`, beside the
+  `protectionGate`.
 - **Document protection (issue #449).** A control that dispatches a command
   the open document's enforced `w:documentProtection` would refuse renders
   `disabled` with the reason as its `title`, never a live button that only
@@ -287,21 +291,19 @@ references the issue by number or title.
 
 When unsure, copy the existing shape:
 
-- **Toolbar combo with popover:** `UnderlineStyleDropdown.tsx`.
-- **Toolbar shelf chip with grouped controls:** `ParagraphControls.tsx`,
-  `LayoutControls.tsx`, `ReviewControls.tsx`.
+- **Ribbon button with a list:** `UnderlineStyleDropdown.tsx`,
+  `OrientationMenu.tsx`; **with a box of controls:** `SymbolPicker.tsx`,
+  `WordCountButton.tsx` (`createPopover.ts`).
+- **A group of ribbon buttons:** `ParagraphControls.tsx`,
+  `ReviewControls.tsx`; its place is `EditorRibbon.tsx`.
 - **Right-rail read-only data view:** `TrackChangesSidebar.tsx`,
   `CommentsRail.tsx`.
 - **Modal dialog:** `Dialog.tsx` (the primitive) +
   `CellPropertiesDialog.tsx`, `PageSetupDialog.tsx`.
-- **Engine-pending pattern:** the inline snippet in "Honest UX" above is
-  the **only** canonical reference — no live gated instance remains. The
-  last one, the PDF/A-2u / PDF/X-3 export entries in `FileMenu.tsx`, was
-  un-gated 2026-07-02 when issue #28 shipped the real `PdfProfile::A2u` /
-  `PdfProfile::X3` targets (before that, `ListButtons.tsx`, the
-  `FileMenu.tsx` HTML / Plain Text entries, and the `ReviewControls.tsx`
-  Track toggle were un-gated the same way). The pattern CSS chip survives
-  in `FileMenu.css` for the next gated entry.
+- **Engine-pending pattern:** the inline snippet in "Honest UX" above; the
+  live instances are `ImageWrapPicker.tsx` and `WrapTextMenu`
+  (`PictureTabTools.tsx`), both for issue #137 (a picture in line with text
+  cannot be made floating yet).
 - **Pinned bottom strip:** `StatusBar.tsx`.
 - **Crash overlay via Portal:** `TrapOverlay.tsx` (focus-trapped, issue #683).
 - **Pane with a conversation of its own with the engine:** `findSession.ts`

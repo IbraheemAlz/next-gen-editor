@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, documentText, settle } from './helpers/editor';
+import { boot, burst, documentText, ribbonTool, settle } from './helpers/editor';
 import { savedMarkers } from './helpers/lists';
 
 /* List editing through the REAL shell — Word for the web is the reference
@@ -92,7 +92,7 @@ async function levels(page: Page, count: number): Promise<(number | null)[]> {
 async function toolbar(page: Page, name: string): Promise<void> {
     /* The toolbar acts on the selection the shell last heard of. */
     await settle(page);
-    await page.getByRole('button', { name, exact: true }).click();
+    await (await ribbonTool(page, 'Home', name)).click();
     await settle(page);
     await page.locator(INPUT).focus();
 }

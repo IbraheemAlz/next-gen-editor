@@ -51,7 +51,9 @@ pub(crate) fn set_formula(
         fonts,
         &MathBase {
             px_size: style.font_size.unwrap_or(cfg.px_size) * scale,
-            color: style.resolve_color(sctx.theme).unwrap_or([0, 0, 0, 255]),
+            color: style
+                .resolve_color(sctx.theme)
+                .unwrap_or_else(|| sctx.automatic_color(para)),
             family: family.as_deref(),
             family_cs: family_cs.as_deref(),
             scale,

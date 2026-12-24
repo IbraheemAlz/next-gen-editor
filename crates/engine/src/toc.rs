@@ -38,9 +38,9 @@
 //! before and after — which is what lets the layout post-pass compare page
 //! vectors across rounds.
 
+use crate::ReviewStamp;
 use crate::captions::caption_field;
 use crate::nesting::for_each_paragraph_nested;
-use crate::para_change::ReviewStamp;
 use crate::text_input::is_break;
 use crate::tracked::{mark_change, stamp_inserted};
 use crate::{
@@ -429,13 +429,15 @@ impl DocumentTree {
 
     /// Issue #973 — the number the heading `p` shows (`2.1`), for whatever
     /// lists headings by their text: the table of contents, the PDF
-    /// outline. A bullet is no number.
-    pub fn heading_number(&self, p: &Paragraph) -> Option<String> {
-        let item = p.list_item?;
-        let level = self.numbering.level_for(item.num_id, item.ilvl)?;
-        p.resolved_marker
-            .clone()
-            .filter(|m| !m.is_empty() && level.num_fmt != crate::numbering::NumFmt::Bullet)
+    /// outline. A bullet is no number, and one that is hidden (#916) is not
+    /// shown there either.
+    pub fn heading_number(&self, p: &Paragraph, hidden: &HiddenText<'_>) -> Option<String> {
+        let level = self.numbering.level_of(p)?;
+        if level.num_fmt == crate::numbering::NumFmt::Bullet {
+            return None;
+        }
+        let number = hidden.marker(p).filter(|m| !m.is_empty())?;
+        Some(number.to_string())
     }
 
     /// Headings a TOC with `switches` collects, in document order.
@@ -469,7 +471,7 @@ impl DocumentTree {
                 path,
                 level,
                 text,
-                number: self.heading_number(p),
+                number: self.heading_number(p, &hidden),
                 bookmark: p
                     .bookmarks
                     .iter()

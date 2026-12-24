@@ -254,7 +254,8 @@ pub(super) fn run_numbering_patch_roundtrip() -> Result<()> {
 }
 
 /// Step 108 — issue #746: a list switched on and off leaves nothing: the
-/// package is the one an untouched save writes.
+/// package is the one an untouched save writes, but for the definition of
+/// "List Paragraph" (#932), which Word leaves in the file too.
 pub(super) fn run_unused_nums_roundtrip() -> Result<()> {
     let plain = docx_with_body("<w:p><w:r><w:t>one</w:t></w:r></w:p>");
     for (what, package, block) in [
@@ -270,7 +271,10 @@ pub(super) fn run_unused_nums_roundtrip() -> Result<()> {
         if saved(&archive, &doc)?.0 == untouched {
             bail!("step 108: {what}: the list was not saved");
         }
-        let off = doc.clear_list_item_on_range(at(block), at(block));
+        let mut off = doc.clear_list_item_on_range(at(block), at(block));
+        off.styles.clone_from(&archive.document.styles);
+        off.char_styles.clone_from(&archive.document.char_styles);
+        off.styles_dirty = archive.document.styles_dirty;
         if saved(&archive, &off)?.0 != untouched {
             bail!("step 108: {what}: a list switched off again left something behind");
         }

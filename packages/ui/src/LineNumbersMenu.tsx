@@ -3,21 +3,19 @@
  * count to the end, one per page or one per section for the sections the
  * selection touches (`Command::SetLineNumbering`; none is checked while they
  * differ, issue #998), "Suppress for Current Paragraph"
- * (`Command::SuppressLineNumbers`) and the options dialog.
- *
- * With Track Changes on, the section's numbering is closed with the reason
- * (`untrackedReason`); the suppression is paragraph formatting and is
- * recorded like any other.
+ * (`Command::SuppressLineNumbers`) and the options dialog. All of it is
+ * recorded while Track Changes is on: the numbering with the section (issue
+ * #967), the suppression with the paragraph.
  */
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type LineNumberRestart } from '@nge/core';
 import { createMenu } from './createMenu';
+import { Chevron } from './icons';
 import { LineNumbersIcon } from './layoutIcons';
 import { LineNumbersDialog } from './LineNumbersDialog';
 import { LINE_NUMBER_RESTARTS } from './lineNumbersModel';
 import { differ } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
-import { untrackedReason } from './reviewGate';
 import './LayoutMenu.css';
 
 export const LineNumbersMenu: Component = () => {
@@ -30,7 +28,6 @@ export const LineNumbersMenu: Component = () => {
     const section = createMemo(() =>
         state.editingStory() === undefined ? state.sectionGeometry() : undefined,
     );
-    const untracked = () => untrackedReason(state);
     /** `null` = no numbers, `undefined` = the selected sections differ. */
     const current = (): LineNumberRestart | null | undefined => {
         const g = section();
@@ -48,28 +45,26 @@ export const LineNumbersMenu: Component = () => {
     };
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-layout__btn"
+                class="nge-btn"
                 type="button"
                 title={gate.title('Line Numbers: number the lines in the margin')}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
-                <LineNumbersIcon size={16} />
-                <span class="nge-layout__label">Line Numbers</span>
-                <span aria-hidden="true">▾</span>
+                <LineNumbersIcon size={20} />
+                <span class="nge-btn__word">Line Numbers</span>
+                <Chevron />
             </button>
             <Show when={menu.open() && section()}>
-                <ul class="nge-layout-menu__list" {...menu.list}>
+                <ul class="nge-menu" {...menu.list}>
                     <li role="none">
                         <button
                             role="menuitemradio"
                             aria-checked={current() === null}
-                            class="nge-layout-menu__item"
+                            class="nge-menu__item"
                             type="button"
-                            disabled={untracked() !== undefined}
-                            title={untracked()}
                             onClick={() => void choose(undefined)}
                         >
                             <span>None</span>
@@ -81,10 +76,8 @@ export const LineNumbersMenu: Component = () => {
                                 <button
                                     role="menuitemradio"
                                     aria-checked={current() === r.id}
-                                    class="nge-layout-menu__item"
+                                    class="nge-menu__item"
                                     type="button"
-                                    disabled={untracked() !== undefined}
-                                    title={untracked()}
                                     onClick={() => void choose(r.id)}
                                 >
                                     <span>{r.item}</span>
@@ -96,21 +89,19 @@ export const LineNumbersMenu: Component = () => {
                         <button
                             role="menuitemcheckbox"
                             aria-checked={state.lineNumbersSuppressed()}
-                            class="nge-layout-menu__item"
+                            class="nge-menu__item"
                             type="button"
                             onClick={() => void suppress(!state.lineNumbersSuppressed())}
                         >
                             <span>Suppress for Current Paragraph</span>
                         </button>
                     </li>
-                    <li role="separator" class="nge-layout-menu__sep" />
+                    <li role="separator" class="nge-menu__separator" />
                     <li role="none">
                         <button
                             role="menuitem"
-                            class="nge-layout-menu__item"
+                            class="nge-menu__item"
                             type="button"
-                            disabled={untracked() !== undefined}
-                            title={untracked()}
                             onClick={() => {
                                 menu.close();
                                 setDialogOpen(true);

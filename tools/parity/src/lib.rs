@@ -1321,7 +1321,8 @@ mod tests {
         let row = |w: &str| m.rows.iter().find(|r| r.wire == w).unwrap();
         assert!(row("OPEN_DOCUMENT").ui_controls >= 1);
         assert!(row("UNDO").ui_controls >= 1);
-        assert_eq!(row("SET_IMAGE_WRAP").ui_badges, vec![137]);
+        /* On the picture in the page, and on the ribbon's Picture tab. */
+        assert_eq!(row("SET_IMAGE_WRAP").ui_badges, vec![137, 137]);
         assert!(row("INSERT_TEXT").e2e);
         assert!(row("INSERT_TEXT").fuzz_curated);
     }

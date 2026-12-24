@@ -8,10 +8,11 @@
  * page cannot read (issue #614: Word's `file:///…/clip_image001.png`, an
  * e-mail's `cid:`; the editor does not download web pictures), and — the
  * shell's own door, issue #613 — a clipboard picture that is too large or
- * not a picture the editor can insert. The text arrives either way; before
- * #616 the pictures vanished without a word. Honest UX: say what was left
- * behind and why. Files the user chose or dropped (issue #897) are told by
- * their names.
+ * not a picture the editor can insert. Issue #968: a drawing whose data only
+ * its own document has (SmartArt, an embedded object) is one of them. The text
+ * arrives either way; before #616 the pictures vanished without a word. Honest
+ * UX: say what was left behind and why. Files the user chose or dropped (issue
+ * #897) are told by their names.
  *
  * Headless and pure (no DOM, no engine): `@nge/ui`'s `RecoveryBanner`
  * renders the notice, a host with its own chrome can word it differently.
@@ -61,6 +62,9 @@ const WHY: Record<LeftOutReason, (n: number) => string> = {
         '(the copy carried no picture data).',
     NO_DATA: () => 'carried no picture data.',
     TOO_MANY: (n) => `${plural(n, 'is', 'are')} too much for one paste.`,
+    DRAWING: (n) =>
+        `${plural(n, 'is', 'are')} of a kind that cannot be copied yet ` +
+        '(SmartArt, an embedded object); only the text was pasted.',
 };
 
 /** The same for files. The last two cannot be said of a file. */
@@ -85,10 +89,15 @@ function fileNames(names: readonly string[]): string {
     return shown.length > 0 ? `${shown.join(', ')} and ${last}` : last;
 }
 
+/** `picture` or `drawing`: what `n` left behind. */
+function noun(n: PictureLeftOut): string {
+    return n.reason === 'DRAWING' ? 'drawing' : 'picture';
+}
+
 /** One line for one reason: how many pictures, and why they are missing. */
 export function describePictureNotPasted(n: PictureLeftOut): string {
     if (n.files) return `${fileNames(n.files)} ${WHY_FILE[n.reason](n.count)}`;
-    return `${n.count} ${plural(n.count, 'picture', 'pictures')} ${WHY[n.reason](n.count)}`;
+    return `${n.count} ${plural(n.count, noun(n), `${noun(n)}s`)} ${WHY[n.reason](n.count)}`;
 }
 
 /**
@@ -99,7 +108,8 @@ export function describePictureNotPasted(n: PictureLeftOut): string {
 export function pasteNotices(notes: readonly PictureLeftOut[]): RecoveryNotice[] {
     const total = pictureNotPastedCount(notes);
     if (total === 0) return [];
-    const lines = notes.filter((n) => n.count > 0).map(describePictureNotPasted);
+    const left = notes.filter((n) => n.count > 0);
+    const lines = left.map(describePictureNotPasted);
     if (notes.some((n) => n.files)) {
         return [
             {
@@ -110,13 +120,19 @@ export function pasteNotices(notes: readonly PictureLeftOut[]): RecoveryNotice[]
             },
         ];
     }
+    const kinds = [...new Set(left.map(noun))].sort().reverse();
+    const what = total === 1 ? `${kinds[0]} was` : `${kinds.map((k) => `${k}s`).join(' and ')} were`;
+    const ways: Record<string, string> = {
+        picture: 'Save a missing picture to your computer, then add it with Insert \u2192 Image.',
+        drawing: 'To move a drawing inside its document, cut it and paste it.',
+    };
     return [
         {
             kind: 'paste-notes',
-            title: `${total} ${plural(total, 'picture was', 'pictures were')} not pasted`,
+            title: `${total} ${what} not pasted`,
             detail: 'What was left behind, and why:',
             lines,
-            action: 'Save a missing picture to your computer, then add it with Insert \u2192 Image.',
+            action: kinds.map((k) => ways[k]).join(' '),
         },
     ];
 }

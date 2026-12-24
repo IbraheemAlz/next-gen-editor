@@ -132,6 +132,7 @@ fn text_box(
                 inline: false,
                 note_anchors: Vec::new(),
                 text_color: None,
+                ground: None,
             },
             blocks: blocks(text),
             floats,

@@ -24,14 +24,15 @@
  * the registry does not ship (Word's Calibri) still shows by name, as a
  * disabled placeholder option, instead of silently showing the first
  * registry font. Picks stay "Both" slots (Word's ribbon); per-slot picks
- * live in the Font dialog (issue #420), opened by the "Font…" button.
+ * live in the Font dialog (issue #420), opened by `FontDialogButton`.
  *
  * Issue #329 — a family the editor does not ship but lays out with a
  * substitute (`fontSource() === 'Substituted'`: Calibri shown with
  * Carlito) keeps its own name and carries the substitute's name as the
  * marker, "(Carlito)". Issue #474 — when a theme binding named that
  * family (`font_source.*_from_theme`, which `Substituted` alone cannot
- * say) the marker keeps the origin: "(theme → Carlito)".
+ * say) the marker keeps the origin: "(theme → Carlito)". The box shows the
+ * marker as a small sign with those words behind it (issue #863).
  */
 import {
     createSignal,
@@ -47,6 +48,7 @@ import {
     createEditorState,
     formatShortcutLabel,
     onUiRequest,
+    requestUi,
     useEngine,
     useFontRegistry,
     withShortcut,
@@ -55,6 +57,7 @@ import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { slotFromTheme, substituteMarker, substituteMarkerTitle } from './fontSourceMarkers';
 import { FontDialog } from './FontDialog';
+import { Icon } from './icons';
 import { leaveOnPress } from './leaveOnPress';
 import { protectionGate } from './protectionGate';
 import './FontPickers.css';
@@ -97,7 +100,7 @@ export const FontPickers: Component = () => {
     const fromTheme = () => slotFromTheme(state.fontSource(), slotKey());
     /* Issue #329 — the face standing in for the resolved family, when the
        engine substitutes it (`undefined` otherwise). */
-    const substitute = createMemo(() => {
+    const standIn = createMemo(() => {
         if (state.fontSource()?.[slotKey()] !== 'Substituted') return undefined;
         const slot = slotKey() === 'complex_script' ? 'ComplexScript' : 'Latin';
         const key = (n: string) => n.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
@@ -106,6 +109,11 @@ export const FontPickers: Component = () => {
             .find((s) => s.slot === slot && key(s.family) === key(resolvedName()));
         return found?.substitute ?? 'substituted';
     });
+    /* Issue #932 — the font of the program's own new documents is not called
+       replaced: its letters are as wide here as in Word. The tooltip says
+       what draws it. (A theme that names it is somebody else's document.) */
+    const ownFont = () => !fromTheme() && registry.documentFont()?.id === currentFamily();
+    const substitute = () => (ownFont() ? undefined : standIn());
     const inRegistry = () => registry.fonts().some((f) => f.id === currentFamily());
     /* Issue #773 — a selection holding several sizes / families shows a
        BLANK box (Word), never the first character's value: entering that
@@ -177,12 +185,27 @@ export const FontPickers: Component = () => {
         focusEditorInput();
     };
 
+    /* Issues #423 / #329 — what the name alone does not say. */
+    const Origin: Component<{ kind: 'theme' | 'substituted'; title: string; text: string }> = (
+        p,
+    ) => (
+        <span
+            class="nge-font__source"
+            data-nge-font-source={p.kind}
+            data-nge-font-theme={p.kind === 'substituted' && fromTheme() ? '' : undefined}
+            title={p.title}
+        >
+            <Icon name="info" size={14} />
+            <span class="nge-font__origin">{p.text}</span>
+        </span>
+    );
+
     return (
-        <div class="nge-font" role="group" aria-label="Font" data-pending={pending()}>
+        <div class="nge-font" data-pending={pending()}>
             <div class="nge-font__familywrap">
                 <select
                     ref={familyEl}
-                    class="nge-font__family"
+                    class="nge-select nge-font__family"
                     aria-label="Font family"
                     aria-busy={pending()}
                     disabled={!ready() || pending() || gate.locked()}
@@ -193,7 +216,9 @@ export const FontPickers: Component = () => {
                             ? `${resolvedName()} — ${fromTheme() ? 'from the document theme, ' : ''}not installed; laid out with ${substitute()}`
                             : fromTheme()
                               ? `${resolvedName()} — from the document theme`
-                              : 'Font family')
+                              : standIn()
+                                ? `${resolvedName()} — drawn with ${standIn()}`
+                                : 'Font family')
                     }
                     data-nge-command="APPLY_FORMATTING"
                     onChange={(e) => void applyFamily(e.currentTarget.value)}
@@ -218,28 +243,23 @@ export const FontPickers: Component = () => {
                 <Show when={pending()}>
                     <span class="nge-font__spinner" aria-hidden="true" />
                 </Show>
+                <Show when={!pending() && fromTheme() && !substitute()}>
+                    <Origin
+                        kind="theme"
+                        title="This font comes from the document theme"
+                        text="(theme)"
+                    />
+                </Show>
+                <Show when={!pending() && substitute()}>
+                    {(sub) => (
+                        <Origin
+                            kind="substituted"
+                            title={substituteMarkerTitle(resolvedName(), sub(), fromTheme())}
+                            text={substituteMarker(sub(), fromTheme())}
+                        />
+                    )}
+                </Show>
             </div>
-            <Show when={fromTheme() && !substitute()}>
-                <span
-                    class="nge-font__source"
-                    data-nge-font-source="theme"
-                    title="This font comes from the document theme"
-                >
-                    (theme)
-                </span>
-            </Show>
-            <Show when={substitute()}>
-                {(sub) => (
-                    <span
-                        class="nge-font__source"
-                        data-nge-font-source="substituted"
-                        data-nge-font-theme={fromTheme() ? '' : undefined}
-                        title={substituteMarkerTitle(resolvedName(), sub(), fromTheme())}
-                    >
-                        {substituteMarker(sub(), fromTheme())}
-                    </span>
-                )}
-            </Show>
             <input
                 ref={sizeEl}
                 class="nge-font__size"
@@ -281,24 +301,34 @@ export const FontPickers: Component = () => {
             <datalist id="nge-font-sizes">
                 <For each={FONT_SIZES}>{(s) => <option value={s.toString()} />}</For>
             </datalist>
-            <button
-                class="nge-btn nge-font__more"
-                type="button"
-                aria-haspopup="dialog"
-                aria-label="Font dialog: format Latin and complex-script text separately"
-                title={gate.title(
-                    withShortcut(
-                        'Font… — family, size, bold and italic for Latin text and for complex scripts (Arabic, Hebrew, …) separately',
-                        'font-dialog',
-                    ),
-                )}
-                disabled={!ready() || gate.locked()}
-                data-nge-command="APPLY_FORMATTING"
-                onClick={() => setDialogOpen(true)}
-            >
-                Font…
-            </button>
             <FontDialog open={dialogOpen()} onClose={() => setDialogOpen(false)} />
         </div>
+    );
+};
+
+/** Opens the Font dialog, which `FontPickers` holds. */
+export const FontDialogButton: Component = () => {
+    const engine = useEngine();
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setFontFamily', 'setFontSize', 'setSlotFormat');
+    return (
+        <button
+            class="nge-btn nge-font__more"
+            type="button"
+            aria-haspopup="dialog"
+            aria-label="Font dialog: format Latin and complex-script text separately"
+            title={gate.title(
+                withShortcut(
+                    'Font… — family, size, bold and italic for Latin text and for complex scripts (Arabic, Hebrew, …) separately',
+                    'font-dialog',
+                ),
+            )}
+            disabled={state.selection() === undefined || gate.locked()}
+            data-nge-command="APPLY_FORMATTING"
+            onClick={() => requestUi(engine, 'font-dialog')}
+        >
+            <Icon name="font" />
+            Font…
+        </button>
     );
 };

@@ -145,6 +145,9 @@ fn default_span(start: u32, end: u32) -> StyleSpan {
 }
 
 fn style_span(start: u32, end: u32, style: &engine::SpanStyle) -> StyleSpan {
+    /* Issues #359 / #852 — a run shows one of its two sets, picked by its
+    mark (the corpus page counts must move with it). */
+    let style = style.clone().shown_set();
     StyleSpan {
         start,
         end,
@@ -154,7 +157,7 @@ fn style_span(start: u32, end: u32, style: &engine::SpanStyle) -> StyleSpan {
         italic: style.italic.unwrap_or(false),
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
-        bg_color: style.bg_color,
+        bg_color: style.shading(),
         /* Explicit font-family requests are not resolved to a loaded face
         id here (that mapping — `FontFamily` -> loaded font id — lives in
         `engine-wasm`'s crate-private `font_family_id`). `FontStack::resolve`
@@ -172,18 +175,11 @@ fn style_span(start: u32, end: u32, style: &engine::SpanStyle) -> StyleSpan {
         caps_transform: style.caps.unwrap_or(false) || style.small_caps.unwrap_or(false),
         baseline_shift_px: 0.0,
         cs: None,
-        fx: Default::default(),
+        fx: layout::SpanFx {
+            order: Some(style.run_order()),
+            ..Default::default()
+        },
     }
-    /* Issues #359 / #104 / #249 — complex-script text takes the run's
-    complex-script twins (the corpus page counts must move with them). */
-    .with_cs(layout::ComplexScriptAttrs {
-        px_size: style.font_size_cs.unwrap_or(DEFAULT_PX_SIZE).max(1.0),
-        baseline_shift_px: 0.0,
-        bold: style.bold_cs.unwrap_or(false),
-        italic: style.italic_cs.unwrap_or(false),
-        font_family: None,
-        whole_span: style.forces_complex_script(),
-    })
 }
 
 /// Resolved style spans covering `[0, text_len)` with no gaps — the
@@ -254,7 +250,7 @@ fn build_paragraph_box(
         indent_end_px,
         first_line_indent_px,
         hanging_indent_px,
-        marker_text: p.resolved_marker.clone(),
+        marker_text: p.resolved_marker.clone().map(Into::into),
         px_size_for_marker: base_px,
         tab_stops_px: &[],
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,

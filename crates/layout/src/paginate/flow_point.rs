@@ -58,12 +58,17 @@ impl<'r> Paginator<'r> {
             gap_rule,
             cur_follows_break,
             column_broken,
+            cur_cuts,
+            cut_goes_on,
+            keeps_cut_blocks,
+            front,
             page_break_before_gap,
             pages,
             pages_height,
             pages_kept: _,
             note_bodies,
             continuation_notice,
+            note_separators,
             footnote_position,
             cur_notes,
             cur_footnote_height,
@@ -115,12 +120,17 @@ impl<'r> Paginator<'r> {
                 gap_rule: *gap_rule,
                 cur_follows_break: *cur_follows_break,
                 column_broken: *column_broken,
+                cur_cuts: cur_cuts.clone(),
+                cut_goes_on: *cut_goes_on,
+                keeps_cut_blocks: *keeps_cut_blocks,
+                front: front.clone(),
                 page_break_before_gap: *page_break_before_gap,
                 pages: Vec::new(),
                 pages_height: *pages_height,
                 pages_kept: 0,
                 note_bodies: Arc::clone(note_bodies),
                 continuation_notice: continuation_notice.clone(),
+                note_separators: *note_separators,
                 footnote_position: *footnote_position,
                 cur_notes: cur_notes.clone(),
                 cur_footnote_height: *cur_footnote_height,
@@ -191,7 +201,14 @@ impl FlowPoint {
     /// The point of the same flow in a document whose paragraphs from here on
     /// have ids that are larger by `by`.
     pub fn renumber(&mut self, by: i64) {
-        for block in &mut self.state.cur_blocks {
+        let Paginator {
+            cur_blocks,
+            cur_cuts,
+            front,
+            ..
+        } = &mut *self.state;
+        let cut = cur_cuts.iter_mut().map(|cut| &mut cut.whole);
+        for block in cur_blocks.iter_mut().chain(cut).chain(front) {
             renumber_paragraphs(block, by);
         }
     }
@@ -238,12 +255,17 @@ impl FlowPoint {
             gap_rule,
             cur_follows_break,
             column_broken,
+            cur_cuts,
+            cut_goes_on,
+            keeps_cut_blocks,
+            front,
             page_break_before_gap,
             pages: _,
             pages_height,
             pages_kept: _,
             note_bodies,
             continuation_notice,
+            note_separators,
             footnote_position,
             cur_notes,
             cur_footnote_height,
@@ -276,6 +298,9 @@ impl FlowPoint {
             && *opens_column == b.opens_column
             && *cur_follows_break == b.cur_follows_break
             && *column_broken == b.column_broken
+            && *cut_goes_on == b.cut_goes_on
+            && *keeps_cut_blocks == b.keeps_cut_blocks
+            && *note_separators == b.note_separators
             && *cur_footnote_height == b.cur_footnote_height
             && *cur_endnote_band_y == b.cur_endnote_band_y
             && *cur_endnote_band_continuation == b.cur_endnote_band_continuation
@@ -310,6 +335,8 @@ impl FlowPoint {
             && *footnote_carry == b.footnote_carry
             && *cur_endnotes == b.cur_endnotes
             && *cur_blocks == b.cur_blocks
+            && *cur_cuts == b.cur_cuts
+            && *front == b.front
             && same(headers, &b.headers)
             && same(footers, &b.footers)
             && same(note_bodies, &b.note_bodies)

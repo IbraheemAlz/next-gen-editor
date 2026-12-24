@@ -405,6 +405,7 @@ fn a_see_through_paint_on_bare_paper_is_not_reported() {
                 inline: false,
                 note_anchors: Vec::new(),
                 text_color: None,
+                ground: None,
             },
             blocks: Vec::new(),
             floats: Vec::new(),

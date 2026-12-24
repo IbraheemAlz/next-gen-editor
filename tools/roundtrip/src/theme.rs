@@ -99,12 +99,10 @@ pub fn run_theme_fonts_roundtrip() -> Result<()> {
     let bytes = write_docx(&archive, &edited).context("write edited")?;
     assert_document_xml_well_formed(&bytes).context("edited theme fixture")?;
     let out = String::from_utf8(extract_doc_xml(&bytes)?)?;
+    /* Its Arabic words are a run of their own (`<w:rtl/>`). */
+    let arabic = THEME_FIXTURE_TEXTS[0].trim_start_matches("Theme heading ");
     let expected = source
-        .replacen(
-            &format!(">{}<", THEME_FIXTURE_TEXTS[0]),
-            &format!(">{} 2<", THEME_FIXTURE_TEXTS[0]),
-            1,
-        )
+        .replacen(&format!(">{arabic}<"), &format!(">{arabic} 2<"), 1)
         /* Paragraph 2's last run is the bare "." (paragraph 3's comes later). */
         .replacen(">.</w:t>", ">. تم</w:t>", 1);
     if out != expected {

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, openTab, settle } from './helpers/editor';
+import { boot, documentText, openTab, ribbonTool, settle } from './helpers/editor';
 import { dispatch } from './helpers/images';
 import {
     decide,
@@ -69,8 +69,7 @@ const WHAT: {
     {
         name: 'a field',
         insert: async (page) => {
-            await openTab(page, 'Insert');
-            await page.locator('.nge-fields__trigger').click();
+            await (await ribbonTool(page, 'Insert', 'Field')).click();
             await page.getByRole('menuitem', { name: 'Page Number', exact: true }).click();
         },
         markup: /<w:instrText[^>]*> ?PAGE/,

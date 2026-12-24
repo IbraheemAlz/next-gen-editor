@@ -2,8 +2,10 @@ import type { RevisionSnapshot, RevisionStory } from '@nge/core';
 
 /** Issue #440 — where a review-pane row's change sits: the top-level
  *  block, the table nesting depth when it is inside a table cell (or is a
- *  row change), then the row or the byte range. */
+ *  row change), then the row or the byte range. Issue #967 — a section's
+ *  change is about all of it: the row says where the section ends. */
 export function locationLabel(rev: RevisionSnapshot): string {
+    if (rev.formatted === 'section') return `up to block ${rev.block}`;
     const parts = [`block ${rev.block}`];
     const depth = rev.depth ?? 0;
     if (depth > 0) {
@@ -33,8 +35,10 @@ export function storyLabel(rev: RevisionSnapshot): string | undefined {
  *  paragraph-mark revision reads as a paragraph split / merge, issue
  *  #372: a mark formatting change as a formatted mark; issue #365: a
  *  table-row revision as a row insertion / deletion; issue #382: a
- *  paragraph-property change as a formatted paragraph). */
+ *  paragraph-property change as a formatted paragraph; issue #967: a
+ *  section-property change as a formatted section). */
 export function kindLabel(rev: RevisionSnapshot): string {
+    if (rev.formatted === 'section') return 'Section formatted';
     if (rev.para_props) {
         return 'Paragraph formatted';
     }

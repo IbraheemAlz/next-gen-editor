@@ -27,9 +27,9 @@
 use std::ops::Range;
 
 use crate::{
-    Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, InlineKind, InlineObject,
-    LogicalPos, MarkerRole, Paragraph, PathStep, SourceMarker, SourceMarkup, SpanStyle, Table,
-    TextEdit,
+    Block, BlockPath, BodyFragment, BodyPassthrough, DateCalendar, DocumentTree, InlineKind,
+    InlineObject, LogicalPos, MarkerRole, Paragraph, PathStep, SourceMarker, SourceMarkup,
+    SpanStyle, Table, TextEdit,
 };
 
 /* ===========================================================
@@ -361,15 +361,6 @@ pub struct ListEntry {
     pub value: String,
 }
 
-/// `w:calendar` of a date control, as far as the engine tells them apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ControlCalendar {
-    #[default]
-    Gregorian,
-    /// `hijri` / `umalqura`.
-    Hijri,
-}
-
 /// `<w:date>`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DateSpec {
@@ -379,7 +370,8 @@ pub struct DateSpec {
     pub format: String,
     /// `<w:lid>`.
     pub language: String,
-    pub calendar: ControlCalendar,
+    /// `<w:calendar>`.
+    pub calendar: DateCalendar,
 }
 
 /// What a control is.
@@ -608,10 +600,7 @@ impl Head<'_> {
                             format
                         },
                         language: val(b"lid"),
-                        calendar: match val(b"calendar").as_str() {
-                            "hijri" | "umalqura" => ControlCalendar::Hijri,
-                            _ => ControlCalendar::Gregorian,
-                        },
+                        calendar: DateCalendar::from_token(&val(b"calendar")),
                     })
                 }
                 b"picture" => ControlKind::Picture,

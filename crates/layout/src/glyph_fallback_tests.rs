@@ -127,7 +127,15 @@ impl<'a> Lay<'a> {
         });
         /* The width probe agrees with the line on every fixture here. */
         if para.lines.len() == 1 {
-            let measured = measure_text(self.fonts, text, 0, &spans, self.direction, self.objects);
+            let measured = measure_text(
+                self.fonts,
+                text,
+                0,
+                &spans,
+                self.direction,
+                self.objects,
+                None,
+            );
             assert!(
                 (measured - para.lines[0].width).abs() < 0.01,
                 "probe {measured} vs line {} for {text:?}",

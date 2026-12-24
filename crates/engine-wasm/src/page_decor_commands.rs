@@ -3,11 +3,9 @@
 //! `Command::SuppressLineNumbers`), and their read-back for the menus.
 //!
 //! The section commands commit through `Engine::commit_page_setup` like
-//! every other page setup (#812: nothing changed = no undo step). A tracked
-//! section change is Word's `<w:sectPrChange>`, which the engine does not
-//! write yet, so with review mode on they are refused by name
-//! ([`Engine::refuse_untracked`]) instead of slipping past the reviewer.
-//! The suppression is paragraph formatting and is recorded like the rest.
+//! every other page setup: nothing changed = no undo step (#812), and review
+//! mode records what the section was (#967). The suppression is paragraph
+//! formatting and is recorded like the rest.
 
 use crate::{Engine, bridge_path_to_engine, bridge_to_engine_stroke, ordered};
 use bridge::{
@@ -146,7 +144,7 @@ impl Engine {
             &patch_to_engine(borders),
             pages_to_engine(pages),
         );
-        self.commit_section_decor(new_doc, "SetPageBorders: a page border")
+        self.commit_page_setup(new_doc)
     }
 
     /// `Command::SetLineNumbering`.
@@ -166,21 +164,6 @@ impl Engine {
             distance_pt: n.distance_pt,
         });
         let new_doc = self.undo.current().try_set_line_numbering_at(scope, patch);
-        self.commit_section_decor(new_doc, "SetLineNumbering: a section's line numbers")
-    }
-
-    /// A change of nothing is nothing to track; any other is refused in
-    /// review mode.
-    pub(crate) fn commit_section_decor(
-        &mut self,
-        new_doc: Option<engine::DocumentTree>,
-        what: &str,
-    ) -> Event {
-        if new_doc.is_some()
-            && let Some(refused) = self.refuse_untracked(what)
-        {
-            return refused;
-        }
         self.commit_page_setup(new_doc)
     }
 

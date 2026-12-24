@@ -1,6 +1,7 @@
 /**
- * measure — lengths in the page-layout dialogs: what a field shows for a
- * length in points, and what a typed text means. Pure and DOM-free.
+ * measure — lengths in the page-layout dialogs and the boxes of the ribbon:
+ * what a field shows for a length in points, and what a typed text means. Pure
+ * and DOM-free.
  *
  * A field shows at most two decimals (Word's), so what it shows is not the
  * value: the owner keeps the exact points and writes them back only when the
@@ -17,7 +18,7 @@ export type FieldUnit = MeasureUnit | '%' | '°';
 
 export const PT_PER_INCH = 72;
 
-const PER_UNIT: Record<FieldUnit, number> = { in: PT_PER_INCH, pt: 1, '%': 1, '°': 1 };
+export const PT_PER: Record<FieldUnit, number> = { in: PT_PER_INCH, pt: 1, '%': 1, '°': 1 };
 
 /** The arrow keys' and the spin buttons' step, in the unit. */
 export const MEASURE_STEP: Record<FieldUnit, number> = { in: 0.1, pt: 1, '%': 1, '°': 1 };
@@ -32,7 +33,7 @@ export function sameLength(a: number, b: number): boolean {
 
 /** What a field shows: two decimals at most, no trailing zeros. */
 export function measureText(value: number, unit: FieldUnit): string {
-    return String(round2(value / PER_UNIT[unit]));
+    return String(round2(value / PT_PER[unit]));
 }
 
 const SUFFIX: Record<FieldUnit, string> = { in: '"', pt: ' pt', '%': '%', '°': '°' };
@@ -55,8 +56,22 @@ export function readMeasure(
     const typed = text.trim() === '' ? Number.NaN : Number(text);
     if (!Number.isFinite(typed)) return undefined;
     const shown = round2(typed);
-    if (shown < round2(min / PER_UNIT[unit]) || shown > round2(max / PER_UNIT[unit])) {
+    if (shown < round2(min / PT_PER[unit]) || shown > round2(max / PT_PER[unit])) {
         return undefined;
     }
-    return Math.min(max, Math.max(min, typed * PER_UNIT[unit]));
+    return Math.min(max, Math.max(min, typed * PT_PER[unit]));
+}
+
+/** The points a text typed into a box of the ribbon stands for, held inside
+ *  `min ..= max`; `undefined` when it is no number. The document stores twips
+ *  (1/20 pt). */
+export function typedPoints(
+    text: string,
+    unit: MeasureUnit,
+    min: number,
+    max: number,
+): number | undefined {
+    const typed = Number.parseFloat(text.trim().replace(',', '.'));
+    if (!Number.isFinite(typed)) return undefined;
+    return Math.round(Math.min(max, Math.max(min, typed * PT_PER[unit])) * 20) / 20;
 }

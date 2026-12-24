@@ -671,6 +671,40 @@ pub fn resolve_cell_layer(
     (!layer.is_empty()).then_some(layer)
 }
 
+/// The shading the strongest of a cell's `regions` gives it.
+fn region_shading(
+    parts: &BTreeMap<TableRegion, TableStylePart>,
+    regions: RegionSet,
+) -> Option<[u8; 4]> {
+    regions
+        .iter()
+        .filter_map(|r| parts.get(&r).and_then(|p| p.shading))
+        .last()
+}
+
+/// Issue #1019 — the shading ONE cell paints, `table.rows[row].cells[cell]`,
+/// by the rule of [`resolve_table_format`].
+pub fn resolve_cell_shading(
+    table: &Table,
+    row: usize,
+    cell: usize,
+    styles: &HashMap<String, TableStyle>,
+) -> Option<[u8; 4]> {
+    let model = table.rows.get(row)?;
+    let c = model.cells.get(cell)?;
+    if c.props.shading.is_some() {
+        return c.props.shading;
+    }
+    let scope = TableStyleScope::new(table, styles);
+    let pos = CellPos {
+        row,
+        last_row: row,
+        col: *cell_starts(model).get(cell)?,
+        span: usize::from(c.props.grid_span.max(1)),
+    };
+    region_shading(scope.parts()?, cell_regions(&scope.grid, &scope.look, pos))
+}
+
 /// Issue #864 — the edges of ONE cell, `table.rows[row].cells[cell]`, by
 /// the rules of [`resolve_table_format`]: as the cell shows them, and as it
 /// would without its own `<w:tcBorders>`. An edge on which a neighbour's
@@ -806,12 +840,10 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
                 layers.push(scope.layer(regions));
                 layers.len() - 1
             });
-            let shading = cell.props.shading.or_else(|| {
-                regions
-                    .iter()
-                    .filter_map(|r| parts.get(&r).and_then(|p| p.shading))
-                    .last()
-            });
+            let shading = cell
+                .props
+                .shading
+                .or_else(|| region_shading(parts, regions));
             row_edges.push(cell_edges(
                 grid,
                 pos,

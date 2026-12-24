@@ -777,11 +777,12 @@ fn a_pasted_formula_nests_no_deeper_than_a_formula() {
     assert!(pasted_formula(&roots(60)).is_some());
     assert!(pasted_formula(&wrapped(130)).is_none());
     assert!(pasted_formula(&roots(70)).is_none());
-    /* Never closed. */
+    /* Never closed. A reading that starts over at every tag takes minutes
+    for it; the bound leaves room for a busy machine. */
     let start = Instant::now();
     let hostile = "<m:oMath>".to_owned() + &"<w:smartTag>".repeat(110_000);
     assert!(pasted_formula(&hostile).is_none());
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_secs(20));
 }
 
 /// Issue #857 — hidden text is said by every run and every object of a

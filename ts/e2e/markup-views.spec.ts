@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { copied } from './helpers/clipboard';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import {
     decideAll,
     openThroughFileMenu,
@@ -114,7 +114,7 @@ test('Original is for reading: an edit is refused with the reason, its buttons a
     page,
 }) => {
     await showMarkup(page, 'Original');
-    const bold = page.getByRole('button', { name: 'Bold', exact: true });
+    const bold = await ribbonTool(page, 'Home', 'Bold');
     await expect(bold).toBeDisabled();
     await expect(bold).toHaveAttribute('title', /Original view/);
 

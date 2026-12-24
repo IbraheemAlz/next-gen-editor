@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, settle } from './helpers/editor';
+import { boot, burst, ribbonTool, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { pixels } from './helpers/images';
 import { pickTableSize } from './helpers/tables';
@@ -334,7 +334,7 @@ test('new cells, a Tab-added row and a nested table type in the insertion point\
 test('a table inserted from a right-to-left paragraph is right-to-left (#779)', async ({ page }) => {
     await emptyDocument(page);
     await page.keyboard.type('abc');
-    await page.getByRole('button', { name: 'Right to left' }).click();
+    await (await ribbonTool(page, 'Home', 'Right to left')).click();
     await page.locator(INPUT).focus();
     await press(page, 'End');
 

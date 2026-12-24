@@ -1,0 +1,236 @@
+//! Issue #967 — a tracked change of a section (`<w:sectPrChange>`, ECMA-376
+//! §17.13.5.32): its properties as they were before a reviewer changed its
+//! margins, orientation, columns, page borders, line numbers, …
+//!
+//! The record is part of the section it is about ([`SectionProps::change`]).
+//! What it holds is what `CT_SectPrBase` holds: every property but the
+//! references to headers and footers. Which header a section shows is no
+//! change Word tracks, so accepting and rejecting leave the references as
+//! they are now. Nor are the settings of the document a section is laid out
+//! by (mirrored margins, different odd and even pages).
+//!
+//! Every command that changes sections goes through the ONE recorder,
+//! [`DocumentTree::settle_section_changes`]. One section has one record, of
+//! how it was at first, and it goes when the section is like that again, as
+//! with a paragraph's `<w:pPrChange>` ([`crate::para_change`]).
+
+use serde::{Deserialize, Serialize};
+
+use crate::revision_refs::RevisionPick;
+use crate::{
+    Block, BlockPath, DocumentTree, HeaderFooterRefs, LogicalPos, Paragraph, PathStep, ReviewStamp,
+    Revision, SectionProps, SectionType, mutate_paragraph_in_top,
+};
+
+/// One `<w:sectPrChange>` (module docs).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SectionChange {
+    /// `w:author` / `w:date` / `w:id`, as a `FormatChange` revision
+    /// (`start` / `end` unused).
+    pub revision: Revision,
+    /// The section as it was: no references, no change of its own.
+    /// `source_xml` is the `<w:sectPr>` it was read from (for a record read
+    /// from a file, the recorded one).
+    #[serde(default)]
+    pub before: SectionProps,
+}
+
+impl SectionProps {
+    /// Whether a record would say the same of both: they differ in nothing
+    /// but their references, their source and their records.
+    fn is_like(&self, other: &Self) -> bool {
+        let recorded = |s: &Self| Self {
+            source_xml: None,
+            ..s.clone().to_record()
+        };
+        recorded(self) == recorded(other)
+    }
+
+    /// What a record holds of these properties.
+    fn to_record(self) -> Self {
+        Self {
+            header_refs: HeaderFooterRefs::default(),
+            footer_refs: HeaderFooterRefs::default(),
+            change: None,
+            ..self
+        }
+    }
+
+    /// Settle the record after a command made these properties of `was`.
+    /// Returns whether it moved.
+    fn settle_change(&mut self, was: &Self, review: Option<ReviewStamp<'_>>) -> bool {
+        if self.is_like(was) {
+            return false;
+        }
+        if let Some(change) = &self.change {
+            let restored = self.is_like(&change.before);
+            if restored {
+                self.reject_change();
+            }
+            return restored;
+        }
+        self.change = review.map(|stamp| {
+            Box::new(SectionChange {
+                revision: stamp.format_change(),
+                before: was.clone().to_record(),
+            })
+        });
+        self.change.is_some()
+    }
+
+    /// The section is as it was before the change.
+    fn reject_change(&mut self) {
+        if let Some(change) = self.change.take() {
+            *self = Self {
+                header_refs: std::mem::take(&mut self.header_refs),
+                footer_refs: std::mem::take(&mut self.footer_refs),
+                ..change.before.to_record()
+            };
+        }
+    }
+
+    /// The section begins with a break of `kind`. It is not the section's own
+    /// property but its break's: the change recorded of the section keeps it.
+    pub(crate) fn begin_with(&mut self, kind: SectionType) {
+        self.section_type = kind;
+        if let Some(change) = &mut self.change {
+            change.before.section_type = kind;
+        }
+    }
+}
+
+impl Paragraph {
+    /// The change of the section the paragraph's mark ends, if there is one.
+    pub fn section_change(&self) -> Option<&SectionChange> {
+        self.section_end.as_deref()?.change.as_deref()
+    }
+}
+
+impl DocumentTree {
+    /// Issue #967 — the ONE recorder of changes to sections. `self` is what a
+    /// command made of `before`: the same sections, some with other
+    /// properties. With `review` each of those records what it was, unless a
+    /// record is there already; a section that is as recorded again loses the
+    /// record, whoever made it so.
+    pub fn settle_section_changes(&self, before: &Self, review: Option<ReviewStamp<'_>>) -> Self {
+        /* Mirrored margins move a binding gutter, and the columns with it,
+        in sections nobody touched. */
+        let mirrored = before.try_with_mirror_margins(self.settings.mirror_margins);
+        let mut was = mirrored.as_ref().unwrap_or(before).section_props();
+        let mut settled = |now: &SectionProps| {
+            let was = was.next().filter(|was| *was != now)?;
+            let mut next = now.clone();
+            next.settle_change(was, review).then_some(next)
+        };
+        let mut out = self.clone();
+        for (i, block) in self.blocks.iter().enumerate() {
+            let props = block.as_paragraph().and_then(|p| p.section_end.as_deref());
+            if let Some(next) = props.and_then(&mut settled) {
+                let path = BlockPath::top(i as u32);
+                let _ = mutate_paragraph_in_top(&mut out.blocks, &path, |p| {
+                    p.section_end = Some(Box::new(next));
+                });
+            }
+        }
+        if let Some(next) = settled(&self.body_section) {
+            out.body_section = next;
+        }
+        out
+    }
+
+    /// Give every section the change `read` finds in the bytes it was read
+    /// from: a document of a build that kept them and did not know what they
+    /// say.
+    pub fn read_section_changes(&mut self, read: impl Fn(&[u8]) -> Option<Box<SectionChange>>) {
+        let found = |s: &SectionProps| match s.change {
+            Some(_) => None,
+            None => read(s.source_xml.as_deref()?),
+        };
+        let changes: Vec<_> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| Some((i, found(b.as_paragraph()?.section_end.as_deref()?)?)))
+            .collect();
+        for (i, change) in changes {
+            if let Some(Block::Paragraph(p)) = self.blocks.get_mut(i)
+                && let Some(section) = p.section_end.as_deref_mut()
+            {
+                section.change = Some(change);
+            }
+        }
+        if let Some(change) = found(&self.body_section) {
+            self.body_section.change = Some(change);
+        }
+    }
+
+    /// Accept or reject the changes of sections `pick` selects.
+    pub(crate) fn resolve_section_changes(&mut self, accept: bool, pick: &RevisionPick) {
+        let resolve = |s: &mut SectionProps| match accept {
+            true => s.change = None,
+            false => s.reject_change(),
+        };
+        let mut paths = Vec::new();
+        crate::for_each_paragraph_nested(&self.blocks, &mut |path, p| {
+            if p.section_change().is_some() && pick.section(&path) {
+                paths.push(path);
+            }
+        });
+        for path in paths {
+            let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
+                if let Some(section) = p.section_end.as_deref_mut() {
+                    resolve(section);
+                }
+            });
+        }
+        if self.body_section.change.is_some() && pick.body_section() {
+            resolve(&mut self.body_section);
+        }
+    }
+
+    /// Issue #488 — remove the mark of paragraph `i` of `container`, put in
+    /// under review, as if it had never been there
+    /// ([`Self::merge_paragraph_with_next`]). A section break also said how
+    /// the text behind it begins; that is again how the whole section began.
+    pub(crate) fn take_back_mark(&mut self, container: &[PathStep], i: u32) -> bool {
+        let mut path = BlockPath {
+            steps: container.to_vec(),
+        };
+        path.steps.push(PathStep::Block(i));
+        let began = self
+            .block_at(&path)
+            .and_then(Block::as_paragraph)
+            .and_then(|p| p.section_end.as_ref())
+            .map(|s| s.section_type);
+        if !self.merge_paragraph_with_next(container, i) {
+            return false;
+        }
+        if let Some(kind) = began.filter(|_| container.is_empty()) {
+            self.change_section_at(i, |section| section.begin_with(kind));
+        }
+        true
+    }
+
+    /// Change the section the top-level block `block` is in; one `f` leaves
+    /// as it was keeps its source bytes.
+    pub(crate) fn change_section_at(&mut self, block: u32, f: impl FnMut(&mut SectionProps)) {
+        let at = LogicalPos::new(BlockPath::top(block), 0);
+        if let Some(next) = self.try_update_sections_in(&at.into(), f) {
+            *self = next;
+        }
+    }
+
+    /// Where the section that ends in top-level block `block` ends: the last
+    /// place in it a caret can stand.
+    pub(crate) fn section_ends_at(&self, block: &BlockPath) -> Option<LogicalPos> {
+        let last = match self.block_at(block)? {
+            Block::Paragraph(_) => block.clone(),
+            Block::Table(t) => {
+                let row = t.rows.len().checked_sub(1)? as u32;
+                crate::change_steps::row_bounds(self, block, row)?.1
+            }
+        };
+        let end = self.paragraph_at_path(&last)?.text.len() as u32;
+        Some(LogicalPos::new(last, end))
+    }
+}

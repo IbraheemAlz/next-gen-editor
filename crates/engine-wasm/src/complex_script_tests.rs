@@ -1,10 +1,10 @@
-//! Issues #359 / #104 / #249 — complex-script run properties. OOXML formats
-//! Arabic / Hebrew / Thai / … characters (and every character of a
-//! `<w:rtl/>` / `<w:cs/>` run) with the complex-script twins of the run
-//! properties: `<w:szCs>` instead of `<w:sz>`, `<w:bCs>` / `<w:iCs>`
-//! instead of `<w:b>` / `<w:i>`, `<w:rFonts w:cs>` instead of
-//! `w:ascii` / `w:hAnsi`. The engine keeps the twins apart from read to
-//! layout to write.
+//! Issues #359 / #104 / #249 / #852 — complex-script run properties. Word
+//! formats every character of a `<w:rtl/>` / `<w:cs/>` run with the
+//! complex-script twins of the run properties: `<w:szCs>` instead of
+//! `<w:sz>`, `<w:bCs>` / `<w:iCs>` instead of `<w:b>` / `<w:i>`,
+//! `<w:rFonts w:cs>` instead of `w:ascii` / `w:hAnsi`; and every character of
+//! any other run, Arabic ones too, with the plain ones. The engine keeps the
+//! twins apart from read to layout to write.
 
 use super::*;
 use bridge::{FontSlot, FormattingToggle};
@@ -99,13 +99,13 @@ fn is_arabic(s: &str) -> bool {
     s.chars().any(text_pipeline::is_complex_script)
 }
 
-/// Acceptance (#359): one run with `w:sz="22" w:szCs="28"` lays its Latin
-/// words out at 11 pt and its Arabic words at 14 pt; a `<w:rtl/>` run puts
-/// EVERY character (digits, the Latin word) at its 14 pt `szCs`; a run with
-/// only `w:sz` takes the docDefaults `szCs` (16 pt) for its Arabic, never
-/// the Latin 11 pt. Geometry pinned.
+/// Acceptance (#359, corrected by #852 after what Word prints): the mark of
+/// a run decides, never the script of its letters. A `<w:rtl/>` run with
+/// `w:sz="22" w:szCs="28"` puts EVERY character (digits, the Latin word) at
+/// 14 pt, an unmarked one every character, Arabic words too, at 11 pt.
+/// Geometry pinned.
 #[test]
-fn mixed_run_lays_latin_and_arabic_out_at_their_own_sizes() {
+fn a_run_is_laid_out_in_the_size_its_mark_names() {
     let engine = fixture_engine();
     let doc = engine.undo.current().clone();
     assert_eq!(doc.nth_paragraph(0).unwrap().text, CS_SIZE_MIXED_TEXT);
@@ -118,8 +118,7 @@ fn mixed_run_lays_latin_and_arabic_out_at_their_own_sizes() {
     assert!(mixed.iter().any(|(t, _)| is_arabic(t)));
     assert!(mixed.iter().any(|(t, _)| !is_arabic(t)));
     for (t, px) in &mixed {
-        let want = if is_arabic(t) { 14.0 } else { 11.0 };
-        assert_eq!(*px, want, "{t:?}");
+        assert_eq!(*px, 11.0, "{t:?}");
     }
     let lines_mixed = pages[0].blocks[0].as_paragraph().unwrap().lines.len();
     assert!(lines_mixed >= 2, "the mixed paragraph wraps");
@@ -129,16 +128,25 @@ fn mixed_run_lays_latin_and_arabic_out_at_their_own_sizes() {
     }
 
     for (t, px) in runs_of(&pages, &doc, 2) {
-        let want = if is_arabic(&t) { 16.0 } else { 11.0 };
-        assert_eq!(px, want, "{t:?}");
+        assert_eq!(px, 11.0, "{t:?}");
     }
 
-    let fp = layout::geometry_fingerprint(&pages);
-    eprintln!("COMPLEX SCRIPT SIZE FINGERPRINT = {fp:#x}");
     assert_eq!(
-        fp, PINNED_CS_SIZE,
+        layout::geometry_fingerprint(&pages),
+        PINNED_CS_SIZE,
         "complex-script size fixture geometry changed"
     );
+
+    /* The same text marked as Word marks what is typed: the Arabic words
+    take their own size, 16 pt where only the defaults name one. */
+    let marked = engine_with(run_marks::as_typed(doc.clone()));
+    let (pages, _, _, _) = marked.build_pages(1.0, false, None).expect("layout");
+    for (para, arabic) in [(0, 14.0), (2, 16.0)] {
+        for (t, px) in runs_of(&pages, &doc, para) {
+            let want = if is_arabic(&t) { arabic } else { 11.0 };
+            assert_eq!(px, want, "{t:?}");
+        }
+    }
 }
 
 /// Recorded on this change via `--nocapture` (issue #359). Issue #329 —
@@ -148,8 +156,9 @@ fn mixed_run_lays_latin_and_arabic_out_at_their_own_sizes() {
 /// the run's 14 pt, 23.84 -> 27.25 px), as Word sizes it; was
 /// `0x64507e83ea6684d6`. Issue #702 — a word that fits only without its
 /// trailing space no longer wraps (the space hangs past the margin); was
-/// `0x8a3f12e0281b9b45`.
-const PINNED_CS_SIZE: u64 = 0xbddff9adca74e1af;
+/// `0x8a3f12e0281b9b45`. Issue #852 — the unmarked runs are 11 pt all through,
+/// their Arabic was 14 and 16 pt; was `0xbddff9adca74e1af`.
+const PINNED_CS_SIZE: u64 = 0x2ab54db8bbdd43a5;
 
 /// The old single slot let `w:szCs` win: the same paragraph with BOTH
 /// sizes at 14 pt needs more room — the twin split is what moves the
@@ -190,10 +199,10 @@ fn folding_szcs_into_sz_would_lay_the_latin_out_larger() {
 #[test]
 fn apply_formatting_routes_the_size_by_font_slot() {
     let mut e = fixture_engine();
-    let len = CS_SIZE_MIXED_TEXT.len() as u32;
-    let style = |e: &Engine| e.undo.current().nth_paragraph(0).unwrap().style_at(0);
+    let len = CS_SIZE_RTL_TEXT.len() as u32;
+    let style = |e: &Engine| e.undo.current().nth_paragraph(1).unwrap().style_at(0);
 
-    select(&mut e, 0, 0, len);
+    select(&mut e, 1, 0, len);
     apply(
         &mut e,
         Command::ApplyFormatting {
@@ -205,9 +214,8 @@ fn apply_formatting_routes_the_size_by_font_slot() {
     assert_eq!(style(&e).font_size_cs, Some(20.0));
     let doc = e.undo.current().clone();
     let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
-    for (t, px) in runs_of(&pages, &doc, 0) {
-        let want = if is_arabic(&t) { 20.0 } else { 11.0 };
-        assert_eq!(px, want, "cs-only relayout: {t:?}");
+    for (t, px) in runs_of(&pages, &doc, 1) {
+        assert_eq!(px, 20.0, "cs-only relayout: {t:?}");
     }
 
     apply(
@@ -232,32 +240,44 @@ fn apply_formatting_routes_the_size_by_font_slot() {
 }
 
 /// The toolbar read-back reports the size the caret's text is laid out
-/// with: 14 pt inside the Arabic words of the mixed run, 11 pt inside
-/// its Latin words, 14 pt anywhere in the `<w:rtl/>` run.
+/// with: 14 pt anywhere in the `<w:rtl/>` run, 11 pt anywhere in the
+/// unmarked one.
 #[test]
-fn attrs_at_caret_report_the_complex_script_size_in_arabic_text() {
-    let e = fixture_engine();
+fn attrs_at_caret_report_the_size_the_mark_names() {
+    let mut e = fixture_engine();
     let arabic_at = CS_SIZE_MIXED_TEXT.find('ا').unwrap() as u32 + 2;
     let latin_at = 3;
-    assert_eq!(e.attrs_at(bpos_top(0, arabic_at), true).font_size, 14.0);
+    assert_eq!(e.attrs_at(bpos_top(0, arabic_at), true).font_size, 11.0);
     assert_eq!(e.attrs_at(bpos_top(0, latin_at), true).font_size, 11.0);
-    let digits_at = CS_SIZE_RTL_TEXT.find("2026").unwrap() as u32 + 2;
-    assert_eq!(
-        e.attrs_at(bpos_top(1, digits_at), true).font_size,
-        14.0,
-        "a <w:rtl/> run reports its complex-script size everywhere"
-    );
+    for needle in ["2026", "Engine", "باسم"] {
+        let at = CS_SIZE_RTL_TEXT.find(needle).unwrap() as u32;
+        assert_eq!(
+            e.attrs_at(bpos_top(1, at + 2), true).font_size,
+            14.0,
+            "a <w:rtl/> run reports its complex-script size everywhere"
+        );
+        /* A range reads its first character. */
+        assert_eq!(e.attrs_at(bpos_top(1, at), false).font_size, 14.0);
+    }
     let cascade_arabic = CS_SIZE_CASCADE_TEXT.find('ا').unwrap() as u32 + 2;
     assert_eq!(
         e.attrs_at(bpos_top(2, cascade_arabic), true).font_size,
-        16.0,
-        "an unset szCs reads the cascade's"
+        11.0
     );
-    /* A range reads its first character. */
-    assert_eq!(
-        e.attrs_at(bpos_top(0, arabic_at - 2), false).font_size,
-        14.0
+    /* Typed Arabic is marked: its unset szCs reads the cascade's. */
+    let end = CS_SIZE_CASCADE_TEXT.len() as u32;
+    select(&mut e, 2, 0, end);
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "x نص".into(),
+        },
     );
+    let typed = e.undo.current().nth_paragraph(2).unwrap();
+    let at = typed.text.rfind('ن').unwrap() as u32;
+    assert_eq!(typed.style_at(at).rtl, Some(true));
+    assert_eq!(e.attrs_at(bpos_top(2, at + 2), true).font_size, 16.0);
 }
 
 /// The UI save path keeps the slots apart: a size the user set on part of
@@ -290,13 +310,15 @@ fn ui_save_keeps_each_slot() {
 Issue #104 — `<w:bCs>` / `<w:iCs>`.
 ================================================================ */
 
-/// "Latin " then two Arabic words, in ONE run.
+/// "Latin " then two Arabic words.
 const BCS_TEXT: &str = "Latin \u{0646}\u{0635} \u{0639}\u{0631}\u{0628}\u{064A}";
 
-/// A one-paragraph document whose single run carries `rpr`.
+/// A one-paragraph document as Word writes [`BCS_TEXT`]: both runs carry
+/// `rpr`, the Arabic one is marked right-to-left.
 fn engine_for_run(rpr: &str) -> Engine {
+    let (latin, arabic) = BCS_TEXT.split_at(BCS_TEXT.find('\u{0646}').unwrap());
     let body = format!(
-        r#"<w:p><w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{BCS_TEXT}</w:t></w:r></w:p>"#
+        r#"<w:p><w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{latin}</w:t></w:r><w:r><w:rPr>{rpr}<w:rtl/></w:rPr><w:t>{arabic}</w:t></w:r></w:p>"#
     );
     let archive = format_docx::read_docx(&docx_with_body(&body)).expect("fixture");
     engine_with(archive.document)
@@ -332,9 +354,9 @@ fn faces(e: &Engine) -> Vec<(bool, bool, bool)> {
         .collect()
 }
 
-/// Word bolds Arabic text by `<w:bCs>` and Latin text by `<w:b>`: a run
-/// with only `<w:bCs/>` (rtl.docx's shape) shows bold Arabic and regular
-/// Latin; one with only `<w:b/>` the opposite. Same for `<w:iCs>`.
+/// Word bolds right-to-left text by `<w:bCs>` and other text by `<w:b>`: with
+/// only `<w:bCs/>` (rtl.docx's shape) the Arabic is bold and the Latin
+/// regular; with only `<w:b/>` the opposite. Same for `<w:iCs>`.
 #[test]
 fn bcs_and_ics_style_only_the_complex_script_text() {
     for (rpr, latin, arabic) in [

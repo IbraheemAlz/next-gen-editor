@@ -70,7 +70,7 @@ impl Engine {
         };
         /* Issue #862 - as after typing in a content control. */
         let (edited, _) = self.settle_live_story(edited, &behind);
-        self.undo.push(edited);
+        self.push_edit(edited);
         self.caret_affinity = CaretAffinity::default();
         if at_caret {
             self.selection = Some(SelectionState {

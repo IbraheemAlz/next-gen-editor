@@ -523,8 +523,11 @@ fn note_markers_extract_as_their_numbers() {
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    /* Two references in the body + two self-marks: four markers. */
-    assert!(text.matches('1').count() >= 4, "{text}");
+    /* A reference in the body and a self-mark for each note. */
+    assert_eq!(text.matches('1').count(), 2, "{text}");
+    for mark in ["the iappendix", "i See Appendix C"] {
+        assert!(text.contains(mark), "{mark}: {text}");
+    }
 }
 
 /* ====================================================================

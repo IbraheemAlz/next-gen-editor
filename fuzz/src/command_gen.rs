@@ -1227,9 +1227,9 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
         },
         10 => Command::SetParagraphIndent {
             range: Some(range(u)),
-            start_pt: points_or_hostile(u, 200),
-            end_pt: points_or_hostile(u, 200),
-            first_line_pt: points_or_hostile(u, 200),
+            start_pt: Some(points_or_hostile(u, 200)),
+            end_pt: Some(points_or_hostile(u, 200)),
+            first_line_pt: Some(points_or_hostile(u, 200)),
         },
         // ---- table --------------------------------------------------------------
         11 => Command::InsertTable {
@@ -1829,7 +1829,13 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
         _ => Command::InsertField {
             at: Some(pos(u)),
             kind: *u
-                .choose(&[FieldKind::Page, FieldKind::NumPages, FieldKind::Date])
+                .choose(&[
+                    FieldKind::Page,
+                    FieldKind::NumPages,
+                    FieldKind::Date,
+                    FieldKind::LongDate,
+                    FieldKind::HijriDate,
+                ])
                 .ok()?,
         },
     })

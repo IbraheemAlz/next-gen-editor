@@ -17,7 +17,7 @@ const NAVY_BOX: [u8; 4] = [0x1F, 0x38, 0x64, 0xFF];
 
 fn fixture_doc() -> DocumentTree {
     let bytes = format_docx::test_fixtures::cell_paragraph_decor_docx();
-    format_docx::read_docx(&bytes).expect("read").document
+    tests::with_config_look(format_docx::read_docx(&bytes).expect("read").document)
 }
 
 fn layout_of(engine: &Engine) -> Vec<PageBox> {

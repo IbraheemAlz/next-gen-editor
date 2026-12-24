@@ -139,8 +139,9 @@ pub fn embeddable_image_type(content_type: &str) -> Option<&'static str> {
         .find(|&t| t == canonical)
 }
 
-/// The embeddable type whose file signature `data` starts with.
-fn sniff_image_type(data: &[u8]) -> Option<&'static str> {
+/// The picture format whose file signature `data` starts with: the ones a
+/// `.docx` may hold, more than a page may embed ([`EMBEDDABLE_IMAGE_TYPES`]).
+pub fn sniff_image_type(data: &[u8]) -> Option<&'static str> {
     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -149,6 +150,14 @@ fn sniff_image_type(data: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
         Some("image/webp")
+    } else if data.starts_with(b"BM") && data.len() > 26 {
+        Some("image/bmp")
+    } else if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
+        Some("image/tiff")
+    } else if data.starts_with(&[1, 0, 0, 0]) && data.get(40..44) == Some(b" EMF") {
+        Some("image/x-emf")
+    } else if data.starts_with(&[0xd7, 0xcd, 0xc6, 0x9a]) {
+        Some("image/x-wmf")
     } else {
         None
     }

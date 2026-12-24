@@ -1,17 +1,13 @@
 /**
- * ZoomControls — status-bar zoom widget.
+ * ZoomControls — the zoom widget of the status bar, at its end. The View tab
+ * has the same choices as a menu (`ZoomMenu`) and "100%" (`FullSizeButton`),
+ * as in Word (issue #863).
  *
- * Dispatches Command::SetZoom { scale }. The engine command already
- * exists in `crates/bridge/src/command.rs` but has no UI consumer
- * before this — biggest blast-radius win in Sprint 1 (UI Edition).
- *
- * Issue #52 — the widget holds NO zoom state of its own. The displayed
- * value is `createEditorState().zoom`, the engine's zoom read back from
+ * Issue #52 — nothing here holds a zoom of its own. The displayed value is
+ * `createEditorState().zoom`, the engine's zoom read back from
  * `SELECTION_CHANGED.zoom` (the reply to every `SET_ZOOM`) and shared
- * by every instance on the same engine. The shell mounts two of these
- * (the StatusBar's embedded one and the standalone footer widget);
- * changing zoom through either updates both, and a crash recovery that
- * lands on a different zoom re-syncs both (#97).
+ * by every control on the same engine; a crash recovery that lands on a
+ * different zoom re-syncs them (#97).
  *
  * Issue #239 — this widget never took an initial-zoom prop of its own
  * (the removed `defaultScale` was a no-op since #52 — "ignored", see
@@ -20,14 +16,14 @@
  * `cmd.openDocument(bytes, name, { initialZoom })` — both dispatch
  * `SET_ZOOM` through the engine, which queues it even before the first
  * `RenderPage` instead of dropping it, so the value reaches every
- * `ZoomControls` (including this one) the normal way.
+ * widget the normal way.
  *
  * Issue #280 — zoom now visibly resizes the page card, so "Fit width" is
  * meaningful: the Fit button enters a sticky mode that computes the zoom
  * from the editor viewport's content width ÷ the page's 100 % width and
  * re-fits whenever the viewport resizes. Any other zoom (a preset, a
  * step, a raw `SET_ZOOM`) leaves the mode. The mode is shared by
- * every widget on the same engine, like the zoom itself.
+ * every control on the same engine, like the zoom itself.
  *
  * Issue #737 — the fit never believes the DOM. It used to take the page's
  * 100 % width as `page card width ÷ zoom`, but the card is resized by the
@@ -69,7 +65,9 @@ import {
     useEngine,
     type EngineHandle,
 } from '@nge/core';
+import { createMenu } from './createMenu';
 import { clampZoom, fitZoomFor, FitRequestLedger } from './fitWidth';
+import { Chevron, Icon, Tick } from './icons';
 import './ZoomControls.css';
 
 const PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
@@ -171,32 +169,43 @@ function fitStateFor(
     return state;
 }
 
-export const ZoomControls: Component = () => {
+/** What every zoom control does. */
+function createZoom() {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const scale = state.zoom;
     const fitMode = fitStateFor(useEngine(), scale, state.pageWidthAt100, (z) => cmd.setZoom(z));
+    return {
+        scale,
+        fits: fitMode.fit,
+        toggleFit: () => fitMode.setFit(!fitMode.fit()),
+        /** Any explicit zoom leaves the Fit-width mode. */
+        apply: async (next: number) => {
+            fitMode.setFit(false);
+            try {
+                /* The reply's SELECTION_CHANGED.zoom updates `scale` for every
+                   control; nothing to set locally. */
+                await cmd.setZoom(clampZoom(next));
+            } catch {
+                /* Worker trapped mid-dispatch — recovery re-syncs the zoom. */
+            }
+        },
+    };
+}
+
+const percent = (scale: number): string => `${Math.round(scale * 100)}%`;
+
+export const ZoomControls: Component = () => {
+    const zoom = createZoom();
+    const { scale } = zoom;
     let selectEl: HTMLSelectElement | undefined;
 
     const apply = async (next: number) => {
-        /* Any explicit zoom leaves the Fit-width mode. */
-        fitMode.setFit(false);
-        try {
-            /* The reply's SELECTION_CHANGED.zoom updates `scale` for every
-               widget; nothing to set locally. */
-            await cmd.setZoom(clampZoom(next));
-        } catch {
-            /* Worker trapped mid-dispatch — recovery re-syncs the zoom. */
-        } finally {
-            /* A rejected / refused zoom must not leave the <select>
-               showing the value the user picked but the engine refused. */
-            if (selectEl) selectEl.value = scale().toString();
-        }
+        await zoom.apply(next);
+        /* A rejected / refused zoom must not leave the <select>
+           showing the value the user picked but the engine refused. */
+        if (selectEl) selectEl.value = scale().toString();
     };
-
-    const stepUp = () => void apply(step(scale(), 0.1));
-    const stepDown = () => void apply(step(scale(), -0.1));
-    const reset = () => void apply(1.0);
 
     /* The options (incl. the off-preset one) must exist before the value
        is assigned, or the <select> silently falls back to its first
@@ -213,29 +222,24 @@ export const ZoomControls: Component = () => {
                 type="button"
                 aria-label="Zoom out"
                 title="Zoom out"
-                onClick={stepDown}
+                onClick={() => void apply(step(scale(), -0.1))}
             >
-                −
+                <Icon name="minus" size={16} />
             </button>
             <select
                 ref={selectEl}
-                class="nge-zoom__select"
+                class="nge-select nge-zoom__select"
                 aria-label="Zoom level"
+                title="Zoom level"
                 value={scale().toString()}
                 onChange={(e) => void apply(parseFloat(e.currentTarget.value))}
             >
                 <For each={PRESETS}>
-                    {(p) => (
-                        <option value={p.toString()}>
-                            {Math.round(p * 100)}%
-                        </option>
-                    )}
+                    {(p) => <option value={p.toString()}>{percent(p)}</option>}
                 </For>
                 {/* Allow display of off-preset values without losing them. */}
                 <Show when={!PRESETS.includes(scale() as (typeof PRESETS)[number])}>
-                    <option value={scale().toString()}>
-                        {Math.round(scale() * 100)}%
-                    </option>
+                    <option value={scale().toString()}>{percent(scale())}</option>
                 </Show>
             </select>
             <button
@@ -243,29 +247,92 @@ export const ZoomControls: Component = () => {
                 type="button"
                 aria-label="Zoom in"
                 title="Zoom in"
-                onClick={stepUp}
+                onClick={() => void apply(step(scale(), 0.1))}
             >
-                +
+                <Icon name="plus" size={16} />
             </button>
             <button
-                class="nge-btn"
-                type="button"
-                aria-label="Reset zoom to 100%"
-                title="Reset zoom"
-                onClick={reset}
-            >
-                100%
-            </button>
-            <button
-                class="nge-btn nge-zoom__fit"
+                class="nge-btn nge-btn--icon nge-zoom__fit"
                 type="button"
                 aria-label="Fit page width"
-                aria-pressed={fitMode.fit()}
+                aria-pressed={zoom.fits()}
+                data-active={zoom.fits()}
                 title="Fit page width to the window"
-                onClick={() => fitMode.setFit(!fitMode.fit())}
+                onClick={zoom.toggleFit}
             >
-                Fit
+                <Icon name="fit-width" size={16} />
             </button>
         </div>
+    );
+};
+
+/** View > Zoom: the same sizes, and the page as wide as the window. */
+export const ZoomMenu: Component = () => {
+    const zoom = createZoom();
+    const menu = createMenu();
+    const choose = (act: () => void) => {
+        menu.close();
+        act();
+    };
+    return (
+        <div class="nge-menu-button">
+            <button class="nge-btn" type="button" title="How large the page is" {...menu.trigger}>
+                <Icon name="zoom-in" />
+                <span class="nge-btn__word">Zoom</span>
+                <Chevron />
+            </button>
+            <Show when={menu.open()}>
+                <ul class="nge-menu" {...menu.list}>
+                    <For each={PRESETS}>
+                        {(p) => {
+                            const on = () => !zoom.fits() && percent(zoom.scale()) === percent(p);
+                            return (
+                                <li role="none">
+                                    <button
+                                        role="menuitemradio"
+                                        aria-checked={on()}
+                                        class="nge-menu__item"
+                                        type="button"
+                                        onClick={() => choose(() => void zoom.apply(p))}
+                                    >
+                                        <Tick on={on()} />
+                                        {percent(p)}
+                                    </button>
+                                </li>
+                            );
+                        }}
+                    </For>
+                    <li role="separator" class="nge-menu__separator" />
+                    <li role="none">
+                        <button
+                            role="menuitemcheckbox"
+                            aria-checked={zoom.fits()}
+                            class="nge-menu__item"
+                            type="button"
+                            title="Keep the page as wide as the window"
+                            onClick={() => choose(zoom.toggleFit)}
+                        >
+                            <Tick on={zoom.fits()} />
+                            Page width
+                        </button>
+                    </li>
+                </ul>
+            </Show>
+        </div>
+    );
+};
+
+export const FullSizeButton: Component = () => {
+    const zoom = createZoom();
+    return (
+        <button
+            class="nge-btn"
+            type="button"
+            title="Zoom to 100%"
+            onClick={() => void zoom.apply(1)}
+        >
+            <Icon name="page-size" />
+            <span class="nge-btn__word">100%</span>
+        </button>
     );
 };

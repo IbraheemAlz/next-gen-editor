@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 
 /* Issue #866 — References > Cross-reference: a field that repeats a heading,
  * a figure, a note or a bookmark, brought up to date by F9. `__dispatch` only
@@ -36,8 +36,7 @@ const lines = async (page: Page) => (await documentText(page)).split('\n');
 
 /** Insert a reference at the caret through the menu and the dialog. */
 async function refer(page: Page, type: string, to: string, which: string): Promise<void> {
-    await page.getByRole('button', { name: 'References', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Cross-reference…' }).click();
+    await (await ribbonTool(page, 'References', 'Cross-reference')).click();
     const d = dialog(page);
     await d.getByRole('combobox', { name: 'Reference type' }).selectOption({ label: type });
     await d.getByRole('combobox', { name: 'Insert reference to' }).selectOption({ label: to });
@@ -122,8 +121,7 @@ test('a type the document has none of says so', async ({ page }) => {
     await boot(page);
     await openText(page, 'text');
     await caret(page, 0, 4);
-    await page.getByRole('button', { name: 'References', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Cross-reference…' }).click();
+    await (await ribbonTool(page, 'References', 'Cross-reference')).click();
     await expect(dialog(page).getByText('The document has none yet.')).toBeVisible();
     await expect(dialog(page).getByRole('button', { name: 'Insert' })).toBeDisabled();
     await page.keyboard.press('Escape');

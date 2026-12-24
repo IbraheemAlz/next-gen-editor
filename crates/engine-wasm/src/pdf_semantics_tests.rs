@@ -78,7 +78,7 @@ fn write_tier_a_exports() {
     }
 }
 
-fn engine_with(doc: DocumentTree) -> Engine {
+pub(super) fn engine_with(doc: DocumentTree) -> Engine {
     let mut e = semantics_engine();
     e.undo = UndoStack::new(doc, 100);
     e.selection = Some(SelectionState {
@@ -104,7 +104,7 @@ fn doc_of(blocks: Vec<engine::Block>) -> DocumentTree {
     d
 }
 
-fn export(engine: &Engine, profile: format_pdf::PdfProfile) -> Vec<u8> {
+pub(super) fn export(engine: &Engine, profile: format_pdf::PdfProfile) -> Vec<u8> {
     match engine.do_export_pdf(profile) {
         Event::PdfExported { bytes, .. } => bytes,
         other => panic!("{profile:?}: export failed: {other:?}"),
@@ -112,7 +112,7 @@ fn export(engine: &Engine, profile: format_pdf::PdfProfile) -> Vec<u8> {
 }
 
 /// The PDF as text, packed object streams (a tagged export's) inflated.
-fn pdf_text(pdf: &[u8]) -> String {
+pub(super) fn pdf_text(pdf: &[u8]) -> String {
     format_pdf::test_support::searchable_text(pdf)
 }
 
@@ -122,6 +122,7 @@ fn sample_docs() -> Vec<(&'static str, DocumentTree)> {
         ("links", linked_doc()),
         ("metadata", metadata_doc()),
         ("tagged", tagged_doc()),
+        ("letter", pdf_link_tests::letter()),
     ]
 }
 
@@ -654,10 +655,9 @@ fn tagging_costs_under_fifteen_percent() {
 fn tagging_semantics_come_from_the_model() {
     let doc = tagged_doc();
     let mut out = Vec::new();
-    for b in doc.blocks.iter() {
-        let hidden = doc.hidden_text();
-        pdf_semantics::walk_block_semantics(&doc, &hidden, b, pdf_semantics::Story::Body, &mut out);
-    }
+    let hidden = doc.hidden_text();
+    let body = pdf_semantics::Story::Body;
+    pdf_semantics::walk_story_semantics(&doc, &hidden, &doc.blocks, body, &mut out);
     /* Heading, body, three list items, five table paragraphs (the
     `Continue` cell is skipped), the Arabic paragraph. */
     assert_eq!(out.len(), 11);

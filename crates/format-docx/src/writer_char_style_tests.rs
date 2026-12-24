@@ -299,11 +299,17 @@ fn a_package_made_from_the_model_defines_what_its_runs_name() {
     );
 }
 
-/// A document without any style and without a character style keeps being
-/// saved without a style part.
+/// Issue #932 — a reader gives a package without a style part Word's look
+/// for one: only a document with just that look is saved without the part.
 #[test]
-fn a_plain_document_gets_no_style_part() {
-    let bytes = save_docx(&DocumentTree::from_text("plain")).expect("save");
-    let mut zip = zip::ZipArchive::new(Cursor::new(&bytes[..])).expect("zip");
-    assert!(zip.by_name("word/styles.xml").is_err());
+fn a_document_says_its_look_unless_it_is_the_one_of_a_file_without_styles() {
+    let has_part = |doc: &DocumentTree| {
+        let bytes = save_docx(doc).expect("save");
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes[..])).expect("zip");
+        zip.by_name("word/styles.xml").is_ok()
+    };
+    let mut doc = DocumentTree::from_text("plain");
+    assert!(has_part(&doc));
+    (doc.style_defaults, doc.style_run_defaults) = engine::word_defaults::without_a_styles_part();
+    assert!(!has_part(&doc));
 }

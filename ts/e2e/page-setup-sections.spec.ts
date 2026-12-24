@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, openTab, settle } from './helpers/editor';
+import { boot, openTab, ribbonTool, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { partXml, saveThroughFileMenu } from './helpers/review';
 import { openDocx, p } from './helpers/tables';
@@ -112,8 +112,7 @@ async function caret(page: Page): Promise<{ page: number; x: number; card: [numb
 const dialog = (page: Page): Locator => page.getByRole('dialog', { name: 'Page Setup' });
 
 async function openDialog(page: Page): Promise<Locator> {
-    await openTab(page, 'Layout');
-    await button(page, 'Page setup').click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     await expect(dialog(page)).toBeVisible();
     return dialog(page);
 }

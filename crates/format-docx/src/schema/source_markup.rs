@@ -1518,18 +1518,16 @@ fn with_extra_attrs(regenerated: &str, extra: &[(Vec<u8>, Vec<u8>)]) -> String {
 ///    (it equals the regenerated `<w:b w:val="0"/>`), `<w:rFonts
 ///    w:ascii="Cambria" />` survives without the `w:hAnsi` regeneration
 ///    adds, `<w:u w:val="words"/>` and a patterned `<w:shd>` keep their
-///    spelling. A twin of ANOTHER modeled name folding to the same
-///    non-default value is adopted too (`<w:highlight>` for the
-///    regenerated `<w:shd>` fill), at its own schema rank.
+///    spelling.
 /// 2. A same-name twin with a CHANGED value is not adopted; the
 ///    regenerated element gains the twin's attributes the model does not
 ///    own ([`rpr_attr_is_unowned`]).
 /// 3. A source child of a modeled name the model reads as nothing
-///    (`<w:rFonts w:hint="cs"/>`, `<w:color w:val="auto"/>`, a
-///    `<w:highlight w:val="none"/>`) and that no regenerated child
-///    replaces is re-emitted verbatim at its rank — regeneration never
-///    drops what the source said. `<w:rStyle>` is never resurrected: its
-///    absence is the model's (`char_style`) to decide.
+///    (`<w:rFonts w:hint="cs"/>`, `<w:color w:val="auto"/>`, a `<w:shd
+///    w:val="nil"/>`) and that no regenerated child replaces is re-emitted
+///    verbatim at its rank — regeneration never drops what the source said.
+///    `<w:rStyle>` is never resurrected: its absence is the model's
+///    (`char_style`) to decide.
 ///
 /// Grab-bag children (unmodeled names) are verbatim already and left alone.
 pub fn adopt_source_rpr_children(children: &mut Vec<(u16, String)>, source: &[u8]) {
@@ -1543,7 +1541,7 @@ pub fn adopt_source_rpr_children(children: &mut Vec<(u16, String)>, source: &[u8
         .map(|t| if t.3 { fold_rpr_child(&t.2) } else { None })
         .collect();
     let mut used = vec![false; twins.len()];
-    for (rank, xml) in children.iter_mut() {
+    for (_, xml) in children.iter_mut() {
         let Some((name, _)) = parse_empty_element(xml) else {
             continue;
         };
@@ -1570,21 +1568,6 @@ pub fn adopt_source_rpr_children(children: &mut Vec<(u16, String)>, source: &[u8
                     *xml = with_extra_attrs(xml, &extra);
                 }
             }
-            continue;
-        }
-        if regen == SpanStyle::default() {
-            continue;
-        }
-        if let Some(i) = (0..twins.len()).find(|&i| {
-            !used[i]
-                && twins[i].0 != name
-                && rpr_child_is_modeled(&twins[i].0)
-                && folds[i].as_ref() == Some(&regen)
-        }) && let Ok(s) = std::str::from_utf8(&twins[i].2)
-        {
-            used[i] = true;
-            *xml = s.to_owned();
-            *rank = rpr_child_rank(&twins[i].0);
         }
     }
     let present: Vec<Vec<u8>> = children
@@ -1707,16 +1690,16 @@ mod tests {
     }
 
     /// Issue #249 — rPr adoption is semantic: equal values keep the source
-    /// spelling (even across element names for the background), a changed
-    /// character style is never reverted, a dropped `<w:rStyle>` is never
-    /// resurrected, and children the model reads as nothing survive.
+    /// spelling, a changed character style is never reverted, a dropped
+    /// `<w:rStyle>` is never resurrected, and children the model reads as
+    /// nothing survive.
     #[test]
     fn rpr_adoption_compares_what_the_model_reads() {
-        let src = br#"<w:rPr><w:rStyle w:val="A"/><w:b w:val="1"/><w:highlight w:val="yellow"/><w:color w:val="auto"/></w:rPr>"#;
+        let src = br#"<w:rPr><w:rStyle w:val="A"/><w:b w:val="1"/><w:highlight w:val="Yellow"/><w:color w:val="auto"/></w:rPr>"#;
         let mut ch = children(&[
             r#"<w:rStyle w:val="B"/>"#,
             "<w:b/>",
-            r#"<w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/>"#,
+            r#"<w:highlight w:val="yellow"/>"#,
         ]);
         adopt_source_rpr_children(&mut ch, src);
         let xml: Vec<&str> = ch.iter().map(|(_, x)| x.as_str()).collect();
@@ -1725,7 +1708,7 @@ mod tests {
             [
                 r#"<w:rStyle w:val="B"/>"#,
                 r#"<w:b w:val="1"/>"#,
-                r#"<w:highlight w:val="yellow"/>"#,
+                r#"<w:highlight w:val="Yellow"/>"#,
                 r#"<w:color w:val="auto"/>"#,
             ]
         );

@@ -117,7 +117,7 @@ describe('previewCss (issue #658)', () => {
             }),
         );
         expect(css).toBe(
-            'font-size: 16px; font-weight: 700; font-style: italic; text-decoration: underline; color: #2f5496',
+            'font-size: 16px; font-weight: 700; font-style: italic; text-decoration: underline; --nge-styles-color: #2f5496',
         );
     });
 

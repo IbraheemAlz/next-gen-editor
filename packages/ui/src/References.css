@@ -1,48 +1,4 @@
-/* Issue #866 — the References menu and its dialogs. */
-.nge-refs-menu {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-}
-
-.nge-refs-menu__list {
-    position: absolute;
-    top: calc(100% + 4px);
-    inset-inline-start: 0;
-    z-index: var(--nge-z-popover);
-    min-width: 200px;
-    margin: 0;
-    padding: var(--nge-space-1);
-    list-style: none;
-    background: var(--nge-color-surface);
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-md);
-    box-shadow: var(--nge-shadow-md);
-}
-
-.nge-refs-menu__item {
-    display: block;
-    width: 100%;
-    padding: var(--nge-space-1) var(--nge-space-2);
-    background: none;
-    border: none;
-    border-radius: var(--nge-radius-sm);
-    color: var(--nge-color-text);
-    font: 500 var(--nge-font-size-sm)/1.6 var(--nge-font-ui);
-    text-align: start;
-    cursor: pointer;
-}
-
-.nge-refs-menu__item:hover:not([disabled]),
-.nge-refs-menu__item:focus-visible {
-    background: var(--nge-color-surface-alt);
-}
-
-.nge-refs-menu__item[disabled] {
-    color: var(--nge-color-text-muted);
-    cursor: not-allowed;
-}
-
+/* Issue #866 — the dialogs of captions, references and bookmarks. */
 .nge-refs__field {
     display: grid;
     gap: var(--nge-space-1);

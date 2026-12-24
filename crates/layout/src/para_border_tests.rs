@@ -576,8 +576,7 @@ fn a_forced_break_inside_a_member_keeps_the_boxes_apart_from_the_text() {
     assert_eq!(edges(&pages[0].blocks, 0).len(), 3);
 }
 
-/// The column balance of a continuous section break re-stacks a group: one
-/// box that goes on over the column break.
+/// A group in balanced columns: one box that goes on over the column break.
 #[test]
 fn a_box_goes_on_over_balanced_columns() {
     let mut pag = paginator();

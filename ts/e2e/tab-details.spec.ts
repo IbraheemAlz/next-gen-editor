@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { caretRectAt, client, inCell, openDocx, block, p, tbl } from './helpers/tables';
 
@@ -58,7 +58,7 @@ async function emptyDocument(page: Page): Promise<void> {
     await page.locator(INPUT).focus();
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Backspace');
-    await page.getByRole('button', { name: 'Left to right' }).click();
+    await (await ribbonTool(page, 'Home', 'Left to right')).click();
     await page.locator(INPUT).focus();
     await settle(page);
 }

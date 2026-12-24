@@ -231,7 +231,7 @@ impl Engine {
     /// one undo step; in a story it goes back into its part of `base`
     /// ([`write_story`]). `caret` collapses the selection there; `None` keeps
     /// it (no text moved).
-    fn commit_link_edit(
+    pub(crate) fn commit_link_edit(
         &mut self,
         base: &DocumentTree,
         edited: DocumentTree,
@@ -246,7 +246,7 @@ impl Engine {
             Some(at) => self.settle_live_story(doc, &to_bridge_pos(at.clone())).0,
             None => doc,
         };
-        self.undo.push(doc);
+        self.push_edit(doc);
         if let Some(at) = caret {
             let at = self.with_selection_doc(|d| clamp_pos(d, to_bridge_pos(at)));
             self.caret_affinity = CaretAffinity::default();

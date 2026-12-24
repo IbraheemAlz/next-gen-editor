@@ -17,11 +17,14 @@ import { createEffect, For, Show, onCleanup, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    useDebugSurfaces,
     useEngine,
     type RevisionSnapshot,
 } from '@nge/core';
 import { createDocumentRows, createRowsInFlight } from './documentRows';
+import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
+import { reviewPaneFor } from './reviewPane';
 import { kindLabel, locationLabel, storyLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
 
@@ -42,6 +45,8 @@ function fmtDate(iso: string): string {
 
 export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) => {
     const engine = useEngine();
+    /* Blocks and bytes: nothing a writer reads. */
+    const debugSurfaces = useDebugSurfaces();
     const cmd = createEditorCommands();
     /* Issue #449 - accepting / rejecting a revision is refused by every
        protection mode (the "Accept all" / "Reject all" buttons of
@@ -50,6 +55,8 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
     const revisionGate = protectionGate(state, 'acceptRevision', 'rejectRevision');
     const { rows, error, refresh } = createDocumentRows(engine, 'revisionsSnapshot');
     const deciding = createRowsInFlight<RevisionSnapshot>();
+    const pane = reviewPaneFor(engine);
+    createEffect(() => pane.report('changes', rows()?.length ?? 0));
 
     /* Issue #304 — address the row by its stable `revision_id`, not by
        its range: two wrappers over the same bytes (`<w:moveTo><w:del>`)
@@ -106,7 +113,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                     title="Refresh"
                     onClick={() => void refresh()}
                 >
-                    ⟳
+                    <Icon name="refresh" size={16} />
                 </button>
             </header>
             <Show when={error()}>
@@ -147,7 +154,9 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                                 <span class="nge-tc__story">{label()}</span>
                                             )}
                                         </Show>
-                                        <span class="nge-tc__loc">{locationLabel(rev)}</span>
+                                        <Show when={debugSurfaces}>
+                                            <span class="nge-tc__loc">{locationLabel(rev)}</span>
+                                        </Show>
                                     </span>
                                 </button>
                                 <div class="nge-tc__actions">
@@ -159,7 +168,8 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                         title={revisionGate.title('Accept revision')}
                                         onClick={() => void decide(rev, 'acceptRevision')}
                                     >
-                                        ✓ Accept
+                                        <Icon name="accept" size={16} />
+                                        Accept
                                     </button>
                                     <button
                                         class="nge-btn nge-tc__action nge-tc__action--reject"
@@ -169,7 +179,8 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                         title={revisionGate.title('Reject revision')}
                                         onClick={() => void decide(rev, 'rejectRevision')}
                                     >
-                                        ✗ Reject
+                                        <Icon name="reject" size={16} />
+                                        Reject
                                     </button>
                                 </div>
                             </li>

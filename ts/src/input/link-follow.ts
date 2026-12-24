@@ -16,6 +16,33 @@ const CLICK_SLOP_PX = 4;
 const followKey = (e: MouseEvent | KeyboardEvent): boolean =>
     (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
 
+/** Open an address beside the editor, or take the caret to a bookmark. */
+export async function followLink(
+    client: EngineClient,
+    to: { url: string } | { place: string },
+): Promise<void> {
+    if ('url' in to) {
+        openExternalLink(to.url);
+        return;
+    }
+    await client.dispatch({
+        type: 'GO_TO_PLACE',
+        place: { type: 'BOOKMARK', name: to.place },
+        select: false,
+    });
+}
+
+/** Issue #891 — follow the link the caret is in (Alt+Enter). `explain` is
+ *  called for one that leads nowhere; outside a link nothing happens. The
+ *  engine is asked, so a caret that is still on its way counts. */
+export async function followLinkAtCaret(client: EngineClient, explain: () => void): Promise<void> {
+    const evt = await client.dispatch({ type: 'GET_LINK_CONTEXT' });
+    const to = evt.type === 'LINK_CONTEXT' ? evt.link?.destination : undefined;
+    if (to?.type === 'URL') await followLink(client, to);
+    else if (to?.type === 'PLACE') await followLink(client, { place: to.name });
+    else if (to) explain();
+}
+
 export function attachLinkFollow(
     canvas: HTMLCanvasElement,
     client: EngineClient,
@@ -39,14 +66,8 @@ export function attachLinkFollow(
         if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > CLICK_SLOP_PX) return;
         void leadsTo(toLocal(e))
             .then(async (to) => {
-                if (to?.type === 'URL') openExternalLink(to.url);
-                if (to?.type === 'PLACE') {
-                    await client.dispatch({
-                        type: 'GO_TO_PLACE',
-                        place: { type: 'BOOKMARK', name: to.name },
-                        select: false,
-                    });
-                }
+                if (to?.type === 'URL') await followLink(client, to);
+                if (to?.type === 'PLACE') await followLink(client, { place: to.name });
             })
             .catch(failed);
     };

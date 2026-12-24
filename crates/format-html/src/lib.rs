@@ -42,12 +42,14 @@
 //!   formatting, images and nested boxes).
 
 use engine::html::{
-    CellContent, InlineWriter, OpenLists, TableHtml, escape_attr_into, escape_text_into, list_tag,
-    number_attributes, paragraph_direction, push_attr, push_direction, push_inline, push_table,
-    push_text, safe_link_target,
+    CellContent, InlineWriter, OpenLists, TableHtml, color_to_hex, escape_attr_into,
+    escape_text_into, list_tag, number_attributes, paragraph_direction, push_attr, push_direction,
+    push_inline, push_table, push_text, safe_link_target,
 };
+use engine::text_ground::automatic_text_color;
 use engine::{
-    Block, DocumentTree, InlineKind, InlineObject, Paragraph, ParagraphLink, Table, TextDirection,
+    Block, DocumentTree, InlineKind, InlineObject, Paragraph, ParagraphLink, SpanStyle, Table,
+    TextDirection,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -148,6 +150,8 @@ struct Media<'a> {
     rtl: Cell<bool>,
     /// They stand in a link, and HTML has none in another.
     in_link: Cell<bool>,
+    /// Issue #1019 — the shading of the cell they stand in.
+    ground: Cell<Option<[u8; 4]>>,
 }
 
 impl<'a> Media<'a> {
@@ -163,7 +167,15 @@ impl<'a> Media<'a> {
             markers,
             rtl: Cell::new(rtl),
             in_link: Cell::new(false),
+            ground: Cell::new(None),
         }
+    }
+
+    /// Issue #1019 — the colour text without one has on `fill`, where it is
+    /// another than around it.
+    fn ink_on(&self, fill: Option<[u8; 4]>) -> Option<[u8; 4]> {
+        let ink = automatic_text_color(fill.or(self.ground.get()));
+        (ink != automatic_text_color(self.ground.get())).then_some(ink)
     }
 }
 
@@ -394,6 +406,11 @@ impl InlineWriter for Inline<'_, '_> {
         Some(attributes)
     }
 
+    fn ink(&self, look: &SpanStyle) -> Option<[u8; 4]> {
+        let named = look.resolve_color(self.0.doc.theme.as_deref());
+        named.map_or_else(|| self.0.ink_on(look.fill()), |_| None)
+    }
+
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
         let place = |(name, at): (String, u32)| {
             let mut open = String::from("<a");
@@ -421,6 +438,28 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
                 emit_blocks(&story.body, media, out);
                 out.push_str("</aside>");
             }
+        }
+        /* Issue #950 — a chart, or a drawing without a text: its frame, with
+        its name in it. */
+        InlineKind::Image {
+            rel_id,
+            width_emu,
+            height_emu,
+            ..
+        } if rel_id.is_empty() => {
+            out.push_str("<span role=\"img\"");
+            push_attr(
+                out,
+                "aria-label",
+                &engine::html_object::description(obj, media.doc),
+            );
+            let (w, h) = (emu_to_css_px(*width_emu), emu_to_css_px(*height_emu));
+            out.push_str(&format!(
+                " style=\"display:inline-block;box-sizing:border-box;width:{w}px;height:{h}px;\
+                 border:1px solid #999;overflow:hidden\">"
+            ));
+            engine::html_object::push_shown_text(obj, Some(media.doc), out);
+            out.push_str("</span>");
         }
         /* Issue #188 — the blob lives under the part-resolved media key;
         `rel_id` is only part-local. */
@@ -588,7 +627,17 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
     };
     let mut content = |cell: CellContent<'_>, out: &mut String| {
         media.rtl.set(cell.rtl);
+        let ink = media.ink_on(cell.shading);
+        if let Some(ink) = ink {
+            out.push_str(&format!("<div style=\"color:{}\">", color_to_hex(ink)));
+        }
+        let outside = media.ground.get();
+        media.ground.set(cell.shading.or(outside));
         emit_blocks(cell.blocks, media, out);
+        media.ground.set(outside);
+        if ink.is_some() {
+            out.push_str("</div>");
+        }
     };
     push_table(t, how, &mut content, out);
     media.rtl.set(around);
@@ -1040,6 +1089,40 @@ mod tests {
         );
     }
 
+    /// Issue #950 — a chart is a frame with its name, a shape without a text
+    /// an empty one; neither is a broken picture.
+    #[test]
+    fn a_chart_is_a_frame_with_its_name() {
+        let object = |media_key: Option<&str>| InlineObject {
+            at: 0,
+            kind: InlineKind::Image {
+                rel_id: String::new(),
+                width_emu: 952_500,
+                height_emu: 476_250,
+                media_key: media_key.map(Into::into),
+                framing: Default::default(),
+            },
+            anchor: None,
+            source_xml: None,
+            drawing: None,
+        };
+        let page = |object: InlineObject| {
+            to_html_fragment(&doc_with(vec![Block::Paragraph(Paragraph {
+                text: "\u{FFFC}".into(),
+                inline_objects: vec![object],
+                ..Default::default()
+            })]))
+        };
+        let chart = page(object(Some("word/charts/chart1.xml")));
+        assert!(chart.contains(">Chart</span>"), "{chart}");
+        let shape = page(object(None));
+        assert!(shape.contains("aria-label=\"Drawing\""), "{shape}");
+        for html in [chart, shape] {
+            assert!(html.contains("width:100px;height:50px"), "{html}");
+            assert!(!html.contains("<img") && !html.contains("cid:"), "{html}");
+        }
+    }
+
     #[test]
     fn image_without_media_blob_falls_back_to_cid_pointer() {
         let p = Paragraph {
@@ -1376,12 +1459,12 @@ mod tests {
 
         let html = to_html_fragment(&doc);
         assert!(
-            html.contains("<sup><a role=\"doc-noteref\" href=\"#endnote-7\">1</a></sup>"),
-            "endnotes number from 1 in document order, not the OOXML id: {html}"
+            html.contains("<sup><a role=\"doc-noteref\" href=\"#endnote-7\">i</a></sup>"),
+            "endnotes number from i in document order, not the OOXML id: {html}"
         );
         assert!(
             html.contains(
-                "<section role=\"doc-endnotes\" aria-label=\"Endnotes\"><ol><li id=\"endnote-7\"><sup>1</sup> <p>Endnote text</p></li></ol></section>"
+                "<section role=\"doc-endnotes\" aria-label=\"Endnotes\"><ol><li id=\"endnote-7\"><sup>i</sup> <p>Endnote text</p></li></ol></section>"
             ),
             "got: {html}"
         );
@@ -1515,6 +1598,58 @@ mod tests {
             "the box's own formatting must survive, not just its bare text: {html}"
         );
         assert!(html.contains("</aside>"));
+    }
+
+    /// Issue #1019 — text without a colour is white on a dark cell and black
+    /// again on a light one inside it, as on the page.
+    #[test]
+    fn text_without_a_colour_shows_on_a_dark_cell() {
+        let text = |style: SpanStyle| {
+            Block::Paragraph(Paragraph {
+                text: "x".into(),
+                spans: vec![StyleRun {
+                    start: 0,
+                    end: 1,
+                    style,
+                }],
+                ..Default::default()
+            })
+        };
+        let cell = |shading, blocks| TableCell {
+            blocks,
+            props: CellProperties {
+                shading,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let table = |cells| {
+            Block::Table(Table {
+                rows: vec![TableRow {
+                    cells,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        let filled = |bg_color| SpanStyle {
+            bg_color,
+            ..Default::default()
+        };
+        let (dark, light) = (Some([0, 0, 0, 255]), Some([255, 255, 255, 255]));
+        let inner = table(vec![cell(light, vec![text(SpanStyle::default())])]);
+        let html = to_html_fragment(&doc_with(vec![table(vec![
+            cell(dark, vec![text(filled(light)), inner]),
+            cell(None, vec![text(filled(dark))]),
+        ])]));
+        for part in [
+            "<div style=\"color:#ffffff\">",
+            "<div style=\"color:#000000\">",
+            "color:#000000;background-color:#ffffff;",
+            "color:#ffffff;background-color:#000000;",
+        ] {
+            assert_eq!(html.matches(part).count(), 1, "{part} in {html}");
+        }
     }
 
     #[test]

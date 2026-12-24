@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot } from './helpers/editor';
+import { boot, ribbonTool } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 import { openFile, saveFile } from './helpers/files';
 
@@ -61,7 +61,7 @@ test('text holding U+E000 / U+E001 saves as text beside tracked changes', async 
     await page.keyboard.press('Control+Home');
     await page.keyboard.press('End');
     await page.keyboard.insertText(` ${O}x${C}`);
-    const track = page.getByRole('button', { name: 'Track changes', exact: true });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
     await input.focus();

@@ -398,21 +398,13 @@ export const Ruler: Component<RulerProps> = (props) => {
         if (!range) return;
         switch (d.kind) {
             case 'first-line': {
-                /* First-line indent: positive pt = first-line indent,
-                 * negative pt = hanging indent (engine bakes both into
-                 * the `<w:ind>` block atomically). The other two fields
-                 * (start, end) stay at zero because the ruler does not
-                 * own them — they're driven by the left-indent handle. */
-                const startPt = currentStartPt();
-                /* The pointer's content-pt is relative to the leading
-                 * edge; the first-line delta is (pointer pt - start). */
-                const firstLinePt = d.livePt - startPt;
-                void cmd.setParagraphIndent(startPt, currentEndPt(), firstLinePt);
+                /* The pointer stands in the text area; a first line indents
+                 * from the paragraph's own edge. Left of it: hanging. */
+                void cmd.setParagraphIndent({ firstLinePt: d.livePt - currentStartPt() });
                 break;
             }
             case 'left-indent': {
-                const firstLinePt = currentFirstLinePt();
-                void cmd.setParagraphIndent(d.livePt, currentEndPt(), firstLinePt);
+                void cmd.setParagraphIndent({ startPt: d.livePt });
                 break;
             }
             case 'end-indent': {
@@ -420,10 +412,8 @@ export const Ruler: Component<RulerProps> = (props) => {
                  * LEADING edge; the end indent is the inset from the
                  * TRAILING edge, so `end = contentWidth - livePt`. May be
                  * negative — a trailing-edge outdent into the grey margin
-                 * (Bug B); `d.livePt` is already clamped to the page edge.
-                 * Preserve the start + first-line fields (read-back). */
-                const endPt = contentWidthPt() - d.livePt;
-                void cmd.setParagraphIndent(currentStartPt(), endPt, currentFirstLinePt());
+                 * (Bug B); `d.livePt` is already clamped to the page edge. */
+                void cmd.setParagraphIndent({ endPt: contentWidthPt() - d.livePt });
                 break;
             }
             case 'tab-add': {

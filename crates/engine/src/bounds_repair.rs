@@ -105,6 +105,9 @@ fn repair_size(size: &mut Option<f32>) -> u32 {
 /// A run / mark / style size pair pulled into Word's `1..=1638` pt; the
 /// number of values moved.
 pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
+    /* Issue #852 — no repair, so not counted: an older snapshot holds the
+    run's direction in the grab bag. */
+    style.lift_rtl();
     /* Issue #679 — exhaustive: a new run property does not compile until
     it is classified here. The two sizes and the spacing / scale /
     position are measures. */
@@ -119,6 +122,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         underline: _,
         strike: _,
         bg_color: _,
+        highlight: _,
         font_family: _,
         font_family_cs: _,
         char_style: _,
@@ -127,6 +131,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         vert_align: _,
         vanish: _,
         advanced,
+        rtl: _,
         raw_font_family: _,
         font_theme: _,
         grab_bag: _,
@@ -156,6 +161,29 @@ fn repair_tab_stops(stops: &mut Vec<TabStop>) -> u32 {
         )
         .sum();
     moved.saturating_add(u32::try_from(dropped).unwrap_or(u32::MAX))
+}
+
+/// A list level: the indent and the tab stops its items take from it, the
+/// sizes of its numbers.
+fn repair_list_level(level: &mut crate::numbering::LvlDef) -> u32 {
+    /* Issue #679 — exhaustive (see `repair_span_style_sizes`). The numbers
+    themselves are bounded where they are spelled (`list_count`). */
+    let crate::numbering::LvlDef {
+        ilvl: _,
+        start: _,
+        num_fmt: _,
+        lvl_text: _,
+        lvl_restart: _,
+        is_legal: _,
+        indent,
+        marker_font: _,
+        suffix: _,
+        align: _,
+        tab_stops,
+        marker_style,
+    } = level;
+    let style = marker_style.as_deref_mut();
+    repair_indent(indent) + repair_tab_stops(tab_stops) + style.map_or(0, repair_span_style_sizes)
 }
 
 /// An indent (a paragraph's, a list level's, a stamped list indent):
@@ -319,13 +347,24 @@ fn repair_section(s: &mut SectionProps) -> u32 {
         endnote_props: _,
         page_borders,
         line_numbering,
+        change,
         source_xml: _,
     } = s;
+    /* Issue #967 — a rejected change makes the recorded properties live
+    (one level: they hold no change of their own). */
+    let recorded = match change.as_deref_mut() {
+        Some(change) => {
+            change.before.change = None;
+            repair_section(&mut change.before)
+        }
+        None => 0,
+    };
     /* `page_num.start` is a counter seed the reader takes as any `u32`:
     `PageNumType::number` saturates and `PageNumFormat::render` caps its
     letters (issue #732). The note properties' `num_start` is seeded through
     `.max(1)` and counted with `saturating_add`. */
-    let mut n = border_bounds::repair_page_borders(page_borders)
+    let mut n = recorded
+        + border_bounds::repair_page_borders(page_borders)
         + repair_geometry(geometry)
         + clamp_f32(
             gutter_pt,
@@ -834,7 +873,7 @@ impl DocumentTree {
         /* Issue #679 — a list level's `<w:ind>` is what the marker
         resolver stamps on its paragraphs (`resolved_list_indent`). */
         for level in self.numbering_mut().levels_mut() {
-            n += repair_indent(&mut level.indent);
+            n += repair_list_level(level);
         }
         /* Issue #356 — table styles: every part's paragraph / run
         properties and every border set (`repair_table_style`; the
@@ -1117,23 +1156,26 @@ mod tests {
         });
         let mut level = crate::numbering::LvlDef::default();
         level.indent.end_twips = i32::MAX;
-        doc.numbering_mut().abstract_nums.insert(
-            1,
-            crate::numbering::AbstractNum {
-                id: 1,
-                levels: vec![level],
-            },
-        );
+        level.tab_stops = vec![TabStop {
+            position_pt: f32::NAN,
+            ..Default::default()
+        }];
+        level.marker_style = Some(Box::new(sized(0.0)));
+        doc.numbering_mut()
+            .abstract_nums
+            .insert(1, crate::numbering::AbstractNum::new(1, vec![level]));
         assert!(crate::first_image_beyond_bound(&doc).is_some());
         assert!(crate::first_point_field_beyond_bound(&doc).is_some());
+        assert!(crate::first_font_size_beyond_bound(&doc).is_some());
         let n = doc.repair_bounds();
         /* Picture: width, height, offset, simplePos x, two distances, two
         polygon coordinates (8), two crop edges and the rotation (3); text
         box: width, inset, outline (3); list
         indent: start, hanging (2); table: two grid columns, width, indent,
         table margin, row height, cell width, cell margin (8); line-number
-        distance (1); list level (1). */
-        assert_eq!(n, 26);
+        distance (1); list level: indent, tab stop, the numbers' size (3). */
+        assert_eq!(n, 28);
+        assert_eq!(crate::first_font_size_beyond_bound(&doc), None);
         assert_eq!(crate::first_image_beyond_bound(&doc), None);
         assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
         assert_eq!(doc.repair_bounds(), 0, "idempotent");

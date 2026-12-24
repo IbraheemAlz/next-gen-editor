@@ -66,7 +66,7 @@ fn lay(
         indent_end_px: 0.0,
         first_line_indent_px: 0.0,
         hanging_indent_px: 18.0,
-        marker_text: marker.map(str::to_string),
+        marker_text: marker.map(Into::into),
         px_size_for_marker: PX,
         tab_stops_px: &[],
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
@@ -137,6 +137,7 @@ fn a_symbol_run_draws_the_bullet_its_code_stands_for() {
         &[span(text.len(), Some("symbol"))],
         ShapingDirection::Ltr,
         &[],
+        None,
     );
     assert!(
         (measured - para.lines[0].width).abs() < 0.01,
@@ -213,7 +214,8 @@ fn a_marker_no_face_draws_paints_the_stand_in() {
         let para = lay(&fonts, "item", None, Some(marker), 1000.0);
         let m = para.marker.expect("marker");
         assert_eq!(m.text, marker);
-        m.run.glyphs.iter().map(|g| g.id).collect::<Vec<_>>()
+        let glyphs = m.line.runs.iter().flat_map(|r| &r.glyphs);
+        glyphs.map(|g| g.id).collect::<Vec<_>>()
     };
     assert_eq!(draws("\u{2022}"), vec![latin.glyph_id('\u{2022}').unwrap()]);
     assert_eq!(draws("\u{25AA}"), vec![latin.glyph_id('\u{25AA}').unwrap()]);

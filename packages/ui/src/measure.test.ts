@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { measureLabel, measureText, readMeasure } from './measure';
+import { measureLabel, measureText, readMeasure, typedPoints } from './measure';
 
 describe('measureText', () => {
     it('shows two decimals at most and no trailing zeros', () => {
@@ -39,5 +39,16 @@ describe('readMeasure', () => {
         /* Three equal columns of a 6.5 in text area: 156 pt = 2.1666... in. */
         expect(readMeasure('2.17', 'in', 36, 156)).toBe(156);
         expect(readMeasure('2.18', 'in', 36, 156)).toBeUndefined();
+    });
+});
+
+describe('typedPoints', () => {
+    it('reads the unit, holds the value inside the limits and rounds to twips', () => {
+        expect(typedPoints('0.5', 'in', -1584, 1584)).toBe(36);
+        expect(typedPoints('-0,25', 'in', -1584, 1584)).toBe(-18);
+        expect(typedPoints('99', 'in', -1584, 1584)).toBe(1584);
+        expect(typedPoints('6.33', 'pt', 0, 1584)).toBe(6.35);
+        expect(typedPoints('', 'in', 0, 1584)).toBeUndefined();
+        expect(typedPoints('auto', 'pt', 0, 1584)).toBeUndefined();
     });
 });

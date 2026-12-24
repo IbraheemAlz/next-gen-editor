@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use text_pipeline::SymbolFont;
 
 use crate::numbering::{NumFmt, NumberingDefinitions};
-use crate::{Block, Indent, ListItem, Paragraph};
+use crate::{Block, DateLanguage, DocumentTree, Indent, ListItem, Paragraph};
 
 /// The running counts of one story (module docs).
 #[derive(Debug, Default)]
@@ -105,11 +105,12 @@ const MAX_MARKER_CHARS: usize = 255;
 /// text is literal whole (MS-OI29500 §17.9.17 a); a level with no number
 /// sequence (bullet, `none`) quotes as nothing ([MS-DOC] LVL); a template
 /// that quotes a level BELOW its own is void (MS-OI29500 §17.9.11 c).
+/// `language` is asked only for a number in words (issue #889).
 pub fn render_marker(
     defs: &NumberingDefinitions,
-    num_id: u32,
-    ilvl: u8,
+    ListItem { num_id, ilvl }: ListItem,
     numbers: &[Option<i32>],
+    language: impl Fn() -> DateLanguage,
 ) -> Option<String> {
     let level = defs.level_for(num_id, ilvl)?;
     if level.num_fmt == NumFmt::Bullet {
@@ -145,7 +146,11 @@ pub fn render_marker(
             _ => format,
         };
         let number = numbers.get(usize::from(quoted)).copied().flatten();
-        out.push_str(&format.spell(number.unwrap_or(0)));
+        let language = match format.has_words() {
+            true => language(),
+            false => DateLanguage::default(),
+        };
+        out.push_str(&format.spell(number.unwrap_or(0), language));
     }
     if let Some((end, _)) = out.char_indices().nth(MAX_MARKER_CHARS) {
         out.truncate(end);
@@ -173,8 +178,9 @@ pub fn marker_in_font(font: Option<&str>, marker: String) -> String {
 }
 
 /// Issue #50 — the `(marker, indent)` stamps of a document-ordered sequence
-/// of paragraph list bindings, one pair per input item (`(None, None)` for
-/// a paragraph in no list). Shared by [`resolve_markers_in_place`] (stamps
+/// of paragraphs, one pair each (`(None, None)` for a paragraph in no list).
+/// `language` says what language an item is in
+/// ([`DocumentTree::marker_language`]). Shared by [`resolve_markers_in_place`] (stamps
 /// unconditionally) and `DocumentTree::with_list_markers_refreshed`
 /// (diff-applies, so untouched paragraphs keep their `im::Vector`
 /// structural sharing).
@@ -183,35 +189,77 @@ pub fn marker_in_font(font: Option<&str>, marker: String) -> String {
 /// marker text: that geometry is what separates a visible, indented
 /// list from a bullet glyph painted under the first text glyph. Layout
 /// falls back to it when the paragraph carries no direct indent.
-pub fn compute_markers(
+pub fn compute_markers<'a>(
+    paragraphs: impl IntoIterator<Item = &'a Paragraph>,
+    defs: &NumberingDefinitions,
+    language: impl Fn(&Paragraph) -> DateLanguage,
+) -> Vec<(Option<String>, Option<Indent>)> {
+    let mut counter = ListCounter::default();
+    let stamp = |p: &Paragraph| {
+        let Some(item) = p.list_item else {
+            return (None, None);
+        };
+        let marker = counter
+            .count(defs, item)
+            .and_then(|numbers| render_marker(defs, item, numbers, || language(p)));
+        let level = defs.level_for(item.num_id, item.ilvl);
+        (marker, level.map(|l| l.indent))
+    };
+    paragraphs.into_iter().map(stamp).collect()
+}
+
+/// [`compute_markers`] of bare items, for the tests of how lists count.
+#[cfg(test)]
+pub(crate) fn compute_item_markers(
     items: &[Option<ListItem>],
     defs: &NumberingDefinitions,
 ) -> Vec<(Option<String>, Option<Indent>)> {
-    let mut counter = ListCounter::default();
-    items
-        .iter()
-        .map(|item| {
-            let Some(item) = *item else {
-                return (None, None);
-            };
-            let ListItem { num_id, ilvl } = item;
-            let marker = counter
-                .count(defs, item)
-                .and_then(|numbers| render_marker(defs, num_id, ilvl, numbers));
-            (marker, defs.level_for(num_id, ilvl).map(|l| l.indent))
-        })
-        .collect()
+    let paragraph = |list_item: &Option<ListItem>| Paragraph {
+        list_item: *list_item,
+        ..Paragraph::default()
+    };
+    let paragraphs: Vec<Paragraph> = items.iter().map(paragraph).collect();
+    compute_markers(&paragraphs, defs, |_| DateLanguage::default())
 }
 
 /// Sprint 13 (#12) — stamp [`Paragraph::resolved_marker`] and
 /// `resolved_list_indent` on every paragraph of one story, given in
 /// document order ([`compute_markers`]).
-pub fn resolve_markers_in_place(paragraphs: &mut [&mut Paragraph], defs: &NumberingDefinitions) {
-    let items: Vec<Option<ListItem>> = paragraphs.iter().map(|p| p.list_item).collect();
-    let stamps = compute_markers(&items, defs);
+pub fn resolve_markers_in_place(
+    paragraphs: &mut [&mut Paragraph],
+    defs: &NumberingDefinitions,
+    language: impl Fn(&Paragraph) -> DateLanguage,
+) {
+    let stamps = compute_markers(paragraphs.iter().map(|p| &**p), defs, language);
     for (para, (marker, indent)) in paragraphs.iter_mut().zip(stamps) {
         para.resolved_marker = marker;
         para.resolved_list_indent = indent;
+    }
+}
+
+impl DocumentTree {
+    /// Stamp the items of every story again, text boxes included: the
+    /// definitions changed under them (a session recovered by a build that
+    /// reads more of the file, issue #887), or their numbers are words and
+    /// the styles that say in which language have only been read now (the
+    /// `.docx` reader, issue #889).
+    pub fn restamp_lists(&mut self) {
+        let defs = self.numbering.clone();
+        let read = self.clone();
+        if defs.num_instances.is_empty() {
+            return;
+        }
+        let mut body: Vec<Block> = self.blocks.iter().cloned().collect();
+        let bands = self.headers.values_mut().chain(self.footers.values_mut());
+        let notes = self
+            .footnote_stories
+            .values_mut()
+            .chain(self.endnote_stories.values_mut())
+            .map(|note| &mut note.body);
+        for story in bands.chain(notes).chain([&mut body]) {
+            resolve_story_markers(story, &defs, |p| read.marker_language(p));
+        }
+        self.blocks = body.into_iter().collect();
     }
 }
 
@@ -220,12 +268,16 @@ pub fn resolve_markers_in_place(paragraphs: &mut [&mut Paragraph], defs: &Number
 /// #509). A text box is a story of its own, numbered on its own (issue
 /// #758), exactly as it is when it is edited. The `.docx` reader's call, per
 /// part.
-pub fn resolve_story_markers(blocks: &mut [Block], defs: &NumberingDefinitions) {
+pub fn resolve_story_markers(
+    blocks: &mut [Block],
+    defs: &NumberingDefinitions,
+    language: impl Fn(&Paragraph) -> DateLanguage + Copy,
+) {
     let mut paragraphs = crate::rendered_paragraphs_mut(blocks.iter_mut());
-    resolve_markers_in_place(&mut paragraphs, defs);
+    resolve_markers_in_place(&mut paragraphs, defs, language);
     for object in paragraphs.iter_mut().flat_map(|p| &mut p.inline_objects) {
         for story in object.stories_mut() {
-            resolve_story_markers(&mut story.body, defs);
+            resolve_story_markers(&mut story.body, defs, language);
         }
     }
 }

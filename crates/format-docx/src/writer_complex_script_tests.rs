@@ -327,9 +327,8 @@ fn changing_bold_rewrites_only_the_b_element() {
 }
 
 /// What the model reads as nothing still survives a regeneration:
-/// `<w:rFonts w:hint="cs"/>` (ubiquitous in Arabic documents), `<w:color
-/// w:val="auto"/>`, and a `<w:highlight>` the writer would otherwise
-/// respell as `<w:shd>`.
+/// `<w:rFonts w:hint="cs"/>` (ubiquitous in Arabic documents) and `<w:color
+/// w:val="auto"/>`.
 #[test]
 fn regeneration_keeps_children_the_model_reads_as_nothing() {
     let rpr =

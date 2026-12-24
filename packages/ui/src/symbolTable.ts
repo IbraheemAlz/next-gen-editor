@@ -1,17 +1,18 @@
 /**
- * symbolTable - the characters Insert > Symbol offers, and the search over
- * them (issue #851). Pure, unit-tested.
+ * symbolTable - the characters Insert > Symbol and Insert > Emoji offer, and
+ * the search over them (issues #851 / #863). Pure, unit-tested.
  *
- * The table itself is `symbols.json`. Every character in it is drawn by a
- * face the editor ships, in Latin and in Arabic text: a Rust test
- * (`tools/harness-fonts/tests/symbols.rs`) lays each one out and fails for
- * one that would be invisible in the document.
+ * The tables themselves are `symbols.json` and `emoji.json`. Every character
+ * in them is drawn by a face the editor ships: two Rust tests
+ * (`tools/harness-fonts/tests/{symbols,emoji}.rs`) lay each one out and fail
+ * for one that would be invisible in the document.
  */
-import table from './symbols.json';
+import emoji from './emoji.json';
+import symbols from './symbols.json';
 
 export interface SymbolEntry {
     readonly char: string;
-    /** Hex code point, at least four digits. */
+    /** Its hex code points, each at least four digits, a space between. */
     readonly code: string;
     readonly name: string;
     /** What its button says when the character itself paints nothing. */
@@ -26,6 +27,20 @@ export interface SymbolGroup {
     readonly symbols: readonly SymbolEntry[];
 }
 
+export interface SymbolTable {
+    /** Its own "Recently used" row (`recentSymbols.ts`). */
+    readonly id: string;
+    readonly groups: readonly SymbolGroup[];
+    /** The entry for `char`; `undefined` when it is not offered. */
+    of(char: string): SymbolEntry | undefined;
+    /**
+     * The symbols `query` finds: every word of it starts a word of the name
+     * (or of the further words). `U+20C1`, `20C1` and the character itself
+     * find it too. Names that begin with what was typed come first.
+     */
+    find(query: string): SymbolEntry[];
+}
+
 interface TableRow {
     code: string;
     name: string;
@@ -33,29 +48,17 @@ interface TableRow {
     words?: string;
 }
 
+interface TableFile {
+    groups: { id: string; name: string; symbols: TableRow[] }[];
+}
+
 const entryOf = (row: TableRow): SymbolEntry => ({
-    char: String.fromCodePoint(Number.parseInt(row.code, 16)),
+    char: String.fromCodePoint(...row.code.split(' ').map((code) => Number.parseInt(code, 16))),
     code: row.code,
     name: row.name,
     label: row.label,
     words: row.words,
 });
-
-export const SYMBOL_GROUPS: readonly SymbolGroup[] = table.groups.map((group) => ({
-    id: group.id,
-    name: group.name,
-    symbols: (group.symbols as TableRow[]).map(entryOf),
-}));
-
-const ALL: readonly SymbolEntry[] = SYMBOL_GROUPS.flatMap((group) => group.symbols);
-const BY_CHAR = new Map(ALL.map((entry) => [entry.char, entry]));
-
-/** The table's entry for `char`; `undefined` when it is not offered. */
-export const symbolOf = (char: string): SymbolEntry | undefined => BY_CHAR.get(char);
-
-/** What a symbol's button shows: a combining mark sits on a dotted circle. */
-export const symbolFace = (entry: SymbolEntry): string =>
-    entry.label ?? (/^\p{M}/u.test(entry.char) ? `\u25CC${entry.char}` : entry.char);
 
 /** Letter case, accents, harakat, hamza forms and hyphens do not matter. */
 const wordsOf = (text: string): string[] =>
@@ -66,38 +69,63 @@ const wordsOf = (text: string): string[] =>
         .split(/[\s\u2010-\u2015-]+/u)
         .filter((word) => word !== '');
 
-const SEARCHED = ALL.map((entry) => ({
-    entry,
-    name: wordsOf(entry.name),
-    words: wordsOf(`${entry.name} ${entry.words ?? ''}`),
-}));
-
-/**
- * The symbols `query` finds: every word of it starts a word of the name (or of
- * the further words). `U+20C1`, `20C1` and the character itself find it too.
- * Names that begin with what was typed come first.
- */
-export function findSymbols(query: string): SymbolEntry[] {
-    const typed = query.trim();
-    if (typed === '') return [];
-    const exact = symbolOf(typed);
-    const code = /^(?:u\+)?([0-9a-f]{2,6})$/i.exec(typed)?.[1]?.toUpperCase().padStart(4, '0');
-    const wanted = wordsOf(typed);
-    const starts = (words: readonly string[]) => {
-        const [first] = wanted;
-        return first !== undefined && (words[0]?.startsWith(first) ?? false);
+function symbolTable(id: string, file: TableFile): SymbolTable {
+    const groups = file.groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        symbols: group.symbols.map(entryOf),
+    }));
+    const all: readonly SymbolEntry[] = groups.flatMap((group) => group.symbols);
+    const byChar = new Map(all.map((entry) => [entry.char, entry]));
+    const searched = all.map((entry) => ({
+        entry,
+        name: wordsOf(entry.name),
+        words: wordsOf(`${entry.name} ${entry.words ?? ''}`),
+    }));
+    return {
+        id,
+        groups,
+        of: (char) => byChar.get(char),
+        find(query) {
+            const typed = query.trim();
+            if (typed === '') return [];
+            const exact = byChar.get(typed);
+            const code = /^(?:u\+)?([0-9a-f]{2,6})$/i
+                .exec(typed)?.[1]
+                ?.toUpperCase()
+                .padStart(4, '0');
+            const wanted = wordsOf(typed);
+            const starts = (words: readonly string[]) => {
+                const [first] = wanted;
+                return first !== undefined && (words[0]?.startsWith(first) ?? false);
+            };
+            const found = searched.filter(
+                ({ entry, words }) =>
+                    entry === exact ||
+                    entry.code === code ||
+                    (wanted.length > 0 &&
+                        wanted.every((want) => words.some((word) => word.startsWith(want)))),
+            );
+            const rank = ({ entry, name }: (typeof searched)[number]) =>
+                entry === exact || entry.code === code ? 0 : starts(name) ? 1 : 2;
+            return found.sort((a, b) => rank(a) - rank(b)).map(({ entry }) => entry);
+        },
     };
-    const found = SEARCHED.filter(
-        ({ entry, words }) =>
-            entry === exact ||
-            entry.code === code ||
-            (wanted.length > 0 &&
-                wanted.every((want) => words.some((word) => word.startsWith(want)))),
-    );
-    const rank = ({ entry, name }: (typeof SEARCHED)[number]) =>
-        entry === exact || entry.code === code ? 0 : starts(name) ? 1 : 2;
-    return found.sort((a, b) => rank(a) - rank(b)).map(({ entry }) => entry);
 }
+
+export const SYMBOLS: SymbolTable = symbolTable('symbols', symbols);
+export const EMOJI: SymbolTable = symbolTable('emoji', emoji);
+
+/** What a symbol's button shows: a combining mark sits on a dotted circle. */
+export const symbolFace = (entry: SymbolEntry): string =>
+    entry.label ?? (/^\p{M}/u.test(entry.char) ? `\u25CC${entry.char}` : entry.char);
+
+/** `U+20C1`, or `U+2764 U+FE0F` for a character of several. */
+export const symbolCode = (entry: SymbolEntry): string =>
+    entry.code
+        .split(' ')
+        .map((code) => `U+${code}`)
+        .join(' ');
 
 /** Symbols on one row of the picker. */
 export const SYMBOL_COLUMNS = 10;

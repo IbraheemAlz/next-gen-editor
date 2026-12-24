@@ -40,10 +40,11 @@
 
 use crate::Vector;
 use crate::captions::sequence_name;
+use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
-    Block, BlockPath, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph, PathStep,
-    SourceMarkup, StoryRef, TextEdit,
+    Block, BlockPath, DateCalendar, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph,
+    PathStep, SourceMarkup, StoryRef, TextEdit,
 };
 
 /* ================================================================
@@ -251,6 +252,8 @@ pub enum TypedField {
     NumPages,
     Date {
         picture: Option<String>,
+        /// Issue #827 — the calendar its switch asks for.
+        calendar: DateCalendar,
     },
     Time {
         picture: Option<String>,
@@ -439,17 +442,26 @@ impl Field {
         match ins.keyword.as_str() {
             "PAGE" => TypedField::Page,
             "NUMPAGES" => TypedField::NumPages,
-            /* Issue #782 — another CALENDAR (`\h` Hijri / Lunar, `\u`
-            Um-al-Qura, `\s` Saka Era): not one the engine can evaluate
-            (issue #827), and the Gregorian date is not its result.
-            The cached result stands, as for any unknown kind. */
-            "DATE" | "TIME" if ["h", "s", "u"].iter().any(|s| ins.has_switch(s)) => {
+            /* Issue #827 — a calendar switch belongs to DATE, one of them
+            to one field. What another combination shows is not known: the
+            cached result stands, as for any unknown kind. */
+            "DATE" | "TIME"
+                if DateCalendar::BY_SWITCH
+                    .iter()
+                    .filter(|(s, _)| ins.has_switch(s))
+                    .count()
+                    > usize::from(ins.keyword == "DATE") =>
+            {
                 TypedField::Other {
                     keyword: ins.keyword,
                 }
             }
             "DATE" => TypedField::Date {
                 picture: ins.switch_arg("@").map(str::to_string),
+                calendar: DateCalendar::BY_SWITCH
+                    .iter()
+                    .find(|(s, _)| ins.has_switch(s))
+                    .map_or(DateCalendar::Gregorian, |(_, c)| *c),
             },
             "TIME" => TypedField::Time {
                 picture: ins.switch_arg("@").map(str::to_string),
@@ -520,18 +532,49 @@ impl TypedField {
             /* Issue #695 — `None` when the picture needs an input the
             environment lacks (a DATE picture with seconds and no clock):
             the cached result stands rather than a half-rendered one. */
-            TypedField::Date { picture } => {
-                render_date_time_picture(picture.as_deref().unwrap_or("M/d/yyyy"), env)
+            TypedField::Date { picture, calendar } => {
+                let picture = picture.as_deref().unwrap_or("M/d/yyyy");
+                let unknown = match env.language.tag() {
+                    /* In Hebrew text `\h` is the Hebrew calendar (ECMA-376
+                    §17.16.5.13). */
+                    "he" => *calendar == DateCalendar::Hijri,
+                    /* Word writes the weekdays of these calendars in a
+                    spelling of its own (`AlKhamis`, `Bruhaspathivara`), of
+                    which the standard shows three. */
+                    "en" => *calendar != DateCalendar::Gregorian && names_a_weekday(picture),
+                    _ => false,
+                };
+                (!unknown)
+                    .then(|| render_date_time_picture(picture, *calendar, env))
+                    .flatten()
             }
-            TypedField::Time { picture } => {
-                render_date_time_picture(picture.as_deref().unwrap_or("h:mm am/pm"), env)
-            }
+            TypedField::Time { picture } => render_date_time_picture(
+                picture.as_deref().unwrap_or("h:mm am/pm"),
+                DateCalendar::Gregorian,
+                env,
+            ),
             TypedField::FileName { .. } => env.document_name.clone(),
             TypedField::Author => env.author.clone(),
             /* The TOC result is regenerated structurally (several
             paragraphs), never as a string — see `crate::toc`. */
             TypedField::Toc { .. } | TypedField::Other { .. } => None,
         }
+    }
+}
+
+/// The markup around a result of `instruction`, every run marked `<w:rtl/>`.
+fn right_to_left_code(instruction: &str) -> crate::FieldSource {
+    let run = |content: &str| format!("<w:r><w:rPr><w:rtl/></w:rPr>{content}</w:r>");
+    let mark = |kind: &str| run(&format!("<w:fldChar w:fldCharType=\"{kind}\"/>"));
+    let mut code = String::from("<w:instrText xml:space=\"preserve\">");
+    crate::html::escape_text_into(instruction, &mut code);
+    code.push_str("</w:instrText>");
+    crate::FieldSource {
+        instruction: instruction.to_string(),
+        open: [mark("begin"), run(&code), mark("separate")]
+            .concat()
+            .into_bytes(),
+        close: mark("end").into_bytes(),
     }
 }
 
@@ -620,7 +663,8 @@ pub struct FieldEnv {
     /// Issue #782 — the language DATE / TIME write their names in. A
     /// property of the FIELD, not of the document: every caller sets it
     /// per field ([`Self::with_language`], from
-    /// [`crate::StyleCascade::field_language`]).
+    /// [`crate::StyleCascade::field_language`]). Until then it is the
+    /// document's, which a page number in words is written in (issue #889).
     pub language: DateLanguage,
 }
 
@@ -655,12 +699,14 @@ pub(crate) fn weekday_of(year: i32, month: u32, day: u32) -> Option<usize> {
 
 /// One item of the date-time picture language.
 #[derive(Clone, Copy)]
-pub(crate) enum PictureItem {
-    /// `d` / `dd` / `ddd` / `dddd`, `M` / `MM` / `MMM` / `MMMM`.
+enum PictureItem {
+    /// `d` / `dd` / `ddd` / `dddd` (or `D`), `M` / `MM` / `MMM` / `MMMM`.
     Day(u8),
     Month(u8),
-    /// `yy` / `yyyy`.
+    /// `yy` / `yyyy` (or `Y`, `B`).
     Year(u8),
+    /// `bb` / `bbbb`: the year of the Buddhist era.
+    BuddhistYear(u8),
     /// `H` / `HH` (24-hour), `h` / `hh` (12-hour).
     Hour24(u8),
     Hour12(u8),
@@ -670,12 +716,15 @@ pub(crate) enum PictureItem {
     Second(u8),
     /// `am/pm` (`false`) / `AM/PM` (`true`).
     AmPm(bool),
+    /// An era or a Japanese numeral (`e`, `E`, `g`, `G`, `n`, `O`, `A`),
+    /// which the engine does not know.
+    EastAsian,
 }
 
 /// The picture item spelled at the start of `rest` and its byte length,
 /// longest first. Case-sensitive per Word: `M` = month, `m` = minute,
-/// `H` = 24-hour, `h` = 12-hour.
-pub(crate) fn picture_item(rest: &str) -> Option<(PictureItem, usize)> {
+/// `H` = 24-hour, `h` = 12-hour; a day and a year have either case.
+fn picture_item(rest: &str) -> Option<(PictureItem, usize)> {
     if rest.starts_with("am/pm") {
         return Some((PictureItem::AmPm(false), 5));
     }
@@ -685,26 +734,62 @@ pub(crate) fn picture_item(rest: &str) -> Option<(PictureItem, usize)> {
     let first = *rest.as_bytes().first()?;
     let run = rest.bytes().take_while(|&b| b == first).count();
     let (item, len) = match first {
-        b'd' => (PictureItem::Day(run.min(4) as u8), run.min(4)),
+        b'd' | b'D' => (PictureItem::Day(run.min(4) as u8), run.min(4)),
         b'M' => (PictureItem::Month(run.min(4) as u8), run.min(4)),
-        b'y' if run >= 4 => (PictureItem::Year(4), 4),
-        b'y' if run >= 2 => (PictureItem::Year(2), 2),
+        b'y' | b'Y' | b'B' if run >= 4 => (PictureItem::Year(4), 4),
+        b'y' | b'Y' => (PictureItem::Year(2), run.min(2)),
+        b'B' if run >= 2 => (PictureItem::Year(2), 2),
+        b'b' if run >= 4 => (PictureItem::BuddhistYear(4), 4),
+        b'b' if run >= 2 => (PictureItem::BuddhistYear(2), 2),
         b'H' => (PictureItem::Hour24(run.min(2) as u8), run.min(2)),
         b'h' => (PictureItem::Hour12(run.min(2) as u8), run.min(2)),
         b'm' => (PictureItem::Minute(run.min(2) as u8), run.min(2)),
         b's' => (PictureItem::Second(run.min(2) as u8), run.min(2)),
+        b'e' | b'E' | b'g' | b'G' | b'n' | b'O' | b'A' => (PictureItem::EastAsian, 1),
         _ => return None,
     };
     Some((item, len))
+}
+
+/// A picture, piece by piece.
+enum PicturePiece<'a> {
+    Item(PictureItem),
+    /// Written as it is: text in single quotes (an unterminated quote runs to
+    /// the end) and every character that starts no item.
+    Text(&'a str),
+}
+
+fn picture_pieces(picture: &str) -> impl Iterator<Item = PicturePiece<'_>> {
+    let mut rest = picture;
+    std::iter::from_fn(move || {
+        let ch = rest.chars().next()?;
+        if ch == '\'' {
+            let body = &rest[1..];
+            let close = body.find('\'').unwrap_or(body.len());
+            rest = body.get(close + 1..).unwrap_or("");
+            return Some(PicturePiece::Text(&body[..close]));
+        }
+        let (piece, len) = match picture_item(rest) {
+            Some((item, len)) => (PicturePiece::Item(item), len),
+            None => (PicturePiece::Text(&rest[..ch.len_utf8()]), ch.len_utf8()),
+        };
+        rest = &rest[len..];
+        Some(piece)
+    })
+}
+
+fn names_a_weekday(picture: &str) -> bool {
+    picture_pieces(picture).any(|p| matches!(p, PicturePiece::Item(PictureItem::Day(3 | 4))))
 }
 
 /// Render a date/time through Word's date-time picture language
 /// (ECMA-376 §17.16.4.1, the `\@` switch) — issue #695:
 ///
 /// - `d` / `dd` day of the month (`dd` zero-padded), `ddd` / `dddd` the
-///   weekday's abbreviated / full name;
+///   weekday's abbreviated / full name (`D` the same);
 /// - `M` / `MM` month number, `MMM` / `MMMM` its abbreviated / full name;
-/// - `yy` / `yyyy` two- / four-digit year;
+/// - `yy` / `yyyy` two- / four-digit year (`y`, `Y` and `BB` the same), `bb` /
+///   `bbbb` the year of the Buddhist era;
 /// - `h` / `hh` 12-hour, `H` / `HH` 24-hour clock, `m` / `mm` minutes,
 ///   `s` / `ss` seconds, `am/pm` / `AM/PM` the meridiem in that case;
 /// - text in single quotes is literal (`d 'de' MMMM`; an unterminated
@@ -712,14 +797,22 @@ pub(crate) fn picture_item(rest: &str) -> Option<(PictureItem, usize)> {
 ///
 /// Longest match at each position (`ddddd` = weekday + day). Date items
 /// need `env.date`, clock items `env.clock`, seconds `env.second`: `None`
-/// when a picture uses an item whose input is absent — the caller then
-/// keeps the cached result instead of writing a half-rendered one. Names
-/// and the meridiem are written in `env.language` (issue #782); digits are
-/// ASCII in every language ([`crate::date_language`]).
-pub fn render_date_time_picture(picture: &str, env: &FieldEnv) -> Option<String> {
-    let (date, clock, second) = (env.date, env.clock, env.second);
+/// when a picture uses an item whose input is absent, or one the engine does
+/// not know (an East Asian era) — the caller then keeps the cached result
+/// instead of writing a half-rendered one. The day, the month and the year
+/// are those of `calendar` (issue #827). Names and the meridiem are written
+/// in `env.language` (issue #782); digits are ASCII in every language
+/// ([`crate::date_language`]).
+pub fn render_date_time_picture(
+    picture: &str,
+    calendar: DateCalendar,
+    env: &FieldEnv,
+) -> Option<String> {
+    let (clock, second) = (env.clock, env.second);
+    let date = env.date.and_then(|d| calendar.date(d));
+    let with_day =
+        picture_pieces(picture).any(|p| matches!(p, PicturePiece::Item(PictureItem::Day(1 | 2))));
     let mut out = String::with_capacity(picture.len() + 8);
-    let mut rest = picture;
     let h12 = |h: u32| -> u32 {
         let r = h % 12;
         if r == 0 { 12 } else { r }
@@ -731,45 +824,37 @@ pub fn render_date_time_picture(picture: &str, env: &FieldEnv) -> Option<String>
             v.to_string()
         }
     };
-    while let Some(ch) = rest.chars().next() {
-        if ch == '\'' {
-            let body = &rest[1..];
-            let close = body.find('\'').unwrap_or(body.len());
-            out.push_str(&body[..close]);
-            rest = body.get(close + 1..).unwrap_or("");
-            continue;
-        }
-        let Some((item, len)) = picture_item(rest) else {
-            out.push(ch);
-            rest = &rest[ch.len_utf8()..];
-            continue;
+    let year = |y: i32, width: u8| match width {
+        4 => format!("{y:04}"),
+        _ => format!("{:02}", y.rem_euclid(100)),
+    };
+    for piece in picture_pieces(picture) {
+        let item = match piece {
+            PicturePiece::Item(item) => item,
+            PicturePiece::Text(text) => {
+                out.push_str(text);
+                continue;
+            }
         };
-        rest = &rest[len..];
         match item {
+            PictureItem::Day(n @ (1 | 2)) => out.push_str(&pad(date?.2, n)),
             PictureItem::Day(n) => {
-                let (y, m, d) = date?;
-                match n {
-                    1 | 2 => out.push_str(&pad(d, n)),
-                    _ => {
-                        let day = weekday_of(y, m, d)?;
-                        out.push_str(env.language.weekday_name(day, n == 3)?);
-                    }
-                }
+                let (y, m, d) = env.date?;
+                let day = weekday_of(y, m, d)?;
+                out.push_str(env.language.weekday_name(day, n == 3)?);
             }
+            PictureItem::Month(n @ (1 | 2)) => out.push_str(&pad(date?.1, n)),
             PictureItem::Month(n) => {
-                let (_, m, _) = date?;
-                match n {
-                    1 | 2 => out.push_str(&pad(m, n)),
-                    _ => out.push_str(env.language.month_name(m, n == 3)?),
-                }
+                let form = match (n, with_day) {
+                    (3, _) => MonthForm::Short,
+                    (_, true) => MonthForm::WithDay,
+                    (_, false) => MonthForm::Alone,
+                };
+                out.push_str(calendar.month_name(date?.1, env.language, form)?);
             }
-            PictureItem::Year(n) => {
-                let (y, _, _) = date?;
-                if n == 4 {
-                    out.push_str(&format!("{y:04}"));
-                } else {
-                    out.push_str(&format!("{:02}", y.rem_euclid(100)));
-                }
+            PictureItem::Year(n) => out.push_str(&year(date?.0, n)),
+            PictureItem::BuddhistYear(n) => {
+                out.push_str(&year(env.date?.0.saturating_add(543), n));
             }
             PictureItem::Hour24(n) => out.push_str(&pad(clock?.0, n)),
             PictureItem::Hour12(n) => out.push_str(&pad(h12(clock?.0), n)),
@@ -778,6 +863,7 @@ pub fn render_date_time_picture(picture: &str, env: &FieldEnv) -> Option<String>
             PictureItem::AmPm(upper) => {
                 out.push_str(env.language.meridiem(clock?.0 >= 12, upper));
             }
+            PictureItem::EastAsian => return None,
         }
     }
     Some(out)
@@ -1073,7 +1159,32 @@ impl DocumentTree {
         })?;
         let mut next = self.clone();
         next.blocks = blocks;
-        Some(next)
+        Some(next.with_field_code_spelled(&at.path, index))
+    }
+
+    /// Issue #827 — the code of a field made or changed here is saved as Word
+    /// writes one: in right-to-left text its runs say `<w:rtl/>`. A result
+    /// Word updates takes the formatting of the code, and that is what makes
+    /// the names of a date come from `w:lang w:bidi`.
+    pub(crate) fn with_field_code_spelled(mut self, path: &BlockPath, index: usize) -> Self {
+        let right_to_left = self.paragraph_at_path(path).is_some_and(|p| {
+            p.fields.get(index).is_some_and(|f| {
+                f.span.is_none()
+                    && !f
+                        .source
+                        .as_ref()
+                        .is_some_and(|s| s.is_current(&f.instruction))
+                    && self.field_language(p, f).is_right_to_left()
+            })
+        });
+        if right_to_left {
+            crate::mutate_paragraph_in_top(&mut self.blocks, path, |p| {
+                if let Some(f) = p.fields.get_mut(index) {
+                    f.source = Some(Box::new(right_to_left_code(&f.instruction)));
+                }
+            });
+        }
+        self
     }
 
     /// Index-addressed variant of [`Self::set_field_instruction`] for
@@ -1097,7 +1208,7 @@ impl DocumentTree {
         })?;
         let mut next = self.clone();
         next.blocks = blocks;
-        Some(next)
+        Some(next.with_field_code_spelled(path, index))
     }
 
     /// The positional update pass. Visits every field site in document
@@ -1469,6 +1580,10 @@ fn map_block(block: &Block, f: &impl Fn(&Paragraph) -> Paragraph, depth: u32) ->
 mod tests {
     use super::*;
 
+    fn render_date_time_picture(picture: &str, env: &FieldEnv) -> Option<String> {
+        super::render_date_time_picture(picture, DateCalendar::Gregorian, env)
+    }
+
     fn field(start: u32, end: u32, instr: &str) -> Field {
         Field {
             start,
@@ -1521,7 +1636,8 @@ mod tests {
         assert_eq!(
             field(0, 1, "DATE \\@ \"yyyy\"").typed(),
             TypedField::Date {
-                picture: Some("yyyy".into())
+                picture: Some("yyyy".into()),
+                calendar: DateCalendar::Gregorian,
             }
         );
         assert_eq!(
@@ -1672,7 +1788,10 @@ mod tests {
             /* Year. */
             ("yy", jul, night, "26"),
             ("yyyy", jul, night, "2026"),
-            ("y", jul, night, "y"),
+            ("y", jul, night, "26"),
+            ("D MMMM YYYY", nov, night, "27 November 2026"),
+            ("BB / BBBB", nov, night, "26 / 2026"),
+            ("bb / bbbb", nov, night, "69 / 2569"),
             /* Hours (12 / 24), minutes, seconds, meridiem. */
             ("h", jul, noon, "1"),
             ("hh", jul, noon, "01"),
