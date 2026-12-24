@@ -102,6 +102,15 @@ describe('recoveryNotices (#315)', () => {
         expect(many[0]?.detail).toContain('3 recent changes ');
     });
 
+    it('change-lost (#98): only for a positive count, pluralised', () => {
+        expect(kinds(report({ lostCommands: 0, rescuedCommands: 12 }))).toEqual([]);
+        const [one] = recoveryNotices(report({ lostCommands: 1 }));
+        expect(one).toMatchObject({ kind: 'change-lost', title: 'Your last change was lost' });
+        expect(one?.detail).toContain('before it had made it, ');
+        const [many] = recoveryNotices(report({ lostCommands: 3 }));
+        expect(many?.title).toBe('Your last 3 changes were lost');
+    });
+
     it('bounds-repaired (#503): only for a positive count, pluralised, says what was clamped', () => {
         expect(kinds(report({ boundsRepaired: 0 }))).toEqual([]);
         const one = recoveryNotices(report({ boundsRepaired: 1 }));
@@ -167,6 +176,7 @@ describe('recoveryNotices (#315)', () => {
                 tailDropped: true,
                 packageLost: true,
                 journalGap: 2,
+                lostCommands: 1,
                 refusedCommands: 1,
                 layoutDependentCommands: 2,
                 boundsRepaired: 4,
@@ -185,6 +195,7 @@ describe('recoveryNotices (#315)', () => {
             'tail-dropped',
             'package-lost',
             'journal-gap',
+            'change-lost',
             'commands-refused',
             'layout-dependent',
             'bounds-repaired',
@@ -203,6 +214,7 @@ describe('recoveryNotices (#315)', () => {
         ['tailDropped', { tailDropped: true }],
         ['packageLost', { packageLost: true }],
         ['journalGap', { journalGap: 1 }],
+        ['lostCommands', { lostCommands: 1 }],
         ['boundsRepaired', { boundsRepaired: 1 }],
         ['refusedCommands', { refusedCommands: 1 }],
         ['layoutDependentCommands', { layoutDependentCommands: 1 }],

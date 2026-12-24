@@ -133,14 +133,16 @@ export async function snapshotted(page: Page): Promise<void> {
 }
 
 /** Makes the next `count` rows the worker writes into `stores` fail, as they do
- *  on a full or broken disk. Answers how many it has tried to write since. */
+ *  on a full or broken disk. Answers how many it has tried to write since. `by`:
+ *  somebody else than the worker (the page writes its own rows when it must). */
 export async function failWrites(
     page: Page,
     stores: ('commands' | 'snapshots')[],
     count = Number.MAX_SAFE_INTEGER,
+    by?: Page,
 ): Promise<() => Promise<number>> {
-    const worker = await engineWorker(page);
-    await worker.evaluate(
+    const writer = by ?? (await engineWorker(page));
+    await writer.evaluate(
         ({ stores, count }) => {
             const g = globalThis as any;
             g.__failing = { stores, count, tried: 0 };
@@ -158,7 +160,7 @@ export async function failWrites(
         },
         { stores, count },
     );
-    return () => worker.evaluate(() => (globalThis as any).__failing.tried as number);
+    return () => writer.evaluate(() => (globalThis as any).__failing.tried as number);
 }
 
 /** `boot`, with a log that never gets a snapshot: a recovery replays every

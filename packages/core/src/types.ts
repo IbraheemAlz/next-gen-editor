@@ -412,6 +412,13 @@ export interface RecoveryReport {
      *  never written (the journal failed): the recovery could not replay
      *  them. Absent / `0` = none. */
     journalGap?: number;
+    /** Issue #98 - commands the browser's storage did not have yet when the
+     *  engine crashed: the page still had them. Absent / `0` = none. */
+    rescuedCommands?: number;
+    /** Issue #98 - changes to the document that are gone: the one the engine
+     *  crashed in, and what could not be repeated behind it. Absent / `0` =
+     *  none. */
+    lostCommands?: number;
     /** Issue #503 - values in the restored snapshot outside Word's
      *  font-size / page / paragraph limits that the restore clamped into
      *  them; issues #686 / #679 - plus the byte offsets it repaired

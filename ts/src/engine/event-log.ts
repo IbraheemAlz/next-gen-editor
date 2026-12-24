@@ -612,6 +612,9 @@ export async function appendCommand(seq: number, cmd: Command): Promise<void> {
     const tx = db.transaction('commands', 'readwrite');
     const row: CommandRow = { seq, cmd, at: Date.now() };
     tx.objectStore('commands').put(row);
+    /* Issue #98 - it needs nothing more from this thread, which may be dead (or
+       busy) before the browser would have asked. */
+    tx.commit();
     await txDone(tx);
 }
 
