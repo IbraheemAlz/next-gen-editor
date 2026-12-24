@@ -68,7 +68,7 @@ use crate::stories::{StoryRef, StoryRoot};
 use crate::words::{WordClass, word_units};
 use crate::{
     Block, BlockPath, DocumentTree, Field, HiddenText, InlineKind, NoteKind, Paragraph, PathStep,
-    Table, resolve_cell_layer,
+    Table, resolve_cell_layer, visible_pieces,
 };
 
 /// What to look for, and how strictly (module docs).
@@ -349,14 +349,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The hidden bytes of the paragraph at `path` of the story `at`.
-    pub(crate) fn hidden_at(&self, at: &StoryRef, path: &BlockPath) -> Vec<(u32, u32)> {
-        let find = || {
-            let blocks = self.doc.blocks_of(at)?;
-            let (p, _) = blocks.paragraph(&path.steps)?;
-            Some(self.hidden_in(Some(blocks), &path.steps, p))
-        };
-        find().unwrap_or_default()
+    /// The paragraph at `path` of the story `at`.
+    pub fn paragraph(&self, at: &StoryRef, path: &BlockPath) -> Option<SeenParagraph<'a>> {
+        let blocks = self.doc.blocks_of(at)?;
+        let (p, _) = blocks.paragraph(&path.steps)?;
+        let hidden = self.hidden_in(Some(blocks), &path.steps, p);
+        Some(SeenParagraph::new(p, hidden))
     }
 
     /// The hidden bytes of `p`, the paragraph at `path` of a story with
@@ -375,37 +373,64 @@ impl<'a> Reader<'a> {
             });
         self.hidden.in_table_cell(layer.as_ref()).ranges(p)
     }
+}
 
-    /// Bytes `[start, end)` of the paragraph at `path` of the story `at` as
-    /// one line of the results list ([`FoundContext`]).
-    pub fn context(
-        &self,
-        at: &StoryRef,
-        path: &BlockPath,
-        start: u32,
-        end: u32,
-    ) -> Option<FoundContext> {
-        let p = self.doc.paragraph_in(at, path)?;
-        let gone = unseen_ranges(p, self.hidden_at(at, path));
-        Some(found_context(p, &gone, start, end))
+/// One paragraph as the reader of its document sees it.
+pub struct SeenParagraph<'a> {
+    pub paragraph: &'a Paragraph,
+    pub(crate) hidden: Vec<(u32, u32)>,
+    /// The hidden and the tracked-deleted bytes: sorted, disjoint.
+    gone: Vec<(u32, u32)>,
+}
+
+impl<'a> SeenParagraph<'a> {
+    fn new(paragraph: &'a Paragraph, hidden: Vec<(u32, u32)>) -> Self {
+        let mut gone = removed_ranges(paragraph);
+        if !hidden.is_empty() {
+            gone.extend(&hidden);
+            gone.sort_unstable();
+            merge_touching(&mut gone);
+        }
+        Self {
+            paragraph,
+            hidden,
+            gone,
+        }
     }
 
-    /// Bytes `[start, end)` of the paragraph at `path` of the story `at` as
-    /// a search box takes them: what a match may contain, on one line, plain
-    /// spaces only, so searching for it finds it. `None` when nothing is
-    /// left, or when it holds something no match may contain (an object, a
-    /// page break).
+    /// What is seen of bytes `[start, end)`.
+    pub fn text(&self, start: u32, end: u32) -> Cow<'a, str> {
+        let text = |(s, e): (u32, u32)| {
+            self.paragraph
+                .text
+                .get(s as usize..e as usize)
+                .unwrap_or_default()
+        };
+        match visible_pieces(&self.gone, start, end).as_slice() {
+            [piece] => text(*piece).into(),
+            pieces => pieces.iter().map(|p| text(*p)).collect::<String>().into(),
+        }
+    }
+
+    /// Bytes `[start, end)` with the text around them, on one line: what is
+    /// not text (objects, what is not seen, invisible characters) left out,
+    /// a break or a tab as a space, `…` where the paragraph goes on.
+    pub fn context(&self, start: u32, end: u32) -> FoundContext {
+        found_context(self.paragraph, &self.gone, start, end)
+    }
+
+    /// Bytes `[start, end)` as a search box takes them: what a match may
+    /// contain, on one line, plain spaces only, so searching for it finds
+    /// it. `None` when nothing is left, or when it holds something no match
+    /// may contain (an object, a page break). `doc`: the paragraph's.
     pub fn seed(
         &self,
-        at: &StoryRef,
-        path: &BlockPath,
+        doc: &DocumentTree,
         start: u32,
         end: u32,
         view: &FindView,
     ) -> Option<String> {
-        let p = self.doc.paragraph_in(at, path)?;
-        let gone = unseen_ranges(p, self.hidden_at(at, path));
-        find_seed(&ReadText::of(self.doc, p, view, &gone), start, end)
+        find_seed(&ReadText::of(doc, self, view), start, end)
     }
 }
 
@@ -432,18 +457,13 @@ impl<'a> Finder<'a> {
     /// The matches in the paragraph at `path` of the story `at`, as byte
     /// ranges of its text, in order.
     pub fn matches_at(&mut self, at: &StoryRef, path: &BlockPath) -> Vec<(u32, u32)> {
-        let Some(p) = self.reader.doc.paragraph_in(at, path) else {
-            return Vec::new();
-        };
-        let hidden = self.reader.hidden_at(at, path);
-        self.matches_in(p, hidden)
+        let seen = self.reader.paragraph(at, path);
+        seen.map(|p| self.matches_in(&p)).unwrap_or_default()
     }
 
-    /// The matches in `p`, whose bytes `hidden` are.
-    fn matches_in(&mut self, p: &Paragraph, hidden: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
-        let gone = unseen_ranges(p, hidden);
-        let read = ReadText::of(self.reader.doc, p, self.view, &gone);
-        self.matcher.search_paragraph(p, &read)
+    fn matches_in(&mut self, p: &SeenParagraph<'_>) -> Vec<(u32, u32)> {
+        let read = ReadText::of(self.reader.doc, p, self.view);
+        self.matcher.search_paragraph(p.paragraph, &read)
     }
 }
 
@@ -463,26 +483,28 @@ impl Search<'_> {
             .filter(|_| reader.hidden.reads_tables())
             .and_then(|at| reader.doc.blocks_of(at));
         crate::visit_rendered_paragraphs(blocks, &mut steps, 0, &mut |path, p| {
-            let hidden = reader.hidden_in(own, path, p);
-            self.paragraph(story, &mut index, path, p, hidden);
+            let p = SeenParagraph::new(p, reader.hidden_in(own, path, p));
+            self.paragraph(story, &mut index, path, &p);
         });
     }
 
     /// Search one paragraph and the text boxes anchored in it: a box's
-    /// matches come where its anchor stands in the text.
+    /// matches come where its anchor stands in the text. A box anchored in
+    /// hidden text is not shown.
     fn paragraph(
         &mut self,
         story: &StoryRef,
         index: &mut Option<u32>,
         path: &[PathStep],
-        p: &Paragraph,
-        hidden: Vec<(u32, u32)>,
+        p: &SeenParagraph<'_>,
     ) {
-        let found = self.finder.matches_in(p, hidden);
+        let found = self.finder.matches_in(p);
         let mut boxes: Vec<(u32, &[Block])> = Vec::new();
         if story.boxes.len() < MAX_TEXT_BOX_NESTING as usize {
-            for io in &p.inline_objects {
-                if let InlineKind::TextBox { story, .. } = &io.kind {
+            for io in &p.paragraph.inline_objects {
+                if let InlineKind::TextBox { story, .. } = &io.kind
+                    && !p.hidden.iter().any(|&(s, e)| s <= io.at && io.at < e)
+                {
                     boxes.push((io.at, &story.body));
                 }
             }
@@ -1128,8 +1150,8 @@ struct ReadText<'a> {
 }
 
 impl<'a> ReadText<'a> {
-    /// `gone`: what its reader does not see of `p` ([`unseen_ranges`]).
-    fn of(doc: &DocumentTree, p: &'a Paragraph, view: &FindView, gone: &[(u32, u32)]) -> Self {
+    fn of(doc: &DocumentTree, seen: &SeenParagraph<'a>, view: &FindView) -> Self {
+        let (p, gone) = (seen.paragraph, seen.gone.as_slice());
         let mut walls: Vec<(u32, u32)> = p
             .fields
             .iter()
@@ -1225,18 +1247,6 @@ fn is_wall(doc: &DocumentTree, p: &Paragraph, f: &Field, view: &FindView) -> boo
     }
 }
 
-/// The bytes of `p` its reader does not see, what a tracked deletion covers
-/// and what is `hidden`: sorted, disjoint, on character boundaries.
-fn unseen_ranges(p: &Paragraph, hidden: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
-    let mut out = removed_ranges(p);
-    if !hidden.is_empty() {
-        out.extend(hidden);
-        out.sort_unstable();
-        merge_touching(&mut out);
-    }
-    out
-}
-
 /// The bytes of `p` a tracked deletion (or the source of a tracked move)
 /// covers: sorted, disjoint, on character boundaries.
 fn removed_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
@@ -1280,9 +1290,7 @@ pub struct FoundContext {
     pub after: String,
 }
 
-/// Bytes `[start, end)` of `p` with the text around them, on one line: what
-/// is not text (objects, the `gone` bytes, invisible characters) left out, a
-/// break or a tab as a space, `…` where the paragraph goes on.
+/// [`SeenParagraph::context`].
 fn found_context(p: &Paragraph, gone: &[(u32, u32)], start: u32, end: u32) -> FoundContext {
     let shown = |from: usize, to: usize| {
         p.text[from..to].char_indices().filter_map(move |(i, c)| {
@@ -1324,7 +1332,7 @@ fn found_context(p: &Paragraph, gone: &[(u32, u32)], start: u32, end: u32) -> Fo
     }
 }
 
-/// [`Reader::seed`] of the paragraph bytes `[start, end)`.
+/// [`SeenParagraph::seed`].
 fn find_seed(read: &ReadText<'_>, start: u32, end: u32) -> Option<String> {
     let mut out = String::new();
     for (at, c) in read.text.char_indices() {

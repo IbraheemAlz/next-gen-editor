@@ -334,9 +334,10 @@ fn content_widths(
                     .max(measure_unbreakable_width_at(tl, std::slice::from_ref(block), depth).0);
                 if depth < MAX_TABLE_LAYOUT_DEPTH {
                     let columns = table_columns(tl, t, band, depth, GridRole::Floor);
-                    let rooms = &tl.styled(t).rooms;
+                    let styled = tl.styled(t);
+                    let grid = table_width_of(&columns, styled.rooms.inside(band));
                     line = line
-                        .max(table_width_of(&columns, rooms.inside(band)) + rooms.outside_width())
+                        .max(grid + styled.rooms.outside_width())
                         .max(table_asked_width(tl, t, depth));
                 }
                 line = line.max(word);

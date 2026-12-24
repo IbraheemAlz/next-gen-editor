@@ -97,7 +97,7 @@ describe('FontRegistry on demand (#763)', () => {
         vi.restoreAllMocks();
     });
 
-    it('loads what a report needs, then repaints once', async () => {
+    it('loads what a report needs and repaints with each face', async () => {
         const { registry, miss, asked } = harness();
         expect(registry.loading()).toBe(false);
         expect(await registry.settled()).toBe(false);
@@ -105,9 +105,25 @@ describe('FontRegistry on demand (#763)', () => {
         expect(registry.loading()).toBe(true);
         expect(await registry.settled()).toBe(true);
         expect(registry.loading()).toBe(false);
-        expect(asked().sort()).toEqual(['REQUEST_PAINT', 'emoji', 'more', 'symbols']);
-        expect(asked().at(-1)).toBe('REQUEST_PAINT');
+        const paint = 'REQUEST_PAINT';
+        expect(asked().at(-1)).toBe(paint);
+        expect(asked().sort()).toEqual([paint, paint, paint, 'emoji', 'more', 'symbols']);
         expect(await registry.settled()).toBe(false);
+    });
+
+    it('paints the symbols while the emoji are still on their way', async () => {
+        const arrive: (() => void)[] = [];
+        const { registry, miss, asked } = harness([], () => new Promise((r) => arrive.push(() => r())));
+        miss('✔', '😀');
+        await vi.waitFor(() => expect(arrive).toHaveLength(2));
+        const first = asked()[0];
+        arrive[0]!();
+        await vi.waitFor(() => expect(asked().at(-1)).toBe('REQUEST_PAINT'));
+        expect(registry.loading()).toBe(true);
+        expect(registry.isLoaded(first!)).toBe(true);
+        arrive[1]!();
+        expect(await registry.settled()).toBe(true);
+        expect(asked().filter((c) => c === 'REQUEST_PAINT')).toHaveLength(2);
     });
 
     it('asks for a face once, whether it helped or failed', async () => {

@@ -384,6 +384,9 @@ pub struct Paginator<'r> {
     /// nothing stands on it yet: what lands on top goes without its
     /// space-before.
     cur_follows_break: bool,
+    /// Issue #871 — a column break put text of the active section into the
+    /// column it stands in, on the page being filled.
+    column_broken: bool,
     /// See [`Self::with_page_break_before_gap`].
     page_break_before_gap: bool,
     /// Finished pages.
@@ -500,6 +503,7 @@ impl<'r> Paginator<'r> {
             cur_column_start_idx: 0,
             gap_rule: GapRule::default(),
             cur_follows_break: false,
+            column_broken: false,
             page_break_before_gap: true,
             pages: Vec::new(),
             note_bodies: HashMap::new(),
@@ -827,6 +831,11 @@ impl<'r> Paginator<'r> {
         if start >= end {
             return;
         }
+        /* Issue #871 — no text crosses a column break. */
+        if std::mem::take(&mut self.column_broken) {
+            self.keep_flow_columns();
+            return;
+        }
         let n = self.columns.count();
         let uniform = self.columns.is_uniform();
         let mut blocks: Vec<LayoutBlock> = self.cur_blocks.split_off(start);
@@ -943,23 +952,13 @@ impl<'r> Paginator<'r> {
                 Some(p) => plan = p,
                 None => {
                     /* No arrangement fits: the flow's placement (which
-                    did) stands; the next section opens below its deepest
-                    column. */
+                    did) stands. */
                     let page = self.cur_page_index();
                     self.watchdog
                         .note(DegradeReason::ColumnBalanceFallback, page);
                     para_border::restore(&mut blocks, &flow_boxes);
-                    let bottom = |b: &LayoutBlock| b.origin().y + b.size().height;
-                    let lowest = blocks.iter().map(bottom).fold(0.0_f32, f32::max);
-                    let deepest = blocks
-                        .iter()
-                        .zip(&gaps)
-                        .map(|(b, &(_, after))| bottom(b) + after)
-                        .fold(self.cur_y, f32::max);
                     self.cur_blocks.extend(blocks);
-                    self.cur_y = deepest;
-                    self.cur_below = deepest - lowest;
-                    self.cur_section_start_idx = self.cur_blocks.len();
+                    self.keep_flow_columns();
                     return;
                 }
             }
@@ -1004,6 +1003,21 @@ impl<'r> Paginator<'r> {
         /* Section boundary stamp — subsequent push_blocks belong to
         the NEW section. `set_section_cursor` + `set_columns` run
         after this call. */
+        self.cur_section_start_idx = self.cur_blocks.len();
+    }
+
+    /// The active section's blocks on this page stay where the flow placed
+    /// them; the next section opens below the deepest column.
+    fn keep_flow_columns(&mut self) {
+        let blocks = &self.cur_blocks[self.cur_section_start_idx..];
+        let bottom = |b: &LayoutBlock| b.origin().y + b.size().height;
+        let lowest = blocks.iter().map(bottom).fold(0.0_f32, f32::max);
+        let deepest = blocks
+            .iter()
+            .map(|b| bottom(b) + stored_gaps(b).1)
+            .fold(self.cur_y, f32::max);
+        self.cur_y = deepest;
+        self.cur_below = deepest - lowest;
         self.cur_section_start_idx = self.cur_blocks.len();
     }
 
@@ -1470,6 +1484,15 @@ impl<'r> Paginator<'r> {
     /// caller wants a hard page break independent of overflow.
     pub fn force_page_break(&mut self) {
         self.flush_page();
+    }
+
+    /// Issue #871 — a column break: what follows goes into the next column,
+    /// from the last (or only) one onto the next page. Past the page cap
+    /// nothing breaks any more.
+    pub fn force_column_break(&mut self) {
+        if !self.capped {
+            self.column_broken = !self.advance_column_or_flush_page();
+        }
     }
 
     /// Add a laid-out block to the current flow. The block's `origin.y` is
@@ -3306,6 +3329,7 @@ impl<'r> Paginator<'r> {
         /* L2.3 (#8) — `cur_blocks` was just emptied; the next push
         starts the section's first-on-this-page block at index 0. */
         self.cur_section_start_idx = 0;
+        self.column_broken = false;
         /* Pick the role *before* pushing the page — `page_role` reads
         `pages.len()` to derive the 1-based page number, and the
         increment happens at `push`. Clone the resolved band slot;
@@ -3651,7 +3675,7 @@ fn append_stacked(head: &mut Vec<LayoutBlock>, extra: &[LayoutBlock]) {
 /// boundary within `budget`. Whole blocks that fit go to the head; the
 /// first block that does not is split (paragraphs at a line, tables at a
 /// row); everything after it goes to the tail, re-stacked from `y = 0`.
-/// The head may come back empty (nothing fits) and the tail empty
+/// The head may come back empty (nothing that shows fits) and the tail empty
 /// (everything fits). The third value is the input index of the block
 /// the tail opens with (a cut block repeats its own index).
 fn split_note_blocks(
@@ -3671,7 +3695,9 @@ fn split_note_blocks(
         let mut c = b.clone();
         let y = at.join(LayoutBlock::last_shown(&mut head), &mut c, before);
         tail_first = idx as u32;
-        if y + c.size().height <= budget {
+        /* Issue #857 — a hidden paragraph stays with the text above it, also
+        where that text's space-after ends below the budget. */
+        if c.is_collapsed() || y + c.size().height <= budget {
             place_in_slice(&mut head, c, &mut at, y, after);
             tail_first = idx as u32 + 1;
             continue;
@@ -3696,6 +3722,11 @@ fn split_note_blocks(
         break;
     }
     tail.extend(iter.map(|(_, b)| b.clone()));
+    /* Hidden paragraphs alone are no slice: the note would open on this page
+    with nothing to read. */
+    if !tail.is_empty() && head.iter().all(LayoutBlock::is_collapsed) {
+        return (Vec::new(), blocks.to_vec(), 0);
+    }
     restack_blocks(&mut tail, rule);
     /* Issue #823 — a box the cut runs through stays open on both sides. */
     if let Some((first, rest)) = tail.split_first_mut() {

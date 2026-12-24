@@ -169,7 +169,8 @@ fn a_row_takes_the_room_of_the_line_above_it_on_its_page() {
     row.exact_height = true;
     for (lead, want) in [(0.0, 0.0), (0.5, 0.0), (5.0, 3.0)] {
         let mut row = row.clone();
-        let mut text = crate::boxes::ParagraphBox::collapsed(W, text_pipeline::ShapingDirection::Ltr);
+        let mut text =
+            crate::boxes::ParagraphBox::collapsed(W, text_pipeline::ShapingDirection::Ltr);
         text.origin.y = lead;
         row.cells[1].content = vec![crate::boxes::LayoutBlock::Paragraph(text)];
         row.stand_under(Some(&header), 1.0);

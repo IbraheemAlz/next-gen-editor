@@ -1,8 +1,9 @@
 //! Issue #858 — a paragraph's formulas, set for its layout.
 //!
 //! A formula stands in the text of its paragraph: it takes the size, colour
-//! and families of the paragraph's style, and a display formula the width of
-//! the line. The setting itself is `layout::math`.
+//! and families of the paragraph's style. The setting itself is
+//! `layout::math`; the width of a display formula is its line's
+//! (`layout::line_fill`).
 
 use crate::{FontStack, RenderConfig, StyleContext, effective_layout_indents};
 use layout::math::{MathBase, MathBox, layout_formula};
@@ -43,7 +44,7 @@ pub(crate) fn set_formula(
     let style = sctx.text_style(&base, None);
     let (family, family_cs) = sctx.run_font_ids(&style, "");
     let (start, end, first, hanging) = effective_layout_indents(para, scale);
-    /* The first line's: a display formula stands on a line of its own. */
+    /* The first line's, for an equation array that fills its line. */
     let width = max_width - start - end - (first - hanging).max(0.0);
     Arc::new(layout_formula(
         formula,

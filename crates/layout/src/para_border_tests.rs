@@ -384,7 +384,11 @@ fn paragraphs_without_an_id_are_cut_like_the_others() {
     let mut lower = group.pop().expect("the lower member");
     cut_apart(group.last_mut(), &mut lower);
     for part in ["cut", "cut again"] {
-        assert_eq!(sides(std::slice::from_ref(&lower), 0), [Left, Right, Bottom], "{part}");
+        assert_eq!(
+            sides(std::slice::from_ref(&lower), 0),
+            [Left, Right, Bottom],
+            "{part}"
+        );
         join_stacked(None, &mut lower, 0.0);
     }
     assert_eq!(lower.size().height, 2.0 * LINE + 6.0);

@@ -239,10 +239,12 @@ impl DocumentTree {
     }
 
     /// Put `watermark` behind every page (or take the one there is away,
-    /// `None`), as Word does: it goes into every header the pages use, a
-    /// section without one gets an empty header for it, and the text of a
-    /// header stays. The frame is sized for each section's own text area
-    /// unless it has a size. `None` when nothing changes.
+    /// `None`), as Word does: it goes into the default, the first-page and
+    /// the even-page header of every section, also into one no page uses yet
+    /// ("Different first page" can be ticked later). A section without one
+    /// gets an empty header for it, and the text of a header stays. The
+    /// frame is sized for each section's own text area unless it has a size.
+    /// `None` when nothing changes.
     pub fn try_set_watermark(&self, watermark: Option<&Watermark>) -> Option<Self> {
         let mut next = self.clone();
         let mut changed = false;
@@ -274,7 +276,7 @@ impl DocumentTree {
                 path: BlockPath::top(section.start_block),
                 offset: 0,
             };
-            for role in header_roles(section.title_pg, next.settings.even_and_odd_headers) {
+            for role in header_roles(true, true) {
                 let used = refs.get(i).and_then(|(h, _)| h.resolve(role));
                 let rid = match used.filter(|rid| next.headers.contains_key(*rid)) {
                     Some(rid) => rid.to_string(),

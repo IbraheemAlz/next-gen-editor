@@ -381,8 +381,10 @@ fn a_turned_text_box_keeps_its_text_inside_its_outline() {
     let of = |text: &str| {
         let label = turned_shape("rect", 16_200_000, (1_828_800, 457_200), Some(text));
         let cmds = scene(&open(&docx_of(&label, &[], &[])));
-        let red = |(i, _): &(_, _)| solid(i) == Some([255, 0, 0, 255]);
-        let (_, r) = painted(&cmds).into_iter().find(red).expect("the outline");
+        let (_, r) = painted(&cmds)
+            .into_iter()
+            .find(|(i, _)| solid(i) == Some([255, 0, 0, 255]))
+            .expect("the outline");
         (cmds, r)
     };
     let (_, r) = of("");

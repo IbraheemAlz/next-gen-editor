@@ -367,10 +367,11 @@ fn closes(f: &BodyFragment) -> Option<u32> {
 /// `row`, which moved to where `was` stood, gets the ends of the `shared`
 /// envelopes that `was` had, instead of its own.
 fn take_envelopes(row: &mut TableRow, was: &TableRow, shared: &HashSet<u32>) {
+    let is_shared =
+        |f: &BodyFragment| opens(f).or(closes(f)).is_some_and(|id| shared.contains(&id));
     let part = |list: &[BodyFragment], wanted: bool| -> Vec<BodyFragment> {
-        let is_shared = |f| opens(f).or(closes(f)).is_some_and(|id| shared.contains(&id));
-        let part = list.iter().filter(|f| is_shared(f) == wanted);
-        part.cloned().collect()
+        let kept = list.iter().filter(|f| is_shared(f) == wanted);
+        kept.cloned().collect()
     };
     let place = markup_around(was).cloned().unwrap_or_default();
     let own = markup_around(row).cloned().unwrap_or_default();

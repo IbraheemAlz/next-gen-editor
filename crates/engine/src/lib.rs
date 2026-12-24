@@ -12213,7 +12213,14 @@ impl DocumentTree {
         once, by `split_at`, issue #292): Enter inside a reviewer's
         pending insertion used to turn the typed text into plain,
         unreviewable text. */
-        let typed = p.typing_style_beside_links(at.offset, &self.link_styles);
+        /* Issue #857 — hidden text that ends the paragraph stays in it, and
+        the new one takes the formatting of the text that shows. */
+        let layer = self.table_layer_at(&at.path);
+        let hidden = self.hidden_text();
+        let hidden = hidden.in_table_cell(layer.as_ref());
+        let typed = hidden.typing_style(p, at.offset, &self.link_styles);
+        let offset = hidden.visible(p).past_hidden_tail(at.offset);
+        let at = LogicalPos { offset, ..at };
         let (left, mut right) = p.split_typing(at.offset, typed);
         /* Issue #277 — Word's "next style" rule: Enter at the very END
         of a paragraph gives the NEW paragraph its style's `<w:next>`
@@ -14720,24 +14727,25 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
             io.at += sentinel_len;
         }
     }
+    /* Issue #1007 — a link or a field that ends where the object goes in does
+    not take it in, like typed text ([`DocumentTree::insert_text`]): a
+    field's result is replaced as a whole, and the object would go with it. */
+    let shift = |start: &mut u32, end: &mut u32| {
+        if *start >= off {
+            *start += sentinel_len;
+            *end += sentinel_len;
+        } else if *end > off {
+            *end += sentinel_len;
+        }
+    };
     for h in &mut para.hyperlinks {
-        if h.start >= off {
-            h.start += sentinel_len;
-        }
-        if h.end >= off {
-            h.end += sentinel_len;
-        }
+        shift(&mut h.start, &mut h.end);
     }
     /* Issue #283 — the one revision range rule: an object inserted at a
     revision's end stays outside it (it is not part of that change). */
     para.shift_revisions(edit);
     for f in &mut para.fields {
-        if f.start >= off {
-            f.start += sentinel_len;
-        }
-        if f.end >= off {
-            f.end += sentinel_len;
-        }
+        shift(&mut f.start, &mut f.end);
     }
     para.inline_objects.push(InlineObject {
         at: off,

@@ -116,6 +116,24 @@ impl<'p> VisibleText<'p> {
         at
     }
 
+    /// Whether nothing a reader sees stands in front of the stored offset
+    /// `at`: for them it is the paragraph's start.
+    pub fn at_start(&self, at: u32) -> bool {
+        self.to_visible(at) == 0
+    }
+
+    /// The stored offset `at`, behind the hidden text that ends the
+    /// paragraph when nothing else follows: at the end of what a reader sees
+    /// they are at the end of the paragraph.
+    pub fn past_hidden_tail(&self, at: u32) -> u32 {
+        let seen = self.to_visible(at);
+        if seen as usize == self.text.len() {
+            self.to_stored(seen, SeamSide::After)
+        } else {
+            at
+        }
+    }
+
     /// The stored bytes of the visible range `[lo, hi)`, the hidden ones
     /// inside it left out: ascending, never empty pieces.
     pub fn stored_pieces(&self, lo: u32, hi: u32) -> Vec<(u32, u32)> {

@@ -101,6 +101,7 @@ impl Piece {
             ascent: self.ascent,
             descent: self.descent,
             slack: 0.0,
+            lead: None,
             runs: self.runs,
             rules: self.rules,
             text: String::new(),

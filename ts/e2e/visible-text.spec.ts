@@ -196,12 +196,18 @@ test('text in a script no font here has is named, and kept', async ({ page }) =>
     await expect(notice, 'another document').toContainText('Japanese text');
     await open('plain');
     await expect(notice).toHaveCount(0);
+    await open('\u304b\u306a');
+    await expect(notice).toContainText('Japanese text');
+    await page.evaluate(() => (window as any).__dispatch({ type: 'CLOSE_DOCUMENT' }));
+    await expect(notice, 'File > New').toHaveCount(0);
 });
 
 test('the face comes back after a crash, for the restored document', async ({ page }) => {
+    const fonts = watchFonts(page);
     await boot(page);
     await emptyPage(page);
-    await page.keyboard.insertText('x \u0633\u0644\u0627\u0645 \u2714');
+    /* The Arabic boot face lacks the trade mark sign, the Latin one has it. */
+    await page.keyboard.insertText('x \u0633\u0644\u0627\u0645 \u2122 \u2714');
     await settle(page);
     await fontsSettled(page);
     /* Past the idle snapshot (1.5 s): the replayed tail then holds no
@@ -221,9 +227,11 @@ test('the face comes back after a crash, for the restored document', async ({ pa
     expect(await page.evaluate(() => (window as any).__fontRegistry.isLoaded('noto-symbols2'))).toBe(
         true,
     );
-    expect(await documentText(page)).toBe('x \u0633\u0644\u0627\u0645 \u2714');
-    /* Read before its Arabic face was back: no false alarm about that. */
+    expect(await documentText(page)).toBe('x \u0633\u0644\u0627\u0645 \u2122 \u2714');
+    /* Read before all its boot faces were back: no false alarm about that,
+       and no emoji face (10 MB) for a sign the next boot face has. */
     await expect(page.locator('[data-kind="missing-font"]')).toHaveCount(0);
+    expect(fonts.filter((f) => f.includes('Emoji'))).toEqual([]);
     await page.keyboard.press('End');
     await page.keyboard.press('ArrowLeft');
     const from = (await caretBox(page))!.x;

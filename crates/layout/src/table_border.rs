@@ -55,11 +55,11 @@ pub fn cell_inset(margin: f32, line: f32) -> f32 {
     margin.max(line / 2.0)
 }
 
-/// Whether `new` is drawn on a line that `old`, the stroke of an earlier
-/// cell in reading order, is named for as well (ECMA-376 17.4.66): the
-/// thicker one, then the darker one, then the earlier one. Measured without
-/// the painter's minimum line, or a thin line would win on the screen and
-/// lose in the PDF.
+/// Whether `new` is drawn on a line for which an earlier cell (in reading
+/// order) names `old`: the thicker one, then the darker one, then the
+/// earlier one (the last two as in ECMA-376 §17.4.66). Compared without the
+/// painter's minimum width, which makes unequal thin lines equal on the
+/// screen but not in the PDF.
 fn outranks(new: &BorderStroke, old: &BorderStroke) -> bool {
     let thick = |s| border_thickness(s, BorderUnits::layout(1.0));
     let light = |s: &BorderStroke| {

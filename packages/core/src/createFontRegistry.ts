@@ -30,7 +30,7 @@
  *   - on demand (issues #861 / #763): the engine names the characters of the
  *     document no loaded face draws (`MISSING_GLYPHS`, painted as boxes
  *     meanwhile). The registry fetches the manifest's `on_demand` faces that
- *     have them (`onDemandFonts.ts`) and repaints once; never at boot.
+ *     have them (`onDemandFonts.ts`) and repaints with each; never at boot.
  *     `settled()` waits for those loads (a PDF export must not run ahead of
  *     them). Characters no face has collect in `unavailable()`.
  *   - `loadMathFont()` (JIT, issue #858) loads the manifest's `math` face, the
@@ -367,31 +367,33 @@ export function createFontRegistry(
         loads = mine;
         return mine;
     };
-    const loadOnDemand = (id: string): Promise<boolean> =>
-        ensureFont(id).then(
-            () => true,
-            (e: unknown) => {
-                console.warn(`[@nge/core] on-demand font '${id}' not loaded:`, e);
-                return false;
-            },
-        );
-    const repaint = (): Promise<Event> =>
-        engine.dispatch({
-            type: 'REQUEST_PAINT',
-            viewport: { x: 0, y: 0, w: 0, h: 0 },
-            dirty: undefined,
-        });
+    /* Load a face and paint with it at once: the symbols are not to wait for
+     * the emoji, a file ten times as large. */
+    const bring = async (id: string): Promise<boolean> => {
+        const mine = epoch;
+        try {
+            await ensureFont(id);
+        } catch (e) {
+            console.warn(`[@nge/core] on-demand font '${id}' not loaded:`, e);
+            return false;
+        }
+        if (mine === epoch) {
+            await engine.dispatch({
+                type: 'REQUEST_PAINT',
+                viewport: { x: 0, y: 0, w: 0, h: 0 },
+                dirty: undefined,
+            });
+        }
+        return true;
+    };
     const loadMathFont = async (): Promise<void> => {
-        const bring = async (): Promise<boolean> => {
-            const mine = epoch;
+        const load = async (): Promise<boolean> => {
             const { math } = await loadManifest();
             if (!math || asked.has(math.id)) return false;
             asked.add(math.id);
-            if (!(await loadOnDemand(math.id)) || mine !== epoch) return false;
-            await repaint();
-            return true;
+            return bring(math.id);
         };
-        await track(bring());
+        await track(load());
     };
     /* The faces for text that load without being asked for: at boot, and
      * again after a crash. */
@@ -422,15 +424,13 @@ export function createFontRegistry(
             publishUnavailable();
             const load = plan.load.filter((id) => !asked.has(id));
             for (const id of load) asked.add(id);
-            const loaded = await Promise.all(load.map(loadOnDemand));
+            const loaded = await Promise.all(load.map(bring));
             brought ||= loaded.includes(true);
             if (!loaded.includes(false)) break;
             const arrived = load.filter((_, i) => loaded[i]);
             closed = new Set([...asked].filter((id) => !arrived.includes(id)));
         }
-        if (mine !== epoch || !brought) return false;
-        await repaint();
-        return true;
+        return brought && mine === epoch;
     };
     engine.subscribe?.((evt) => {
         /* Comes between a report and the reply it belongs to. */

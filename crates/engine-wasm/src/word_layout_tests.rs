@@ -476,6 +476,64 @@ fn an_edited_paragraph_keeps_its_column_break() {
     assert_eq!(text.expect("text").lines.len(), 2);
 }
 
+/// Issue #871 — the text behind a column break goes on at the top of the next
+/// column, from the last or only column on the next page. With nothing behind
+/// it the paragraph's mark takes a line there, so the paragraph below keeps
+/// its space-before (Word's page). A continuous section behind it does not
+/// balance the columns, and opens below the deepest.
+#[test]
+fn a_column_break_moves_on_to_the_next_column() {
+    let column = "<w:br w:type=\"column\"/>";
+    let two = "<w:cols w:num=\"2\" w:space=\"720\"/>";
+    /* Every block as (page, x, y). */
+    let blocks = |body: &str, sect: &str| -> Vec<(usize, f32, f32)> {
+        let pages = build(&open(settings_docx(body, sect, "", "")));
+        let at = |(i, p): (usize, &PageBox)| -> Vec<(usize, f32, f32)> {
+            let origins = p.blocks.iter().map(|b| b.origin());
+            origins.map(|o| (i, o.x, o.y)).collect()
+        };
+        pages.iter().enumerate().flat_map(at).collect()
+    };
+    let second = (TEXT_WIDTH + 36.0) / 2.0;
+    let split = format!("<w:p><w:r><w:t>left</w:t>{column}<w:t>right</w:t></w:r></w:p>");
+
+    let got = blocks(&split, &sect_pr_with("", two));
+    assert_eq!(got.len(), 2);
+    assert_eq!((got[0], got[1].0, got[1].2), ((0, 0.0, 0.0), 0, 0.0));
+    near(got[1].1, second, "the second column");
+    let got = blocks(&split, &sect_pr());
+    assert_eq!(got, [(0, 0.0, 0.0), (1, 0.0, 0.0)], "one column");
+    let twice = format!("<w:p><w:r><w:t>a</w:t>{column}<w:t>b</w:t>{column}<w:t>c</w:t></w:r></w:p>");
+    let got = blocks(&twice, &sect_pr_with("", two));
+    assert_eq!(got.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 0, 1]);
+
+    let mark = format!(
+        "<w:p><w:r><w:t>left</w:t>{column}</w:r></w:p>\
+         <w:p><w:pPr><w:spacing w:before=\"240\"/></w:pPr><w:r><w:t>right</w:t></w:r></w:p>"
+    );
+    let got = blocks(&mark, &sect_pr_with("", two));
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[1].2, 0.0);
+    near(got[2].1, second, "below the mark");
+    let line = got[2].2 - 12.0;
+    assert!(line > 10.0, "a line for the mark, then the space: {got:?}");
+
+    /* Five lines and one: balanced they would be three and three. */
+    let tall = format!(
+        "<w:p><w:r><w:t>1</w:t>{}</w:r></w:p><w:p><w:pPr>{}</w:pPr><w:r><w:t>5</w:t>{column}\
+         <w:t>right</w:t></w:r></w:p><w:p><w:r><w:t>below</w:t></w:r></w:p>",
+        "<w:br/><w:t>more</w:t>".repeat(3),
+        sect_pr_with("", two),
+    );
+    let got = blocks(&tall, &sect_pr_with("<w:type w:val=\"continuous\"/>", ""));
+    assert_eq!(got.len(), 4);
+    near(got[1].1, 0.0, "the last line stays in its column");
+    near(got[2].1, second, "the text behind the break");
+    assert_eq!(got[2].2, 0.0);
+    assert_eq!((got[3].0, got[3].1), (0, 0.0));
+    near(got[3].2, 5.0 * line, "below the deepest column");
+}
+
 /// Outside a table the same run opens a new page, as before.
 #[test]
 fn a_page_break_in_the_body_still_opens_a_page() {

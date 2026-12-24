@@ -865,7 +865,12 @@ fn compose_band(
     }
     let mut band: Vec<(ComposedLine, usize, LineSegment)> = Vec::new();
     let mut ended_paragraph = false;
+    let mut before = start;
     for &(si, seg) in &usable {
+        /* Issue #858 — nothing stands beside a display formula. */
+        if !band.is_empty() && (filler.stands_alone(before) || filler.stands_alone(start)) {
+            break;
+        }
         let (_, hi) = soft[soft_idx];
         /* Issue #807 — where the segment lies along the reading direction,
         from the leading margin. Only a line with the band to itself can run
@@ -894,6 +899,7 @@ fn compose_band(
             }
         };
         band.push((line, si, seg));
+        before = start;
         start = end;
         if start >= hi {
             /* The hard segment is exhausted: the next one (after a U+2028

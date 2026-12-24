@@ -238,7 +238,19 @@ fn a_document_without_headers_gets_one_for_its_watermark() {
     let out = saved(&doc.try_set_watermark(Some(&mark)).expect("a change"));
     let back = open(&out);
     assert_eq!(back.watermark().map(|w| w.text.as_str()), Some("DRAFT"));
-    assert_eq!(back.headers.len(), 1);
+    /* One of each kind, as Word writes them: a first page made different
+    later has its watermark too. */
+    assert_eq!(back.headers.len(), 3);
+    for blocks in back.headers.values() {
+        assert_eq!(
+            watermark_of(blocks).map(|w| w.text.as_str()),
+            Some("DRAFT")
+        );
+    }
+    let mut first = back.clone();
+    first.body_section.title_pg = true;
+    let refs = engine::resolve_hf_inheritance(&first.effective_sections());
+    assert!(refs[0].0.first.is_some() && refs[0].0.even.is_some());
 }
 
 #[test]

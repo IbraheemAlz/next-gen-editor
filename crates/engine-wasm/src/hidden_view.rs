@@ -47,6 +47,12 @@ impl<'d> CaretWalk<'d> {
         Some(self.hidden.visible_at(self.doc, path, p))
     }
 
+    /// Whether `pos` is the start of its paragraph for a reader.
+    pub(super) fn at_start(&self, pos: &BridgeLogicalPos) -> bool {
+        self.text(&bridge_to_engine_path(pos.path.clone()))
+            .map_or(pos.offset == 0, |t| t.at_start(pos.offset))
+    }
+
     /// Whether the paragraph at `path` takes a line, so a caret can rest in
     /// it.
     pub(super) fn takes_a_line(&self, path: &EngineBlockPath) -> bool {

@@ -155,7 +155,8 @@ fn a_document_without_headers_gets_one() {
     let w = marks.watermark.expect("a watermark");
     assert!(!w.semitransparent && !w.diagonal);
     let doc = saved(&e);
-    assert_eq!(header_marks(&doc).len(), 1);
+    let marks: Vec<_> = header_marks(&doc).into_iter().map(|(_, m)| m).collect();
+    assert_eq!(marks, ["|DRAFT"; 3], "default, first and even");
     let w = doc.watermark().expect("saved");
     assert_eq!((w.text.as_str(), w.rotation, w.color[3]), ("DRAFT", 0, 255));
     assert!(w.width_emu > 0 && w.height_emu > 0);
@@ -227,8 +228,9 @@ fn a_line_goes_in_at_the_caret() {
 
 fn header_text(e: &Engine) -> String {
     let doc = e.undo.current();
-    let blocks = doc.headers.values().next().expect("a header");
-    match &blocks[0] {
+    let refs = engine::resolve_hf_inheritance(&doc.effective_sections());
+    let rid = refs[0].0.default.as_deref().expect("a header");
+    match &doc.headers[rid][0] {
         engine::Block::Paragraph(p) => p.text.replace('\u{FFFC}', ""),
         other => panic!("{other:?}"),
     }
@@ -449,4 +451,39 @@ fn a_line_of_the_header_is_resized() {
     assert_eq!(sized.height_emu, 3 * engine::EMU_PER_PT);
     let width = engine::emu_to_pt(sized.width_emu);
     assert!((width - 100.0).abs() < 0.5, "{width}");
+}
+
+/// Issue #1007 — what is inserted right behind a field stays behind it: a
+/// field's result is replaced as a whole when it is updated or saved, and the
+/// line or the note reference would go with it.
+#[test]
+fn an_object_behind_a_field_is_not_part_of_it() {
+    let body = "<w:p><w:r><w:t xml:space=\"preserve\">Of </w:t></w:r>\
+<w:fldSimple w:instr=\" DATE \\@ &quot;yyyy&quot; \"><w:r><w:t>1999</w:t></w:r></w:fldSimple></w:p>";
+    let docx = format_docx::test_fixtures::docx_with_body(body);
+    let end = bpos_top(0, "Of 1999".len() as u32);
+    let note = Command::InsertFootnote { at: end.clone() };
+    for insert in [Command::InsertHorizontalLine, note] {
+        let mut e = open(&docx);
+        let _ = e.apply_sync(Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: end.clone(),
+                end: end.clone(),
+            },
+            caret: end.clone(),
+        });
+        let _ = e.apply_sync(insert.clone());
+        let _ = e.apply_sync(Command::ExitHeaderFooter);
+        let _ = e.apply_sync(Command::UpdateFields);
+        for doc in [e.undo.current().clone(), saved(&e)] {
+            let engine::Block::Paragraph(p) = &doc.blocks[0] else {
+                panic!("a paragraph");
+            };
+            assert_eq!(p.inline_objects.len(), 1, "{insert:?}: {p:?}");
+            assert_eq!(p.fields.len(), 1);
+            let (field, object) = (&p.fields[0], &p.inline_objects[0]);
+            assert_eq!(field.end, object.at, "{insert:?}");
+            assert_eq!(p.text.chars().last(), Some('\u{FFFC}'));
+        }
+    }
 }

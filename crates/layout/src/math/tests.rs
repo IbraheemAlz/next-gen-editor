@@ -8,14 +8,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use text_pipeline::LoadedFont;
 
-const PX: f32 = 100.0;
+pub(super) const PX: f32 = 100.0;
 
 fn face(id: &str, bytes: &[u8]) -> (String, Arc<LoadedFont>) {
     let font = LoadedFont::parse(id.to_owned(), bytes.to_vec()).expect("font");
     (id.to_owned(), Arc::new(font))
 }
 
-fn stacks() -> &'static [FontStack; 2] {
+pub(super) fn stacks() -> &'static [FontStack; 2] {
     static STACKS: OnceLock<[FontStack; 2]> = OnceLock::new();
     STACKS.get_or_init(|| {
         let text = HashMap::from([
@@ -37,7 +37,7 @@ fn stacks() -> &'static [FontStack; 2] {
     })
 }
 
-fn set_in(fonts: &FontStack, xml: &str, width: f32) -> MathBox {
+pub(super) fn set_in(fonts: &FontStack, xml: &str, width: f32) -> MathBox {
     let formula = format_docx::read_formula(xml.as_bytes());
     let base = MathBase {
         px_size: PX,
@@ -256,6 +256,8 @@ fn a_display_formula_takes_its_line() {
     let x = omml::run("x");
     let at = |jc: &str| {
         let b = set_in(&stacks()[0], &omml::display(jc, &x), 1000.0);
+        assert!(b.width < PX && b.slack == 0.0, "as wide as its content");
+        let b = b.in_line(1000.0);
         assert_eq!(b.width, 1000.0);
         one(&b, 'x').0
     };
@@ -263,7 +265,7 @@ fn a_display_formula_takes_its_line() {
     assert!(at("") > 400.0 && at("") < 500.0 && at("center") == at(""));
     assert!(at("right") > 900.0);
     let inline = set_in(&stacks()[0], &omml::inline(&x), 1000.0);
-    assert!(inline.width < PX && inline.slack == 0.0);
+    assert!(inline.width < PX && inline.lead.is_none());
 }
 
 /// Arabic letters join, right to left, in a face that has them.

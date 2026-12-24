@@ -55,6 +55,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 mod a11y_delta;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
+mod column_breaks;
 mod chart;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod error_reply;
@@ -8986,9 +8987,17 @@ fn empty_list_item_exit(
     at: &BridgeLogicalPos,
     review: Option<engine::ReviewStamp<'_>>,
 ) -> Option<DocumentTree> {
-    let para = doc.paragraph_at_path(&bridge_to_engine_path(at.path.clone()))?;
+    let path = bridge_to_engine_path(at.path.clone());
+    let para = doc.paragraph_at_path(&path)?;
     let item = para.list_item?;
-    if !para.text.is_empty() {
+    /* Issue #857 — hidden text does not make it an item with content. */
+    if !para.text.is_empty()
+        && !doc
+            .hidden_text()
+            .visible_at(doc, &path, para)
+            .text
+            .is_empty()
+    {
         return None;
     }
     let pos = to_engine_pos(at.clone());
@@ -11195,7 +11204,8 @@ impl Engine {
         /* Word: only a Tab at an item's START (or over whole items)
         changes the level; inside its text it is a tab character. */
         let at_item_start = !cell_span
-            && ((start_in_list && start.offset == 0)
+            && ((start_in_list
+                && self.with_selection_doc(|d| hidden_view::CaretWalk::of(d).at_start(&start)))
                 || (!collapsed && start.path != end.path && (start_in_list || ilvl.is_some())));
         let level_range = BridgeLogicalRange {
             start: start.clone(),
@@ -14496,6 +14506,7 @@ impl Engine {
                             owned_cuts.push(cut);
                         }
                         let cuts: &[layout::WrapCutout] = &owned_cuts;
+                        let mut preview_text: Option<String> = None;
                         let para_box = if let Some((c, off, end)) = comp {
                             /* Issue #571 — the ONE splice (a replaced
                             selection taken out). */
@@ -14519,9 +14530,10 @@ impl Engine {
                                 &font_stack,
                                 base_direction,
                             );
+                            let text: &str = preview_text.insert(text);
                             lay_out_wrapped(
                                 ParagraphConfig {
-                                    text: &text,
+                                    text,
                                     fonts: &font_stack,
                                     spans: &spans,
                                     base_direction,
@@ -14672,7 +14684,9 @@ impl Engine {
                             column_reflow.register(para_box.source_paragraph_id, block_idx);
                         }
                         let prev_pages_in_pag = pag.page_count_emitted();
-                        pag.push_block(LayoutBlock::Paragraph(para_box), before_px, after_px);
+                        let gaps = (before_px, after_px);
+                        let laid = preview_text.as_deref();
+                        column_breaks::push(pag, para, laid, para_box, gaps, sctx);
                         attach_block_paths(
                             pag,
                             prev_pages_in_pag,
@@ -17911,7 +17925,11 @@ impl Engine {
         };
         /* Issues #423 / #420 — one cascade walk feeds the flat read-back
         and the per-slot one. */
-        let caret_style = self.caret_style(&start, start == end);
+        let caret_style = if start == end {
+            self.caret_style(&start, true)
+        } else {
+            self.caret_style(&self.first_shown(&start, &end), false)
+        };
         let fonts = self.font_slots_of(&caret_style);
         Event::SelectionChanged {
             range: BridgeLogicalRange {
@@ -18611,6 +18629,28 @@ impl Engine {
         Some(head)
     }
 
+    /// Where the selection `[start, end)` reads its character formatting: at
+    /// its first character that shows (issue #857), at its start when none
+    /// in that paragraph does.
+    fn first_shown(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> BridgeLogicalPos {
+        let path = bridge_to_engine_path(start.path.clone());
+        let offset = self.with_selection_doc(|doc| {
+            let p = doc.paragraph_at_path(&path)?;
+            let stop = if start.path == end.path {
+                end.offset
+            } else {
+                p.text.len() as u32
+            };
+            let shown = doc.hidden_text().visible_at(doc, &path, p);
+            let pieces = engine::visible_pieces(shown.hidden(), start.offset, stop);
+            pieces.first().map(|&(lo, _)| lo)
+        });
+        BridgeLogicalPos {
+            path: start.path.clone(),
+            offset: offset.unwrap_or(start.offset),
+        }
+    }
+
     /// Resolved text attributes at `pos`. Spans carry size + colour + the
     /// bold/italic/underline flags; `strike`, `bg_color`, `script` and
     /// `language` default until those land.
@@ -18668,20 +18708,13 @@ impl Engine {
             doc.paragraph_at_path(&engine_path).map_or_else(
                 || (SpanStyle::default(), SpanStyle::default(), false, "Arab"),
                 |p| {
-                    let layer = doc.table_layer_at(&engine_path);
-                    let hidden = doc.hidden_text().in_table_cell(layer.as_ref());
-                    /* A range reads its first character that SHOWS (issue
-                    #857), a hidden one only where nothing behind it does. */
-                    let (len, ranges) = (p.text.len() as u32, hidden.ranges(p));
-                    let over = |r: &&(u32, u32)| r.0 <= pos.offset && pos.offset < r.1;
-                    let at = match ranges.iter().find(over) {
-                        Some(&(_, end)) if !collapsed && end < len => end,
-                        _ => pos.offset,
-                    };
                     let direct = if collapsed {
-                        hidden.typing_style(p, at, &doc.link_styles)
+                        let layer = doc.table_layer_at(&engine_path);
+                        doc.hidden_text()
+                            .in_table_cell(layer.as_ref())
+                            .typing_style(p, pos.offset, &doc.link_styles)
                     } else {
-                        p.style_at(at)
+                        p.style_at(pos.offset)
                     };
                     (
                         /* Issue #558 — with the default character style;
@@ -18692,8 +18725,8 @@ impl Engine {
                             Some(&direct),
                         ),
                         direct,
-                        reads_complex_script(p, at, collapsed),
-                        caret_script_tag(p, at),
+                        reads_complex_script(p, pos.offset, collapsed),
+                        caret_script_tag(p, pos.offset),
                     )
                 },
             )
@@ -38122,6 +38155,10 @@ mod text_effects_tests;
 /// the editor.
 #[cfg(test)]
 mod hidden_view_tests;
+
+/// Issue #1008 — composed text looks like the text it is about to be.
+#[cfg(test)]
+mod composition_style_tests;
 
 /// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
 #[cfg(test)]
