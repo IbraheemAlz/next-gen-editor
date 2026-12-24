@@ -951,6 +951,9 @@ command_meta! {
     SplitTable => M::EDIT.reach(R::Table) ; (),
     // Issue #1355.
     SplitCells { .. } => M::EDIT.reach(R::Table) ; (),
+    // Issue #1239 - a cut and a paste, let go where the user is looking. The
+    // handler asks the locks at both places.
+    DropSelection { .. } => M::EDIT.protection(P::Recorded).reach(R::Text).no_reveal().journal_resolved() ; (),
 }
 
 impl CommandKind {
@@ -1277,7 +1280,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 215;
+    const EXPECTED_VARIANT_COUNT: usize = 216;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1613,6 +1616,7 @@ mod tests {
                 K::StopProtection,
                 K::ProtectDocument,
                 K::MoveTableLine,
+                K::DropSelection,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"

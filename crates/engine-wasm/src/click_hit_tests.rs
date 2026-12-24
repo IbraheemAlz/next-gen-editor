@@ -132,7 +132,7 @@ fn hit(e: &mut Engine, x: f32, y: f32) -> BridgeLogicalPos {
             at: BridgePoint { x, y },
         },
     ) {
-        Event::HitResult { pos } => pos,
+        Event::HitResult { pos, .. } => pos,
         other => panic!("HitTest: {other:?}"),
     }
 }

@@ -397,6 +397,8 @@ fn on_text(at: Place) -> Vec<Value> {
         json!({"type": "PASTE_HTML", "html": "<p>one</p><p>two</p>"}),
         json!({"type": "DELETE_RANGE", "range": at.range()}),
         json!({"type": "REPLACE_RANGE", "range": at.range(), "text": "x"}),
+        json!({"type": "DROP_SELECTION", "page": 0, "at": {"x": 0, "y": 0}, "copy": false,
+               "to": at(9, None, 0, 0).pos(0)}),
     ];
     if at.cell.is_none() {
         out.push(json!({"type": "TAB_KEY", "shift": false}));

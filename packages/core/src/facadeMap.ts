@@ -98,6 +98,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     HIT_TEST_IN_PAGE: 'internal', // pointer pipeline
     PLACE_CARET_AT_POINT: 'internal', // pointer pipeline
     EXTEND_SELECTION_TO_POINT: 'internal', // pointer pipeline
+    DROP_SELECTION: 'internal', // pointer pipeline
     GET_IMAGE_RECTS: 'getImageRects',
     SELECT_WORD_AT: 'internal', // pointer pipeline (double-click)
     SELECT_PARAGRAPH_AT: 'internal', // pointer pipeline (triple-click)

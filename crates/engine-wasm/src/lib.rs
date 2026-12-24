@@ -220,6 +220,8 @@ mod cell_flow;
 mod cell_paste;
 /// Issue #865 — drop caps by command.
 mod drop_cap_commands;
+/// Issue #1240 — paragraphs and rows past what stands beside them.
+mod drop_selection;
 /// Issue #459 — the command-boundary EMU range guard (picture extents and
 /// offsets stay inside Word's 22 in).
 mod emu_guard;
@@ -231,7 +233,6 @@ mod foreign_pictures;
 /// the formatting keys.
 mod format_commands;
 mod formula;
-/// Issue #1240 — paragraphs and rows past what stands beside them.
 mod move_paragraphs;
 mod own_style_commands;
 #[cfg(test)]
@@ -1899,6 +1900,9 @@ pub struct Engine {
     /// sizes it started from: what the journal needs of it. `None` when the
     /// line stayed.
     dragged_line: Option<(i32, Vec<i32>)>,
+    /// Issue #1239 — where the last `DropSelection` went, a place of the
+    /// document before it, for the journal.
+    dropped_at: Option<BridgeLogicalPos>,
     /// Issue #1050 — the kind of page the last `InsertPageNumbers` went to,
     /// for the journal.
     numbered_role: engine::HeaderFooterRole,
@@ -2108,6 +2112,7 @@ fn assemble_engine(
         caret_affinity: CaretAffinity::default(),
         caret_line_hint: LineHint::default(),
         dragged_line: None,
+        dropped_at: None,
         numbered_role: Default::default(),
         undo_carets: HashMap::new(),
         pending_announcements: Vec::new(),
@@ -13005,6 +13010,9 @@ impl Engine {
                 self.apply_formatting("ApplyFormattingPatches", None, &patches)
             }
             Command::MoveParagraphs { up } => self.do_move_paragraphs(up),
+            Command::DropSelection { page, at, copy, to } => {
+                self.do_drop_selection(page, at, copy, to)
+            }
             Command::ReplacePicture {
                 path,
                 at,
@@ -18189,21 +18197,8 @@ impl Engine {
         match self.geometry_at_point(at) {
             Ok(geom) => Event::HitResult {
                 pos: hit_test_geom(&geom, at.x, at.y),
+                caret: None,
             },
-            Err(e) => *e,
-        }
-    }
-
-    /// Phase 6c — `Command::HitTestInPage` — pixel → logical position with
-    /// the click expressed in the clicked page's LOCAL device-pixel
-    /// coordinates (origin at the page's top-left). The engine adds the
-    /// page's accumulated top offset in document space and calls the
-    /// same geometry walker. Lets the multi-canvas TS shell route
-    /// pointer events from N independent `<canvas>` elements without
-    /// any TS-side offset math.
-    fn do_hit_test_in_page(&mut self, page_idx: u32, at: BridgePoint) -> Event {
-        match self.hit_test_in_page_hinted(page_idx, at) {
-            Ok((pos, _)) => Event::HitResult { pos },
             Err(e) => *e,
         }
     }
@@ -26571,6 +26566,7 @@ mod tests {
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
             dragged_line: None,
+            dropped_at: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27445,6 +27441,7 @@ mod tests {
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
             dragged_line: None,
+            dropped_at: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27530,6 +27527,7 @@ mod tests {
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
             dragged_line: None,
+            dropped_at: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27606,6 +27604,7 @@ mod tests {
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
             dragged_line: None,
+            dropped_at: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27770,6 +27769,7 @@ mod tests {
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
             dragged_line: None,
+            dropped_at: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -28515,6 +28515,7 @@ mod tests {
                 caret_affinity: CaretAffinity::default(),
                 caret_line_hint: LineHint::default(),
                 dragged_line: None,
+                dropped_at: None,
                 numbered_role: Default::default(),
                 undo_carets: HashMap::new(),
                 pending_announcements: Vec::new(),
@@ -32361,6 +32362,7 @@ mod tests {
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
             dragged_line: None,
+            dropped_at: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -38168,6 +38170,8 @@ mod cell_patch_tests;
 /// Issue #920 — text made a table, and back.
 #[cfg(test)]
 mod convert_table_tests;
+#[cfg(test)]
+mod drop_selection_tests;
 /// Issue #1158 — Enter behind formatted text in review mode.
 #[cfg(test)]
 mod enter_review_tests;

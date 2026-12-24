@@ -1142,7 +1142,7 @@ mod tests {
                 y: (geometry.margin_top + 30.0) * scale,
             };
             let evt = engine.do_hit_test_in_page(page_idx, at);
-            let Event::HitResult { pos } = evt else {
+            let Event::HitResult { pos, .. } = evt else {
                 panic!("{name}: {evt:?}");
             };
             let Some(BridgePathStep::Block { idx }) = pos.path.steps.first().cloned() else {

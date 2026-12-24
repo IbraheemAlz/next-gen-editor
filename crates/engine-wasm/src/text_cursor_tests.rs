@@ -176,7 +176,7 @@ fn a_click_never_lands_inside_a_cluster() {
                     at: BridgePoint { x, y },
                 },
             ) {
-                Event::HitResult { pos } => pos,
+                Event::HitResult { pos, .. } => pos,
                 other => panic!("{other:?}"),
             };
             assert!(

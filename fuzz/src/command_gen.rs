@@ -3019,6 +3019,7 @@ classify_variants! {
     DeleteStyle { .. } => true, // gen_style_command (#1300)
     SplitTable => true, // gen_table_command (#1356)
     SplitCells { .. } => true, // gen_table_command (#1355)
+    DropSelection { .. } => false, // #1239 - the blind draw reaches it
 }
 
 thread_local! {
@@ -3821,7 +3822,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 215;
+        const EXPECTED_VARIANT_COUNT: usize = 216;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

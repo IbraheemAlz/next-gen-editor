@@ -294,6 +294,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     DELETE_STYLE: { variant: 'DeleteStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'outside', reads_clock: false },
     SPLIT_TABLE: { variant: 'SplitTable', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'table', reads_clock: false },
     SPLIT_CELLS: { variant: 'SplitCells', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'table', reads_clock: false },
+    DROP_SELECTION: { variant: 'DropSelection', mutates_doc: true, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'text', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

@@ -809,6 +809,11 @@ pub enum Event {
     /// the hit-tested pixel.
     HitResult {
         pos: LogicalPos,
+        /// Issue #1239 — for [`crate::Command::HitTestInPage`]: the caret a
+        /// press there would place, in document-absolute device pixels like
+        /// `SelectionChanged.caret`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caret: Option<Rect>,
     },
 
     /// Issue #44 — reply to [`crate::Command::GetImageRects`]. Every
