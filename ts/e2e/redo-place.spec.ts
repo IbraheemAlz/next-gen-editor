@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { bandBox } from './helpers/bands';
 import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 
 /* Issue #1259 — the last Ctrl+Y ends where the writing was when the undoing
@@ -44,7 +45,7 @@ test('behind a header', async ({ page }) => {
     await settle(page);
     const card = (await page.locator('.editor-page[data-page-index="0"]').boundingBox())!;
     await page.mouse.dblclick(card.x + card.width / 2, card.y + 40);
-    await expect(page.getByRole('button', { name: 'Close header/footer editing' })).toBeVisible();
+    await bandBox(page, 0, false);
     await page.keyboard.type('on top');
     await page.keyboard.press('Escape');
     await page.keyboard.press('Control+End');

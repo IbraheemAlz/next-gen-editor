@@ -165,6 +165,7 @@ fn each_redone_step_shows_its_own_place() {
     assert_eq!(place(&e), (None, false, (0, 10)), "behind ` one`");
     ok(&mut e, Command::Redo);
     assert!(matches!(e.active_story, StoryTarget::Note { .. }));
+    e.pending_announcements.clear();
     ok(&mut e, Command::Redo);
     assert!(matches!(e.active_story, StoryTarget::Note { .. }));
     let told = std::mem::take(&mut e.pending_announcements);
