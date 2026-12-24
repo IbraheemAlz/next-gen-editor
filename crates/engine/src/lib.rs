@@ -92,6 +92,9 @@ mod image_natural;
 pub use image_natural::{
     DEFAULT_IMAGE_DPI, EmuPerPixel, TextArea, declared_density, natural_extent_emu, shrink_to_fit,
 };
+/// Issue #853 — crop, turn, mirror, size and place of a picture, in one edit.
+mod picture_edit;
+pub use picture_edit::PictureFrameChange;
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
 pub use counter_format::{MAX_LETTER_COUNTER, PageNumFormat};
@@ -11585,31 +11588,8 @@ impl DocumentTree {
         width_emu: i64,
         height_emu: i64,
     ) -> Option<Self> {
-        /* Issue #459 - never past Word's 22 in, whoever calls. */
-        let extent = (clamp_extent_emu(width_emu), clamp_extent_emu(height_emu));
         self.try_edit_picture_at(path, at, |io| {
-            if let InlineKind::Image {
-                width_emu: w,
-                height_emu: h,
-                ..
-            } = &mut io.kind
-                && (*w, *h) != extent
-            {
-                (*w, *h) = extent;
-                return true;
-            }
-            /* Issue #860 - the handles of a horizontal line set its own size. */
-            if let InlineKind::HorizontalLine(l) = &mut io.kind {
-                let sized = horizontal_line::HorizontalLine {
-                    width: horizontal_line::HorizontalLineWidth::Emu(extent.0),
-                    height_emu: extent.1,
-                    ..l.clone()
-                };
-                let changed = *l != sized;
-                *l = sized;
-                return changed;
-            }
-            false
+            picture_edit::resize(io, width_emu, height_emu)
         })
     }
 
@@ -11676,13 +11656,7 @@ impl DocumentTree {
     ) -> Option<Self> {
         self.try_edit_picture_at(path, at, |io| {
             edit_anchor(io, |anchor| {
-                if anchor.simple_pos {
-                    anchor.position_h.relative_from = HRelativeFrom::Page;
-                    anchor.position_v.relative_from = VRelativeFrom::Page;
-                }
-                anchor.position_h.offset = FloatOffset::Emu(clamp_offset_emu(offset_h_emu));
-                anchor.position_v.offset = FloatOffset::Emu(clamp_offset_emu(offset_v_emu));
-                anchor.simple_pos = false;
+                picture_edit::place_anchor(anchor, Some(offset_h_emu), Some(offset_v_emu));
             })
         })
     }

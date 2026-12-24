@@ -43,6 +43,7 @@ export type {
     EditorCommands,
     PageSetupPatch,
     ParagraphStyleId,
+    PictureAddress,
     SlotFormatPatch,
 } from './createEditorCommands';
 
@@ -241,6 +242,11 @@ export type {
     ImageRect,
     ImageWrapMode,
     TextBoxHop,
+    PictureFraming,
+    PictureSize,
+    PictureOffset,
+    PictureDetails,
+    PictureData,
     SelectionModifier,
     SelectionUnit,
     MoveDirection,

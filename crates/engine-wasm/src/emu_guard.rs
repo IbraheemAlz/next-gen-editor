@@ -12,7 +12,10 @@
 //!   `1..=MAX_DRAWING_EMU` - a zero or negative size has no box to resize
 //!   (the shell's resize handles never send one), like `InsertTextBox`;
 //! - a fixed offset (`offset_h_emu`, `offset_v_emu`) must lie in
-//!   `-MAX_DRAWING_EMU..=MAX_DRAWING_EMU` (`ST_Coordinate`, signed).
+//!   `-MAX_DRAWING_EMU..=MAX_DRAWING_EMU` (`ST_Coordinate`, signed);
+//! - a crop (`SetImageFraming`, issue #853) must hold the model's own rule
+//!   ([`engine::ImageFraming::beyond_bound`]) and leave something of the
+//!   picture to see.
 //!
 //! A value outside is refused with `Event::Error { kind: OutOfRange }`
 //! naming the command, the field and the value; nothing is applied (the
@@ -23,6 +26,7 @@
 //! A NEW command field that carries a drawing extent or offset must be
 //! added to [`check_command`].
 
+use crate::picture_commands::to_engine_framing;
 use bridge::{Command, ErrorKind, Event};
 use engine::MAX_DRAWING_EMU;
 
@@ -63,14 +67,46 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
         } => {
             offset("offset_h_emu", *offset_h_emu).or_else(|| offset("offset_v_emu", *offset_v_emu))
         }
+        Command::SetImageFraming {
+            size, offset: to, ..
+        } => {
+            let to = to.unwrap_or_default();
+            size.and_then(|s| {
+                extent("size.width_emu", s.width_emu)
+                    .or_else(|| extent("size.height_emu", s.height_emu))
+            })
+            .or_else(|| offset("offset.h_emu", to.h_emu.unwrap_or(0)))
+            .or_else(|| offset("offset.v_emu", to.v_emu.unwrap_or(0)))
+        }
         _ => None,
     }
+}
+
+/// Why no picture may be framed like this; `None` when it may.
+fn refused_framing(cmd: &Command) -> Option<String> {
+    let Command::SetImageFraming { framing, .. } = cmd else {
+        return None;
+    };
+    let framing = to_engine_framing(framing);
+    framing.beyond_bound().or_else(|| {
+        framing
+            .crop
+            .window()
+            .is_none()
+            .then(|| "the crop leaves nothing of the picture".to_string())
+    })
 }
 
 /// `Ok` when every drawing extent / offset `cmd` carries is inside the 22 in
 /// bound; otherwise the typed `OutOfRange` reply (the dispatcher stamps the
 /// wire name on it).
 pub(crate) fn check_command(cmd: &Command) -> Result<(), Box<Event>> {
+    if let Some(why) = refused_framing(cmd) {
+        return Err(Box::new(Event::error_kind(
+            ErrorKind::OutOfRange,
+            format!("{}: {why}", cmd.kind().name()),
+        )));
+    }
     match first_refused(cmd) {
         None => Ok(()),
         Some(r) => Err(Box::new(Event::error_kind(

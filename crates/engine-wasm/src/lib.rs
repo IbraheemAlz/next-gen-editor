@@ -84,6 +84,10 @@ mod paragraph_cache_key;
 mod paragraph_decor;
 mod paragraph_gap;
 mod pdf_semantics;
+/// Issue #853 — crop, turn, mirror, size and place of a picture.
+mod picture_commands;
+/// Issue #853 — where the pictures of tables and notes stand.
+mod picture_rects;
 mod read_report;
 /// Issues #708 / #712 — a crash-recovery journal that replays without
 /// layout (the resolved selection session, the layout audit, the replay
@@ -8399,6 +8403,7 @@ fn collect_paragraph_image_rects(
                             h: size.height,
                         },
                         rotation_deg: framing.degrees() as f32,
+                        framing: picture_commands::to_bridge_framing(&framing),
                         /* Filled from the document model in
                         `image_geometry` — the layout box doesn't carry
                         the EMU extent. */
@@ -8407,6 +8412,8 @@ fn collect_paragraph_image_rects(
                         floating: false,
                         frame_x: 0.0,
                         frame_y: 0.0,
+                        aligned_h: false,
+                        aligned_v: false,
                         wrap: None,
                         /* Stamped by `collect_text_box_image_rects` for
                         a picture inside a text-box story, by
@@ -8447,11 +8454,14 @@ fn float_image_rect(
             h: f.size.height,
         },
         rotation_deg: f.framing.degrees() as f32,
+        framing: picture_commands::to_bridge_framing(&f.framing),
         width_emu: 0,
         height_emu: 0,
         floating: true,
         frame_x: base.0 + f.frame_origin.x,
         frame_y: base.1 + f.frame_origin.y,
+        aligned_h: false,
+        aligned_v: false,
         wrap: None,
         story: Vec::new(),
         story_rid: String::new(),
@@ -8609,8 +8619,9 @@ fn collect_text_box_image_rects(
     }
 }
 
-/// Walk a table's cells and emit image rects for every inline image
-/// inside a cell paragraph — the image analog of `collect_table_line_geom`.
+/// Issue #44 — every picture in the cells of a table, nested ones included
+/// (issue #853); `table_block_idx` is the table's block in the story it
+/// stands in.
 fn collect_table_image_rects(
     table_box: &TableBox,
     table_block_idx: u32,
@@ -8618,49 +8629,15 @@ fn collect_table_image_rects(
     table_origin_y: f32,
     out: &mut Vec<bridge::ImageRect>,
 ) {
-    for row in &table_box.rows {
-        let row_x = table_origin_x + row.origin.x;
-        let row_y = table_origin_y + row.origin.y;
-        for (c, cell) in row.cells.iter().enumerate() {
-            if cell.v_merge == engine::VMergeRole::Continue {
-                continue;
-            }
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
-            for (block_idx, content) in cell.content.iter().enumerate() {
-                let LayoutBlock::Paragraph(para_box) = content else {
-                    continue;
-                };
-                let path = BridgeBlockPath {
-                    steps: vec![
-                        BridgePathStep::Block {
-                            idx: table_block_idx,
-                        },
-                        /* Issue #91 — a split table's fragments re-base
-                        their rows (and a row split inside its cells
-                        re-bases the cell content): map back to the
-                        model row / cell block. */
-                        BridgePathStep::Cell {
-                            row: row.source_row,
-                            col: c as u32,
-                        },
-                        BridgePathStep::Block {
-                            idx: cell.content_offset + block_idx as u32,
-                        },
-                    ],
-                };
-                /* Issue #377 — from the padded content origin, where the
-                renderer paints the picture (see `collect_table_line_geom_at`). */
-                collect_paragraph_image_rects(
-                    para_box,
-                    cell_x + cell.padding_left,
-                    cell_y + cell.padding_top,
-                    &path,
-                    out,
-                );
-            }
-        }
-    }
+    picture_rects::collect_table(
+        table_box,
+        &[BridgePathStep::Block {
+            idx: table_block_idx,
+        }],
+        (table_origin_x, table_origin_y),
+        0,
+        out,
+    );
 }
 
 /// One of a line's two LOGICAL ends (issue #553).
@@ -11239,10 +11216,6 @@ impl Engine {
     ///   undo/redo, save/export, fonts, a11y, enter/exit, snapshot /
     ///   recover, and since #368 review mode and Accept / Reject, which
     ///   reach every story from any) — fall through unchanged.
-    /// - `PictureStories` — picture edits never move a text byte: allowed
-    ///   while a text box is open (an explicit, body-rooted address, #206)
-    ///   or a header / footer (#573 — an empty `story` addresses the part
-    ///   being edited), rejected in note stories.
     /// - `ExitsStory` — document loads / close tear the story's ground
     ///   away: the command exits to the body itself, at its commit point
     ///   (issue #341 — a refused load must leave the story open).
@@ -11259,40 +11232,28 @@ impl Engine {
         }
         match cmd.meta().story {
             bridge::StoryPolicy::Allowed => None,
-            bridge::StoryPolicy::PictureStories
-                if matches!(
-                    self.active_story,
-                    StoryTarget::TextBox { .. }
-                        | StoryTarget::Header { .. }
-                        | StoryTarget::Footer { .. }
-                ) =>
-            {
-                None
-            }
             /* Issue #341 — the command exits the story itself, at its
             commit point (the load's success path, `do_close_document`),
             so a REFUSED load leaves the open story, selection and
             document name alone ("`Event::Error` => no mutation"). */
             bridge::StoryPolicy::ExitsStory => None,
-            bridge::StoryPolicy::BodyOnly | bridge::StoryPolicy::PictureStories => {
-                Some(Event::error_kind(
-                    bridge::ErrorKind::InStory,
-                    match &self.active_story {
-                        StoryTarget::Note { .. } => {
-                            "This action isn't available while editing a footnote or endnote \
+            bridge::StoryPolicy::BodyOnly => Some(Event::error_kind(
+                bridge::ErrorKind::InStory,
+                match &self.active_story {
+                    StoryTarget::Note { .. } => {
+                        "This action isn't available while editing a footnote or endnote \
                          — click back into the document body first."
-                        }
-                        StoryTarget::TextBox { .. } => {
-                            "This action isn't available while editing a text box \
+                    }
+                    StoryTarget::TextBox { .. } => {
+                        "This action isn't available while editing a text box \
                          — click outside the box first."
-                        }
-                        _ => {
-                            "This action isn't available while editing a header or footer \
+                    }
+                    _ => {
+                        "This action isn't available while editing a header or footer \
                          — exit the header/footer first."
-                        }
-                    },
-                ))
-            }
+                    }
+                },
+            )),
         }
     }
 
@@ -11881,6 +11842,20 @@ impl Engine {
                 wrap,
                 story,
             } => self.do_set_image_wrap(path, at, wrap, story),
+            Command::SetImageFraming {
+                path,
+                at,
+                framing,
+                size,
+                offset,
+                story,
+            } => self.do_set_image_framing(path, at, framing, size, offset, &story),
+            Command::GetPictureDetails {
+                path,
+                at,
+                data,
+                story,
+            } => self.do_get_picture_details(path, at, data, &story),
             Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
@@ -17122,6 +17097,29 @@ impl Engine {
             StoryTarget::Footer { rid, page, .. } => Some((false, rid, *page as usize)),
             StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
         };
+        /* Issue #853 — the footnote / endnote being edited. */
+        let note_rid;
+        let note_story = match &self.active_story {
+            StoryTarget::Note { kind, id, .. } => {
+                note_rid = id.to_string();
+                Some(picture_rects::EditedNote {
+                    kind: *kind,
+                    id: *id,
+                    blocks: self
+                        .undo
+                        .current()
+                        .note_stories(*kind)
+                        .get(id)
+                        .map_or(0, |n| n.body.len() as u32),
+                    area: match kind {
+                        engine::NoteKind::Footnote => bridge::HeaderFooterArea::Footnote,
+                        engine::NoteKind::Endnote => bridge::HeaderFooterArea::Endnote,
+                    },
+                    rid: &note_rid,
+                })
+            }
+            _ => None,
+        };
         let mut out: Vec<bridge::ImageRect> = Vec::new();
         let mut page_top: f32 = 0.0;
         for (pi, page) in pages.iter().enumerate() {
@@ -17212,6 +17210,9 @@ impl Engine {
             {
                 collect_band_image_rects(page, header, page_top, rid, &mut out);
             }
+            if let Some(note) = note_story {
+                picture_rects::collect_note(page, page_top, note, &mut out);
+            }
             page_top += page.size.height + gap;
         }
         /* Enrich each rect with its EMU extent from the document model
@@ -17225,20 +17226,23 @@ impl Engine {
         each story tree once (keyed by its rid). Issue #573 — a band
         picture's in the part being edited. */
         let mut story_trees: HashMap<String, Option<DocumentTree>> = HashMap::new();
-        let band_tree = band_story.and_then(|_| self.story_doc());
-        if let Some(tree) = &band_tree {
+        let part_tree = self
+            .editing_picture_part()
+            .then(|| self.story_doc())
+            .flatten();
+        if let Some(tree) = &part_tree {
             /* Issue #860 — the text watermark of the header being edited is
             changed from its menu: no command sizes or moves it. */
             out.retain(|im| im.story_area.is_none() || !page_marks::is_text_mark(tree, im));
         }
         for im in &mut out {
             let epath = bridge_path_to_engine(&im.path);
-            let in_band = matches!(
-                im.story_area,
-                Some(bridge::HeaderFooterArea::Header | bridge::HeaderFooterArea::Footer)
-            );
-            let tree = if in_band {
-                band_tree.as_ref()
+            /* Of the header, footer or note being edited. */
+            let in_part = im
+                .story_area
+                .is_some_and(|area| area != bridge::HeaderFooterArea::TextBox);
+            let tree = if in_part {
+                part_tree.as_ref()
             } else if im.story.is_empty() {
                 Some(doc)
             } else {
@@ -17279,6 +17283,10 @@ impl Engine {
                 }
                 /* Issue #82 — the wrap picker's checked state. */
                 im.wrap = io.anchor.as_deref().map(image_wrap_mode);
+                (im.aligned_h, im.aligned_v) = io
+                    .anchor
+                    .as_deref()
+                    .map_or((false, false), picture_commands::aligned_axes);
             } else if let Some(io) = io
                 && let engine::InlineKind::HorizontalLine(l) = &io.kind
             {
@@ -24264,14 +24272,14 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// Issue #573 — `true` while a header / footer part is the active
-    /// story: an image command's empty `story` then addresses a picture of
-    /// THAT part (`path` rooted in it), the only drawings that are objects
-    /// there (clean-room cursor memo §2).
-    fn editing_band_part(&self) -> bool {
+    /// Issue #573 — `true` while a header / footer part, or (issue #853) a
+    /// footnote / endnote, is the active story: an image command's empty
+    /// `story` then addresses a picture of THAT part (`path` rooted in it),
+    /// the only drawings that are objects there (clean-room cursor memo §2).
+    fn editing_picture_part(&self) -> bool {
         matches!(
             self.active_story,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. } | StoryTarget::Note { .. }
         )
     }
 
@@ -24280,9 +24288,9 @@ impl Engine {
     /// object at `(path, at)` in that story (body when the chain is
     /// empty). `Err` is the honest reply for a chain past the nesting cap,
     /// a hop that names no text box, or an address holding no picture.
-    /// Issue #573 — while a header / footer is edited, the empty chain is
-    /// the part being edited (its text boxes are not addressable: a chain
-    /// is refused there).
+    /// Issue #573 — while a header, footer or note is edited, the empty
+    /// chain is the part being edited (its text boxes are not addressable: a
+    /// chain is refused there).
     fn resolve_story_image(
         &self,
         origin: &str,
@@ -24306,13 +24314,13 @@ impl Engine {
                     .cloned()
             })
         };
-        if self.editing_band_part() {
+        if self.editing_picture_part() {
             if !story.is_empty() {
                 return Err(Box::new(Event::error_kind(
                     bridge::ErrorKind::NoSuchTarget,
                     format!(
-                        "{origin}: a header / footer addresses its own pictures with an empty \
-                         story; its text boxes are not addressable"
+                        "{origin}: a header, footer or note addresses its own pictures with an \
+                         empty story; its text boxes are not addressable"
                     ),
                 )));
             }
@@ -24320,7 +24328,7 @@ impl Engine {
             if io.is_none() {
                 return Err(Box::new(Event::error_kind(
                     bridge::ErrorKind::NoSuchTarget,
-                    format!("{origin}: no picture at that address in the header / footer"),
+                    format!("{origin}: no picture at that address in the header, footer or note"),
                 )));
             }
             return Ok((Vec::new(), io));
@@ -24354,7 +24362,7 @@ impl Engine {
     /// the body for none) as ONE undo step and re-lay-out: the paragraph
     /// layout LRU is cleared (the image spec rides the sentinel glyph; a
     /// story edit re-keys its box) and the pages re-paginate + repaint.
-    /// Issue #573 — while a header / footer is edited the edit runs in
+    /// Issue #573 — while a header, footer or note is edited the edit runs in
     /// that part (`resolve_story_image` gave no hops), through the story
     /// transaction, keeping the selection.
     /// Issue #812 — `edit` answers `None` when the picture already is as
@@ -24364,7 +24372,7 @@ impl Engine {
         hops: &[(EngineBlockPath, u32)],
         edit: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
     ) -> Event {
-        if self.editing_band_part() {
+        if self.editing_picture_part() {
             self.layout_cache.get_mut().clear();
             self.invalidate_layout_snapshot();
             let caret = self
@@ -38567,3 +38575,8 @@ mod tab_detail_tests;
 top / bottom margins, from the file to the page. */
 #[cfg(test)]
 mod page_margin_tests;
+
+/* Issue #853 - crop, turn, mirror, size and place of a picture by command, in
+every story. */
+#[cfg(test)]
+mod picture_command_tests;

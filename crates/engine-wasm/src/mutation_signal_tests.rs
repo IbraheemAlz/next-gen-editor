@@ -1690,6 +1690,28 @@ fn a_picture_command_that_sets_what_is_there_is_not_an_edit() {
                 story: Vec::new(),
             },
         ),
+        (
+            "picture: framing",
+            Command::SetImageFraming {
+                path: path(),
+                at: 1,
+                framing: bridge::PictureFraming {
+                    crop_left: 25_000,
+                    rotation: 90 * 60_000,
+                    flip_h: true,
+                    ..Default::default()
+                },
+                size: Some(bridge::PictureSize {
+                    width_emu: 685_800,
+                    height_emu: 914_400,
+                }),
+                offset: Some(bridge::PictureOffset {
+                    h_emu: Some(457_200),
+                    v_emu: Some(228_600),
+                }),
+                story: Vec::new(),
+            },
+        ),
     ] {
         let mut e = engine_with(floating_picture_doc());
         /* The redo branch of `repeat_violation` types at the caret: keep it

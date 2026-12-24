@@ -9,7 +9,8 @@ use crate::command::{
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, Direction, DocFormat, FontPriority,
-    ImageRect, LogicalPos, LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
+    ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect, RendererDowngrade, Script,
+    SelectionKind, TextAttrs,
 };
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -739,6 +740,13 @@ pub enum Event {
     /// address. Empty when the document holds no images.
     ImageRects {
         images: Vec<ImageRect>,
+    },
+
+    /// Issue #853 — reply to [`crate::Command::GetPictureDetails`]; no
+    /// details when no picture stands at that address (any more).
+    PictureDetails {
+        #[tsify(optional)]
+        details: Option<PictureDetails>,
     },
 
     /// Issue #658 — reply to [`crate::Command::GetStyleGallery`]: the

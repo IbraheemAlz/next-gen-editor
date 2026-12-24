@@ -5,8 +5,9 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, Direction,
-    DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, Point, Rect,
-    RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
+    DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PictureFraming,
+    PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop, UnderlineStyle,
+    VerticalScript,
 };
 use crate::table::{
     TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch, TableRowsPatch,
@@ -1595,6 +1596,43 @@ pub enum Command {
     /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
     /// the caret, in place of the selection. The caret stands after it.
     InsertHorizontalLine,
+    /// Issue #853 — crop, turn and mirror the picture anchored at `(path,
+    /// at)`, addressed as [`Command::ResizeImage`] does. `size` and `offset`
+    /// go along because a crop makes the frame smaller by what it cuts, and
+    /// what is left of a floating picture stays where it is: one crop, one
+    /// resize by a corner, one dialog is one command and one undo step (none
+    /// when nothing changes). Refused with `OutOfRange` for a value no
+    /// document may hold and for a crop that leaves nothing of the picture,
+    /// with `NoSuchTarget` where no picture stands: a shape, a chart or a
+    /// line has no framing of its own.
+    SetImageFraming {
+        path: BlockPath,
+        at: u32,
+        framing: PictureFraming,
+        /// The frame's new size; absent = as it is.
+        #[serde(default)]
+        #[tsify(optional)]
+        size: Option<PictureSize>,
+        /// A floating picture's new place; absent = as it is.
+        #[serde(default)]
+        #[tsify(optional)]
+        offset: Option<PictureOffset>,
+        /// The story `path` is rooted in (`ImageRect.story`).
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #853 — what the picture tools need to know about one picture
+    /// before they open: its natural size and, with `data`, its file (the
+    /// crop mode shows the part that is cut away, which no canvas has). A
+    /// pure read; replies [`crate::Event::PictureDetails`].
+    GetPictureDetails {
+        path: BlockPath,
+        at: u32,
+        #[serde(default)]
+        data: bool,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
 }
 
 /// Issue #847 — which formatting a [`Command::ClearFormatting`] clears.

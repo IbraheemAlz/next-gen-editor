@@ -53,6 +53,7 @@ mod page_setup;
 mod paragraph_format;
 mod paragraph_spacing;
 mod picture_framing;
+mod picture_tools;
 mod ppr_splice;
 mod protection;
 mod reader_cascade;
@@ -483,6 +484,8 @@ fn run_default() -> Result<()> {
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
+    /* Step 265 — issue #853: a picture cropped, turned and mirrored. */
+    picture_tools::run_picture_frame_roundtrip()?;
     /* Steps 100 – 102 — issues #610 / #705 / #729: the binding gutter,
     uneven columns and the section direction set from the editor, a column
     count past Word's limit. */

@@ -1,0 +1,133 @@
+//! Issue #853 - the one edit of a picture's frame: what is cropped away, how
+//! far the picture is turned and whether it is mirrored, and with them the
+//! frame's size and the place of a floating picture.
+//!
+//! They belong together: a crop makes the frame smaller by what it cuts, and
+//! of a floating picture what is left must stay where it is, so one drag of a
+//! crop handle changes all three. One change here is one step of the history.
+//!
+//! The rules of the values themselves are [`crate::image_framing`]'s and
+//! `emu_bounds`'; every value is held to them here again, whoever calls.
+
+use crate::horizontal_line::{HorizontalLine, HorizontalLineWidth};
+use crate::{
+    BlockPath, DocumentTree, FloatAnchor, FloatOffset, HRelativeFrom, ImageCrop, ImageFraming,
+    InlineKind, InlineObject, VRelativeFrom, clamp_extent_emu, clamp_offset_emu,
+};
+
+/// What a picture's frame becomes; an absent part stays as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PictureFrameChange {
+    /// The crop, the turn and the mirror. The washout of a watermark picture
+    /// (#934) is not the user's to set here: it stays the picture's.
+    pub framing: Option<ImageFraming>,
+    /// Width and height of the UNROTATED frame in EMU.
+    pub size_emu: Option<(i64, i64)>,
+    /// Of a floating picture: the distance of the frame's left edge from what
+    /// it is placed against. The axis then stands at a fixed distance, also
+    /// when it was aligned before.
+    pub offset_h_emu: Option<i64>,
+    /// The same for the frame's top edge.
+    pub offset_v_emu: Option<i64>,
+}
+
+/// Give an object with handles this size; answers whether that changed it.
+/// Never past Word's 22 in (#459), whoever calls.
+pub(crate) fn resize(io: &mut InlineObject, width_emu: i64, height_emu: i64) -> bool {
+    let extent = (clamp_extent_emu(width_emu), clamp_extent_emu(height_emu));
+    match &mut io.kind {
+        InlineKind::Image {
+            width_emu,
+            height_emu,
+            ..
+        } => {
+            let changed = (*width_emu, *height_emu) != extent;
+            (*width_emu, *height_emu) = extent;
+            changed
+        }
+        /* Issue #860 - the handles of a horizontal line set its own size. */
+        InlineKind::HorizontalLine(l) => {
+            let sized = HorizontalLine {
+                width: HorizontalLineWidth::Emu(extent.0),
+                height_emu: extent.1,
+                ..l.clone()
+            };
+            let changed = *l != sized;
+            *l = sized;
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Put a floating object at fixed distances on the axes that name one. A
+/// `simplePos` object stands on the page's corner: both axes go on from
+/// there, so the one that is not named does not move.
+pub(crate) fn place_anchor(anchor: &mut FloatAnchor, h_emu: Option<i64>, v_emu: Option<i64>) {
+    if h_emu.is_none() && v_emu.is_none() {
+        return;
+    }
+    if anchor.simple_pos {
+        anchor.position_h.relative_from = HRelativeFrom::Page;
+        anchor.position_v.relative_from = VRelativeFrom::Page;
+        anchor.position_h.offset = FloatOffset::Emu(clamp_offset_emu(anchor.simple_pos_x_emu));
+        anchor.position_v.offset = FloatOffset::Emu(clamp_offset_emu(anchor.simple_pos_y_emu));
+        anchor.simple_pos = false;
+    }
+    if let Some(h) = h_emu {
+        anchor.position_h.offset = FloatOffset::Emu(clamp_offset_emu(h));
+    }
+    if let Some(v) = v_emu {
+        anchor.position_v.offset = FloatOffset::Emu(clamp_offset_emu(v));
+    }
+}
+
+/// `framing` with every value inside its bound.
+fn held(framing: ImageFraming) -> ImageFraming {
+    let c = framing.crop;
+    ImageFraming {
+        crop: ImageCrop {
+            left: ImageCrop::clamp_edge(i64::from(c.left)),
+            top: ImageCrop::clamp_edge(i64::from(c.top)),
+            right: ImageCrop::clamp_edge(i64::from(c.right)),
+            bottom: ImageCrop::clamp_edge(i64::from(c.bottom)),
+        },
+        rotation: ImageFraming::normalize_rotation(i64::from(framing.rotation)),
+        ..framing
+    }
+}
+
+impl DocumentTree {
+    /// Issue #853 - change the frame of the picture anchored at `(path, at)`:
+    /// its crop, turn and mirror, its size and (floating) its place, in one
+    /// step. `None` when nothing of it changes, or when no picture stands
+    /// there: the paragraph keeps its source bytes and the caller pushes no
+    /// undo step.
+    pub fn try_set_picture_frame_at(
+        &self,
+        path: &BlockPath,
+        at: u32,
+        change: PictureFrameChange,
+    ) -> Option<Self> {
+        self.try_edit_picture_at(path, at, |io| {
+            let mut changed = false;
+            if let InlineKind::Image { framing, .. } = &mut io.kind
+                && let Some(next) = change.framing
+            {
+                let next = ImageFraming {
+                    washout: framing.washout,
+                    ..held(next)
+                };
+                changed |= *framing != next;
+                *framing = next;
+            }
+            if let Some((w, h)) = change.size_emu {
+                changed |= resize(io, w, h);
+            }
+            changed
+                | crate::edit_anchor(io, |anchor| {
+                    place_anchor(anchor, change.offset_h_emu, change.offset_v_emu);
+                })
+        })
+    }
+}

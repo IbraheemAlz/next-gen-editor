@@ -28,13 +28,13 @@ use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
 use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_rank};
 use crate::schema::drawing::scan_drawing;
-use crate::schema::drawing_patch::patch_drawing;
+use crate::schema::drawing_patch::{patch_drawing, source_rect, transform_attrs};
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
     adopt_source_children, adopt_source_rpr_children, attrs_xml, explicit_off_twin,
     text_needs_preserve,
 };
-use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
+use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent, same_placement};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
 use engine::{
     Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
@@ -3164,8 +3164,8 @@ const OBJECT_REPLACE_UTF8: &str = "\u{FFFC}";
 /// Issue #119 — `true` when the object's verbatim source element still
 /// describes it: the same picture, extent, framing (issue #191: crop,
 /// rotation, flips) and (typed) anchor come out of a re-scan of the bytes.
-/// A resize or a drag makes the model diverge: the writer then changes only
-/// those numbers in the bytes (`schema::drawing_patch`, checked by this
+/// An edit of any of them makes the model diverge: the writer then changes
+/// only that in the bytes (`schema::drawing_patch`, checked by this
 /// same re-scan) and regenerates from the typed fields when it cannot. Issue
 /// #856 — an object that is no picture is held to its size and place alone.
 fn preserved_drawing_is_current(obj: &InlineObject, src: &[u8]) -> bool {
@@ -3176,7 +3176,7 @@ fn preserved_drawing_is_current(obj: &InlineObject, src: &[u8]) -> bool {
         InlineKind::Image { rel_id: r, width_emu: w, height_emu: h, framing, .. }
             if (r.is_empty() || *r == rel_id) && *w == cx && *h == cy && *framing == scan.framing
     );
-    same_image && scan.anchor == obj.anchor
+    same_image && same_placement(scan.anchor.as_deref(), obj.anchor.as_deref())
 }
 
 fn emit_inline_object(
@@ -3238,9 +3238,10 @@ fn emit_inline_object(
                 out.push_str("</w:r>");
                 return;
             }
-            /* Issue #191 — resized or dragged: only the numbers that
-            changed are re-written, so crop, rotation, alternative text and
-            effects keep their source bytes. */
+            /* Issues #191 / #853 / #869 — resized, dragged, cropped, turned,
+            given another wrap: only what changed is re-written, so the
+            alternative text, the outline and effects keep their source
+            bytes. */
             if let Some(patched) = obj
                 .source_xml
                 .as_deref()
@@ -3253,8 +3254,8 @@ fn emit_inline_object(
                 return;
             }
             if rel_id.is_empty() {
-                /* A shape changed in a way the patch cannot express (a wrap,
-                VML: issue #941) keeps its old bytes. No picture and no bytes (a
+                /* A shape changed in a way the patch cannot express (VML:
+                issue #941) keeps its old bytes. No picture and no bytes (a
                 pre-#119 snapshot, or a fragment the part root could not
                 bind): nothing to write. */
                 if let Some(bytes) = obj.source_xml.as_deref() {
@@ -3467,8 +3468,12 @@ fn emit_pic_graphic(
     out: &mut String,
 ) {
     let graphic_data_uri = fam("http://schemas.openxmlformats.org/drawingml/2006/picture");
-    let src_rect = src_rect_xml(&framing.crop);
-    let turn = xfrm_attrs(framing);
+    let src_rect = if framing.crop.is_none() {
+        String::new()
+    } else {
+        source_rect(&framing.crop)
+    };
+    let turn = transform_attrs(framing);
     /* Issue #1005: an id from the file is a value like any other. */
     let mut embed = String::new();
     push_escaped_attr(rel_id, &mut embed);
@@ -3496,42 +3501,6 @@ fn emit_pic_graphic(
          </a:graphicData>\
          </a:graphic>"
     ));
-}
-
-/// Issue #191 — `<a:srcRect>` of a cropped picture (the edges that cut or
-/// pad, in 1000ths of a percent); nothing for a whole one.
-fn src_rect_xml(crop: &engine::ImageCrop) -> String {
-    if crop.is_none() {
-        return String::new();
-    }
-    let mut out = String::from("<a:srcRect");
-    for (edge, v) in [
-        ("l", crop.left),
-        ("t", crop.top),
-        ("r", crop.right),
-        ("b", crop.bottom),
-    ] {
-        if v != 0 {
-            out.push_str(&format!(" {edge}=\"{v}\""));
-        }
-    }
-    out.push_str("/>");
-    out
-}
-
-/// Issue #191 — the `<a:xfrm>` attributes of a turned or mirrored picture.
-fn xfrm_attrs(framing: &engine::ImageFraming) -> String {
-    let mut out = String::new();
-    if framing.rotation != 0 {
-        out.push_str(&format!(" rot=\"{}\"", framing.rotation));
-    }
-    if framing.flip_h {
-        out.push_str(" flipH=\"1\"");
-    }
-    if framing.flip_v {
-        out.push_str(" flipV=\"1\"");
-    }
-    out
 }
 
 /// Phase 3 passthrough optimisation. A paragraph that was loaded from a
@@ -11302,12 +11271,13 @@ mod tests {
             out,
             xml.replace(r#"cx="914400" cy="457200""#, r#"cx="1828800" cy="457200""#)
         );
-        /* A model whose rotation no byte of the source spells (no command
-        makes one yet) has nothing to patch: regenerated, typed fields. */
+        /* Issue #853 — a turn is patched like a size (`drawing_patch_tests`).
+        A washout no byte of the source spells has nothing to patch:
+        regenerated, typed fields. */
         let mut turned = resized.clone();
         let mut p = turned.nth_paragraph(0).unwrap().clone();
         if let InlineKind::Image { framing, .. } = &mut p.inline_objects[0].kind {
-            framing.rotation = 5_400_000;
+            (framing.rotation, framing.washout) = (5_400_000, true);
         }
         turned.blocks.set(0, Block::Paragraph(p));
         let bytes = write_docx(&parsed, &turned).expect("write turned");
