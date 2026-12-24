@@ -476,7 +476,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 ### IX.3 — Format Painter
 
 `[DONE]`
-- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. Both come from the same paragraph, the first one a reader sees selected: an empty line gives its own formatting, a paragraph whose end the selection only touches gives none. Hidden text is no source, and what is painted always shows. A bare caret copies what typing there would produce.
+- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. Both come from the same paragraph, the first one a reader sees selected: an empty line gives its own formatting, a paragraph whose end the selection only touches gives none. Hidden text is no source, and what is painted always shows. A bare caret copies what typing there would produce AND its paragraph (Word for the web and Google Docs, measured 2026-12-24: a caret in a bold red word of a centred paragraph makes the clicked word bold and red and its paragraph centred; the same word SELECTED gives its letters only).
 - **What painting does**: the target ends up looking like the source, whatever style either is in; the target's links, fields, language and direction stay. When a paragraph was copied, every paragraph the target touches takes it.
 - A plain click paints the word under it; between words only the paragraph, when one was copied. A drag paints the dragged range, a cell selection its cells.
 - **The button**: a click arms one paint, a double click keeps the brush until Escape or the next click on the button. The pointer shows a brush while it is armed. The double click that enters a header does not use it up.
@@ -484,8 +484,8 @@ Document them here so they aren't lost; pick them up when a user requests them.
 
 ### IX.4 — Change Case
 
-`[DONE]` The Windows rules. Word for the web has no menu for it, but the key works there; the one press measured made lowercase words capitals at once (`shift f three` -> `SHIFT F THREE`), its further presses are not measured:
-- **Shift+F3** goes lowercase → capitalized → UPPERCASE. "Capitalized" is Sentence case when the selection holds the end of a sentence, else Capitalize Each Word. The "Aa" menu sets one of the five cases. A bare caret changes its word.
+`[DONE]` Word for the web has the key (measured 2026-12-24) and no menu; Google Docs has the menu and no key.
+- **Shift+F3** goes lowercase → Capitalize Each Word → UPPERCASE → lowercase, over whole sentences too: Sentence case is no step of it (Word for the web; Windows takes it there). Text in none of the three becomes UPPERCASE. The "Aa" menu sets one of the five cases (Windows). A bare caret changes its word (Windows; Word for the web does nothing).
 - Unicode's full mapping: `ß` → `SS`, a word-final sigma is `ς`, Turkish and Azerbaijani text (by its language) pairs `i` / `İ` and `ı` / `I`; formatting, links and comments keep their extents when a letter changes length, and the selection stays on the same letters. Scripts without case (Arabic) are never touched. A field's result and text recorded as deleted stay.
 
 Every command of this section is one undo step (none when nothing changes), works on a range, a cell rectangle and in every story, is recorded in review mode, and is refused where the document's protection says so.
