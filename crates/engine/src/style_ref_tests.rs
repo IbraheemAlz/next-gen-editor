@@ -322,11 +322,18 @@ fn what_nobody_sees_is_no_title() {
 /// Issue #1414 — each spelling of a name has a list of all texts of the style.
 #[test]
 fn many_spellings_of_a_name_make_some_lists() {
+    let mut doc = doc_of(&[("own", "Mine"), ("own", "Yours")]);
+    let own = ParagraphStyle {
+        id: "own".into(),
+        name: "Own style".into(),
+        ..Default::default()
+    };
+    doc.styles.insert("own".into(), own);
     let codes: Vec<String> = (0..100)
-        .map(|i| format!("STYLEREF \"Heading1,x{i}\""))
+        .map(|i| format!("STYLEREF \"own style,x{i}\""))
         .collect();
     let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
-    let texts = asked(&with_header(numbered_chapters(), &codes)).expect("a header asks");
+    let texts = asked(&with_header(doc, &codes)).expect("a header asks");
     assert_eq!(texts.lists.len(), MAX_LISTS);
     assert_eq!(
         texts.codes().len(),
