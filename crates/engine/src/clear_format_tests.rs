@@ -262,7 +262,7 @@ fn highlight_language_script_and_direction_stay() {
         style.bg_color = Some([255, 255, 0, 255]);
         style.lang = Some(Box::new(Lang {
             val: Some("en-GB".into()),
-            bidi: None,
+            ..Default::default()
         }));
         style.rtl = Some(true);
         style.grab_bag = bag(&[

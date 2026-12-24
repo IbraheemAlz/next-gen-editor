@@ -1,0 +1,239 @@
+{
+  "$comment": "Insert > Equation and the Equation tab (issue #898): the ready equations and the structures. `linear` is what the engine builds up (Unicode's plain form of mathematics, Technical Note 28; ⬚ is an empty place): math_edit_tests.rs builds every one and fails for one that stays a line of signs or loses a place. `look` draws it on the button in MathML: a string is a sign, a list an element and its children, what is behind a dot its variant (equationGallery.ts).",
+  "equations": [
+    { "name": "Area of a circle", "linear": "A=πr^2",
+      "look": ["mrow", "A", "=", "π", ["msup", "r", "2"]] },
+    { "name": "Pythagorean theorem", "linear": "a^2+b^2=c^2",
+      "look": ["mrow", ["msup", "a", "2"], "+", ["msup", "b", "2"], "=", ["msup", "c", "2"]] },
+    { "name": "Quadratic formula", "linear": "x=(-b±√(b^2-4ac))/2a",
+      "look": ["mrow", "x", "=", ["mfrac", ["mrow", "−", "b", "±", ["msqrt", ["mrow", ["msup", "b", "2"], "−", "4", "a", "c"]]], ["mrow", "2", "a"]]] },
+    { "name": "Binomial theorem", "linear": "(x+a)^n=∑_(k=0)^n▒〖(n¦k) x^k a^(n-k)〗",
+      "look": ["mrow", ["msup", ["mrow", "(", "x", "+", "a", ")"], "n"], "=", ["munderover", "∑", ["mrow", "k", "=", "0"], "n"], ["mrow", "(", ["mfrac.bare", "n", "k"], ")"], ["msup", "x", "k"], ["msup", "a", ["mrow", "n", "−", "k"]]] },
+    { "name": "Expansion of a sum", "linear": "(1+x)^n=1+nx/1!+(n(n-1) x^2)/2!+⋯",
+      "look": ["mrow", ["msup", ["mrow", "(", "1", "+", "x", ")"], "n"], "=", "1", "+", ["mfrac", ["mrow", "n", "x"], ["mrow", "1", "!"]], "+", ["mfrac", ["mrow", "n", ["mrow", "(", "n", "−", "1", ")"], ["msup", "x", "2"]], ["mrow", "2", "!"]], "+", "⋯"] },
+    { "name": "Fourier series", "linear": "f(x)=a_0+∑_(n=1)^∞▒(a_n cos\u2061〖nπx/L〗+b_n sin\u2061〖nπx/L〗)",
+      "look": ["mrow", "f", ["mrow", "(", "x", ")"], "=", ["msub", "a", "0"], "+", ["munderover", "∑", ["mrow", "n", "=", "1"], "∞"], ["mrow", "(", ["msub", "a", "n"], "cos", ["mfrac", ["mrow", "n", "π", "x"], "L"], "+", ["msub", "b", "n"], "sin", ["mfrac", ["mrow", "n", "π", "x"], "L"], ")"]] },
+    { "name": "Taylor series", "linear": "e^x=1+x/1!+x^2/2!+x^3/3!+⋯",
+      "look": ["mrow", ["msup", "e", "x"], "=", "1", "+", ["mfrac", "x", ["mrow", "1", "!"]], "+", ["mfrac", ["msup", "x", "2"], ["mrow", "2", "!"]], "+", ["mfrac", ["msup", "x", "3"], ["mrow", "3", "!"]], "+", "⋯"] },
+    { "name": "Sum of two cosines", "linear": "cos\u2061α+cos\u2061β=2 cos\u2061〖1/2 (α+β)〗 cos\u2061〖1/2 (α-β)〗",
+      "look": ["mrow", "cos", "α", "+", "cos", "β", "=", "2", "cos", ["mfrac", "1", "2"], ["mrow", "(", "α", "+", "β", ")"], "cos", ["mfrac", "1", "2"], ["mrow", "(", "α", "−", "β", ")"]] }
+  ],
+  "structures": [
+    {
+      "id": "fraction",
+      "name": "Fraction",
+      "title": "Insert a fraction",
+      "look": ["mfrac", "⬚", "⬚"],
+      "items": [
+        { "name": "Stacked fraction", "linear": "⬚/⬚",
+          "look": ["mfrac", "⬚", "⬚"] },
+        { "name": "Skewed fraction", "linear": "⬚⁄⬚",
+          "look": ["mrow", ["msup", "", "⬚"], "⁄", ["msub", "", "⬚"]] },
+        { "name": "Linear fraction", "linear": "⬚∕⬚",
+          "look": ["mrow", "⬚", "/", "⬚"] },
+        { "name": "Stack without a line", "linear": "⬚¦⬚",
+          "look": ["mfrac.bare", "⬚", "⬚"] },
+        { "name": "Derivative", "linear": "dy/dx",
+          "look": ["mfrac", ["mrow", "d", "y"], ["mrow", "d", "x"]] },
+        { "name": "Partial derivative", "linear": "∂y/∂x",
+          "look": ["mfrac", ["mrow", "∂", "y"], ["mrow", "∂", "x"]] }
+      ]
+    },
+    {
+      "id": "script",
+      "name": "Script",
+      "title": "Insert a superscript or a subscript",
+      "look": ["msup", "⬚", "⬚"],
+      "items": [
+        { "name": "Superscript", "linear": "⬚^⬚",
+          "look": ["msup", "⬚", "⬚"] },
+        { "name": "Subscript", "linear": "⬚_⬚",
+          "look": ["msub", "⬚", "⬚"] },
+        { "name": "Subscript and superscript", "linear": "⬚_⬚^⬚",
+          "look": ["msubsup", "⬚", "⬚", "⬚"] },
+        { "name": "Scripts on the left", "linear": "(_⬚^⬚)⬚",
+          "look": ["mmultiscripts", "⬚", ["mprescripts"], "⬚", "⬚"] }
+      ]
+    },
+    {
+      "id": "radical",
+      "name": "Radical",
+      "title": "Insert a root",
+      "look": ["msqrt", "⬚"],
+      "items": [
+        { "name": "Square root", "linear": "√⬚",
+          "look": ["msqrt", "⬚"] },
+        { "name": "Root with a degree", "linear": "√(⬚&⬚)",
+          "look": ["mroot", "⬚", "⬚"] },
+        { "name": "Cube root", "linear": "√(3&⬚)",
+          "look": ["mroot", "⬚", "3"] }
+      ]
+    },
+    {
+      "id": "integral",
+      "name": "Integral",
+      "title": "Insert an integral",
+      "look": ["mrow", "∫", "⬚"],
+      "items": [
+        { "name": "Integral", "linear": "∫▒⬚",
+          "look": ["mrow", "∫", "⬚"] },
+        { "name": "Integral with limits", "linear": "∫_⬚^⬚▒⬚",
+          "look": ["mrow", ["msubsup", "∫", "⬚", "⬚"], "⬚"] },
+        { "name": "Double integral", "linear": "∬▒⬚",
+          "look": ["mrow", "∬", "⬚"] },
+        { "name": "Triple integral", "linear": "∭▒⬚",
+          "look": ["mrow", "∭", "⬚"] },
+        { "name": "Contour integral", "linear": "∮▒⬚",
+          "look": ["mrow", "∮", "⬚"] },
+        { "name": "Contour integral with limits", "linear": "∮_⬚^⬚▒⬚",
+          "look": ["mrow", ["msubsup", "∮", "⬚", "⬚"], "⬚"] }
+      ]
+    },
+    {
+      "id": "operator",
+      "name": "Large Operator",
+      "title": "Insert a sum, a product or another large operator",
+      "look": ["mrow", "∑", "⬚"],
+      "items": [
+        { "name": "Sum", "linear": "∑▒⬚",
+          "look": ["mrow", "∑", "⬚"] },
+        { "name": "Sum with limits", "linear": "∑_⬚^⬚▒⬚",
+          "look": ["mrow", ["munderover", "∑", "⬚", "⬚"], "⬚"] },
+        { "name": "Sum with a lower limit", "linear": "∑_⬚▒⬚",
+          "look": ["mrow", ["munder", "∑", "⬚"], "⬚"] },
+        { "name": "Product with limits", "linear": "∏_⬚^⬚▒⬚",
+          "look": ["mrow", ["munderover", "∏", "⬚", "⬚"], "⬚"] },
+        { "name": "Union with limits", "linear": "⋃_⬚^⬚▒⬚",
+          "look": ["mrow", ["munderover", "⋃", "⬚", "⬚"], "⬚"] },
+        { "name": "Intersection with limits", "linear": "⋂_⬚^⬚▒⬚",
+          "look": ["mrow", ["munderover", "⋂", "⬚", "⬚"], "⬚"] }
+      ]
+    },
+    {
+      "id": "bracket",
+      "name": "Bracket",
+      "title": "Insert brackets that grow with what is in them",
+      "look": ["mrow", "(", "⬚", ")"],
+      "items": [
+        { "name": "Parentheses", "linear": "(⬚)",
+          "look": ["mrow", "(", "⬚", ")"] },
+        { "name": "Square brackets", "linear": "[⬚]",
+          "look": ["mrow", "[", "⬚", "]"] },
+        { "name": "Braces", "linear": "{⬚}",
+          "look": ["mrow", "{", "⬚", "}"] },
+        { "name": "Absolute value", "linear": "|⬚|",
+          "look": ["mrow", "|", "⬚", "|"] },
+        { "name": "Norm", "linear": "‖⬚‖",
+          "look": ["mrow", "‖", "⬚", "‖"] },
+        { "name": "Angle brackets", "linear": "⟨⬚⟩",
+          "look": ["mrow", "⟨", "⬚", "⟩"] },
+        { "name": "Rounded down", "linear": "⌊⬚⌋",
+          "look": ["mrow", "⌊", "⬚", "⌋"] },
+        { "name": "Rounded up", "linear": "⌈⬚⌉",
+          "look": ["mrow", "⌈", "⬚", "⌉"] },
+        { "name": "Two cases", "linear": "{█(⬚@⬚)┤",
+          "look": ["mrow", "{", ["mtable", ["mtr", ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"]]]] },
+        { "name": "Binomial coefficient", "linear": "(⬚¦⬚)",
+          "look": ["mrow", "(", ["mfrac.bare", "⬚", "⬚"], ")"] }
+      ]
+    },
+    {
+      "id": "function",
+      "name": "Function",
+      "title": "Insert a function",
+      "look": ["mrow", "sin", "⬚"],
+      "items": [
+        { "name": "Sine", "linear": "sin\u2061⬚",
+          "look": ["mrow", "sin", "⬚"] },
+        { "name": "Cosine", "linear": "cos\u2061⬚",
+          "look": ["mrow", "cos", "⬚"] },
+        { "name": "Tangent", "linear": "tan\u2061⬚",
+          "look": ["mrow", "tan", "⬚"] },
+        { "name": "Cotangent", "linear": "cot\u2061⬚",
+          "look": ["mrow", "cot", "⬚"] },
+        { "name": "Inverse sine", "linear": "sin^(-1)\u2061⬚",
+          "look": ["mrow", ["msup", "sin", ["mrow", "−", "1"]], "⬚"] },
+        { "name": "Inverse cosine", "linear": "cos^(-1)\u2061⬚",
+          "look": ["mrow", ["msup", "cos", ["mrow", "−", "1"]], "⬚"] },
+        { "name": "Inverse tangent", "linear": "tan^(-1)\u2061⬚",
+          "look": ["mrow", ["msup", "tan", ["mrow", "−", "1"]], "⬚"] }
+      ]
+    },
+    {
+      "id": "limit",
+      "name": "Limit and Log",
+      "title": "Insert a limit or a logarithm",
+      "look": ["mrow", ["munder", "lim", "⬚"], "⬚"],
+      "items": [
+        { "name": "Limit", "linear": "lim┬⬚\u2061⬚",
+          "look": ["mrow", ["munder", "lim", "⬚"], "⬚"] },
+        { "name": "Minimum", "linear": "min┬⬚\u2061⬚",
+          "look": ["mrow", ["munder", "min", "⬚"], "⬚"] },
+        { "name": "Maximum", "linear": "max┬⬚\u2061⬚",
+          "look": ["mrow", ["munder", "max", "⬚"], "⬚"] },
+        { "name": "Logarithm", "linear": "log\u2061⬚",
+          "look": ["mrow", "log", "⬚"] },
+        { "name": "Logarithm with a base", "linear": "log_⬚\u2061⬚",
+          "look": ["mrow", ["msub", "log", "⬚"], "⬚"] },
+        { "name": "Natural logarithm", "linear": "ln\u2061⬚",
+          "look": ["mrow", "ln", "⬚"] }
+      ]
+    },
+    {
+      "id": "accent",
+      "name": "Accent",
+      "title": "Insert an accent, a bar or a brace",
+      "look": ["mover.accent", "⬚", "^"],
+      "items": [
+        { "name": "Hat", "linear": "⬚\u0302",
+          "look": ["mover.accent", "⬚", "^"] },
+        { "name": "Bar", "linear": "⬚\u0305",
+          "look": ["mover.accent", "⬚", "‾"] },
+        { "name": "Tilde", "linear": "⬚\u0303",
+          "look": ["mover.accent", "⬚", "~"] },
+        { "name": "Dot", "linear": "⬚\u0307",
+          "look": ["mover.accent", "⬚", "˙"] },
+        { "name": "Two dots", "linear": "⬚\u0308",
+          "look": ["mover.accent", "⬚", "¨"] },
+        { "name": "Arrow", "linear": "⬚\u20d7",
+          "look": ["mover.accent", "⬚", "→"] },
+        { "name": "Overbar", "linear": "¯⬚",
+          "look": ["mover", "⬚", "―"] },
+        { "name": "Underbar", "linear": "▁⬚",
+          "look": ["munder", "⬚", "―"] },
+        { "name": "Brace above, with text", "linear": "⏞⬚^⬚",
+          "look": ["mover", ["mover", "⬚", "⏞"], "⬚"] },
+        { "name": "Brace below, with text", "linear": "⏟⬚_⬚",
+          "look": ["munder", ["munder", "⬚", "⏟"], "⬚"] },
+        { "name": "Frame", "linear": "▭⬚",
+          "look": ["mrow.framed", "⬚"] }
+      ]
+    },
+    {
+      "id": "matrix",
+      "name": "Matrix",
+      "title": "Insert a matrix or lines of equations",
+      "look": ["mrow", "[", ["mtable", ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]]], "]"],
+      "items": [
+        { "name": "1 × 2 matrix", "linear": "■(⬚&⬚)",
+          "look": ["mtable", ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]]] },
+        { "name": "2 × 1 matrix", "linear": "■(⬚@⬚)",
+          "look": ["mtable", ["mtr", ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"]]] },
+        { "name": "2 × 2 matrix", "linear": "■(⬚&⬚@⬚&⬚)",
+          "look": ["mtable", ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]]] },
+        { "name": "2 × 3 matrix", "linear": "■(⬚&⬚&⬚@⬚&⬚&⬚)",
+          "look": ["mtable", ["mtr", ["mtd", "⬚"], ["mtd", "⬚"], ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"], ["mtd", "⬚"], ["mtd", "⬚"]]] },
+        { "name": "3 × 3 matrix", "linear": "■(⬚&⬚&⬚@⬚&⬚&⬚@⬚&⬚&⬚)",
+          "look": ["mtable", ["mtr", ["mtd", "⬚"], ["mtd", "⬚"], ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"], ["mtd", "⬚"], ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"], ["mtd", "⬚"], ["mtd", "⬚"]]] },
+        { "name": "2 × 2 matrix in parentheses", "linear": "(■(⬚&⬚@⬚&⬚))",
+          "look": ["mrow", "(", ["mtable", ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]]], ")"] },
+        { "name": "2 × 2 matrix in square brackets", "linear": "[■(⬚&⬚@⬚&⬚)]",
+          "look": ["mrow", "[", ["mtable", ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]]], "]"] },
+        { "name": "Determinant", "linear": "|■(⬚&⬚@⬚&⬚)|",
+          "look": ["mrow", "|", ["mtable", ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"], ["mtd", "⬚"]]], "|"] },
+        { "name": "Two lines", "linear": "█(⬚@⬚)",
+          "look": ["mtable", ["mtr", ["mtd", "⬚"]], ["mtr", ["mtd", "⬚"]]] }
+      ]
+    }
+  ]
+}

@@ -30,6 +30,9 @@
 #                       GIF/WebP/BMP/TIFF, sniffing decides); asserts the
 #                       typed-skip contract (no panic, bounded allocation,
 #                       a successful decode is XObject-ready)
+#   - metafile_play (issue #1082): EMF and WMF files, raw and as records behind
+#                       a good header -> layout::metafile::read; what is played
+#                       is finite and inside the player's limits
 #
 # `examples/smoke.rs` is a stable-only driver (no libFuzzer/nightly needed)
 # that feeds deterministic pseudo-random inputs + the committed `corpus/`
@@ -128,6 +131,13 @@ bench = false
 [[bin]]
 name = "format_pdf_image_decode"
 path = "fuzz_targets/format_pdf_image_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metafile_play"
+path = "fuzz_targets/metafile_play.rs"
 test = false
 doc = false
 bench = false

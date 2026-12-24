@@ -843,7 +843,7 @@ fn a_hostile_drawing_is_read_to_its_end() {
 }
 
 /// A resize or a drag is saved in the object's own numbers: a turned shape in
-/// an `mc:AlternateContent`, whose VML twin keeps the old ones, and a group
+/// an `mc:AlternateContent` (its VML twin: `vml_patch_tests`) and a group
 /// drawn at another size than its transform says.
 #[test]
 fn a_resized_or_dragged_shape_is_saved() {

@@ -16,8 +16,8 @@
 //! doctrine). The wrap contract rides each box (`FloatBox::wrap`).
 
 use crate::boxes::{
-    CellAnchorRef, FloatAnchorRef, FloatBox, FloatGlyph, FloatOffsetPx, LayoutBlock, PageBox,
-    ParagraphBox, Point, Size, TableBox,
+    CellAnchorRef, CellStep, FloatAnchorRef, FloatBox, FloatGlyph, FloatOffsetPx, LayoutBlock,
+    MAX_TABLE_LAYOUT_DEPTH, PageBox, ParagraphBox, Point, Size, TableBox,
 };
 use engine::{FloatAlign, HRelativeFrom, VRelativeFrom};
 
@@ -65,7 +65,7 @@ pub fn resolve_page_floats(page: &PageBox) -> Vec<FloatBox> {
                     content_y,
                     column_x,
                     column_w,
-                    FloatAnchorRef::Body {
+                    &|| FloatAnchorRef::Body {
                         block: block_idx,
                         cell: None,
                     },
@@ -77,7 +77,8 @@ pub fn resolve_page_floats(page: &PageBox) -> Vec<FloatBox> {
                     block: block_idx,
                     cell: Some(cell),
                 };
-                collect_table_floats(page, t, (content_x, content_y), &anchor, &mut out);
+                let origin = (content_x, content_y);
+                collect_table_floats(page, t, origin, &mut Vec::new(), &anchor, &mut out);
             }
         }
     }
@@ -103,7 +104,7 @@ pub fn resolve_page_floats(page: &PageBox) -> Vec<FloatBox> {
                     band_top,
                     content_x,
                     content_w,
-                    anchor(i, None),
+                    &|| anchor(i, None),
                     &mut out,
                 ),
                 /* Issue #137 — a letterhead is often a table. */
@@ -111,6 +112,7 @@ pub fn resolve_page_floats(page: &PageBox) -> Vec<FloatBox> {
                     page,
                     t,
                     (content_x, band_top),
+                    &mut Vec::new(),
                     &|cell| anchor(i, Some(cell)),
                     &mut out,
                 ),
@@ -216,17 +218,24 @@ pub fn story_frame_page(blocks: Vec<LayoutBlock>, size: Size, page_number: u32) 
     }
 }
 
-/// Floats anchored in a table's cell paragraphs. The cell content box
-/// stands in for the "column" frame (Word's `layoutInCell` semantics);
-/// page / margin frames are unchanged. `(base_x, base_y)` is the origin of
-/// the blocks the table stands among, `anchor` names a paragraph of it.
+/// Floats anchored in a table's cell paragraphs, those of the tables in its
+/// cells too (issue #1100). The cell content box stands in for the "column"
+/// frame (Word's `layoutInCell` semantics); page / margin frames are
+/// unchanged. `(base_x, base_y)` is the origin of the blocks the table stands
+/// among, `within` the way to it, `anchor` names a paragraph. The cells of the
+/// last level that is a grid may hold a deeper table's paragraphs, which have
+/// no address of their own (#318): nothing in them floats.
 fn collect_table_floats(
     page: &PageBox,
     table: &TableBox,
     (base_x, base_y): (f32, f32),
+    within: &mut Vec<CellStep>,
     anchor: &dyn Fn(CellAnchorRef) -> FloatAnchorRef,
     out: &mut Vec<FloatBox>,
 ) {
+    if within.len() + 1 >= MAX_TABLE_LAYOUT_DEPTH as usize {
+        return;
+    }
     let tx = base_x + table.origin.x;
     let ty = base_y + table.origin.y;
     for (r, row) in table.rows.iter().enumerate() {
@@ -244,26 +253,24 @@ fn collect_table_floats(
             let cell_w = (cell.size.width - cell.padding_left - cell.padding_right).max(0.0);
             let (source_row, source_col) = row.source_cell(c);
             for (inner, content) in cell.content.iter().enumerate() {
-                let LayoutBlock::Paragraph(p) = content else {
-                    /* Nested tables (issue #1100): their floats are neither
-                    positioned nor painted. */
-                    continue;
-                };
-                collect_paragraph_floats(
-                    page,
-                    p,
-                    cell_x,
-                    cell_y,
-                    cell_x,
-                    cell_w,
-                    anchor(CellAnchorRef {
-                        row: r,
-                        col: c,
-                        inner,
-                        source: (source_row, source_col, cell.content_offset + inner as u32),
-                    }),
-                    out,
-                );
+                within.push(CellStep {
+                    row: r,
+                    col: c,
+                    inner,
+                    source: (source_row, source_col, cell.content_offset + inner as u32),
+                });
+                match content {
+                    LayoutBlock::Paragraph(p) => {
+                        let here = || anchor(CellAnchorRef(within.as_slice().into()));
+                        collect_paragraph_floats(
+                            page, p, cell_x, cell_y, cell_x, cell_w, &here, out,
+                        );
+                    }
+                    LayoutBlock::Table(t) => {
+                        collect_table_floats(page, t, (cell_x, cell_y), within, anchor, out);
+                    }
+                }
+                within.pop();
             }
         }
     }
@@ -281,7 +288,7 @@ fn collect_paragraph_floats(
     base_y: f32,
     column_x: f32,
     column_w: f32,
-    anchor: FloatAnchorRef,
+    anchor: &dyn Fn() -> FloatAnchorRef,
     out: &mut Vec<FloatBox>,
 ) {
     let para_x = base_x + para.origin.x;
@@ -304,7 +311,7 @@ fn collect_paragraph_floats(
                         column_w,
                     };
                     let at = run.source_range.start + g.cluster;
-                    out.push(place_float(page, f, &site, at, anchor));
+                    out.push(place_float(page, f, &site, at, anchor()));
                 }
                 pen += g.x_advance;
             }
@@ -392,6 +399,17 @@ fn place_float(
     let (origin, frame_origin) = match f.spec.simple_pos {
         Some(p) => (p, Point { x: 0.0, y: 0.0 }),
         None => (Point { x, y }, Point { x: fx, y: fy }),
+    };
+    /* Issue #167 — a text box in the line of text stands at its character;
+    what it is measured from once it floats is its column and its paragraph,
+    as for a picture. */
+    let in_line = f.text_box.as_ref().is_some_and(|tb| tb.inline);
+    let frame_origin = match in_line {
+        true => Point {
+            x: site.column_x,
+            y: site.para_top,
+        },
+        false => frame_origin,
     };
     FloatBox {
         origin,

@@ -47,7 +47,7 @@ impl LineColumn {
 
     /// `x` from the leading edge of the first column of its section: a table
     /// cut between two columns has its cells at the same places of both.
-    pub(super) fn from_edge(&self, x: f32) -> f32 {
+    pub(super) fn edge_x(&self, x: f32) -> f32 {
         x - self.inset
     }
 
@@ -87,7 +87,7 @@ pub(super) fn end_of_flow<'a>(
     down: bool,
 ) -> Option<&'a LineGeom> {
     let by = |a: &&LineGeom, b: &&LineGeom| {
-        let depth = a.y_top.partial_cmp(&b.y_top).unwrap_or(Ordering::Equal);
+        let depth = a.top().partial_cmp(&b.top()).unwrap_or(Ordering::Equal);
         a.column.order.cmp(&b.column.order).then(depth)
     };
     let shown = geom.iter().filter(|l| l.cut_by.is_none());
@@ -121,7 +121,7 @@ pub(super) fn next_line<'a>(
         .zip(&reachable)
         .any(|(l, r)| *r && std::ptr::eq(l, cur));
     /* Smaller is nearer, in this column and in the ones to come. */
-    let depth = |l: &LineGeom| if going_up { -l.y_top } else { l.y_top };
+    let depth = |l: &LineGeom| if going_up { -l.top() } else { l.top() };
     let beyond = |l: &LineGeom| {
         let ahead = match l.column.order.cmp(&here.order) {
             Ordering::Equal => depth(l) > depth(cur) + 0.5,
@@ -156,12 +156,17 @@ pub(super) fn next_line<'a>(
 }
 
 /// [`next_line`], and the way out of a table when nothing is found from
-/// inside one of its cells ([`table_exit_line`]).
+/// inside one of its cells ([`table_exit_line`]). Issue #1061 — from a line of
+/// turned text the step, and `ideal`, are of its own space
+/// ([`turned_lines::line_beside`]).
 pub(super) fn vertical_target<'a>(
     geom: &'a [LineGeom],
     cur: &LineGeom,
     ideal: f32,
     going_up: bool,
 ) -> Option<&'a LineGeom> {
+    if cur.turn.is_some() {
+        return turned_lines::line_beside(geom, cur, ideal, going_up);
+    }
     next_line(geom, cur, ideal, going_up).or_else(|| table_exit_line(geom, cur, going_up))
 }

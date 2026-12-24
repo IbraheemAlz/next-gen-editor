@@ -401,9 +401,9 @@ async function readAsyncText(): Promise<string> {
 }
 
 /** Issue #613 — insert a clipboard picture at the caret, through the
- *  insert-image path (`INSERT_IMAGE`, natural size shrunk to the text
- *  column: `FitWidth`, the toolbar's default). One that does not decode is
- *  reported, never inserted as a placeholder. */
+ *  insert-image path (`INSERT_IMAGE`, as large as the toolbar puts one in:
+ *  `PICTURE_FIT`). One that does not decode is reported, never inserted as a
+ *  placeholder. */
 async function pastePicture(
     client: PasteClient,
     blob: Blob,

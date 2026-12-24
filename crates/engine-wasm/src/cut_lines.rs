@@ -16,14 +16,19 @@ use super::*;
 /// that stand in it, at the depth `limit`; it is the `level`-th of the cells
 /// around them ([`LineGeom::cells`]). A line with more than half of it behind
 /// the cut is cut away, never the first one: every cell has a place for the
-/// caret.
+/// caret. All of it in the space the cell is laid out in: turned text (#1061)
+/// is cut first and put on the page then, a cell in it that is turned too is
+/// cut as the box it fills.
 pub(super) fn cut(lines: &mut [LineGeom], cell: usize, level: usize, limit: f32) {
-    let top = lines.iter().map(|l| l.y_top).fold(f32::INFINITY, f32::min);
+    let top = lines.iter().map(|l| l.top()).fold(f32::INFINITY, f32::min);
     for line in lines {
-        if line.y_top > top + 0.5 && line.y_top + line.height / 2.0 > limit {
+        let (from, to) = (line.top(), line.bottom());
+        if from > top + 0.5 && (from + to) / 2.0 > limit {
             line.cut_by = Some(cell);
         }
-        line.band_bottom = line.band_bottom.min(limit).max(line.band_top);
+        if line.turn.is_none() {
+            line.band_bottom = line.band_bottom.min(limit).max(line.band_top);
+        }
         for inner in line.cells.iter_mut().skip(level + 1) {
             inner.y1 = inner.y1.min(limit);
         }

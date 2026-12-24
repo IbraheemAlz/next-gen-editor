@@ -47,6 +47,14 @@ fn wire_margins(m: engine::CellMargins) -> bridge::CellMarginSides {
     }
 }
 
+fn wire_fill(fill: [u8; 4]) -> bridge::CellFill {
+    if fill == engine::text_ground::NO_COLOR {
+        return bridge::CellFill::None;
+    }
+    let color = crate::rgba_to_bridge_color(fill);
+    bridge::CellFill::Color { color }
+}
+
 pub(crate) fn sort_kind(kind: bridge::TableSortKind) -> engine::SortKind {
     match kind {
         bridge::TableSortKind::Text => engine::SortKind::Text,
@@ -533,6 +541,7 @@ impl Engine {
         let t = doc.table_at_path(&path)?;
         let format = doc.table_format(t);
         let props = t.shared_props(&format, rect);
+        let look = t.shared_cell_look(&format, rect);
         let measured = self.measure_table(&doc, &path);
         let shown = |sizes: Option<&Twips>, from: u32, to: u32| {
             let sizes = sizes?.get(from as usize..=to as usize)?;
@@ -592,8 +601,15 @@ impl Engine {
                 engine::Alignment::End => BridgeAlignment::End,
                 engine::Alignment::Justify => BridgeAlignment::Justify,
             }),
+            fill: look.fill.map(wire_fill),
+            borders: border_wire::shared_lines_to_bridge(&look.lines),
             margins: wire_margins(props.margins),
             own_margins: props.own_margins,
+            text_direction: props.text_turn.map(|turn| match turn {
+                None => bridge::CellTextDirection::Horizontal,
+                Some(engine::TextTurn::Down) => bridge::CellTextDirection::Down,
+                Some(engine::TextTurn::Up) => bridge::CellTextDirection::Up,
+            }),
             table_path,
         })
     }
@@ -632,7 +648,11 @@ impl Engine {
             (None, None, None, None, Some(c))
                 if c.fill.is_none() && c.borders.is_none() && c.margins.is_none() =>
             {
-                "Cells aligned"
+                if c.text_direction.is_some() {
+                    "Text direction changed"
+                } else {
+                    "Cells aligned"
+                }
             }
             _ => "Table properties changed",
         };
@@ -672,11 +692,16 @@ impl Engine {
                     bridge::CellVerticalAlignment::Center => engine::VerticalAlign::Center,
                     bridge::CellVerticalAlignment::Bottom => engine::VerticalAlign::Bottom,
                 }),
+                text_direction: c.text_direction.map(|d| match d {
+                    bridge::CellTextDirection::Horizontal => engine::CellTextDirection::LrTb,
+                    bridge::CellTextDirection::Down => engine::CellTextDirection::TbRl,
+                    bridge::CellTextDirection::Up => engine::CellTextDirection::BtLr,
+                }),
                 fill: c.fill.map(|f| match f {
                     bridge::CellFill::None => None,
                     bridge::CellFill::Color { color } => Some([color.r, color.g, color.b, color.a]),
                 }),
-                borders: c.borders.map(|b| border_wire::borders_to_engine(b, None)),
+                borders: c.borders.map(border_wire::lines_to_engine),
                 margins: c.margins.map(|m| match m {
                     bridge::CellMarginsPatch::Table => None,
                     bridge::CellMarginsPatch::Own { margins } => Some(cell_margins(margins)),

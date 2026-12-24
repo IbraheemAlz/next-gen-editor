@@ -13,6 +13,8 @@ const picture = (part: Partial<ToolPicture> = {}, framing: Partial<Framing> = {}
     path: { steps: [{ kind: 'BLOCK', idx: 0 }] },
     at: 0,
     hasFile: true,
+    canTurn: true,
+    textBox: false,
     line: false,
     floating: false,
     canFloat: true,

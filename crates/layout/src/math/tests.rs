@@ -64,7 +64,7 @@ fn each_display(jc: &str, content: &str, check: impl Fn(&MathBox)) {
 }
 
 /// Every glyph that stands for `c`: position and size.
-fn all(b: &MathBox, c: char) -> Vec<(f32, f32, f32)> {
+pub(super) fn all(b: &MathBox, c: char) -> Vec<(f32, f32, f32)> {
     let is = |g: &MathGlyph| {
         g.ch.is_some_and(|ch| {
             ch == c || engine::math_letters::styled_letter(Default::default(), false, true, c) == ch
@@ -81,7 +81,7 @@ fn all(b: &MathBox, c: char) -> Vec<(f32, f32, f32)> {
         .collect()
 }
 
-fn one(b: &MathBox, c: char) -> (f32, f32, f32) {
+pub(super) fn one(b: &MathBox, c: char) -> (f32, f32, f32) {
     let found = all(b, c);
     assert_eq!(found.len(), 1, "{c} in {b:?}");
     found[0]

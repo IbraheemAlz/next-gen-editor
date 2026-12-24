@@ -1,7 +1,7 @@
 ---
 description: When a document counts as saved, and where a command acts that names no place.
 paths:
-  - "packages/ui/src/{saveFlow,fileAccess,openFile,FileMenu,leaveDocument,documentRows,documentSaves}*"
+  - "packages/ui/src/{saveFlow,fileAccess,openFile,FileMenu,FilePasswordDialog,filePassword,leaveDocument,documentRows,documentSaves}*"
   - "ts/src/state/object-selection*"
   - "ts/src/input/**"
   - "ts/src/engine/{engine-client,clean-state}*"
@@ -20,8 +20,9 @@ paths:
 - **The browser's box and its permission question first, the engine second:** both need a click or key a few seconds old at most. The document's file is set in the task of the open's reply, never later.
 - **Save never replaces, unasked, a file somebody else changed (#1058).** `saveFlow.ts` compares it with the version this window last read or wrote, before the engine is asked and again right before `close()`; `fileVersion.ts` says what a change is (size, stamp, and the content where a stamp proves nothing). "Replace" is an answer about the version that was seen: a later change asks again. A new way into a file goes through that flow, never through a handle of its own.
 - Tabs with one file tell each other over a `BroadcastChannel` (`openFiles.ts`, notice `open-elsewhere`). They compare the browser's handles: a name proves nothing.
-- A question a save asks hides the one it was asked from (`leaveReason` in `FileMenu.tsx`): two open `Dialog`s share Escape and the title's id.
-- A `.doc`, `.txt`, `.html` or encrypted source has no file to write back into: Save asks for a place. So does the first Save after a recovery that lost anything.
+- A question a save asks hides the one it was asked from (`leaveReason` in `FileMenu.tsx`; the box for a password as well): two open `Dialog`s share Escape and the title's id.
+- A `.doc`, `.txt` or `.html` source has no file to write back into: Save asks for a place. So does the first Save after a recovery that lost anything.
+- **A file with a password keeps it (#445, #582).** The engine holds the password (`engine-wasm/src/file_password.rs`) from the command that opened the file or set it. Every `.docx` it hands out is encrypted then (AES-256, SHA-512, new keys each time: `format-docx/src/opc/encrypt.rs`) and goes back into its own file; when nobody knows the password any more the save is refused and asks for it. File > "Encrypt with password" sets, changes and removes it, for the file from the next save on. Exports (PDF, HTML, text) have none. No password in a log, an error, a sample or a test's output.
 - **A download proves nothing (#1022):** it counts as saved, the client remembers the doubt, and the replaced session is set aside so that the banner offers it once.
 - One refusal, one voice: a command whose control explains the refusal is in `errorOwners.ts`. A PDF export waits for the fonts the document needs, says so when that takes long (#1025), and names the characters no font has.
 - What a pane lists from the document goes through `documentRows.ts`: empty in the task in which another document comes (#960).

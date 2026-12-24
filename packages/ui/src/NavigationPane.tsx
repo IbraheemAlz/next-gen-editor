@@ -590,7 +590,8 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                                                 <b>{row.found}</b>
                                                                 {row.after}
                                                             </span>
-                                                            {/* Issue #162 */}
+                                                            {/* In a note, or in a table
+                                                                inside a table. */}
                                                             <Show when={!row.reachable}>
                                                                 <span class="nge-navigation__note">
                                                                     This text box cannot be opened

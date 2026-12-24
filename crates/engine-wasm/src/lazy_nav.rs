@@ -177,10 +177,11 @@ fn band_covers_block(s: &LayoutSnapshot, block: u32) -> bool {
 
 /// How far a line is from the depth `y`; `0.0` when `y` is on it.
 pub(crate) fn depth_dist(l: &LineGeom, y: f32) -> f32 {
-    if y >= l.y_top && y < l.y_top + l.height {
+    let (top, bottom) = (l.top(), l.bottom());
+    if y >= top && y < bottom {
         0.0
     } else {
-        (l.y_top - y).abs().min((l.y_top + l.height - y).abs())
+        (top - y).abs().min((bottom - y).abs())
     }
 }
 
@@ -225,9 +226,9 @@ fn nearest_at_depth<'a>(
 ) -> Option<&'a LineGeom> {
     let beyond = |l: &LineGeom| {
         let ahead = if down {
-            l.y_top > from + 0.5
+            l.top() > from + 0.5
         } else {
-            l.y_top + 0.5 < from
+            l.top() + 0.5 < from
         };
         /* Issue #255 — not into text nobody sees. */
         ahead && l.cut_by.is_none()
@@ -241,7 +242,7 @@ fn nearest_at_depth<'a>(
             by(depth_dist(a, y), depth_dist(b, y))
                 .then_with(|| by(x_distance_to_line(a, ideal), x_distance_to_line(b, ideal)))
                 /* A line that begins at `y`, not the end of the one above. */
-                .then_with(|| by((a.y_top - y).abs(), (b.y_top - y).abs()))
+                .then_with(|| by((a.top() - y).abs(), (b.top() - y).abs()))
         })
 }
 
@@ -590,10 +591,14 @@ impl Engine {
             let Some(cur) = caret_line(&geom, caret, hint) else {
                 return Ok((caret.clone(), sel.ideal_x, hint));
             };
+            /* Issue #1061 — the column of turned text is its own. */
             let ideal = sel
                 .ideal_x
-                .unwrap_or_else(|| slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret)));
-            (cur.y_top, cur.height, ideal, cur.column)
+                .filter(|_| cur.turn.is_none())
+                .unwrap_or_else(|| {
+                    cur.page_x(slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret)))
+                });
+            (cur.top(), cur.height, ideal, cur.column)
         };
         let step = (self.lazy_layout.viewport_h * scale).max(cur_h);
         let run = self.lazy_layout.page_run.filter(|r| r.line == cur_y);
@@ -615,20 +620,20 @@ impl Engine {
                 /* Past the last (first) line there is nothing to come back
                 from: the next step starts at the line it stopped on. */
                 self.lazy_layout.page_run = Some(match self.is_past_the_text(target_y, down)? {
-                    true => PageRun::at(line.y_top),
+                    true => PageRun::at(line.top()),
                     false => PageRun {
-                        line: line.y_top,
+                        line: line.top(),
                         ..run
                     },
                 });
-                let offset =
-                    nearest_slot_by_x(&line.slots, ideal).map_or(line.start_byte, |s| s.byte);
+                let at = line.landing_x(ideal, down);
+                let offset = nearest_slot_by_x(&line.slots, at).map_or(line.start_byte, |s| s.byte);
                 (
                     BridgeLogicalPos {
                         path: line.path.clone(),
                         offset,
                     },
-                    Some(ideal),
+                    Some(ideal).filter(|_| line.turn.is_none()),
                     LineHint::for_line(line, offset),
                 )
             }

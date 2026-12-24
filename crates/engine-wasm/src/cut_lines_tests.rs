@@ -4,7 +4,7 @@
 use super::review_record_tests::{A4, open, p};
 use super::story_tab_tests::apply;
 use super::*;
-use MoveDirection::{Down, LineEnd, LineHome, PageDown, PageUp, Right, Up};
+use MoveDirection::{Down, Left, LineEnd, LineHome, PageDown, PageUp, Right, Up};
 use format_docx::test_fixtures as fx;
 
 fn row(height: u32, cells: &[String]) -> String {
@@ -235,5 +235,57 @@ fn every_cell_keeps_a_place_for_the_caret() {
         let evt = e.selection_changed();
         let (_, drawn) = told(&e, &evt);
         assert!(drawn.y < line.y_top, "{drawn:?} on {}", line.y_top);
+    }
+}
+
+/// Turned text (#1061) is cut at the side of its cell: no click meets the lines
+/// behind that, and the arrow that goes from line to line leaves the cell after
+/// the last one that shows.
+#[test]
+fn turned_lines_a_cell_has_no_room_for_are_passed_by() {
+    for (way, next, beside) in [("btLr", Right, "right"), ("tbRl", Left, "left")] {
+        let cell = |pr: &str, text: &str| {
+            let pr = format!("<w:tcW w:w=\"800\" w:type=\"dxa\"/>{pr}");
+            format!("<w:tc><w:tcPr>{pr}</w:tcPr>{}</w:tc>", p(text))
+        };
+        let turned = cell(
+            &format!("<w:textDirection w:val=\"{way}\"/>"),
+            &"turned words ".repeat(20),
+        );
+        let table = format!(
+            "<w:tbl><w:tblPr><w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid>{}</w:tblGrid>\
+             <w:tr><w:trPr><w:trHeight w:val=\"1600\" w:hRule=\"exact\"/></w:trPr>\
+             {}{turned}{}</w:tr></w:tbl>",
+            "<w:gridCol w:w=\"800\"/>".repeat(3),
+            cell("", "left"),
+            cell("", "right"),
+        );
+        let body = format!("{}{table}{}", p("above"), p("below"));
+        let mut e = open(&fx::settings_docx(&body, A4, "", ""));
+        let (shown, cut) = of(&e, "turned");
+        assert!(
+            shown.len() >= 2 && !cut.is_empty(),
+            "{way}: {} lines show, {} are cut away",
+            shown.len(),
+            cut.len()
+        );
+        let cell = shown[0].cells[0];
+        let across = match way {
+            "btLr" => [cell.x1 + 2.0, cell.x1 + 20.0],
+            _ => [cell.x0 - 2.0, cell.x0 - 20.0],
+        };
+        for x in across {
+            assert_eq!(click(&mut e, x, (cell.y0 + cell.y1) / 2.0), beside, "{way}");
+        }
+        put(&mut e, &shown[0].path, shown[0].start_byte);
+        let mut lines = 1;
+        while press(&mut e, next).0 != beside {
+            let at = caret(&e).offset;
+            let on = |l: &LineGeom| (l.start_byte..=l.end_byte).contains(&at);
+            assert!(shown.iter().any(on), "{way}: on a line that shows");
+            lines += 1;
+            assert!(lines <= shown.len(), "{way}: out of the cell at its end");
+        }
+        assert_eq!(lines, shown.len(), "{way}: every line that shows");
     }
 }

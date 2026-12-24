@@ -59,7 +59,9 @@ impl Engine {
             return self.geometry_at_caret(&sel.caret);
         }
         let (start, end) = match &sel.kind {
-            SelectionKind::Linear | SelectionKind::Object { .. } => {
+            SelectionKind::Linear
+            | SelectionKind::Object { .. }
+            | SelectionKind::Equation { .. } => {
                 let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
                 (start.path, end.path)
             }
@@ -88,7 +90,7 @@ impl Engine {
     ) -> Result<Vec<LineGeom>, Box<Event>> {
         self.geometry_around(
             |(top, bottom)| Some(interval_dist(y, top, bottom)),
-            |lines| nearest_line(lines, x, y).map(|l| band_y_dist(l, y)),
+            |lines| nearest_line(lines, x, y).map(|l| l.distance((x, y), false)[0]),
         )
     }
 
@@ -105,6 +107,10 @@ impl Engine {
         let Some(cur) = caret_line(&around, caret, hint) else {
             return self.document_geometry();
         };
+        /* Issue #1061 — the lines beside turned text stand on its page. */
+        if cur.turn.is_some() {
+            return Ok(around);
+        }
         let ideal =
             ideal_x.unwrap_or_else(|| slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret)));
         let from = cur.y_top;
@@ -122,7 +128,7 @@ impl Engine {
                 page, wherever on it they end. */
                 Some(match to.column.page() == cur.column.page() {
                     true => 0.0,
-                    false => (to.y_top - from).abs(),
+                    false => (to.top() - from).abs(),
                 })
             },
         )
@@ -151,7 +157,7 @@ impl Engine {
     pub(super) fn is_past_the_text(&self, y: f32, down: bool) -> Result<bool, Box<Event>> {
         let misses = |(top, bottom): (f32, f32)| if down { bottom <= y } else { top > y };
         if let Some(lines) = self.story_lines()? {
-            let reach = |l: &LineGeom| (l.y_top, l.y_top + l.height);
+            let reach = |l: &LineGeom| (l.top(), l.bottom());
             return Ok(lines.iter().map(reach).all(misses));
         }
         self.ensure_layout_snapshot(self.scale(), false, self.band_target())?;

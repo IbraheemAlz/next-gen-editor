@@ -211,6 +211,38 @@
         ],
         "total_advance_approx": 155.13599
       }
+    },
+    {
+      "id": "font-slots-ascii-piece-issue-415",
+      "text": "na",
+      "font": "ts/fonts/LiberationSans-Regular.ttf",
+      "direction": "LTR",
+      "px_size": 96.0,
+      "post_context": "ïve",
+      "expected": {
+        "glyph_count": 2,
+        "glyph_ids": [
+          81,
+          68
+        ],
+        "total_advance_approx": 106.78125
+      }
+    },
+    {
+      "id": "font-slots-hansi-piece-issue-415",
+      "text": "ï",
+      "font": "ts/fonts/Amiri-Regular.ttf",
+      "direction": "LTR",
+      "px_size": 96.0,
+      "pre_context": "na",
+      "post_context": "ve",
+      "expected": {
+        "glyph_count": 1,
+        "glyph_ids": [
+          6358
+        ],
+        "total_advance_approx": 25.44
+      }
     }
   ]
 }

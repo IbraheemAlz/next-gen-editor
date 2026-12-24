@@ -224,31 +224,37 @@ pub fn symbol_char(font: &str, char_attr: &str) -> char {
         .unwrap_or(UNKNOWN_SYMBOL)
 }
 
-/// Issue #730 — the symbol font `style` sets `text` in (Symbol, Wingdings,
-/// Wingdings 2 / 3), by the run's OWN family: the slot `text` is resolved
-/// through ([`FontClass::latin_for`] — `hAnsi` for a private-use code,
-/// `ascii` for a bare ASCII one), theme bindings left out (a symbol face is
-/// never a theme font). A family only the paragraph style or the document
-/// defaults name is not seen here — layout, which resolves the whole
-/// cascade, maps those runs on its own.
-pub fn symbol_font_of(style: &SpanStyle, text: &str) -> Option<SymbolFont> {
-    if style.font_family.is_none() && style.raw_font_family.is_none() {
-        return None;
-    }
-    style
-        .resolve_font(None, FontClass::latin_for(text), None)
-        .and_then(|r| SymbolFont::of_family(r.family.display_name()))
-}
-
 /// Issue #730 — `text`, a run of `style`, as a reader sees it: the
 /// characters a symbol font stands for replaced by their Unicode
 /// equivalent (U+F0B7 in Symbol reads `•`), every other run untouched
 /// (borrowed). The stored text never changes — this is what the a11y
 /// mirror and the clipboard's plain text carry.
+///
+/// The symbol font (Symbol, Wingdings, Wingdings 2 / 3) is the one the run's
+/// OWN formatting names for each character (issue #415: `ascii` may be a text
+/// face beside a symbol one in `hAnsi`), theme bindings left out (a symbol
+/// face is never a theme font). A family only the paragraph style or the
+/// document defaults name is not seen here — layout, which resolves the whole
+/// cascade, maps those runs on its own.
 pub fn displayed_run_text<'a>(style: Option<&SpanStyle>, text: &'a str) -> Cow<'a, str> {
-    match style.and_then(|s| symbol_font_of(s, text)) {
-        Some(font) => font.map_text(text),
-        None => Cow::Borrowed(text),
+    let font = |class| {
+        let named = style.filter(|s| s.names_latin_family())?;
+        let shown = named.resolve_font(None, class, None)?;
+        SymbolFont::of_family(shown.family.display_name())
+    };
+    match (font(FontClass::Latin), font(FontClass::HighAnsi)) {
+        (None, None) => Cow::Borrowed(text),
+        (Some(ascii), Some(h_ansi)) if ascii == h_ansi => ascii.map_text(text),
+        (ascii, h_ansi) => {
+            let read = |c| {
+                let of_slot = match FontClass::of(c) {
+                    FontClass::Latin => ascii,
+                    _ => h_ansi,
+                };
+                of_slot.and_then(|f| f.map_char(c)).unwrap_or(c)
+            };
+            Cow::Owned(text.chars().map(read).collect())
+        }
     }
 }
 
