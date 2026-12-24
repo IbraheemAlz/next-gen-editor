@@ -18255,8 +18255,8 @@ impl Engine {
 
     /// Issue #615 — the `(anchor, caret)` an extension of the selection
     /// (Shift+click, Shift+arrows) moves from: the ends the user placed
-    /// when the live selection was snapped to whole rows, else the live
-    /// ones. Extending from the snapped edge would trap the moving end
+    /// when the live selection was snapped to whole rows, or moved off what
+    /// does not show at its end (#1227), else the live ones. Extending from the snapped edge would trap the moving end
     /// (Shift+Left from a row's end steps back into the row and snaps
     /// straight back).
     fn extension_ends(&self) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
@@ -18668,15 +18668,23 @@ impl Engine {
         let (new_caret, new_ideal) = match direction {
             MoveDirection::Left | MoveDirection::Right => {
                 let going_right = direction == MoveDirection::Right;
-                let step = self.visual_step_arrow(&sel.caret, going_right);
-                /* With Shift the end of the selection goes over a placeholder
-                in one press; without, the placeholder is selected. */
-                let over = extend
-                    .then(|| self.step_over_placeholder(&step.0, going_right))
-                    .flatten();
-                let (p, aff, hint) = over.unwrap_or(step);
-                (new_affinity, new_hint) = (aff, hint);
-                (p, None)
+                let mut step = self.visual_step_arrow(&sel.caret, going_right);
+                if extend {
+                    /* What does not show (a floating object where a line ends)
+                    takes no press of its own. */
+                    let between =
+                        |d: &DocumentTree| CaretWalk::of(d).nothing_between(&sel.caret, &step.0);
+                    if self.with_selection_doc(between) {
+                        (self.caret_affinity, self.caret_line_hint) = (step.1, step.2);
+                        step = self.visual_step_arrow(&step.0, going_right);
+                    }
+                    /* The end of the selection goes over a placeholder in one
+                    press; without Shift, the placeholder is selected. */
+                    let over = self.step_over_placeholder(&step.0, going_right);
+                    step = over.unwrap_or(step);
+                }
+                (new_affinity, new_hint) = (step.1, step.2);
+                (step.0, None)
             }
             MoveDirection::WordLeft => {
                 let f = if para_rtl {
@@ -18921,10 +18929,13 @@ impl Engine {
         /* Issue #570 (memo §3) — after each Shift press, a selection whose
         ends sit in different fields grows to cover them whole: the focus
         in the direction of travel, the anchor away from it. */
+        let mut trimmed = None;
         let (anchor, new_caret) = if extend {
             let (anchor, to) = self.with_selection_doc(|d| {
                 let to = content_controls::over_placeholder(d, new_caret, forward);
-                CaretWalk::of(d).trimmed(sel.anchor.clone(), to)
+                let ends = CaretWalk::of(d).trimmed(sel.anchor.clone(), to.clone());
+                trimmed = (ends.1 != to).then(|| (ends.1.clone(), to));
+                ends
             });
             /* The end was moved: where it was placed before says nothing any
             more, also when the step led to where the selection showed it. */
@@ -18936,6 +18947,22 @@ impl Engine {
         self.caret_affinity = new_affinity;
         self.caret_line_hint = new_hint;
         self.store_selection(anchor, new_caret, new_ideal);
+        /* Issue #1227 — the next press goes on from where this one led: the two
+        sides of what does not show may be drawn at two places. */
+        if matches!(direction, MoveDirection::Left | MoveDirection::Right)
+            && let Some((end, caret)) = trimmed
+            && let Some(sel) = self.selection.as_ref().filter(|s| s.caret == end)
+            && sel.anchor != end
+        {
+            let placed = self.placed_ends.take().map(|p| p.anchor);
+            self.placed_ends = Some(PlacedEnds {
+                shown: (sel.anchor.clone(), end),
+                revision: self.undo.revision(),
+                story: self.active_story.clone(),
+                anchor: placed.unwrap_or_else(|| sel.anchor.clone()),
+                caret,
+            });
+        }
         if extend && matches!(direction, MoveDirection::LineEnd | MoveDirection::DocEnd) {
             self.note_mark_of_whole_paragraph();
         }

@@ -90,6 +90,15 @@ impl<'d> CaretWalk<'d> {
         pos
     }
 
+    /// Whether nothing a reader sees lies between two places of a paragraph:
+    /// they are the two sides of hidden text or of a floating object.
+    pub(super) fn nothing_between(&self, a: &BridgeLogicalPos, b: &BridgeLogicalPos) -> bool {
+        let seen = || self.steps(&bridge_to_engine_path(a.path.clone()));
+        a != b
+            && a.path == b.path
+            && seen().is_some_and(|t| t.to_visible(a.offset) == t.to_visible(b.offset))
+    }
+
     /// Whether `pos` is the start of its paragraph for a reader.
     pub(super) fn at_start(&self, pos: &BridgeLogicalPos) -> bool {
         self.steps(&bridge_to_engine_path(pos.path.clone()))
