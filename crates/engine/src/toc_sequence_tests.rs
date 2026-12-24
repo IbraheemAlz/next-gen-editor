@@ -1,7 +1,9 @@
-//! Issue #1147 — `\s` and `\d` of a table of contents: the number of a
-//! sequence, a chapter's, in front of the page number.
+//! Issue #1147 — what an entry of a table of contents says: `\s` and `\d`, the
+//! number of a sequence, a chapter's, in front of the page number; and nothing
+//! of what somebody formatted by hand in the heading.
 
 use super::*;
+use crate::{SpanStyle, StyleRun, VertAlign};
 
 /// `text`, in front of it a `SEQ` with `code` that shows `shown`.
 fn numbered(text: &str, style: &str, code: &str, shown: &str) -> Block {
@@ -127,4 +129,61 @@ fn the_switches_are_read_and_written() {
     let long = r#"TOC \s a \d "1234567""#;
     let sw = TocSwitches::from_instruction(&crate::FieldInstruction::parse(long));
     assert_eq!(sw.sequence_separator.as_deref(), Some("12345"));
+}
+
+/// As in Word for the web: a word in italics, a heading all in italics, and a
+/// red, a bold and a raised word are plain in their entries.
+#[test]
+fn formatting_by_hand_stays_in_the_heading() {
+    let italic = SpanStyle {
+        italic: Some(true),
+        ..Default::default()
+    };
+    let red = SpanStyle {
+        color: Some([255, 0, 0, 255]),
+        ..Default::default()
+    };
+    let bold = SpanStyle {
+        bold: Some(true),
+        ..Default::default()
+    };
+    let raised = SpanStyle {
+        vert_align: Some(VertAlign::Superscript),
+        ..Default::default()
+    };
+    let heading = |text: &str, by_hand: &[(u32, u32, &SpanStyle)]| {
+        let spans = by_hand.iter().map(|&(start, end, style)| StyleRun {
+            start,
+            end,
+            style: style.clone(),
+        });
+        Block::Paragraph(Paragraph {
+            text: text.into(),
+            style_id: Some("Heading1".into()),
+            spans: spans.collect(),
+            ..Default::default()
+        })
+    };
+    let blocks = [
+        heading("One word here", &[(4, 8, &italic)]),
+        heading("All of it", &[(0, 9, &italic)]),
+        heading(
+            "Red bold high",
+            &[(0, 3, &red), (4, 8, &bold), (9, 13, &raised)],
+        ),
+    ];
+    for code in [r#"TOC \o "1-3""#, r#"TOC \o "1-3" \h \z \u"#] {
+        let shown = listed(code, &blocks);
+        assert_eq!(
+            texts(&shown),
+            ["One word here\t1", "All of it\t2", "Red bold high\t3"]
+        );
+        for entry in &shown {
+            for run in &entry.spans {
+                let s = &run.style;
+                let by_hand = (s.italic, s.bold, s.color, s.vert_align);
+                assert_eq!(by_hand, (None, None, None, None), "{code}: {}", entry.text);
+            }
+        }
+    }
 }
