@@ -5,7 +5,8 @@ use crate::named_face::{Letters, serves_its_name};
 use crate::owned_face::OwnedFace;
 use crate::script::{Script, script_of};
 use crate::substitution::{
-    ScriptClass, Substitution, family_key, published_line_metrics, substitution_for,
+    ScriptClass, Substitution, family_key, published_family, published_line_metrics,
+    substitution_for,
 };
 use rustybuzz::ttf_parser::Tag;
 use std::collections::HashMap;
@@ -693,7 +694,8 @@ pub struct Resolved<'a> {
     pub face: &'a LoadedFont,
     pub synthesis: Synthesis,
     pub matched: Option<FamilyMatch>,
-    /// See [`FamilyResolution::metrics_id`].
+    /// See [`FamilyResolution::metrics_id`]. A family without any stand-in
+    /// has one too when its measures are known ([`published_family`]).
     pub metrics_id: Option<&'a str>,
 }
 
@@ -1243,7 +1245,9 @@ impl FontStack {
                 Some(r) => (r.id, r.face, Some(r.matched), r.metrics_id),
                 None => {
                     let (id, face) = self.default_face(script, bold, italic)?;
-                    (id, face, None, None)
+                    let class = ScriptClass::of(script);
+                    let lines_of = family.and_then(|fam| published_family(fam, class));
+                    (id, face, None, lines_of)
                 }
             };
         Some(Resolved {

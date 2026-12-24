@@ -63,7 +63,7 @@ pub use shape::{
     shape_text_in_context,
 };
 pub use substitution::{
-    SUBSTITUTIONS, ScriptClass, Substitution, family_key, known_spelling, published_line_metrics,
-    same_family, substitution_for,
+    SUBSTITUTIONS, ScriptClass, Substitution, family_key, known_spelling, published_family,
+    published_line_metrics, same_family, substitution_for,
 };
 pub use symbol_fonts::{SymbolFont, WINGDINGS_BULLETS, map_symbol_text};

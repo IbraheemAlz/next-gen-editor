@@ -45,28 +45,20 @@ fn cut_behind(para_box: ParagraphBox, lines: &[usize]) -> Vec<ParagraphBox> {
 }
 
 /// Push body paragraph `para`, laid out as `para_box` with `(before, after)`
-/// around it, column by column. `preview` is the text that was laid out where
-/// it is not the paragraph's own (an IME composition).
+/// around it, column by column.
 pub(crate) fn push(
     pag: &mut Paginator<'_>,
     para: &engine::Paragraph,
-    preview: Option<&str>,
     para_box: ParagraphBox,
     (before, after): (f32, f32),
     sctx: StyleContext<'_>,
 ) {
-    let text = preview.unwrap_or(&para.text);
-    if !text.contains(COLUMN_BREAK) {
+    if !para.text.contains(COLUMN_BREAK) {
         pag.push_block(LayoutBlock::Paragraph(para_box), before, after);
         return;
     }
     let seen = sctx.hidden.visible(para);
-    let hidden: &[(u32, u32)] = if preview.is_some() {
-        &[]
-    } else {
-        seen.hidden()
-    };
-    let lines = lines_ended(text, hidden, &para_box);
+    let lines = lines_ended(&para.text, seen.hidden(), &para_box);
     let pieces = cut_behind(para_box, &lines);
     let last = pieces.len() - 1;
     for (i, piece) in pieces.into_iter().enumerate() {

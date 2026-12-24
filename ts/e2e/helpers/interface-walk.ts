@@ -188,7 +188,6 @@ export class Walk {
                     async () => {
                         await inside();
                         await door.click();
-                        await told(this.page);
                     },
                     `${where} > ${name.trim()}`,
                 );
@@ -197,7 +196,13 @@ export class Walk {
         }
     }
 
-    async door(open: () => Promise<unknown>, where: string): Promise<void> {
+    async door(press: () => Promise<unknown>, where: string): Promise<void> {
+        /* What asks the engine first opens with its answer: the page's menu
+           would lie over what the walk clicks next. */
+        const open = async (): Promise<void> => {
+            await press();
+            await told(this.page);
+        };
         await open();
         this.opened++;
         const dialog = this.page.getByRole('dialog').filter({ visible: true });

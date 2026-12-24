@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { clickCell, dragCells, labels, mirrorRows, openTable, press } from './helpers/cells';
-import { copyKeys, editorPage, pasteKeys, putOnClipboard } from './helpers/clipboard';
+import { copyKeys, count, editorPage, pasteKeys, putOnClipboard, savedXml } from './helpers/clipboard';
+import { ribbonTool } from './helpers/editor';
 import { reviewRows, setTracking } from './helpers/review';
 
 /* Issue #833 - cells copied with Ctrl+C and pasted with Ctrl+V into a table
@@ -86,4 +87,32 @@ test('review mode records the overwritten text; new columns are refused in words
     await press(page, 'Control+v');
     await expect(page.locator('.nge-toast')).toContainText('Track Changes');
     expect(await mirrorRows(page)).toEqual(before);
+});
+
+test('a comment on new text in a cell stays when cells are pasted over it (#1134)', async ({
+    context,
+}) => {
+    const page = await editorPage(context);
+    await openTable(page, all);
+    await dragCells(page, [0, 0], [0, 1]);
+    await copyKeys(page, 'r0c0');
+    await setTracking(page, true);
+    await clickCell(page, [1, 0]);
+    await press(page, 'End');
+    await page.keyboard.type(' new');
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowLeft');
+    await (await ribbonTool(page, 'Review', 'New comment')).click();
+    await page.getByPlaceholder('Comment text…').fill('Is this right?');
+    await page.getByRole('button', { name: 'Comment', exact: true }).click();
+    await expect(page.locator('.nge-cm__card')).toHaveCount(1);
+
+    /* The new text really goes, the old one is marked as deleted. */
+    await clickCell(page, [1, 0]);
+    await pasteKeys(page);
+    expect((await mirrorRows(page))[1]!.slice(0, 2)).toEqual(['r1c0r0c0', 'r1c1r0c1']);
+    await expect(page.locator('.nge-cm__card')).toHaveCount(1);
+    const xml = await savedXml(page);
+    for (const part of ['commentRangeStart', 'commentRangeEnd', 'commentReference']) {
+        expect(count(xml, `<w:${part} `)).toBe(1);
+    }
 });

@@ -244,6 +244,24 @@ impl ShapeTheme {
             .unwrap_or_else(|| ph.map_or(ShapeFill::None, ShapeFill::Solid))
     }
 
+    /// What a shape (`<wps:wsp>` and its like) is painted with: what it says
+    /// itself, else what its style names.
+    pub fn paint(
+        &self,
+        shape: &Node,
+        media: &HashMap<String, String>,
+        group: Option<&ShapeFill>,
+    ) -> (ShapeFill, Option<ShapeLine>) {
+        let own = shape.child("spPr");
+        let style = |name: &str| shape.child("style").and_then(|s| s.child(name));
+        let fill = own
+            .and_then(|p| self.fill(p, None, media, group))
+            .or_else(|| style("fillRef").map(|r| self.style_fill(r, media)))
+            .unwrap_or_default();
+        let line = self.line(own.and_then(|p| p.child("ln")), style("lnRef"), media);
+        (fill, line)
+    }
+
     /// The line of a shape: its own `<a:ln>` over the one its style's
     /// `<a:lnRef>` names, attribute by attribute. `None` = no line.
     pub fn line(

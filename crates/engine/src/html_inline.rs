@@ -28,6 +28,13 @@ pub trait InlineWriter {
         None
     }
 
+    /// The content controls in the text of `p` that go along: where each
+    /// begins and ends, and the attributes of the `<span>` around it, one that
+    /// stands in another behind that one (issue #1088).
+    fn controls(&self, _p: &Paragraph) -> Vec<(u32, u32, String)> {
+        Vec::new()
+    }
+
     /// The colour to write for text of this `look` that names none (issue
     /// #1019); `None`: the reader's own.
     fn ink(&self, _look: &SpanStyle) -> Option<[u8; 4]> {
@@ -133,6 +140,15 @@ fn elements(p: &Paragraph, looks: &[Cow<'_, SpanStyle>], writer: &dyn InlineWrit
         let key = (e.lo, Reverse(e.hi), found.len());
         found.insert(key, e);
     };
+    for (lo, hi, attributes) in writer.controls(p) {
+        let (lo, hi) = (snap(lo), snap(hi));
+        add(Around {
+            lo,
+            hi: hi.max(lo),
+            open: format!("<span{attributes}>"),
+            close: "</span>",
+        });
+    }
     let mut behind = 0;
     for link in p.links() {
         let (lo, hi) = (snap(link.start), snap(link.end));

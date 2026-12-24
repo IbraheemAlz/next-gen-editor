@@ -8,12 +8,13 @@
 //! its own ([`show_text`]): an invisible space in the run's own face, as wide as
 //! the picture, inside a `/Span << /ActualText (…) >>` sequence. A reader finds,
 //! selects and copies the emoji there. In a tagged export that span is the
-//! paragraph's content and the picture is an artifact.
+//! paragraph's content and the picture is an artifact. Issue #1014 — a check box
+//! drawn as lines ([`crate::check_boxes`]) has the same layer.
 
 use crate::text_map::{self, RunSource, UnicodeMap};
 use crate::{Res, for_each_paragraph, run_advance};
 use layout::math::{MathGlyph, MathGlyphRun};
-use layout::{PageBox, ParagraphBox, VisualRun};
+use layout::{PageBox, ParagraphBox, PositionedGlyph, VisualRun};
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Content, Name, Str, TextStr};
 use std::collections::HashMap;
@@ -53,11 +54,19 @@ fn color_face<'s>(run: &VisualRun, fonts: &'s FontStack) -> Option<&'s LoadedFon
     fonts.face(&run.font).filter(|f| f.is_color())
 }
 
-/// The font a run's text layer is in, the one to embed: its own; for a colour
-/// face the text face its line metrics come from (else any), `None` when no
-/// text face is loaded.
+/// Whether what `run` shows is painted beside its text: the pictures of a
+/// colour face, the lines of a check box.
+fn beside_text(run: &VisualRun, fonts: &FontStack) -> bool {
+    color_face(run, fonts).is_some() || run.check_box_at(0.0, 0.0).is_some()
+}
+
+/// The font a run's text layer is in, the one to embed: its own; for a run
+/// painted beside its text one that has a space, for a colour face the text
+/// face its line metrics come from (else any), `None` when no text face is
+/// loaded.
 pub(crate) fn text_font<'a>(run: &'a VisualRun, fonts: &'a FontStack) -> Option<&'a str> {
-    if color_face(run, fonts).is_none() {
+    let own = fonts.face(&run.font).filter(|f| !f.is_color());
+    if !beside_text(run, fonts) || own.is_some_and(|f| f.glyph_id(' ').is_some()) {
         return Some(&run.font);
     }
     let any = || {
@@ -114,7 +123,7 @@ pub(crate) fn add_mappings(
     fonts: &FontStack,
     maps: &mut HashMap<String, UnicodeMap>,
 ) {
-    if color_face(run, fonts).is_some()
+    if beside_text(run, fonts)
         && let Some(font) = text_font(run, fonts)
         && let Some(space) = fonts.face(font).and_then(|f| f.glyph_id(' '))
     {
@@ -125,8 +134,8 @@ pub(crate) fn add_mappings(
     }
 }
 
-/// [`crate::show_run`] for a run in a colour face: its text layer. `None` for
-/// any other run; else the run's advance.
+/// [`crate::show_run`] for a run painted beside its text: the text layer.
+/// `None` for any other run; else the run's advance.
 pub(crate) fn show_text(
     content: &mut Content,
     page_h: f32,
@@ -135,7 +144,10 @@ pub(crate) fn show_text(
     [run_x, baseline]: [f32; 2],
     res: &Res<'_>,
 ) -> Option<f32> {
-    color_face(run, res.stack)?;
+    if !beside_text(run, res.stack) {
+        return None;
+    }
+    let pictures = color_face(run, res.stack).is_some();
     let layer = text_font(run, res.stack).and_then(|font| {
         let face = res.stack.face(font)?;
         let space = face.glyph_id(' ')?;
@@ -155,11 +167,12 @@ pub(crate) fn show_text(
         let x = run_x + pen;
         let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
         pen += advance;
-        let mut shown = glyphs.iter().filter(|g| text_map::shows(g)).peekable();
+        let shows = |g: &&PositionedGlyph| !pictures || text_map::shows(g);
+        let mut shown = glyphs.iter().filter(shows).peekable();
         let Some(first) = shown.peek().copied() else {
             continue;
         };
-        if !shown.any(|g| res.color.contains_key(&(run.font.clone(), g.id))) {
+        if pictures && !shown.any(|g| res.color.contains_key(&(run.font.clone(), g.id))) {
             res.notes.borrow_mut().not_drawn(cluster.source_text());
         }
         let (Some((fo, space, width)), Some(text)) = (layer, cluster.source_text()) else {

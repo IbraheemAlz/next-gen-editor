@@ -137,6 +137,25 @@ fn a_paragraph_the_flow_cut_is_whole_again_before_it_is_balanced() {
     );
 }
 
+/// The balance joins what the flow cut, so blocks of the next section stand
+/// where its pieces were. They are not taken for them.
+#[test]
+fn two_sections_on_one_page_keep_their_own_text() {
+    let mut pag = Paginator::with_default_bands(page(), None, None).with_strict_watchdog(true);
+    pag.set_columns(3, 10.0);
+    for _ in 0..3 {
+        pag.push_block(text(10), 0.0, 0.0);
+    }
+    assert_eq!(pag.current_blocks().len(), 5, "the last two are cut");
+    pag.balance_current_section_columns();
+    pag.set_columns(2, 20.0);
+    pag.push_block(text(4), 0.0, 0.0);
+    pag.balance_current_section_columns();
+    let pages = pag.finish();
+    let lines: Vec<usize> = placed(&pages[0]).iter().map(|b| b.2).collect();
+    assert_eq!(lines, [10, 10, 10, 2, 2]);
+}
+
 /// What went to an earlier page is not touched; the rest of the paragraph on
 /// this one is balanced.
 #[test]

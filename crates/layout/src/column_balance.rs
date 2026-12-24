@@ -35,6 +35,9 @@ pub(super) struct ColumnText {
     /// The body's text: a paragraph is laid out again for a column of another
     /// width ([`ColumnReflow`]).
     pub refit: bool,
+    /// Issue #1056 — references whose notes have no room: the columns end in
+    /// front of the first one.
+    pub refused: HashSet<NoteAnchor>,
 }
 
 impl ColumnText {
@@ -62,7 +65,8 @@ pub(super) struct FilledColumns {
     pub blocks: Vec<LayoutBlock>,
     /// What had no room any more, in one column.
     pub rest: Vec<LayoutBlock>,
-    /// The deepest bottom edge of a block.
+    /// How deep they must reach for it: the deepest bottom edge of a block
+    /// without the space a page may end in ([`LayoutBlock::needs`]).
     pub bottom: f32,
     /// Lines, rows and paragraphs that belong together stand together.
     kept: bool,
@@ -108,6 +112,7 @@ impl<'r> Paginator<'r> {
         flow.opens_column = text.front.is_some();
         flow.front = text.front.clone();
         flow.keeps_cut_blocks = false;
+        flow.refused.clone_from(&text.refused);
         flow.cur_y = text.lead;
         for (i, block) in text.blocks.iter().enumerate() {
             let (before, after) = stored_gaps(block);
@@ -121,8 +126,9 @@ impl<'r> Paginator<'r> {
             Some(page) => (page.blocks, last),
             None => (last, Vec::new()),
         };
+        let needs = |b: &LayoutBlock| b.origin().y + b.needs();
         FilledColumns {
-            bottom: deepest_bottom(&blocks),
+            bottom: blocks.iter().map(needs).fold(0.0, f32::max),
             blocks,
             rest,
             kept,
@@ -185,9 +191,7 @@ impl<'r> Paginator<'r> {
     /// that section starts below the deepest column, and below the endnotes
     /// under it (issue #1183).
     pub fn balance_current_section_columns(&mut self) {
-        if !self.ends_in_endnotes() {
-            self.even_out_columns();
-        }
+        self.even_out_columns();
         self.end_section_here();
     }
 
@@ -201,20 +205,54 @@ impl<'r> Paginator<'r> {
     /// * No column passes the room the page has above the notes and the footer
     ///   (issue #669). When nothing fits (a line taller than that), the
     ///   flow's placement stands, noted as `ColumnBalanceFallback`.
+    /// * Text that has no room above its notes goes on on the next page, and
+    ///   the section ends there ([`Self::fill_columns_again`]).
     /// * No text crosses a column break (issue #871): the flow's placement
     ///   stands then too.
     pub(super) fn even_out_columns(&mut self) {
-        let start = self.cur_section_start_idx;
-        if !self.columns.is_multi() {
+        /* Endnotes below them: they are evened out. */
+        if !self.columns.is_multi() || self.ends_in_endnotes() {
             return;
         }
-        let Some(first) = self.cur_blocks.get(start) else {
-            return;
-        };
-        if std::mem::take(&mut self.column_broken) {
+        while self.cur_blocks.len() > self.cur_section_start_idx {
+            if self.column_broken {
+                self.keep_flow_columns();
+                return;
+            }
+            let set = self.section_columns().and_then(|(text, top)| {
+                /* The flow added the same heights in another order. */
+                let room = self.text_foot() - top + BALANCE_ROOM_EPSILON;
+                Some((self.least_columns(&text, room)?, top))
+            });
+            if let Some((set, top)) = set {
+                self.set_cut_notes_again(&set.blocks, top + set.bottom);
+                self.stand_in_columns(set.blocks, top);
+                self.keep_footer_room_again();
+                return;
+            }
+            /* Each page takes some of the text. */
+            if self.has_columns_above_notes()
+                && self.fill_columns_again()
+                && !self.moved_on.is_empty()
+            {
+                self.flush_page();
+                self.flow(Vec::new());
+                continue;
+            }
+            let page = self.cur_page_index();
+            self.watchdog
+                .note(DegradeReason::ColumnBalanceFallback, page);
             self.keep_flow_columns();
             return;
         }
+    }
+
+    /// What there is to fill the columns of the active section on this page
+    /// with, and where they open. `None`: a column break put text where it
+    /// stands, or a block is too long to be kept whole.
+    pub(super) fn section_columns(&self) -> Option<(ColumnText, f32)> {
+        let start = self.cur_section_start_idx;
+        let first = self.cur_blocks.get(start).filter(|_| !self.column_broken)?;
         /* Issue #648 — a first block that continued the border box of the
         section above it: that box closes, the section starts below it. */
         let joined = para_border::join_of(first) != BorderJoin::None;
@@ -224,49 +262,52 @@ impl<'r> Paginator<'r> {
         let front = self.pages.last().and_then(|p| p.blocks.last());
         let text = ColumnText {
             columns: self.columns.clone(),
-            blocks: self.section_text(),
+            blocks: self.section_text()?,
             lead: first_top - top,
             front: front.filter(|_| start == 0).cloned(),
             refit: true,
+            refused: HashSet::new(),
         };
-        let room = self.geometry.content_height()
-            - self.cur_footnote_height
-            - self.footer_intrusion(self.page_role())
-            - top;
-        /* The flow added the same heights in another order. */
-        let Some(set) = self.least_columns(&text, room + BALANCE_ROOM_EPSILON) else {
-            let page = self.cur_page_index();
-            self.watchdog
-                .note(DegradeReason::ColumnBalanceFallback, page);
-            self.keep_flow_columns();
-            return;
-        };
+        Some((text, top))
+    }
+
+    /// Put `blocks`, the columns of [`Self::section_columns`] filled anew, on
+    /// the page, with the cursor below the deepest.
+    pub(super) fn stand_in_columns(&mut self, blocks: Vec<LayoutBlock>, top: f32) {
+        let start = self.cur_section_start_idx;
+        let first = self.cur_blocks.get(start);
+        let joined = first.is_some_and(|b| para_border::join_of(b) != BorderJoin::None);
         self.cur_blocks.truncate(start);
         if joined && let Some(above) = self.cur_blocks.last_mut() {
             para_border::close_below(above);
         }
         self.cur_column_start_idx = self.cur_column_start_idx.min(start);
-        for mut block in set.blocks {
+        for mut block in blocks {
             let Point { x, y } = block.origin();
             block.set_origin(Point { x, y: y + top });
             self.cur_blocks.push(block);
         }
+        /* The cuts were in the text that stood there before. */
+        self.cur_cuts.clear();
         self.cur_y = top;
         self.keep_flow_columns();
     }
 
     /// The active section's text on the page being filled, as it came to it.
-    fn section_text(&self) -> Vec<LayoutBlock> {
+    fn section_text(&self) -> Option<Vec<LayoutBlock>> {
         let mut text = Vec::new();
         let mut next = self.cur_section_start_idx;
         for cut in &self.cur_cuts {
             if cut.first >= next {
                 text.extend_from_slice(&self.cur_blocks[next..cut.first]);
-                text.push(cut.whole.clone());
+                text.push(cut.whole.clone()?);
                 next = cut.end;
             }
         }
-        text.extend_from_slice(&self.cur_blocks[next..]);
-        text
+        /* What stands behind a cut that goes on are its other parts. */
+        if !self.cut_goes_on {
+            text.extend_from_slice(&self.cur_blocks[next..]);
+        }
+        Some(text)
     }
 }

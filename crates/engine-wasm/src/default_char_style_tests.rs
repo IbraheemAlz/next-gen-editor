@@ -110,15 +110,16 @@ fn the_default_character_style_moves_the_layout() {
     let (plain_fingerprint, plain_heights) = layout(without);
     assert_ne!(plain_fingerprint, fingerprint);
     assert_eq!(heights.len(), 6);
-    /* The plain, direct, empty and Aside lines are 16 pt now; Quiet's
-    TEXT stays 11 pt (see the span test) but its paragraph MARK names no
-    character style, and the mark sits on the last line (issue #463). */
-    for i in [0, 1, 3, 4, 5] {
+    /* The plain, direct, empty and Aside lines are 16 pt now. */
+    for i in [0, 3, 4, 5] {
         assert!(
             heights[i] > plain_heights[i],
             "paragraph {i}: a 16 pt line is taller than an 11 pt one: {heights:?} vs {plain_heights:?}"
         );
     }
+    /* Quiet's text stays 11 pt (see the span test), and the paragraph mark
+    beside it, which names no character style, sizes no line of text. */
+    assert_eq!(heights[1], plain_heights[1]);
     assert_eq!(
         heights[2], plain_heights[2],
         "Loud's own span already carries the chain it is based on"
@@ -126,4 +127,4 @@ fn the_default_character_style_moves_the_layout() {
 }
 
 /// Issue #558 — the six fixture paragraphs in the default character style.
-const PINNED_FINGERPRINT: &str = "0xe6e791a07556270b";
+const PINNED_FINGERPRINT: &str = "0x54df5ea07dd81bb2";

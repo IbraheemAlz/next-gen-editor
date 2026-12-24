@@ -4,7 +4,9 @@
 //! once per page after pagination and the renderer / PDF exporter paint
 //! the result ([`crate::PageDecor`]).
 
-use crate::border_paint::{BorderPiece, BorderUnits, border_thickness, box_pieces};
+use crate::border_paint::{
+    BorderPiece, BorderSide, BorderUnits, border_thickness, box_edge_pieces, box_edges,
+};
 use crate::boxes::{
     LayoutBlock, LineBox, LineHyphen, MarkerBox, PageBorderBox, PageBox, Point, PositionedGlyph,
     Size, TextAttrs, VisualRun,
@@ -78,7 +80,9 @@ impl PageBorderBox {
     pub fn pieces(&self, page_top: f32, units: BorderUnits, emit: &mut dyn FnMut(BorderPiece)) {
         let (x0, y0) = (self.origin.x, page_top + self.origin.y);
         let (x1, y1) = (x0 + self.size.width, y0 + self.size.height);
-        box_pieces([x0, y0, x1, y1], &self.edges, units, emit);
+        for edge in box_edges([x0, y0, x1, y1], &self.edges) {
+            box_edge_pieces(edge, BorderSide::Right, units, emit);
+        }
     }
 }
 
@@ -216,6 +220,7 @@ pub fn number_page_lines(
                     },
                     baseline: line.baseline,
                     height: line.height,
+                    spare: line.spare,
                     width,
                     runs: vec![run].into(),
                     alignment: text_pipeline::Alignment::Start,
