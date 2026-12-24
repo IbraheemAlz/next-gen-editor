@@ -115,7 +115,12 @@ pub(super) fn with_kind(src: &str, kind: ChartChoice) -> Option<String> {
     }
     out += &flag("varyColors", if is_round(kind) { "1" } else { "0" });
     for s in group.children("ser") {
-        out += &series_as(&src[s.all.clone()], group.name, kind)?;
+        out += &series_as(
+            &src[s.all.clone()],
+            group.name,
+            kind,
+            drawing_prefix(src, &root),
+        )?;
     }
     if let Some(l) = group.child("dLbls") {
         out += &without_places(&src[l.all.clone()])?;
@@ -228,16 +233,23 @@ fn turn_axes(src: &str, area: &Element, lying: bool, between: &str, edits: &mut 
 }
 
 /// One series of a group `from` in a chart of `kind`.
-fn series_as(src: &str, from: &str, kind: ChartChoice) -> Option<String> {
+fn series_as(
+    src: &str,
+    from: &str,
+    kind: ChartChoice,
+    (a, declared): (String, &str),
+) -> Option<String> {
     let ser = parse(src)?;
     let line = kind == ChartChoice::Line;
     let was_line = from.starts_with("line");
+    let was_round = from.starts_with("pie") || from.starts_with("doughnut");
     let mut edits = Edits::default();
     for k in &ser.kids {
         match k.name {
             "idx" | "order" | "tx" | "cat" | "val" => {}
             "trendline" | "errBars" if !is_round(kind) => {}
             "dLbls" => edits.replace(k.all.clone(), without_places(&src[k.all.clone()])?),
+            "dPt" if is_round(kind) && was_round => {}
             "spPr" if is_round(kind) => edits.remove(k),
             /* The colour of a line is that of its stroke, of a column that of
             its inside. */
@@ -271,7 +283,43 @@ fn series_as(src: &str, from: &str, kind: ChartChoice) -> Option<String> {
         let end = ser.inner.as_ref()?.end;
         edits.insert(end, format!("<{smooth} val=\"0\"/>"));
     }
+    if is_round(kind) && !was_round {
+        edits.insert(
+            ser.behind(&BEFORE_LABELS),
+            coloured_points(src, &ser, &a, declared),
+        );
+    }
     Some(edits.applied(src))
+}
+
+/// The first twelve points of `ser`, each in a colour of the theme with a white
+/// line around it: a round chart as Word writes one. Where a point says
+/// nothing, LibreOffice draws it white on white in a document without a theme.
+fn coloured_points(src: &str, ser: &Element, a: &str, declared: &str) -> String {
+    let held = ser.at(&["val", "numRef", "numCache"]);
+    let held = held.or_else(|| ser.at(&["val", "numLit"]));
+    let count = held.and_then(|h| h.val(src, "ptCount"));
+    let count: usize = count.and_then(|n| n.parse().ok()).unwrap_or(0);
+    let q = |name: &str| ser.qname(name);
+    let mut out = String::new();
+    for i in 0..count.min(12) {
+        let darker = match i {
+            0..6 => String::new(),
+            _ => format!("<{a}lumMod val=\"60000\"/>"),
+        };
+        out += &format!(
+            "<{pt}><{} val=\"{i}\"/><{} val=\"0\"/><{sp}{declared}><{a}solidFill>\
+             <{a}schemeClr val=\"accent{}\">{darker}</{a}schemeClr></{a}solidFill>\
+             <{a}ln w=\"19050\"><{a}solidFill><{a}schemeClr val=\"bg1\"/></{a}solidFill>\
+             </{a}ln></{sp}></{pt}>",
+            q("idx"),
+            q("bubble3D"),
+            i % 6 + 1,
+            pt = q("dPt"),
+            sp = q("spPr"),
+        );
+    }
+    out
 }
 
 /// Labels without their places: each kind has its own words for them.

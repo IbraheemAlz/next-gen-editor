@@ -246,12 +246,23 @@ fn every_new_chart_has_files_of_its_own() {
 fn a_document_without_a_theme_names_its_colours() {
     let kind = ChartChoice::Column;
     let doc = put(&opened(&package(false)), &numbers(kind));
-    let part = String::from_utf8(doc.media[&part_of(&doc)].data.to_vec()).unwrap();
-    assert!(!part.contains("schemeClr"), "{part}");
-    assert!(
-        part.contains("<a:srgbClr val=\"4472C4\"></a:srgbClr>"),
-        "{part}"
-    );
+    let part = |doc: &DocumentTree| {
+        let name = part_of(doc);
+        let part = String::from_utf8(doc.media[&name].data.to_vec()).unwrap();
+        assert!(!part.contains("schemeClr"), "{part}");
+        assert!(part.contains("<a:srgbClr val=\"4472C4\">"), "{part}");
+        part
+    };
+    assert!(!part(&doc).contains("<c:dPt>"));
+    /* So do the slices it is turned into, and they keep them. */
+    let mut doc = doc;
+    for kind in [ChartChoice::Pie, ChartChoice::Doughnut] {
+        let mut wanted = chart_of(&doc, &part_of(&doc)).unwrap().data;
+        wanted.kind = Some(kind);
+        doc = with_chart(&doc, &part_of(&doc), &wanted).unwrap().unwrap();
+        let part = part(&doc);
+        assert_eq!(part.matches("<c:dPt>").count(), 3 * 4, "{part}");
+    }
 }
 
 #[test]

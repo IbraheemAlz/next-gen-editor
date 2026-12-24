@@ -2181,6 +2181,29 @@ fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// What a chart is to say, one in a while no chart at all.
+fn chart_data(u: &mut Unstructured) -> Option<ChartData> {
+    let rows = small(u, 6) as usize;
+    let series = (0..small(u, 4))
+        .map(|i| {
+            let values = (0..rows).map(|_| u.arbitrary().unwrap_or(None)).collect();
+            ChartSeriesData {
+                name: text(u),
+                values,
+                source: u.ratio(3, 4).unwrap_or(true).then_some(i),
+            }
+        })
+        .collect();
+    Some(ChartData {
+        kind: u.arbitrary().ok()?,
+        title: u.ratio(1, 2).unwrap_or(false).then(|| text(u)),
+        legend: u.arbitrary().ok()?,
+        labels: u.arbitrary().ok()?,
+        categories: (0..rows).map(|_| text(u)).collect(),
+        series,
+    })
+}
+
 /// Inline images + issue #82 text wrap. `InsertImage` lands a real
 /// image (tiny placeholder bytes — the native harness never decodes
 /// them; dimensions from tiny to `u32`-scale to stress the EMU math and
@@ -2188,7 +2211,7 @@ fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 9) {
+    Some(match small(u, 10) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2322,36 +2345,19 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
         },
         /* Issue #947 - other numbers for the chart there, often of another
         size than it had. */
-        9 => {
-            let rows = small(u, 6) as usize;
-            let series = (0..small(u, 4))
-                .map(|i| {
-                    let values = (0..rows).map(|_| u.arbitrary().unwrap_or(None)).collect();
-                    ChartSeriesData {
-                        name: text(u),
-                        values,
-                        source: u.ratio(3, 4).unwrap_or(true).then_some(i),
-                    }
-                })
-                .collect();
-            Command::SetChart {
-                path: BlockPath::top(small(u, 3)),
-                at: if u.ratio(3, 4).unwrap_or(true) {
-                    0
-                } else {
-                    small(u, 40)
-                },
-                data: ChartData {
-                    kind: u.arbitrary().ok()?,
-                    title: u.ratio(1, 2).unwrap_or(false).then(|| text(u)),
-                    legend: u.arbitrary().ok()?,
-                    labels: u.arbitrary().ok()?,
-                    categories: (0..rows).map(|_| text(u)).collect(),
-                    series,
-                },
-                story: story_chain(u),
-            }
-        }
+        9 => Command::SetChart {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(3, 4).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            data: chart_data(u)?,
+            story: story_chain(u),
+        },
+        10 => Command::InsertChart {
+            data: chart_data(u)?,
+        },
         _ => {
             let at = pos(u);
             Command::SetImageWrap {
@@ -2928,6 +2934,7 @@ classify_variants! {
     GetChart { .. } => false,
     SetChart { .. } => true, // gen_image_command (#947)
     SetNoteNumbering { .. } => true, // gen_note_command (#1339)
+    InsertChart { .. } => true, // gen_image_command (#947)
 }
 
 thread_local! {

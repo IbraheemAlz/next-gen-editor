@@ -105,7 +105,7 @@ pub fn new_chart(
 /// The part with its colours spelled out, for a document without a theme:
 /// every program has another one in mind then. They are the ones a series
 /// without a colour of its own is drawn in here.
-fn spelled_out(part: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn spelled_out(part: &[u8]) -> Option<Vec<u8>> {
     let src = std::str::from_utf8(part).ok()?;
     let root = parse(src)?;
     let mut edits = Edits::default();
@@ -122,10 +122,10 @@ fn spelled_out(part: &[u8]) -> Option<Vec<u8>> {
             None if said == "tx1" => [0; 3],
             None => [255; 3],
         };
-        let more = e.content(src);
+        let (more, name) = (e.content(src), e.qname("srgbClr"));
         edits.replace(
             e.all.clone(),
-            format!("<a:srgbClr val=\"{r:02X}{g:02X}{b:02X}\">{more}</a:srgbClr>"),
+            format!("<{name} val=\"{r:02X}{g:02X}{b:02X}\">{more}</{name}>"),
         );
     });
     Some(edits.applied(src).into_bytes())

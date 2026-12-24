@@ -926,6 +926,8 @@ command_meta! {
     SetChart { .. } => M::FORMAT.reach(R::Object) ; (data: T::Nested),
     // Issue #1339 - from an open note too, like the other section commands.
     SetNoteNumbering { .. } => M::FORMAT.protection(P::Recorded) ; (numbering: T::Nested),
+    // Issue #947 - like InsertImage.
+    InsertChart { .. } => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (data: T::Nested),
 }
 
 impl CommandKind {
@@ -1252,7 +1254,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 202;
+    const EXPECTED_VARIANT_COUNT: usize = 203;
 
     #[test]
     fn command_meta_is_exhaustive() {

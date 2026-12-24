@@ -7,6 +7,7 @@
 //! picture; a save writes it in the place of the package's ([`saved_file`]).
 
 use super::markup::{Edits, parse};
+use super::new::spelled_out;
 use super::{ChartData, ChartEditError, ChartNow, ChartSource, chart_now, edited};
 use crate::media_plan::{CHART_CONTENT_TYPE, RELS_CONTENT_TYPE};
 use crate::opc::archive::media_entry;
@@ -88,7 +89,11 @@ pub fn with_chart(
 ) -> Result<Option<DocumentTree>, ChartEditError> {
     let part = file(doc, name).ok_or(ChartEditError::Unknown)?;
     let book = book_of(doc, name, part);
-    let new = edited(part, book.source(), wanted)?;
+    let mut new = edited(part, book.source(), wanted)?;
+    let themed = |part: &[u8]| part.windows(9).any(|w| w == b"schemeClr");
+    if doc.theme.is_none() && !themed(part) && themed(&new.part) {
+        new.part = spelled_out(&new.part).ok_or(ChartEditError::Unknown)?;
+    }
     if new.part == part && new.workbook.is_none() {
         return Ok(None);
     }

@@ -832,6 +832,7 @@ fn touches_images(cmd: &bridge::Command) -> bool {
             | C::SetShapeLook { .. }
             | C::InsertShape { .. }
             | C::SetChart { .. }
+            | C::InsertChart { .. }
             | C::PasteHtml { .. }
     )
 }
