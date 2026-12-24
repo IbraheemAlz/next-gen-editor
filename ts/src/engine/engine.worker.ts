@@ -2339,13 +2339,13 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
 /**
  * What reads differently since the last time, for the screen reader's copy of
  * the document. Issue #204 - a change that reads the same (a shading, the size
- * of a picture) sends nothing.
+ * of a picture) sends nothing. The first words are looked at all the same: when
+ * a password goes, they are to be noted again (`notePassword`).
  */
 async function broadcastMirror(): Promise<void> {
     const delta = await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' });
     const patches = delta.type === 'ACCESSIBILITY_TREE_DELTA' ? delta.patches : undefined;
-    if (patches?.length === 0) return;
-    self.postMessage({ evt: delta });
+    if (patches?.length !== 0) self.postMessage({ evt: delta });
     if (patches) noteFirstWords(patches);
 }
 
