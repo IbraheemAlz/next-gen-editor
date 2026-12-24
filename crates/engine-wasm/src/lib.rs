@@ -12282,6 +12282,10 @@ impl Engine {
                 header,
             } => self.do_sort_paragraphs(keys, separator, header),
             Command::GetTextFields { other } => self.do_get_text_fields(other),
+            Command::ConvertTextToTable { separator, columns } => {
+                self.do_convert_text_to_table(separator, columns)
+            }
+            Command::ConvertTableToText { separator } => self.do_convert_table_to_text(separator),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -37297,6 +37301,9 @@ mod cell_paste_tests;
 /// Issue #1023 — Cell Properties over several cells.
 #[cfg(test)]
 mod cell_patch_tests;
+/// Issue #920 — text made a table, and back.
+#[cfg(test)]
+mod convert_table_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;

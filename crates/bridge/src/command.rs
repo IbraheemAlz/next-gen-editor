@@ -1967,6 +1967,30 @@ pub enum Command {
         #[tsify(optional)]
         other: Option<char>,
     },
+    /// Issue #920 — Word's Convert Text to Table: the paragraphs the live
+    /// selection reaches become the table Insert Table makes, with `columns`
+    /// columns. The fields of a paragraph, cut at `separator`, are the cells of
+    /// a row; short ones are filled up, what is too long goes on in the next
+    /// row; with `PARAGRAPH` the paragraphs themselves fill the cells row by
+    /// row. The separators go, everything else stays with its text, and the
+    /// table is selected. One undo step. Refused with `UnsupportedHere` when a
+    /// table, a section break, a field over several paragraphs, a tracked
+    /// paragraph mark or a part of a content control is among them,
+    /// `OutOfRange` when the table would be too large or nested too deep, and
+    /// in review mode (`CannotTrackChange`).
+    ConvertTextToTable {
+        separator: TextSeparator,
+        columns: u32,
+    },
+    /// Issue #920 — the way back: the rows the live selection touches, or the
+    /// whole table with only the caret in it, become paragraphs, a row's cells
+    /// with `separator` between them. The other rows stay a table, and so does
+    /// a table in a cell. The text is selected. One undo step. Refused with
+    /// `NoSuchTarget` outside a table, `UnsupportedHere` when rows are tracked
+    /// changes or a content control would be cut, and in review mode.
+    ConvertTableToText {
+        separator: TextSeparator,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.

@@ -386,8 +386,13 @@ pub use outline::{OutlineHeading, is_hidden_bookmark};
 mod table_delete;
 pub(crate) use table_delete::RowGone;
 pub use table_delete::TableLines;
+/// Issue #920 — text becomes a table and a table becomes text.
+mod table_convert;
+#[cfg(test)]
+mod table_convert_tests;
 #[cfg(test)]
 mod table_delete_tests;
+pub use table_convert::{ConvertRefusal, Converted};
 mod table_insert;
 pub use table_insert::TableSeed;
 mod table_paste;
@@ -13186,12 +13191,64 @@ impl DocumentTree {
         let Ok((container, idx)) = self.resolve_block_insert(&at) else {
             return self.clone();
         };
-        let cols_u32 = cols.clamp(1, MAX_TABLE_COLS);
+        let cols = cols.clamp(1, MAX_TABLE_COLS);
         let rows = rows
             .clamp(1, MAX_TABLE_ROWS)
-            .min((MAX_TABLE_CELLS / cols_u32 as u64) as u32)
+            .min((MAX_TABLE_CELLS / cols as u64) as u32)
             .max(1);
-        let cols = cols_u32 as usize;
+        let (styled, mut table, escape) = self.fresh_table(&at, cols, seed);
+        table.rows = vec![table.rows.remove(0); rows as usize];
+        /* OOXML mandates a `<w:p>` after every `<w:tbl>` boundary
+        (the body's last child must be a paragraph, and so must a cell's).
+        Beyond spec compliance, the trailing paragraph is the caret's
+        escape hatch — without one, pressing Down at the bottom row has
+        nowhere to go and traps the caret inside the table. Splice
+        one in unless the next block is already a Paragraph. The same
+        rule in a cell as in the body (issue #563). */
+        let splice = |blocks: &mut dyn BlockList, table: Table| -> (usize, bool) {
+            let insert_at = idx.min(blocks.block_count());
+            blocks.insert_block(insert_at, Block::Table(table));
+            let needs_trailing = blocks
+                .block(insert_at + 1)
+                .is_none_or(|b| !matches!(b, Block::Paragraph(_)));
+            if needs_trailing {
+                blocks.insert_block(insert_at + 1, Block::Paragraph(escape.clone()));
+            }
+            (insert_at, needs_trailing)
+        };
+        let mut blocks = styled.blocks.clone();
+        let spliced = if container.is_empty() {
+            Some(splice(&mut blocks, table))
+        } else {
+            mutate_cell_blocks_in_top(&mut blocks, &container, |cell| splice(cell, table))
+        };
+        let Some((insert_at, needs_trailing)) = spliced else {
+            return self.clone();
+        };
+        let mut out = styled.with_blocks(blocks);
+        /* Issue #152 — the table (+ its escape paragraph) slid every
+        later block of its container down: keep comment anchors on their
+        paragraphs. */
+        out.remap_block_splice(
+            &container,
+            insert_at as u32,
+            0,
+            1 + u32::from(needs_trailing),
+        );
+        out.with_minted_list_markers(Some(&escape))
+    }
+
+    /// The table Insert Table makes at `at`, with ONE row of `cols` empty
+    /// cells ([`Self::insert_table_seeded`], and issue #920: text that
+    /// becomes a table); the paragraph that goes behind it where none
+    /// follows; and `self` with the style the table names.
+    pub(crate) fn fresh_table(
+        &self,
+        at: &BlockPath,
+        cols: u32,
+        seed: &TableSeed,
+    ) -> (Self, Table, Paragraph) {
+        let cols = cols as usize;
         /* Issue #864 — a Word table: the Table Grid style draws its lines
         (so another style can replace them), the cells carry no borders of
         their own, and each states its column's width (#625). */
@@ -13247,53 +13304,15 @@ impl DocumentTree {
         picture's room ([`Self::text_area_at`], #720). Issue #679 — a
         grid column is never wider than 22 in (`point_bounds`). */
         let band = self
-            .text_area_at(&at)
+            .text_area_at(at)
             .width_twips()
             .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
-        let width = styled.filling_grid(&table, band, !container.is_empty());
+        let width = styled.filling_grid(&table, band, at.steps.len() > 1);
         table.grid = table_props::even_columns(width, cols);
         for (cell, &column) in table.rows[0].cells.iter_mut().zip(&table.grid) {
             cell.props.width = Some(CellWidth::Dxa(column));
         }
-        table.rows = vec![table.rows.remove(0); rows as usize];
-        /* OOXML mandates a `<w:p>` after every `<w:tbl>` boundary
-        (the body's last child must be a paragraph, and so must a cell's).
-        Beyond spec compliance, the trailing paragraph is the caret's
-        escape hatch — without one, pressing Down at the bottom row has
-        nowhere to go and traps the caret inside the table. Splice
-        one in unless the next block is already a Paragraph. The same
-        rule in a cell as in the body (issue #563). */
-        let splice = |blocks: &mut dyn BlockList, table: Table| -> (usize, bool) {
-            let insert_at = idx.min(blocks.block_count());
-            blocks.insert_block(insert_at, Block::Table(table));
-            let needs_trailing = blocks
-                .block(insert_at + 1)
-                .is_none_or(|b| !matches!(b, Block::Paragraph(_)));
-            if needs_trailing {
-                blocks.insert_block(insert_at + 1, Block::Paragraph(escape.clone()));
-            }
-            (insert_at, needs_trailing)
-        };
-        let mut blocks = styled.blocks.clone();
-        let spliced = if container.is_empty() {
-            Some(splice(&mut blocks, table))
-        } else {
-            mutate_cell_blocks_in_top(&mut blocks, &container, |cell| splice(cell, table))
-        };
-        let Some((insert_at, needs_trailing)) = spliced else {
-            return self.clone();
-        };
-        let mut out = styled.with_blocks(blocks);
-        /* Issue #152 — the table (+ its escape paragraph) slid every
-        later block of its container down: keep comment anchors on their
-        paragraphs. */
-        out.remap_block_splice(
-            &container,
-            insert_at as u32,
-            0,
-            1 + u32::from(needs_trailing),
-        );
-        out.with_minted_list_markers(Some(&escape))
+        (styled, table, escape)
     }
 
     /// Issue #563 — the cell `cell` addresses (a path ending in its `Cell`

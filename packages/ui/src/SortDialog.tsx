@@ -12,6 +12,7 @@ import { createEditorCommands, type TableSortKind } from '@nge/core';
 import { distributed } from './createTableTools';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
+import { readFields, SeparatorSelect } from './SeparatorSelect';
 import {
     firstLines,
     NO_KEY,
@@ -64,13 +65,11 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
         setSeparator(kind);
         setLines((all) => withinChoices(all, choices()));
     };
-    /* How many fields another character makes, only the document knows. */
     const separateAt = async (text: string) => {
         setOther(text);
-        const by = separatorOf('OTHER', text);
-        const evt = await cmd.getTextFields(by?.kind === 'OTHER' ? by.character : undefined);
-        if (evt.type !== 'TEXT_FIELDS' || !evt.fields || other() !== text) return;
-        setTarget({ of: 'paragraphs', fields: evt.fields });
+        const fields = await readFields(cmd, text);
+        if (!fields || other() !== text) return;
+        setTarget({ of: 'paragraphs', fields });
         separate('OTHER');
     };
 
@@ -167,33 +166,14 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
                     )}
                 </For>
                 <Show when={target()?.of === 'paragraphs'}>
-                    <span class="nge-form__inline">
-                        <label class="nge-form__inline">
-                            Separate fields at
-                            <select
-                                class="nge-form__select"
-                                value={separator()}
-                                onChange={(e) =>
-                                    separate(e.currentTarget.value as SeparatorKind)
-                                }
-                            >
-                                <option value="TAB">Tabs</option>
-                                <option value="COMMA">Commas</option>
-                                <option value="OTHER">Other</option>
-                            </select>
-                        </label>
-                        <Show when={separator() === 'OTHER'}>
-                            <input
-                                class="nge-form__input"
-                                type="text"
-                                size="2"
-                                maxLength={2}
-                                aria-label="Other separator"
-                                value={other()}
-                                onInput={(e) => void separateAt(e.currentTarget.value)}
-                            />
-                        </Show>
-                    </span>
+                    <SeparatorSelect
+                        label="Separate fields at"
+                        kinds={['TAB', 'COMMA', 'OTHER']}
+                        kind={separator()}
+                        other={other()}
+                        onKind={separate}
+                        onOther={(text) => void separateAt(text)}
+                    />
                 </Show>
                 <label class="nge-form__inline">
                     <input

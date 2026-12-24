@@ -1,7 +1,7 @@
 /**
  * TableLayoutButton — issue #864: "Table layout": repeat header rows, row
- * breaks, distribute, AutoFit, the nine-button cell alignment, Sort and
- * Table Properties, for the table the selection is in.
+ * breaks, distribute, AutoFit, the nine-button cell alignment, Sort, Convert
+ * to Text (issue #920) and Table Properties, for the table the selection is in.
  * `TableCellButtons` — issue #863: rows and columns in and out, merge, split.
  */
 import { createEffect, createSignal, For, Show, type Component } from 'solid-js';
@@ -12,6 +12,7 @@ import {
     type CellVerticalAlignment,
     type TablePropertiesReport,
 } from '@nge/core';
+import { TableToTextDialog } from './ConvertTableDialogs';
 import { createMenu } from './createMenu';
 import { createTableTools } from './createTableTools';
 import { Chevron, Icon, Tick, type IconName } from './icons';
@@ -33,6 +34,7 @@ export const TableLayoutButton: Component = () => {
     const menu = createMenu();
     const [properties, setProperties] = createSignal<TablePropertiesReport>();
     const [sorting, setSorting] = createSignal<SortTarget>();
+    const [converting, setConverting] = createSignal(false);
 
     /* Issue #449 — the protection modes refuse every table edit. */
     const gate = protectionGate(
@@ -41,6 +43,7 @@ export const TableLayoutButton: Component = () => {
         'distributeTable',
         'autoFitTable',
         'sortTable',
+        'convertTableToText',
     );
     const table = () => state.tableProperties();
 
@@ -189,11 +192,24 @@ export const TableLayoutButton: Component = () => {
                             void openWith((t) => setSorting(t && { of: 'rows', table: t }))
                         }
                     />
+                    <Item
+                        label="Convert to Text…"
+                        disabled={untrackedReason(state) !== undefined}
+                        title={
+                            untrackedReason(state) ??
+                            'Turn the selected rows, or the whole table, into text'
+                        }
+                        onPick={() => {
+                            menu.close({ restoreFocus: false });
+                            setConverting(true);
+                        }}
+                    />
                     <Item label="Table Properties…" onPick={() => void openWith(setProperties)} />
                 </ul>
             </Show>
             <TablePropertiesDialog table={properties()} onClose={() => setProperties(undefined)} />
             <SortDialog target={sorting()} onClose={() => setSorting(undefined)} />
+            <TableToTextDialog open={converting()} onClose={() => setConverting(false)} />
         </div>
     );
 };

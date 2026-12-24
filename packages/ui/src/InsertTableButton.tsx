@@ -4,15 +4,19 @@
  * ENGINE's caret is (`INSERT_TABLE_AT_CARET`, issue #600).
  *
  * The marked square is the one with the focus: the pointer moves it, the arrow
- * keys move it, and a screen reader says its size.
+ * keys move it, and a screen reader says its size. Below it the selected text
+ * becomes a table (issue #920).
  */
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
-import { createEditorCommands, createEditorState } from '@nge/core';
+import { createEditorCommands, createEditorState, type TextFieldsReport } from '@nge/core';
+import { TextToTableDialog } from './ConvertTableDialogs';
 import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
 import { InsertTableDialog } from './InsertTableDialog';
 import { protectionGate } from './protectionGate';
+import { untrackedReason } from './reviewGate';
+import { readFields } from './SeparatorSelect';
 import { GRID, moveInGrid, sizeName, type TableSize } from './tableSizeModel';
 import './InsertTableButton.css';
 
@@ -33,6 +37,7 @@ export const InsertTableButton: Component = () => {
     const menu = createMenu();
     const [marked, setMarked] = createSignal<TableSize | undefined>(undefined);
     const [dialogOpen, setDialogOpen] = createSignal(false);
+    const [converting, setConverting] = createSignal<TextFieldsReport>();
     let grid: HTMLDivElement | undefined;
     let more: HTMLButtonElement | undefined;
     let pressed: EventTarget | undefined;
@@ -54,6 +59,15 @@ export const InsertTableButton: Component = () => {
     const pick = (at: EventTarget) => {
         const size = SQUARES.find((s) => at instanceof HTMLElement && at.dataset['size'] === squareId(s));
         if (size) insert(size);
+    };
+
+    const notConverted = () => {
+        const text = state.selectionKind()?.kind === 'LINEAR' && state.selectionWords() !== undefined;
+        return text ? untrackedReason(state) : 'Select the text to convert first';
+    };
+    const convert = async () => {
+        menu.close({ restoreFocus: false });
+        setConverting(await readFields(cmd));
     };
 
     const onGridKey = (e: KeyboardEvent) => {
@@ -129,9 +143,20 @@ export const InsertTableButton: Component = () => {
                     >
                         <span>Insert Table...</span>
                     </button>
+                    <button
+                        role="menuitem"
+                        class="nge-menu__item"
+                        type="button"
+                        disabled={notConverted() !== undefined}
+                        title={notConverted()}
+                        onClick={() => void convert()}
+                    >
+                        <span>Convert Text to Table...</span>
+                    </button>
                 </div>
             </Show>
             <InsertTableDialog open={dialogOpen()} onClose={() => setDialogOpen(false)} />
+            <TextToTableDialog fields={converting()} onClose={() => setConverting(undefined)} />
         </div>
     );
 };

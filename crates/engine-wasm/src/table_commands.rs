@@ -339,7 +339,7 @@ impl Engine {
     /// The innermost table the selection is in and the grid rectangle of it
     /// that is selected: the cell rectangle, the cells a text selection
     /// runs through, or the caret's cell.
-    fn selected_cells(&self) -> Option<(bridge::BlockPath, engine::GridRect)> {
+    pub(crate) fn selected_cells(&self) -> Option<(bridge::BlockPath, engine::GridRect)> {
         let sel = self.selection.as_ref()?;
         if let SelectionKind::TableCells {
             table_path,
@@ -384,6 +384,15 @@ impl Engine {
             }
         };
         Some((table, rect))
+    }
+
+    /// Whether nothing but text of one cell is selected, or nothing at all.
+    pub(crate) fn selection_in_one_cell(&self) -> bool {
+        self.selection.as_ref().is_some_and(|s| {
+            s.kind == SelectionKind::Linear
+                && innermost_cell_path(&s.caret.path)
+                    .is_some_and(|cell| s.anchor.path.steps.starts_with(&cell.steps))
+        })
     }
 
     /// [`Self::selected_cells`] when both ends of the selection are in that
@@ -834,11 +843,7 @@ impl Engine {
         {
             return refused;
         }
-        let in_one_cell = self.selection.as_ref().is_some_and(|s| {
-            s.kind == SelectionKind::Linear
-                && innermost_cell_path(&s.caret.path)
-                    .is_some_and(|cell| s.anchor.path.steps.starts_with(&cell.steps))
-        });
+        let in_one_cell = self.selection_in_one_cell();
         let last = |from: u32, to: u32| if in_one_cell { from } else { to };
         let (lines, beside) = match axis {
             TableAxis::Rows => (

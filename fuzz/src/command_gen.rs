@@ -1665,7 +1665,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 8) {
+    Some(match small(u, 10) {
         6 => Command::DeleteTableSelection {
             axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
         },
@@ -1738,6 +1738,13 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                 .collect(),
             separator: u.arbitrary().unwrap_or_default(),
             header: some(u),
+        },
+        8 => Command::ConvertTextToTable {
+            separator: u.arbitrary().unwrap_or_default(),
+            columns: small(u, 65),
+        },
+        9 => Command::ConvertTableToText {
+            separator: u.arbitrary().unwrap_or_default(),
         },
         _ => Command::SetTableProperties {
             table_path,
@@ -2504,6 +2511,8 @@ classify_variants! {
     DeleteTableSelection { .. } => true, // gen_table_command (#1064)
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
+    ConvertTextToTable { .. } => true, // gen_table_command (#920)
+    ConvertTableToText { .. } => true, // gen_table_command (#920)
 }
 
 thread_local! {

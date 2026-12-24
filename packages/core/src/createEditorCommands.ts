@@ -641,6 +641,12 @@ export interface EditorCommands {
     /** Issue #921 — how many paragraphs the selection reaches and how many
      *  fields they have; answers `TEXT_FIELDS`. */
     getTextFields(other?: string): Promise<Event>;
+    /** Issue #920 — make the selected text a table of `columns` columns, its
+     *  fields cut at `separator`; the table is selected afterwards. */
+    convertTextToTable(separator: TextSeparator, columns: number): Promise<Event>;
+    /** Issue #920 — make the selected rows text, with only the caret in the
+     *  table all of them; `separator` stands between the cells of a row. */
+    convertTableToText(separator: TextSeparator): Promise<Event>;
 
     /* Layout authoring (Sprint 2 UI Edition — shipped with the
      * matching Rust bridge additions in `crates/bridge/src/command.rs`
@@ -1337,6 +1343,10 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'SORT_PARAGRAPHS', keys, separator, header }),
         getTextFields: (other) =>
             dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
+        convertTextToTable: (separator, columns) =>
+            dispatch({ type: 'CONVERT_TEXT_TO_TABLE', separator, columns }),
+        convertTableToText: (separator) =>
+            dispatch({ type: 'CONVERT_TABLE_TO_TEXT', separator }),
 
         setColumns: (at, count, gutter_pt, options) =>
             dispatch({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),

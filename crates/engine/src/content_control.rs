@@ -930,6 +930,14 @@ pub(crate) fn begins_in_control(p: &Paragraph, end: u32) -> bool {
     found.iter().any(|f| f.start.offset < end)
 }
 
+/// The bytes of `p` that each control inside the line holds.
+pub(crate) fn control_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
+    let mut found = Vec::new();
+    run_controls(p, &[], &mut found);
+    let ranges = found.iter().map(|f| (f.start.offset, f.end.offset));
+    ranges.collect()
+}
+
 /// The control whose prompt is the text `[start, end)` of `p`: one inside the
 /// line, or the innermost around the paragraph alone.
 pub fn prompt_control(p: &Paragraph, start: u32, end: u32) -> Option<ContentControl> {

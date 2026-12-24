@@ -86,3 +86,8 @@ paths:
   fields are. Whether a table has a heading row is asked of what its style draws
   (`draws_heading_row`), never of the style's name. In review mode both sorts and
   a change of the columns are refused: nothing could record them (#1095, #488).
+- **Text made a table, and back (#920, `engine/src/table_convert.rs`; not measured in Word for the web).** The fields are
+  those of `paragraph_run.rs`, the table is Insert Table's (`fresh_table`). A cell keeps the formatting of the paragraph it
+  came from, list number included; only the separators go. The rows beside the converted ones stay tables. A content
+  control that would be cut is refused, custom XML (nobody sees it) grows around the table. Review mode refuses both.
+  Every dialog takes its separator from `SeparatorSelect`.
