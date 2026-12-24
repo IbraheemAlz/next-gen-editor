@@ -29,6 +29,7 @@
 //!
 //! Exit 0 on PASS, non-zero on FAIL.
 
+mod charts;
 mod comments;
 mod complex_script;
 mod default_char_style;
@@ -463,6 +464,7 @@ fn run_default() -> Result<()> {
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
+    charts::run_charts_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5586,6 +5588,14 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .map(|t| t.to_string())
                     .collect(),
             ),
+        },
+        /* Issue #859 — six charts (the visual-diff `charts` golden and
+        `charts.spec.ts` open it). Zero-edit drift 0; the default harness's
+        steps 205-207 edit it. */
+        PrebuiltFixture {
+            name: "charts.docx",
+            bytes: format_docx::test_fixtures::charts_docx(),
+            entry: page_decor_fixture_entry(charts::texts()),
         },
         /* Issue #328 — drop caps (`<w:framePr w:dropCap>` rides the
         pPr grab bag; the visual-diff `drop-cap` golden loads it). */

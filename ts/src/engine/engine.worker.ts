@@ -61,6 +61,8 @@ import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 /* Issue #191 — the `picture-framing` golden. */
 import FRAMED_PICTURES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/framed_pictures.docx?url';
+/* Issue #859 — the `charts` golden. */
+import CHARTS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/charts.docx?url';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -552,11 +554,12 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
         }
-    } else if (testCase === 'font-substitution') {
+    } else if (testCase === 'font-substitution' || testCase === 'charts') {
         /* Issue #329 — the faces the fixture's families substitute to
            (Carlito for Calibri, Noto Naskh Arabic for Simplified Arabic),
            under their `fonts.json` ids; Carlito is a `public/` asset, so
-           it is fetched by its base-relative URL, not imported. */
+           it is fetched by its base-relative URL, not imported. The labels
+           of the `charts` golden are Calibri too. */
         for (const [id, url] of [
             ['liberation', LATIN_URL],
             ['noto-naskh', ARABIC_URL],
@@ -1232,6 +1235,29 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 viewport: { x: 0, y: 0, w: 0, h: 0 },
                 dirty: undefined,
             });
+            break;
+        }
+
+        case 'charts': {
+            /* Issue #859 — six charts, two in a row: clustered columns,
+               stacked bars (an Arabic title), 100 % columns with the legend
+               on the right, smooth lines with markers, a pie, and a kind
+               that is not drawn (a frame naming it). Zoom 2 so the 10 pt
+               labels stay legible. */
+            await dispatch({ type: 'SET_ZOOM', scale: 2 } as Command);
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: '',
+                font_id: 'liberation',
+                base_direction: 'LTR',
+                px_size: 15,
+                line_height: 22,
+                align: 'START',
+            } as Command);
+            paintEvt = await dispatch({
+                type: 'LOAD_DOCX',
+                bytes: await fetchBytes(CHARTS_DOCX_URL),
+            } as Command);
             break;
         }
 

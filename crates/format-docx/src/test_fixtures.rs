@@ -382,7 +382,7 @@ pub fn nested_tables_docx(depth: usize) -> Vec<u8> {
 }
 
 /// Deflated zip of `entries`, in order.
-fn zip_entries(entries: Vec<(&str, &[u8])>) -> Vec<u8> {
+pub fn zip_entries(entries: Vec<(&str, &[u8])>) -> Vec<u8> {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut zip = ZipWriter::new(Cursor::new(&mut buf));

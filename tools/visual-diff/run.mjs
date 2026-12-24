@@ -107,6 +107,7 @@ const VIEWPORTS = {
     'run-content': { width: 1190, height: 440 },
     hyphenation: { width: 1190, height: 1000 },
     'hyphenation-off': { width: 1190, height: 1000 },
+    charts: { width: 1190, height: 1180 },
 };
 /** The committed viewport of a case (what its golden was captured at). */
 function defaultViewport(name) {
