@@ -163,8 +163,29 @@ fn a_picture_is_framed_wherever_it_stands() {
             assert_eq!(im.story_area, Some(area), "{im:?}");
             assert!(im.story.is_empty() && !im.story_rid.is_empty(), "{im:?}");
         }
+        /* The shell asks for the pictures only when a paint counts one. */
+        assert_eq!(e.picture_count(), 1, "{area:?}");
         check_framing(&format!("{area:?}"), e);
     }
+}
+
+#[test]
+fn a_logo_in_a_header_counts_while_the_header_is_open() {
+    let mut e = tests::test_engine_with_doc(text_doc());
+    apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: Area::Header,
+            slot: None,
+        },
+    );
+    assert_eq!(e.picture_count(), 0);
+    let into = bridge_to_engine_path(caret(&e).path);
+    e.story_mutate_changed(|d| Some(with_picture(d, into)), caret(&e), true);
+    assert_eq!(e.picture_count(), 1);
+    apply(&mut e, Command::ExitHeaderFooter);
+    assert_eq!(e.picture_count(), 0);
 }
 
 fn caret(e: &Engine) -> bridge::LogicalPos {
@@ -548,4 +569,79 @@ fn a_recovery_replays_the_framing() {
             ..ImageFraming::default()
         }
     );
+}
+
+/// A held arrow key is one undo step (`undo_burst`), as long as it is the same
+/// picture and nothing but its place on one axis changes.
+#[test]
+fn consecutive_nudges_of_a_picture_are_one_step() {
+    let mut doc = text_doc();
+    for block in [0, 1] {
+        doc = with_object(
+            &with_picture(&doc, EngineBlockPath::top(block)),
+            block as usize,
+            |io| io.anchor = Some(Box::default()),
+        );
+    }
+    let mut e = tests::test_engine_with_doc(doc);
+    let nudge = |e: &mut Engine, block: u32, h: Option<i64>, v: Option<i64>| {
+        apply(
+            e,
+            Command::SetImageFraming {
+                path: engine_to_bridge_path(EngineBlockPath::top(block)),
+                at: 0,
+                framing: PictureFraming::default(),
+                size: None,
+                offset: Some(PictureOffset { h_emu: h, v_emu: v }),
+                story: Vec::new(),
+            },
+        );
+    };
+    let place = |e: &Engine, block: usize| {
+        let p = e.undo.current().blocks[block].as_paragraph().expect("p");
+        let a = p.inline_objects[0].anchor.as_deref().expect("floating");
+        (a.position_h.offset, a.position_v.offset)
+    };
+    let start = undo_depth(&e);
+    let untouched = place(&e, 0);
+    for step in 1..=30 {
+        nudge(&mut e, 0, Some(step * 9_525), None);
+    }
+    nudge(&mut e, 0, None, Some(9_525));
+    let moved = place(&e, 0);
+    assert_eq!(undo_depth(&e), start + 1);
+    /* Another picture, then a turn, then a move of both axes (a drag's): each
+    is a step of its own, and so is a nudge after them. */
+    nudge(&mut e, 1, Some(9_525), None);
+    assert_eq!(undo_depth(&e), start + 2);
+    let im = |e: &mut Engine, i: usize| {
+        let Event::ImageRects { images } = apply(e, Command::GetImageRects) else {
+            panic!("rects");
+        };
+        images[i].clone()
+    };
+    let turn = framing_command(&im(&mut e, 1), cropped_and_turned());
+    apply(&mut e, turn);
+    assert_eq!(undo_depth(&e), start + 3);
+    nudge(&mut e, 0, Some(0), Some(0));
+    nudge(&mut e, 0, Some(1), None);
+    assert_eq!(undo_depth(&e), start + 5);
+    /* The caret moved away in between. */
+    apply(
+        &mut e,
+        Command::MoveCaret {
+            direction: bridge::MoveDirection::Right,
+            extend: false,
+        },
+    );
+    nudge(&mut e, 0, Some(2), None);
+    assert_eq!(undo_depth(&e), start + 6);
+    for _ in 0..5 {
+        apply(&mut e, Command::Undo);
+    }
+    assert_eq!(place(&e, 0), moved);
+    apply(&mut e, Command::Undo);
+    assert_eq!(place(&e, 0), untouched);
+    apply(&mut e, Command::Redo);
+    assert_eq!(place(&e, 0), moved);
 }

@@ -36,6 +36,16 @@ export type { InsertImageButtonProps } from './InsertImageButton';
 
 export { ImageWrapPicker } from './ImageWrapPicker';
 export type { ImageWrapPickerProps, ImageWrapTarget } from './ImageWrapPicker';
+export { PictureTools } from './PictureTools';
+export { PictureSizeDialog } from './PictureSizeDialog';
+export type { PictureSizeDialogProps } from './PictureSizeDialog';
+export { pictureToolsFor } from './pictureToolsState';
+export type {
+    PictureChange,
+    PictureHost,
+    PictureTools as PictureToolsState,
+    ToolPicture,
+} from './pictureToolsState';
 
 export { TrackChangesSidebar } from './TrackChangesSidebar';
 export type { TrackChangesSidebarProps } from './TrackChangesSidebar';

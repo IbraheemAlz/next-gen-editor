@@ -14,6 +14,7 @@
 import { onCleanup, onMount } from 'solid-js';
 import type { EngineClient } from '../engine/engine-client';
 import { deviceRatio, type EngineStore } from '../state/engine-store';
+import type { CropMode } from '../state/picture-crop-mode';
 import { attachPointer } from '../input/pointer';
 import { PageSelectionOverlay } from './PageSelectionOverlay';
 import { CaretOverlay } from './CaretOverlay';
@@ -24,6 +25,7 @@ import { CommentHighlights, FindHighlights } from '@nge/ui';
 export interface ExtraPageCanvasProps {
     client: EngineClient;
     store: EngineStore;
+    crop: CropMode;
     pageIdx: number;
 }
 
@@ -76,6 +78,7 @@ export function ExtraPageCanvas(props: ExtraPageCanvasProps) {
             <ImageHandlesOverlay
                 store={props.store}
                 client={props.client}
+                crop={props.crop}
                 pageIdx={props.pageIdx}
             />
             <StoryModeOverlay store={props.store} pageIdx={props.pageIdx} />

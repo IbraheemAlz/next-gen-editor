@@ -38,13 +38,6 @@ function isNoteArea(area: string): boolean {
     return area === 'Footnote' || area === 'Endnote' || area === 'TextBox';
 }
 
-/** Issue #573 — the stories whose pictures are objects: the body, a text
- *  box and the header / footer being edited (footnotes / endnotes have no
- *  picture addressing). */
-function picturesSelectableIn(area: string | undefined): boolean {
-    return area !== 'Footnote' && area !== 'Endnote';
-}
-
 /**
  * Wire pointer listeners on `canvas` for one page in the multi-canvas DOM
  * architecture (Phase 6c). Returns a teardown that removes them. Pointer
@@ -274,13 +267,14 @@ export function attachPointer(
            consume the event. `selectImageByPoint` also CLEARS a prior
            image selection when the click misses every image, so a normal
            text click deselects. Coordinates are document-absolute CSS
-           px, matching the stored image rects. Skipped in note story mode.
+           px, matching the stored image rects.
            Issue #573 — in header / footer mode a hit was taken above;
            here the press missed every picture of the part, so this only
            drops the object selection before the caret is placed.
            Issue #206 — while a text box is being edited, a press on a
            picture INSIDE a text box still selects it (the engine accepts
-           picture edits in text-box mode).
+           picture edits in text-box mode); issue #853 — so does one on a
+           picture of the note being edited.
            Issue #506 — a picture is only selected IN its own story
            (clean-room memo §2: drawings are hit-tested in the active
            story's layer; §9: leaving the object selection activates the
@@ -294,31 +288,29 @@ export function attachPointer(
            synchronously, so a key fired right after the click is queued
            behind the entry; `noteStoryEntry` lets the key path count the
            entry as done meanwhile. */
-        const imageStory = editingStoryForPointer();
-        if (picturesSelectableIn(imageStory?.area)) {
-            const dpr = deviceRatio();
-            const gCss = toGlobal(e);
-            const hit = selectImageByPoint(gCss.x / dpr, gCss.y / dpr);
-            if (hit) {
-                gesture += 1;
-                if (!storyMatches(hit, activeStoryForKeys())) {
-                    const entering = client.dispatch({
-                        type: 'PLACE_CARET_AT_POINT',
-                        page: pageIdx,
-                        at: toLocal(e),
-                    });
-                    noteStoryEntry(storyOfImage(hit), entering);
-                    entering.catch((err: unknown) => {
-                        console.error('enter the picture\'s story failed', err);
-                    });
-                }
-                return;
+        const dpr = deviceRatio();
+        const gCss = toGlobal(e);
+        const hit = selectImageByPoint(gCss.x / dpr, gCss.y / dpr);
+        if (hit) {
+            gesture += 1;
+            if (!storyMatches(hit, activeStoryForKeys())) {
+                const entering = client.dispatch({
+                    type: 'PLACE_CARET_AT_POINT',
+                    page: pageIdx,
+                    at: toLocal(e),
+                });
+                noteStoryEntry(storyOfImage(hit), entering);
+                entering.catch((err: unknown) => {
+                    console.error('enter the picture\'s story failed', err);
+                });
             }
+            return;
         }
         canvas.setPointerCapture(e.pointerId);
         dragging = true;
         entersBand =
-            imageStory === undefined && headerFooterZoneAt(pageIdx, toLocal(e).y) !== null;
+            editingStoryForPointer() === undefined &&
+            headerFooterZoneAt(pageIdx, toLocal(e).y) !== null;
         gesture += 1;
         /* Shift+Click extends the existing selection (anchor stays
            put, caret jumps to the hit position) instead of resetting

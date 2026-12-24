@@ -13,7 +13,8 @@ import {
     shortcutChord,
     type EngineHandle,
 } from '@nge/core';
-import { linkDialogFor } from '@nge/ui';
+import { linkDialogFor, pictureToolsFor } from '@nge/ui';
+import { nudgedOffset } from '@nge/ui/picture-model';
 import type { EngineClient } from '../engine/engine-client';
 import type { Command, Event, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
@@ -106,7 +107,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         });
     };
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
-       selected move the object selection / the view, never the caret. */
+       selected move the object selection / the view, never the caret; so do
+       the arrows with a floating one (issue #853). */
+    const pictureTools = pictureToolsFor(props.client);
     const viewport = (): HTMLElement | null | undefined =>
         ref?.closest<HTMLElement>('.editor-viewport');
     const pictureView: PictureView = {
@@ -125,7 +128,14 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             const page = Math.max(v.clientHeight - PAGE_SCROLL_OVERLAP_PX, v.clientHeight / 2);
             v.scrollTop += forward ? page : -page;
         },
+        nudge: (dx, dy, fine) => {
+            const p = pictureTools.picture();
+            if (!p?.floating) return;
+            void pictureTools.change({ offset: nudgedOffset(p.offset, dx, dy, fine) });
+        },
     };
+    /* Undo and redo keys the engine has not answered yet. */
+    let historyKeys = 0;
 
     /* Track the textarea to the caret so OS IME popups anchor at the caret. */
     createEffect(() => {
@@ -284,8 +294,14 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             return;
         }
         const formats = headingShortcut(e) !== undefined || typeof shortcut === 'object';
-        if (!isModifierOnly(e.key) && !formats) {
-            const img = selectedImageForKeys();
+        /* Issue #853 — what undo and redo change is mostly what was done to
+           the picture (a crop, a turn): it stays selected, unless their
+           reply says that it was something else (`leavesPicture`). Before
+           that reply nobody knows where the picture is, so any other key
+           means the text. */
+        const history = shortcut === 'undo' || shortcut === 'redo';
+        if (!isModifierOnly(e.key) && !formats && !history) {
+            const img = historyKeys === 0 ? selectedImageForKeys() : undefined;
             const res = img
                 ? runImageKey(
                       planImageKey(e, img),
@@ -476,10 +492,13 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                 void props.client.dispatch({ type: 'SELECT_ALL' });
                 break;
             case 'undo':
-                void props.client.dispatch({ type: 'UNDO' });
-                break;
             case 'redo':
-                void props.client.dispatch({ type: 'REDO' });
+                historyKeys += 1;
+                void props.client
+                    .dispatch({ type: shortcut === 'undo' ? 'UNDO' : 'REDO' })
+                    .finally(() => {
+                        historyKeys -= 1;
+                    });
                 break;
             case 'paste-plain':
                 /* Paste Special: Unformatted Text. Bypass the HTML path so

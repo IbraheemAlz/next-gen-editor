@@ -163,6 +163,33 @@ describe('planImageKey (#554)', () => {
         });
     });
 
+    it('the arrows move a floating picture, with Ctrl by one pixel (#853)', () => {
+        const FLOATING = { rtl: false, floating: true };
+        const moved = (k: string, mods: Partial<KeyInfo> = {}, img = FLOATING) =>
+            planImageKey(key(k, mods), img);
+        expect(moved('ArrowLeft')).toEqual({ kind: 'nudge', dx: -1, dy: 0, fine: false });
+        expect(moved('ArrowRight')).toEqual({ kind: 'nudge', dx: 1, dy: 0, fine: false });
+        expect(moved('ArrowUp')).toEqual({ kind: 'nudge', dx: 0, dy: -1, fine: false });
+        expect(moved('ArrowDown', { ctrlKey: true })).toEqual({
+            kind: 'nudge',
+            dx: 0,
+            dy: 1,
+            fine: true,
+        });
+        expect(moved('ArrowLeft', { metaKey: true })).toMatchObject({ dx: -1, fine: true });
+        /* On the page left is left, whichever way the text runs. */
+        expect(moved('ArrowLeft', {}, { rtl: true, floating: true })).toMatchObject({ dx: -1 });
+        /* Shift extends the text selection, Alt is not the picture's. */
+        expect(moved('ArrowRight', { shiftKey: true })).toMatchObject({
+            kind: 'caret',
+            motion: { direction: 'Right', extend: true },
+        });
+        expect(moved('ArrowRight', { altKey: true })).toEqual({ kind: 'keep' });
+        /* Every other key is what it is for a picture in the line. */
+        expect(moved('Delete')).toEqual({ kind: 'delete' });
+        expect(moved('Tab')).toEqual({ kind: 'step', forward: true });
+    });
+
     it('Escape leaves the selection with the caret before the picture and stops there', () => {
         expect(planImageKey(key('Escape'), LTR)).toEqual({
             kind: 'caret',
@@ -274,7 +301,7 @@ describe('planImageKey (#554)', () => {
     });
 
     it('other chords and function keys are not the picture\'s: the selection just drops', () => {
-        expect(planImageKey({ ...key('z', { ctrlKey: true }), code: 'KeyZ' }, LTR)).toEqual({ kind: 'keep' });
+        expect(planImageKey({ ...key('f', { ctrlKey: true }), code: 'KeyF' }, LTR)).toEqual({ kind: 'keep' });
         expect(planImageKey(key('b', { metaKey: true }), LTR)).toEqual({ kind: 'keep' });
         expect(planImageKey(key('F9'), LTR)).toEqual({ kind: 'keep' });
         expect(planImageKey(key('ArrowLeft', { altKey: true }), LTR)).toEqual({ kind: 'keep' });
@@ -505,19 +532,35 @@ describe('runImageKey (#554)', () => {
         expect(c.sent[0]).toMatchObject({ caret: { offset: 5 } });
     });
 
-    it('Tab and PageUp / PageDown act on the view alone: no command, still selected, key consumed (#789)', () => {
+    it('Tab, PageUp / PageDown and a nudge act on the page: no caret, still selected, key consumed (#789, #853)', () => {
         const c = fakeClient();
         const calls: string[] = [];
         const view = {
             step: (forward: boolean) => calls.push(`step ${forward}`),
             scrollPage: (forward: boolean) => calls.push(`scroll ${forward}`),
+            nudge: (dx: number, dy: number, fine: boolean) => calls.push(`nudge ${dx} ${dy} ${fine}`),
         };
+        const img = body({ floating: true });
         const press = (k: string, mods: Partial<KeyInfo> = {}) =>
-            runImageKey(planImageKey(key(k, mods), LTR), body(), c, undefined, undefined, view);
-        for (const res of [press('Tab'), press('Tab', { shiftKey: true }), press('PageUp'), press('PageDown')]) {
+            runImageKey(planImageKey(key(k, mods), img), img, c, undefined, undefined, view);
+        for (const res of [
+            press('Tab'),
+            press('Tab', { shiftKey: true }),
+            press('PageUp'),
+            press('PageDown'),
+            press('ArrowUp'),
+            press('ArrowRight', { ctrlKey: true }),
+        ]) {
             expect(res).toEqual({ outcome: 'consumed', keepObject: true });
         }
-        expect(calls).toEqual(['step true', 'step false', 'scroll false', 'scroll true']);
+        expect(calls).toEqual([
+            'step true',
+            'step false',
+            'scroll false',
+            'scroll true',
+            'nudge 0 -1 false',
+            'nudge 1 0 true',
+        ]);
         expect(c.sent).toEqual([]);
     });
 
@@ -536,7 +579,7 @@ describe('runImageKey (#554)', () => {
 
     it('a chord the picture does not own posts nothing and holds no caret', () => {
         const c = fakeClient();
-        const plan = planImageKey({ ...key('z', { ctrlKey: true }), code: 'KeyZ' }, LTR);
+        const plan = planImageKey({ ...key('f', { ctrlKey: true }), code: 'KeyF' }, LTR);
         expect(runImageKey(plan, body(), c, undefined)).toEqual({ outcome: 'continue', keepObject: false });
         expect(c.sent).toEqual([]);
     });
@@ -642,6 +685,18 @@ describe('header / footer pictures (#573)', () => {
         expect(pictureHittable(body(), undefined)).toBe(true);
         expect(pictureHittable(boxed, undefined)).toBe(true);
         expect(pictureHittable(body(), { area: 'TextBox', rid: '1@0' })).toBe(true);
+    });
+
+    it('a note\'s pictures are its own, and from a note one click gets to a body picture (#853)', () => {
+        const NOTE = { area: 'Footnote', rid: '3' };
+        const inNote = body({ storyArea: 'Footnote', storyRid: '3' });
+        expect(storyOfImage(inNote)).toEqual(NOTE);
+        expect(storyMatches(inNote, NOTE)).toBe(true);
+        expect(storyMatches(inNote, { area: 'Endnote', rid: '3' })).toBe(false);
+        expect(storyMatches(inNote, undefined)).toBe(false);
+        expect(pictureHittable(inNote, NOTE)).toBe(true);
+        expect(pictureHittable(body(), NOTE)).toBe(true);
+        expect(pictureHittable(inHeader, NOTE)).toBe(false);
     });
 
     it('selectsPicture accepts the sentinel only in the part', () => {

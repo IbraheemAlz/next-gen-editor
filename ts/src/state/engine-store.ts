@@ -28,6 +28,7 @@ import type {
 } from '../engine/types';
 import { topPos } from '../engine/types';
 import { isShownByItsControl } from '@nge/ui/error-owners';
+import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
     SENTINEL_LEN,
     adjacentPicture,
@@ -235,6 +236,9 @@ export interface ImageRectCss {
     rect: Rect;
     /** Issue #191 — clockwise rotation about the rect's centre, degrees. */
     rotationDeg: number;
+    /** Issue #853 — what is cropped away, the turn and the mirror, as the
+     *  picture tools change them. All zero for a drawing. */
+    framing: Framing;
     widthEmu: number;
     heightEmu: number;
     /** Issue #69 — `true` for a floating (`<wp:anchor>`) image: the body
@@ -246,6 +250,10 @@ export interface ImageRectCss {
      *  pure ratio `widthEmu / rect.w`, like the resize handles. */
     frameX: number;
     frameY: number;
+    /** Issue #853 — the axis is aligned (left, centred, …), not placed at a
+     *  distance: only a drag or a typed distance changes that. */
+    alignedH: boolean;
+    alignedV: boolean;
     /** Issue #82 — the floating image's text-wrap mode (`undefined` for
      *  an inline image); drives the image toolbar's wrap picker. */
     wrap: ImageWrapMode | undefined;
@@ -254,12 +262,14 @@ export interface ImageRectCss {
      *  the `story` of RESIZE_IMAGE / MOVE_IMAGE / SET_IMAGE_WRAP. */
     story: TextBoxHop[];
     /** Issue #206 — the owning story's `outer/inner` id (`''` for body);
-     *  issue #573 — the part's rid for a header / footer picture. */
+     *  issue #573 — the part's rid for a header / footer picture; issue #853
+     *  — the note's id. */
     storyRid: string;
     /** Issue #573 — `ImageRect.story_area`: `'Header'` / `'Footer'` for a
      *  picture of the header / footer being edited (listed only then, its
-     *  `path` rooted in that part, `story` empty), `'TextBox'` for a
-     *  text-box picture, `undefined` for a body picture. */
+     *  `path` rooted in that part, `story` empty), the same for the footnote
+     *  or endnote being edited (issue #853), `'TextBox'` for a text-box
+     *  picture, `undefined` for a body picture. */
     storyArea: HeaderFooterArea | undefined;
     /** Issue #554 — the picture's paragraph runs right-to-left, so its
      *  visual left edge is the byte offset AFTER the sentinel. */
@@ -270,8 +280,8 @@ export interface ImageAddr {
     at: number;
     /** Issue #206 — the picture's text-box story chain (empty = body). */
     story: TextBoxHop[];
-    /** Issue #573 — a header / footer picture's part (its `path` is rooted
-     *  there, so `(path, at)` alone collides with a body picture). */
+    /** Issue #573 — the header, footer or note a picture is in (its `path` is
+     *  rooted there, so `(path, at)` alone collides with a body picture). */
     storyArea?: HeaderFooterArea | undefined;
     storyRid?: string | undefined;
     /** Issue #506 — set while the picture is selected but no
@@ -312,19 +322,21 @@ const samePath = (a: BlockPath, b: BlockPath): boolean =>
         return false;
     });
 
-/** Issue #573 — the header / footer part a picture belongs to (`''` for a
+/** Issue #573 — the header, footer or note a picture belongs to (`''` for a
  *  body or text-box picture, whose story the chain names). */
-const bandKey = (a: ImageAddr): string =>
-    a.storyArea === 'Header' || a.storyArea === 'Footer' ? `${a.storyArea}:${a.storyRid ?? ''}` : '';
+const partKey = (a: ImageAddr): string =>
+    a.storyArea === undefined || a.storyArea === 'TextBox'
+        ? ''
+        : `${a.storyArea}:${a.storyRid ?? ''}`;
 
 /** `true` when two image addresses name the same picture — same story
  *  chain (issue #206: a box picture's path is story-rooted, so `(path,
- *  at)` alone can collide with a body picture), same header / footer part
+ *  at)` alone can collide with a body picture), same header, footer or note
  *  (issue #573, likewise), path and anchor byte. */
 export const sameImageAddr = (a: ImageAddr, b: ImageAddr): boolean =>
     a.at === b.at &&
     samePath(a.path, b.path) &&
-    bandKey(a) === bandKey(b) &&
+    partKey(a) === partKey(b) &&
     a.story.length === b.story.length &&
     a.story.every((h, i) => {
         const o = b.story[i]!;
@@ -386,7 +398,7 @@ export function selectImageByPoint(cssX: number, cssY: number): ImageRectCss | u
  *  `KeyedImage`). */
 export type SelectedImageForKeys = Pick<
     ImageRectCss,
-    'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'rtl'
+    'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'rtl' | 'floating'
 >;
 
 /** Issue #554 — the selected picture's current rect, for the non-reactive
@@ -408,6 +420,7 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
             storyRid: '',
             storyArea: undefined,
             rtl: sel.unlisted.rtl,
+            floating: false,
         };
     }
     return undefined;
@@ -649,8 +662,8 @@ export function createEngineStore(client: EngineClient) {
         setTables(out);
     };
 
-    /** `PAINTED.image_count`: every picture of the body and its text boxes,
-     *  laid out or not. */
+    /** `PAINTED.image_count`: every picture of the body and its text boxes
+     *  (and of the header, footer or note being edited), laid out or not. */
     let imageCount = 0;
     /* Issue #44 — query image geometry and mirror it (device px → CSS
        px) into the module-level signal the overlay + pointer path read.
@@ -667,11 +680,14 @@ export function createEngineStore(client: EngineClient) {
                 mediaKey: im.media_key,
                 rect: toCssRect(im.rect, dpr),
                 rotationDeg: im.rotation_deg ?? 0,
+                framing: framingOf(im.framing),
                 widthEmu: im.width_emu,
                 heightEmu: im.height_emu,
                 floating: im.floating,
                 frameX: im.frame_x / dpr,
                 frameY: im.frame_y / dpr,
+                alignedH: im.aligned_h ?? false,
+                alignedV: im.aligned_v ?? false,
                 wrap: im.wrap,
                 story: im.story ?? [],
                 storyRid: im.story_rid ?? '',
@@ -797,15 +813,16 @@ export function createEngineStore(client: EngineClient) {
             setCaret(caretRect);
             const previousStory = editingStorySig();
             const story = ev.editing_story;
+            const storyChanged =
+                previousStory?.rid !== story?.rid ||
+                previousStory?.area !== story?.area ||
+                previousStory?.page !== story?.page;
             caretFrame.push(
                 caretRect,
                 applyCaretAtOnce({
                     vertical: verticalMoveReply,
                     overlayHidden: caretHeldSig() || selectedImageSig() !== null,
-                    storyChanged:
-                        previousStory?.rid !== story?.rid ||
-                        previousStory?.area !== story?.area ||
-                        previousStory?.page !== story?.page,
+                    storyChanged,
                 }),
             );
             verticalMoveReply = false;
@@ -823,6 +840,9 @@ export function createEngineStore(client: EngineClient) {
             setSelectionKind(ev.selection_kind);
             setEditingStorySig(ev.editing_story);
             setFieldCodeViewSig(ev.field_code_view);
+            /* Issue #853 — the pictures of a header, footer or note are listed
+               while it is edited, and a click into a note paints nothing. */
+            if (storyChanged) void refreshImageRects();
         } else if (ev.type === 'COMPOSITION_UPDATED') {
             /* Issue #571 (clean-room cursor memo §10) — a composition over
                a selection REPLACES it: the engine's preview no longer shows

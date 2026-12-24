@@ -46,14 +46,18 @@
  *   - Escape and Home / End leave the selection with the caret just BEFORE
  *     the anchor and go on (Escape stops there): the start / end of the
  *     picture's line, as in Word.
+ *   - Issue #853 — the arrows move a FLOATING picture, which has no place
+ *     between two letters: a step of the drawing grid, with Ctrl/Cmd one
+ *     pixel. With Shift they extend a text selection as above.
  *   - Issue #506 — Ctrl/Cmd+C and Ctrl/Cmd+X keep the object selection
  *     and let the native copy / cut event run; its handler puts the
  *     picture's sentinel in the engine's selection first
  *     (`pictureSelection`), so the clipboard gets the picture, never the
  *     stale text selection (a cut drops the object selection once the
  *     picture is gone).
- *   - Chords the picture does not own (Ctrl+Z, Ctrl+B, F-keys, Alt+…) just
- *     drop the selection, as before.
+ *   - Chords the picture does not own (Ctrl+F, F-keys, Alt+…) just drop the
+ *     selection. Undo and redo never get here: they keep the picture selected
+ *     while they are about it (`HiddenInput`, `leavesPicture`).
  *
  * Pure planning lives here (`planImageKey`, unit-tested without a DOM); the
  * dispatching is `runImageKey`. Positions: a picture is the 3-byte `U+FFFC`
@@ -98,11 +102,14 @@ export interface KeyedImage {
      *  header / footer picture). */
     storyRid: string;
     /** Issue #573 — `ImageRect.story_area`: `'Header'` / `'Footer'` for a
-     *  picture of the part being edited (`path` rooted in it), `'TextBox'`
+     *  picture of the part being edited (`path` rooted in it), `'Footnote'` /
+     *  `'Endnote'` for one of the note being edited (issue #853), `'TextBox'`
      *  for a text-box picture, absent for a body picture. */
     storyArea?: HeaderFooterArea | undefined;
     /** The picture's paragraph runs right-to-left (`ImageRect.rtl`). */
     rtl: boolean;
+    /** It stands on the page, not in the line of text. */
+    floating?: boolean;
 }
 
 /** Which story the engine's caret is in right now. */
@@ -120,18 +127,19 @@ const isBandArea = (area: string | undefined): boolean => area === 'Header' || a
 
 /** The story a picture's positions are rooted in, as `ActiveStory`
  *  (`undefined` = the body). Issue #573 — a header / footer picture's is
- *  the part it belongs to. */
+ *  the part it belongs to, a note's (issue #853) that note. */
 export function storyOfImage(img: ImageStoryFields): ActiveStory | undefined {
-    if (isBandArea(img.storyArea)) return { area: img.storyArea!, rid: img.storyRid };
+    const area = img.storyArea;
+    if (area !== undefined && area !== 'TextBox') return { area, rid: img.storyRid };
     return img.story.length === 0 ? undefined : { area: 'TextBox', rid: img.storyRid };
 }
 
 /** Issue #573 — whether a click may select `img` while `active` is the
  *  story being edited (clean-room memo §2: only the active story's drawing
  *  layer is hit-tested). A header / footer picture only while its own part
- *  is edited, and while a part is edited only its pictures; a body or
- *  text-box picture from the body or a text box (issue #506: the click
- *  enters the picture's story). */
+ *  is edited, and while a part is edited only its pictures; any other from
+ *  the body, a text box or a note (issue #506: the click enters the
+ *  picture's story). */
 export function pictureHittable(img: ImageStoryFields, active?: ActiveStory): boolean {
     if (isBandArea(img.storyArea) || isBandArea(active?.area)) return storyMatches(img, active);
     return true;
@@ -153,6 +161,9 @@ export type ImageKeyPlan =
     | { kind: 'step'; forward: boolean }
     /** Issue #789 — scroll the view by a page, the picture stays selected. */
     | { kind: 'scroll'; forward: boolean }
+    /** Issue #853 — move the floating picture by `dx` / `dy` steps (one of
+     *  them is 0), `fine` ones with Ctrl/Cmd; it stays selected. */
+    | { kind: 'nudge'; dx: -1 | 0 | 1; dy: -1 | 0 | 1; fine: boolean }
     /** Put the caret at `edge` of the picture, optionally apply a motion,
      *  and either consume the key (`consume`) or let it go on. */
     | {
@@ -178,7 +189,7 @@ export const isTextKey = (key: string): boolean =>
     key === 'Process' || key === 'Dead' || key === 'Unidentified' || Array.from(key).length === 1;
 
 /** What a key does while `img` is object-selected. */
-export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKeyPlan {
+export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl' | 'floating'>): ImageKeyPlan {
     if (isModifierOnly(k.key)) return { kind: 'ignore' };
     /* AltGr is Ctrl+Alt on Windows and types a character (issue #678). */
     const chord = shortcutChord(k) === 'ctrl';
@@ -193,6 +204,15 @@ export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKey
     if (horizontal || vertical) {
         if (alt) return { kind: 'keep' };
         const extend = k.shiftKey;
+        if (img.floating && !extend) {
+            const step = k.key === 'ArrowLeft' || k.key === 'ArrowUp' ? -1 : 1;
+            return {
+                kind: 'nudge',
+                dx: horizontal ? step : 0,
+                dy: vertical ? step : 0,
+                fine: chord,
+            };
+        }
         if (vertical) {
             const up = k.key === 'ArrowUp';
             return {
@@ -342,16 +362,18 @@ export interface ImageKeyClient {
     dispatch(cmd: Command): Promise<Event>;
 }
 
-/** Issue #789 — what a key does to the view and the shell-side object
- *  selection, without a command. */
+/** What a key does on the page, not in the text: to the view and the
+ *  shell-side object selection (issue #789), to the picture's place. */
 export interface PictureView {
     /** Select the next / previous picture (`adjacentPicture`). */
     step(forward: boolean): void;
     /** Scroll the view by a page. */
     scrollPage(forward: boolean): void;
+    /** Issue #853 — move the selected floating picture (`ImageKeyPlan`). */
+    nudge(dx: number, dy: number, fine: boolean): void;
 }
 
-const NO_VIEW: PictureView = { step: () => {}, scrollPage: () => {} };
+const NO_VIEW: PictureView = { step: () => {}, scrollPage: () => {}, nudge: () => {} };
 
 /** Carry out `planImageKey`'s plan. Synchronous up to the commands it
  *  posts (they enter the worker queue in key order, ahead of any later
@@ -383,6 +405,9 @@ export function runImageKey(
             return { outcome: 'consumed', keepObject: true };
         case 'scroll':
             view.scrollPage(plan.forward);
+            return { outcome: 'consumed', keepObject: true };
+        case 'nudge':
+            view.nudge(plan.dx, plan.dy, plan.fine);
             return { outcome: 'consumed', keepObject: true };
         case 'delete': {
             /* A text-box picture selected from outside its box cannot be

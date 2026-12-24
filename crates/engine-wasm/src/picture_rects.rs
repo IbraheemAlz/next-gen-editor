@@ -7,9 +7,25 @@
 //! `collect_table_line_geom_at`, the note walk `Engine::note_geometry`.
 
 use crate::{
-    BridgeBlockPath, BridgePathStep, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH, TableBox,
-    collect_paragraph_image_rects,
+    BridgeBlockPath, BridgePathStep, Engine, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH, StoryTarget,
+    TableBox, collect_paragraph_image_rects,
 };
+
+impl Engine {
+    /// `Event::Painted::image_count`: the pictures `GetImageRects` can list
+    /// now, laid out or not. Those of the body and its text boxes, and those
+    /// of the header, footer or note being edited: a logo that is the only
+    /// picture of its document is listed while its header is open.
+    pub(crate) fn picture_count(&self) -> u32 {
+        let body = self.undo.current().count_inline_images();
+        match &self.active_story {
+            StoryTarget::Body | StoryTarget::TextBox { .. } => body,
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. } | StoryTarget::Note { .. } => {
+                body.saturating_add(self.with_selection_doc(|d| d.count_inline_images()))
+            }
+        }
+    }
+}
 
 /// Every picture in the cells of `table`, nested tables included. `path` is
 /// the table's own address, `(x, y)` its absolute origin in device px. The

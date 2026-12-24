@@ -16,6 +16,10 @@
 //!   is typing. `DeleteAtCaret` at a collapsed caret opens a DELETE burst,
 //!   one kind per direction and unit (Backspace, Delete, Ctrl+Backspace,
 //!   Ctrl+Delete); a selection delete is a step of its own.
+//! - Issue #853 — an arrow key that nudges the selected floating picture
+//!   (`SetImageFraming` with nothing but one distance) opens a burst of that
+//!   picture's: a held key repeats some thirty times a second and would push
+//!   everything else out of the bounded history.
 //! - The next command of the same kind CONTINUES the burst when nothing
 //!   else touched its step — the undo stack is still at that step and at
 //!   the revision the burst left (no other edit, no undo / redo) — in the
@@ -45,6 +49,20 @@ pub(crate) enum BurstKind {
     /// Consecutive collapsed `DeleteAtCaret` presses of one direction and
     /// unit.
     Delete { forward: bool, by_word: bool },
+    /// Issue #853 — consecutive nudges of one picture (a hash of its
+    /// address).
+    Nudge { picture: u64 },
+}
+
+impl BurstKind {
+    /// Whether `sel` is still the selection the burst's step left: the caret
+    /// of a typing or deleting burst, whatever is selected in the text while
+    /// a picture is nudged.
+    fn selection_left(self, sel: &SelectionState, left: &SelectionState) -> bool {
+        left.anchor == sel.anchor
+            && left.caret == sel.caret
+            && (matches!(self, Self::Nudge { .. }) || sel.anchor == sel.caret)
+    }
 }
 
 /// Issue #774 — the burst an undo step still collects.
@@ -87,6 +105,9 @@ impl Engine {
     /// own; so is a key that puts a drop cap's letter back (issue #865).
     /// Decided from the document, so a replay groups the same way.
     pub(crate) fn burst_for(&self, cmd: &Command) -> Option<BurstKind> {
+        if let Some(picture) = self.nudged_picture(cmd) {
+            return Some(BurstKind::Nudge { picture });
+        }
         let kind = burst_kind(cmd, self.selection.as_ref())?;
         if let BurstKind::Delete { forward, .. } = kind
             && let Some(sel) = self.selection.as_ref()
@@ -99,6 +120,38 @@ impl Engine {
             return None;
         }
         Some(kind)
+    }
+
+    /// Issue #853 — the picture `cmd` nudges: it moves it along one axis and
+    /// changes nothing else about it.
+    fn nudged_picture(&self, cmd: &Command) -> Option<u64> {
+        let Command::SetImageFraming {
+            path,
+            at,
+            framing,
+            size: None,
+            offset: Some(offset),
+            story,
+        } = cmd
+        else {
+            return None;
+        };
+        if offset.h_emu.is_some() == offset.v_emu.is_some() {
+            return None;
+        }
+        let path = bridge_path_to_engine(path);
+        let (hops, io) = self
+            .resolve_story_image("SetImageFraming", story, &path, *at)
+            .ok()?;
+        let engine::InlineKind::Image { framing: now, .. } = &io?.kind else {
+            return None;
+        };
+        if picture_commands::to_bridge_framing(now) != *framing {
+            return None;
+        }
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&(hops, path, at), &mut hasher);
+        Some(std::hash::Hasher::finish(&hasher))
     }
 
     /// Issue #774 — whether a `kind` command now continues the burst the
@@ -120,9 +173,7 @@ impl Engine {
         open.kind == kind
             && open.revision == self.undo.revision()
             && entry.story == self.active_story
-            && sel.anchor == sel.caret
-            && entry.after.anchor == sel.caret
-            && entry.after.caret == sel.caret
+            && kind.selection_left(sel, &entry.after)
     }
 
     /// Issue #774 — after a command (`apply`, once its undo carets are
@@ -145,11 +196,7 @@ impl Engine {
     ) {
         let step = self.undo.current_step();
         let revision = self.undo.revision();
-        let collapsed = self
-            .selection
-            .as_ref()
-            .filter(|s| s.anchor == s.caret)
-            .map(|s| s.caret.clone());
+        let live = self.selection.clone();
         let active = self.active_story.clone();
         let Some(entry) = step.and_then(|id| self.undo_carets.get_mut(&id)) else {
             return;
@@ -157,9 +204,7 @@ impl Engine {
         if let Some(kind) = burst
             && (step != step_before || continued)
             && entry.story == active
-            && collapsed
-                .as_ref()
-                .is_some_and(|c| entry.after.anchor == *c && entry.after.caret == *c)
+            && live.is_some_and(|sel| kind.selection_left(&sel, &entry.after))
         {
             entry.burst = Some(OpenBurst { kind, revision });
         } else if burst.is_some() || breaks {

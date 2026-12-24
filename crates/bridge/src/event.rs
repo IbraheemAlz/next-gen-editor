@@ -357,10 +357,12 @@ pub enum Event {
         /// empty from pre-#280 producers (consumers fall back to A4).
         #[serde(default)]
         page_widths: Vec<f32>,
-        /// Issue #44 — count of inline images in the whole document. Lets
-        /// the shell skip the `GetImageRects` refresh entirely for the
-        /// (common) image-free document instead of paying an extra worker
-        /// round-trip + geometry walk on every paint.
+        /// Issue #44 — how many pictures `GetImageRects` can list now, laid
+        /// out or not: those of the body and its text boxes, and those of
+        /// the header, footer or note being edited (issue #853). Lets the
+        /// shell skip that query entirely for the (common) document without
+        /// pictures instead of paying an extra worker round-trip + geometry
+        /// walk on every paint.
         image_count: u32,
         /// Phase 3 (#39) — per-page TOP margin in device px, index-aligned
         /// with `page_tops`. The shell's pointer pipeline gates the

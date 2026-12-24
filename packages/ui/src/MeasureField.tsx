@@ -1,6 +1,7 @@
 /**
  * MeasureField — a length in a dialog: a number input that shows `value`
- * (points) in the dialog's unit.
+ * (points) in the dialog's unit. An angle and a percentage are held as they
+ * are shown.
  *
  * It commits on blur, Enter or a step (the input's `change`), never while the
  * user is still typing: the fields of a dialog can depend on each other, and
@@ -12,13 +13,13 @@
  * `onReject` so the dialog can say what it takes.
  */
 import type { Component } from 'solid-js';
-import { MEASURE_STEP, measureText, readMeasure, type MeasureUnit } from './measure';
+import { MEASURE_STEP, measureText, readMeasure, type FieldUnit } from './measure';
 
 export interface MeasureFieldProps {
     /** The length in points; `undefined` = an empty, disabled field. */
     value: number | undefined;
-    unit: MeasureUnit;
-    /** The accepted range, points. */
+    unit: FieldUnit;
+    /** The accepted range, like the value. */
     min: number;
     max: number;
     id?: string | undefined;
@@ -28,7 +29,7 @@ export interface MeasureFieldProps {
     disabled?: boolean | undefined;
     /** The field the dialog opens on. */
     autofocus?: boolean | undefined;
-    onCommit: (pt: number) => void;
+    onCommit: (value: number) => void;
     onReject?: (() => void) | undefined;
 }
 
@@ -50,9 +51,9 @@ export const MeasureField: Component<MeasureFieldProps> = (props) => {
             onChange={(e) => {
                 const input = e.currentTarget;
                 if (input.value !== text()) {
-                    const pt = readMeasure(input.value, props.unit, props.min, props.max);
-                    if (pt === undefined) props.onReject?.();
-                    else props.onCommit(pt);
+                    const value = readMeasure(input.value, props.unit, props.min, props.max);
+                    if (value === undefined) props.onReject?.();
+                    else props.onCommit(value);
                 }
                 /* Whatever became of it, the field shows the value. */
                 input.value = text();
