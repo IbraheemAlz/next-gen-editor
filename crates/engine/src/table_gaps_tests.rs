@@ -326,6 +326,24 @@ fn a_table_copied_in_word_keeps_its_skipped_columns() {
     );
 }
 
+/// The rows below a merged one have no cell for it, so nobody would skip its
+/// columns there: it is a cell.
+#[test]
+fn a_merged_placeholder_is_a_cell() {
+    let html = "<table><tr><td rowspan=2 style='mso-cell-special:placeholder'></td>\
+                <td>b</td></tr><tr><td>e</td></tr></table>";
+    let blocks = crate::html::from_html_blocks(html);
+    let t = blocks[0].as_table().unwrap();
+    assert_eq!(
+        shape(t),
+        [
+            (0, cells(&[("", 1), ("b", 1)]), 0),
+            (0, cells(&[("", 1), ("e", 1)]), 0),
+        ]
+    );
+    assert_eq!(t.rows[1].cells[0].props.v_merge, VMergeRole::Continue);
+}
+
 #[test]
 fn a_copied_column_keeps_only_its_own_skipped_part() {
     let (doc, path) = doc();
