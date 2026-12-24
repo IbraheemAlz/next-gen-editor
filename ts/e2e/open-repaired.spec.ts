@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { answerBoxes, asked, onDisk, textOnDisk, useDisk, written } from './helpers/disk';
 import { documentXml, storedDocx } from './helpers/docx';
 import { boot, documentText } from './helpers/editor';
+import { pickFile } from './helpers/files';
 
 /* Issue #496 - a damaged file is not only refused: "Open what can be read"
  * opens the text up to the damage as a new document, says what is missing, and
@@ -23,7 +24,7 @@ function brokenOffBehind(text: string): Buffer {
 const CUT = brokenOffBehind('Line 12 of the');
 
 const pick = (page: Page, name: string, buffer: Buffer) =>
-    page.locator('.nge-fm input[type="file"]').setInputFiles({ name, mimeType: WORD, buffer });
+    pickFile(page, { name, mimeType: WORD, buffer });
 const offer = (page: Page) => page.getByRole('button', { name: 'Open what can be read' });
 const refusal = (page: Page) => page.locator('.nge-fm__error');
 /** "Saved" or "Not saved", beside the name of the document. */
