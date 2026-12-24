@@ -82,6 +82,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_VIEWPORT: 'setViewport',
     SET_ZOOM: 'setZoom',
     SET_DEVICE_SCALE: 'setDeviceScale',
+    SET_LAYOUT_CONFIG: 'internal', // boot on a document opened while loading (issue #906)
     REQUEST_PAINT: 'requestPaint',
     EXPAND_LAYOUT: 'expandLayout',
     UNLOAD_FONT: 'stub',

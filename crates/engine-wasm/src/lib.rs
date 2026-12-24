@@ -123,6 +123,41 @@ struct RenderConfig {
     zoom: f32,
 }
 
+impl RenderConfig {
+    /// The config the wire fields of `RenderPage` / `SetLayoutConfig` spell
+    /// (an unknown direction reads as LTR, an unknown alignment as start),
+    /// at 100 % zoom. The device scale has the ceiling `SetDeviceScale`
+    /// gives it.
+    fn from_wire(
+        font_id: String,
+        base_direction: &str,
+        px_size: f32,
+        line_height: f32,
+        align: &str,
+        device_pixel_ratio: Option<f32>,
+    ) -> Self {
+        let base_scale = device_pixel_ratio.unwrap_or(1.0).clamp(1.0, 8.0);
+        Self {
+            font_id,
+            base_direction: match base_direction.to_ascii_uppercase().as_str() {
+                "RTL" => ShapingDirection::Rtl,
+                _ => ShapingDirection::Ltr,
+            },
+            px_size,
+            line_height,
+            alignment: match align.to_ascii_uppercase().as_str() {
+                "JUSTIFY" => Alignment::Justify,
+                "END" => Alignment::End,
+                "CENTER" => Alignment::Center,
+                _ => Alignment::Start,
+            },
+            scale: base_scale,
+            base_scale,
+            zoom: 1.0,
+        }
+    }
+}
+
 /// Issue #498 - the editor shell's boot layout config, the values
 /// `ts/src/App.tsx` sends in its boot `RENDER_PAGE`: 24 px text on 36 px
 /// lines (logical; the line pitch itself is the font-derived one since
@@ -11142,25 +11177,14 @@ impl Engine {
                 align,
                 device_pixel_ratio,
             } => {
-                let base_scale = device_pixel_ratio.unwrap_or(1.0).max(1.0);
-                let cfg = RenderConfig {
+                let cfg = RenderConfig::from_wire(
                     font_id,
-                    base_direction: match base_direction.to_ascii_uppercase().as_str() {
-                        "RTL" => ShapingDirection::Rtl,
-                        _ => ShapingDirection::Ltr,
-                    },
+                    &base_direction,
                     px_size,
                     line_height,
-                    alignment: match align.to_ascii_uppercase().as_str() {
-                        "JUSTIFY" => Alignment::Justify,
-                        "END" => Alignment::End,
-                        "CENTER" => Alignment::Center,
-                        _ => Alignment::Start,
-                    },
-                    scale: base_scale,
-                    base_scale,
-                    zoom: 1.0,
-                };
+                    &align,
+                    device_pixel_ratio,
+                );
                 self.render_page(text, cfg)
             }
 
@@ -11350,6 +11374,24 @@ impl Engine {
             // ZoomControls component over a stubbed dispatch).
             Command::SetZoom { scale } => self.do_set_zoom(scale),
             Command::SetDeviceScale { scale } => self.do_set_device_scale(scale),
+            Command::SetLayoutConfig {
+                font_id,
+                base_direction,
+                px_size,
+                line_height,
+                align,
+                device_pixel_ratio,
+            } => {
+                let cfg = RenderConfig::from_wire(
+                    font_id,
+                    &base_direction,
+                    px_size,
+                    line_height,
+                    &align,
+                    device_pixel_ratio,
+                );
+                self.do_set_layout_config(cfg)
+            }
             Command::RequestPaint { viewport, dirty } => self.do_request_paint(viewport, dirty),
             Command::ExpandLayout { target_y } => self.do_expand_layout(target_y),
             Command::UnloadFont { .. } => phase3_stub("UnloadFont"),
@@ -11714,16 +11756,15 @@ impl Engine {
         }
     }
 
-    /// Reset the document + undo stack to a single paragraph of `text`, cache
-    /// `cfg` so subsequent InsertText/Undo/Redo commands repaint without
-    /// re-specifying params, then paint the first frame.
-    fn render_page(&mut self, text: String, mut cfg: RenderConfig) -> Event {
-        self.install_undo_stack(UndoStack::new(seeded_document(&text), 100));
-        /* Issue #239 — a `SetZoom` / `SetDeviceScale` sent before this,
-        the engine's first `RenderPage`, had no layout config to fold into
-        and was stashed as pending (see `do_set_zoom` / `do_set_device_scale`).
-        Compose it into the fresh config now instead of dropping it, so
-        `scale = base_scale × zoom` holds from the very first paint. */
+    /// The engine's layout config from here on, with whatever the shell set
+    /// ahead of it folded in.
+    ///
+    /// Issue #239 — a `SetZoom` / `SetDeviceScale` sent before the engine's
+    /// first config had none to fold into and was stashed as pending (see
+    /// `do_set_zoom` / `do_set_device_scale`). Compose it in now instead of
+    /// dropping it, so `scale = base_scale × zoom` holds from the very first
+    /// paint.
+    fn install_layout_config(&mut self, mut cfg: RenderConfig) {
         if let Some(base) = self.pending_base_scale.take() {
             cfg.base_scale = base;
         }
@@ -11732,6 +11773,36 @@ impl Engine {
         }
         cfg.scale = compose_paint_scale(cfg.base_scale, cfg.zoom);
         self.layout_cfg = Some(cfg);
+    }
+
+    /// Issue #906 — `Command::SetLayoutConfig`: lay out and paint the
+    /// document the engine already holds under `cfg`. The document, its
+    /// undo history, the caret and the active story are not touched; only
+    /// the user zoom is taken over from a config that is there already
+    /// (`SetZoom` owns that factor).
+    fn do_set_layout_config(&mut self, mut cfg: RenderConfig) -> Event {
+        if let Some(current) = &self.layout_cfg {
+            cfg.zoom = current.zoom;
+        }
+        self.install_layout_config(cfg);
+        self.layout_cache.get_mut().clear();
+        self.invalidate_layout_snapshot();
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        if self.selection.is_none() {
+            return Event::Pong;
+        }
+        self.selection_changed()
+    }
+
+    /// Reset the document + undo stack to a single paragraph of `text`, cache
+    /// `cfg` so subsequent InsertText/Undo/Redo commands repaint without
+    /// re-specifying params, then paint the first frame.
+    fn render_page(&mut self, text: String, cfg: RenderConfig) -> Event {
+        self.install_undo_stack(UndoStack::new(seeded_document(&text), 100));
+        self.install_layout_config(cfg);
         /* A RenderPage reset is a fresh document; a surviving selection
         or IME preview from the previous session would be load-bearing
         for the issue-#53 live-caret insert path (and could splice
@@ -12340,6 +12411,9 @@ impl Engine {
             /* Replayed events are not observable: the shell rebuilds its
             mirrors (selection, a11y tree, paint dims) after recovery. */
             let meta = cmd.meta();
+            /* Issue #906 — a replayed layout config keeps the user zoom of
+            the one it replaces, which the replay holds stashed. */
+            let keeps_zoom = matches!(cmd, Command::SetLayoutConfig { .. });
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
             let reply = Box::pin(self.apply(cmd)).await;
@@ -12372,7 +12446,10 @@ impl Engine {
             }
             /* A replayed `RenderPage` re-seeds the config; keep it stashed
             so the next replayed edit does not paint without fonts. */
-            if let Some(cfg) = self.layout_cfg.take() {
+            if let Some(mut cfg) = self.layout_cfg.take() {
+                if keeps_zoom && let Some(replaced) = &stashed_cfg {
+                    cfg.zoom = replaced.zoom;
+                }
                 stashed_cfg = Some(cfg);
             }
         }
@@ -12407,6 +12484,7 @@ impl Engine {
             refused_commands,
             layout_dependent_commands,
             skipped_commands,
+            document_restored: snapshot_restored || tail_replaced_document,
         }
     }
 
@@ -34364,10 +34442,11 @@ mod snapshot_tests {
                 refused_commands,
                 layout_dependent_commands,
                 skipped_commands,
+                document_restored,
             } => {
                 assert_eq!(applied_commands, 2);
                 assert_eq!((layout_dependent_commands, skipped_commands), (0, 0));
-                assert!(snapshot_restored);
+                assert!(snapshot_restored && document_restored);
                 assert!(!package_lost, "an engine-authored document has no package");
                 assert_eq!((bounds_repaired, refused_commands), (0, 0));
                 assert_eq!(renderer, "canvas2d");
@@ -36140,6 +36219,11 @@ mod font_readback_tests;
 
 #[cfg(test)]
 mod document_lifecycle_tests;
+
+/// Issue #906 — a document opened before the shell's fonts and layout
+/// config arrived.
+#[cfg(test)]
+mod early_open_tests;
 
 /// Issue #345 — encrypted packages + document protection enforcement.
 #[cfg(test)]

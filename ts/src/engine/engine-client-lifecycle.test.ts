@@ -316,6 +316,150 @@ describe('recover', () => {
     });
 });
 
+/* ---- Issue #906: a document opened while the editor is loading ------------ */
+
+describe('a document opened during the boot (#906)', () => {
+    const open = { type: 'OPEN_DOCUMENT', bytes: new Uint8Array(1), format: 'docx' } as Command;
+    const loaded = { type: 'DOCUMENT_LOADED' } as unknown as Event;
+    const refused = { type: 'ERROR', message: 'damaged' } as unknown as Event;
+    const cmds = (): Array<string | undefined> => worker().sent.map((m) => m.cmd?.type ?? m.type);
+
+    /** A client whose engine has started. */
+    async function started(): Promise<void> {
+        const p = client.init(canvas());
+        const init = await posted('INIT');
+        worker().reply(init.id, { renderer: 'canvas2d' });
+        await p;
+    }
+
+    it('commands dispatched while init() prepares are posted right behind INIT, in order', async () => {
+        const boot = client.init(canvas());
+        const opened = client.dispatch(open);
+        const typed = client.dispatch({ type: 'INSERT_TEXT', text: 'a' } as Command);
+        /* Nothing reaches a worker that has no engine yet. */
+        expect(cmds()).toEqual([]);
+        expect(client.writesInFlight).toBe(2);
+        const init = await posted('INIT');
+        expect(cmds()).toEqual(['INIT', 'OPEN_DOCUMENT', 'INSERT_TEXT']);
+        worker().reply(init.id, { renderer: 'canvas2d' });
+        await boot;
+        for (const m of worker().sent.slice(1)) worker().reply(m.id, {}, loaded);
+        expect((await opened).type).toBe('DOCUMENT_LOADED');
+        await typed;
+        /* From here on a command is posted at once. */
+        void client.dispatch({ type: 'PING' } as Command);
+        expect(cmds().at(-1)).toBe('PING');
+    });
+
+    it('a boot that recovers posts them behind RECOVER, to the worker that lives on', async () => {
+        await clearArchive();
+        await unsavedSession('kept in place');
+        failArchiveWrites();
+        const boot = client.init(canvas());
+        const opened = client.dispatch(open);
+        const recover = await posted('RECOVER');
+        expect(cmds()).toEqual(['RECOVER', 'OPEN_DOCUMENT']);
+        worker().reply(recover.id, { restored: true }, recoveredEvt());
+        worker().reply(worker().sent[1]!.id, {}, loaded);
+        await boot;
+        expect((await opened).type).toBe('DOCUMENT_LOADED');
+        vi.restoreAllMocks();
+    });
+
+    it('a boot that fails before INIT does not swallow the commands it held', async () => {
+        vi.spyOn(FakeWorker.prototype, 'postMessage').mockImplementationOnce(() => {
+            throw new Error('canvas already transferred');
+        });
+        const boot = client.init(canvas());
+        const held = client.dispatch(open);
+        await expect(boot).rejects.toThrow('canvas already transferred');
+        /* Posted after all: the worker answers it (with its own refusal). */
+        worker().onmessage?.({
+            data: { id: worker().sent.at(-1)!.id, ok: false, error: 'engine not initialized' },
+        });
+        await expect(held).rejects.toThrow('engine not initialized');
+        vi.restoreAllMocks();
+    });
+
+    it('openingDocument settles with the reply; only an open that took effect is held', async () => {
+        await started();
+        expect(client.openingDocument).toBeUndefined();
+        expect(client.holdsDocument).toBe(false);
+
+        const bad = client.dispatch(open);
+        const first = client.openingDocument;
+        expect(first).toBeInstanceOf(Promise);
+        worker().reply(worker().sent.at(-1)!.id, {}, refused);
+        await bad;
+        await first;
+        expect(client.openingDocument).toBeUndefined();
+        expect(client.holdsDocument).toBe(false);
+
+        const good = client.dispatch(open);
+        worker().reply(worker().sent.at(-1)!.id, {}, loaded);
+        await good;
+        expect(client.holdsDocument).toBe(true);
+        /* An ordinary edit is no opening. */
+        void client.dispatch({ type: 'INSERT_TEXT', text: 'a' } as Command);
+        expect(client.openingDocument).toBeUndefined();
+    });
+
+    it('a second open keeps openingDocument pending after the first settles', async () => {
+        await started();
+        const a = client.dispatch(open);
+        const first = client.openingDocument;
+        const b = client.dispatch(open);
+        const second = client.openingDocument;
+        expect(second).not.toBe(first);
+        const [ma, mb] = worker().sent.slice(-2);
+        worker().reply(ma!.id, {}, loaded);
+        await a;
+        expect(client.openingDocument).toBe(second);
+        worker().reply(mb!.id, {}, loaded);
+        await b;
+        expect(client.openingDocument).toBeUndefined();
+    });
+
+    it('an open the dying worker never answered settles and is not held', async () => {
+        await started();
+        const lost = client.dispatch(open);
+        lost.catch(() => undefined);
+        const opening = client.openingDocument;
+        worker().trap();
+        await expect(lost).rejects.toThrow('trapped');
+        await opening;
+        expect(client.holdsDocument).toBe(false);
+    });
+
+    it.each([
+        /* Opened while the fonts loaded: the document, no layout config. */
+        [{ document_restored: true }, true, false],
+        [{ document_restored: true, device_scale: 2 }, true, true],
+        /* Nothing in the log: the shell shows its start page. */
+        [{ document_restored: false, snapshot_restored: false }, false, false],
+    ])('a recovery answers from its own report: %o', async (report, holds, layout) => {
+        await started();
+        const opened = client.dispatch(open);
+        worker().reply(worker().sent.at(-1)!.id, {}, loaded);
+        await opened;
+        worker().trap();
+        const dead = worker();
+        const p = client.recover(canvas());
+        await vi.waitFor(() => {
+            if (worker() === dead) throw new Error('not respawned yet');
+        });
+        const recover = await posted('RECOVER');
+        worker().reply(
+            recover.id,
+            { restored: (report as { snapshot_restored?: boolean }).snapshot_restored !== false },
+            recoveredEvt(report),
+        );
+        await p;
+        expect(client.holdsDocument).toBe(holds);
+        expect(client.lastRecovery?.layoutRestored).toBe(layout);
+    });
+});
+
 /* ---- Issues #646 / #649: the archived previous session -------------------- */
 
 const insertText = (text: string): Command => ({ type: 'INSERT_TEXT', text }) as Command;

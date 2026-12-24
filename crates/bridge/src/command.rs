@@ -394,6 +394,26 @@ pub enum Command {
     SetDeviceScale {
         scale: f32,
     },
+    /// Issue #906 — give the document the engine ALREADY holds a layout
+    /// config: `RenderPage` without its page. A document opened while the
+    /// shell was still loading its fonts is parsed and installed, but an
+    /// engine without a layout config lays out and paints nothing; the
+    /// shell used to end its boot with `RenderPage`, which installed the
+    /// config AND the start page over the opened document. The fields are
+    /// `RenderPage`'s; a queued `SetZoom` / `SetDeviceScale` is folded in
+    /// the same way (issue #239), and an engine that has a config already
+    /// keeps its user zoom. Not a document change (`CommandMeta`: a view
+    /// command), so it neither starts a session nor touches the
+    /// unsaved-changes state. Answers `SelectionChanged` (`Pong` when there
+    /// is no caret yet).
+    SetLayoutConfig {
+        font_id: String,
+        base_direction: String,
+        px_size: f32,
+        line_height: f32,
+        align: String,
+        device_pixel_ratio: Option<f32>,
+    },
     RequestPaint {
         viewport: Rect,
         dirty: Option<Rect>,

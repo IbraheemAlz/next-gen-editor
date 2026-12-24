@@ -249,6 +249,15 @@ pub enum Event {
         /// lost; the Dev HUD shows the count.
         #[serde(default)]
         skipped_commands: u32,
+        /// Issue #906 — the recovered engine holds the session's document:
+        /// the base snapshot restored, or a replayed open / load / close /
+        /// start page took effect. Together with an absent `device_scale`
+        /// it is the session of a document opened while the shell was still
+        /// loading its fonts (nothing had given the engine a layout config
+        /// yet): the shell then sends `SetLayoutConfig`, never the
+        /// `RenderPage` start page, which would replace the document.
+        #[serde(default)]
+        document_restored: bool,
     },
     /// Reply to `Command::Snapshot` (issue #85): the versioned snapshot
     /// envelope (`engine::snapshot`, magic + format version + payload).

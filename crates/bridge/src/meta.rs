@@ -532,6 +532,8 @@ command_meta! {
     SetViewport { .. } => M::VIEW ; (),
     SetZoom { .. } => M::VIEW ; (),
     SetDeviceScale { .. } => M::VIEW ; (),
+    // Issue #906 - the boot layout config on a document that is already open.
+    SetLayoutConfig { .. } => M::VIEW ; (font_id: T::Exempt("font registry key, never stored"), base_direction: T::Exempt("enum spelling, parsed and never stored"), align: T::Exempt("enum spelling, parsed and never stored")),
     RequestPaint { .. } => M::QUERY ; (),
     ExpandLayout { .. } => M::VIEW ; (),
     // Issue #376 — fonts' bytes are leaked for a `'static` face; unloading
@@ -928,7 +930,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 116;
+    const EXPECTED_VARIANT_COUNT: usize = 117;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -981,6 +983,7 @@ mod tests {
             K::SelectAll,
             K::SetZoom,
             K::SetDeviceScale,
+            K::SetLayoutConfig,
             K::ExpandLayout,
             K::RequestPaint,
             K::ToggleFormatting,

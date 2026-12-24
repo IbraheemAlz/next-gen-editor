@@ -16,7 +16,7 @@ import { StoryModeOverlay } from './components/StoryModeOverlay';
 import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
-import { CommentHighlights } from '@nge/ui';
+import { CommentHighlights, focusEditorInput } from '@nge/ui';
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
@@ -37,18 +37,17 @@ import './styles/a11y.css';
  *  AND crash recovery, so it must (re)establish fonts from scratch each
  *  time — `Command::Recover` wipes the engine's font map.
  *
- *  Issue #85 — `restored` is true when recovery installed a base snapshot:
- *  the engine then already holds the document, selection, undo window and
- *  layout config, and re-seeding via `RENDER_PAGE` would wipe exactly what
+ *  Issues #85 / #97 — a recovery that brought the layout config back
+ *  (`RecoveryInfo.layoutRestored`) brought the document, selection and undo
+ *  window with it, and re-seeding via `RENDER_PAGE` would wipe exactly what
  *  was just recovered. That path only re-asserts the live device scale
- *  (which repaints and re-broadcasts the selection). Issue #97 — the same
- *  holds when no snapshot existed but the replayed tail re-seeded the
- *  session itself (`RecoveryInfo.layoutRestored`). */
-async function setupEngine(
-    client: EngineClient,
-    fonts: FontRegistry,
-    restored = false,
-): Promise<void> {
+ *  (which repaints and re-broadcasts the selection).
+ *
+ *  Issue #906 — the start page is for an engine nothing was opened in. A
+ *  document opened while the fonts were loading (a host that opens a file at
+ *  once, a file dropped on the loading screen), or recovered from a session
+ *  that got no further, stays: it only gets the layout config. */
+async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<void> {
     /* Forget any resident-font flags (recovery wiped the engine's map),
        then push the manifest's minimal boot set — one Latin + one
        dual-script Arabic — and its substitute faces. Every other declared
@@ -67,7 +66,7 @@ async function setupEngine(
        `liberation`) won Latin text. Recovery wipes the engine's font setup
        along with its font map, so this runs on every (re)boot. */
     await fonts.applyScriptDefaults();
-    if (restored) {
+    if (client.lastRecovery?.layoutRestored) {
         const repaint = await client.dispatch({
             type: 'SET_DEVICE_SCALE',
             scale: window.devicePixelRatio * SCREEN_DPI_SCALE,
@@ -86,7 +85,7 @@ async function setupEngine(
         fonts.scriptDefaults().latin?.find((id) => fonts.isLoaded(id)) ??
         fonts.defaults()[0] ??
         'amiri';
-    const seedPaint = await client.dispatch({
+    const seed: Extract<Command, { type: 'RENDER_PAGE' }> = {
         type: 'RENDER_PAGE',
         /* Seed mixed Arabic/English so the pointer + selection overlays have
            BiDi text to hit-test against. */
@@ -117,20 +116,33 @@ async function setupEngine(
            at `layout_pt × dpr × 4/3 = CSS px × dpr` — clicks land in the
            right coordinate space without any extra math. */
         device_pixel_ratio: window.devicePixelRatio * SCREEN_DPI_SCALE,
-    });
+    };
+    /* Issue #906 — read in the task that dispatches the paint, once nothing
+       that replaces the document is still in flight: an open dispatched
+       later is handled after it. */
+    while (client.openingDocument) await client.openingDocument;
+    const { text: _startPage, type: _type, ...layout } = seed;
+    const [firstPaint] = await Promise.all(
+        client.holdsDocument
+            ? [client.dispatch({ type: 'SET_LAYOUT_CONFIG', ...layout })]
+            : [
+                  client.dispatch(seed),
+                  /* Seed a collapsed caret at the document start so the hidden
+                     input has a position to insert at before the first
+                     pointer click. */
+                  client.dispatch({
+                      type: 'SET_SELECTION',
+                      range: { start: topPos(0, 0), end: topPos(0, 0) },
+                      caret: topPos(0, 0),
+                  }),
+              ],
+    );
     /* Issue #54 — the boot paint's result event was previously
        discarded unchecked, so a failed first frame (`vello paint: …`)
        left a blank canvas with zero console evidence. */
-    if (seedPaint.type === 'ERROR') {
-        console.error('[boot] seed paint failed:', seedPaint.message);
+    if (firstPaint?.type === 'ERROR') {
+        console.error('[boot] first paint failed:', firstPaint.message);
     }
-    /* Seed a collapsed caret at the document start so the hidden input has a
-       position to insert at before the first pointer click. */
-    await client.dispatch({
-        type: 'SET_SELECTION',
-        range: { start: topPos(0, 0), end: topPos(0, 0) },
-        caret: topPos(0, 0),
-    });
 }
 
 /** D2.5: poll EngineStats every 5 s into `window.__lastStats` - a dev /
@@ -304,16 +316,16 @@ export function App() {
            one that trapped. `client.renderer` is the recovered engine's
            own report after `recover()`. */
         window.__renderer = client.renderer;
-        await setupEngine(
-            client,
-            fontRegistry,
-            /* Issue #97 — "the engine already holds the session" also
-               covers a snapshot-less recovery whose replayed tail carried
-               the boot RENDER_PAGE: re-seeding would wipe the replayed
-               document and snap the zoom back to 100 %. */
-            client.lastRecovery?.layoutRestored === true,
-        );
+        await setupEngine(client, fontRegistry);
+        /* Issue #906 — a crash while the fonts were loading started the next
+           generation, which finishes the boot. */
+        if (generation !== canvasGen()) return;
         setBooting(false);
+        /* The hidden input could not take the focus while the shell was
+           inert behind the loading screen. */
+        if (!document.activeElement || document.activeElement === document.body) {
+            focusEditorInput();
+        }
         /* Issue #54 — the boot paint presents while the opaque
            `.boot-overlay` still covers the canvas, and WebGPU may
            legitimately drop an occluded frame (wgpu documents
@@ -469,7 +481,7 @@ export function App() {
             <Announcements store={store} />
             <UiErrorBanner store={store} />
             <Show when={booting()}>
-                <div class="boot-overlay">Loading editor…</div>
+                <div class="boot-overlay" role="status">Loading editor…</div>
             </Show>
         </>
     );
