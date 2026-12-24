@@ -89,7 +89,7 @@ pub fn is_language_tag(tag: &str) -> bool {
 impl SpanStyle {
     /// The language of text of this look (all levels folded) in `slot`; one
     /// that nothing names is the theme's, else Word's own default.
-    pub fn language(&self, slot: LangSlot, theme: Option<&ThemeFontLang>) -> String {
+    pub fn language<'a>(&'a self, slot: LangSlot, theme: Option<&'a ThemeFontLang>) -> &'a str {
         let named = self.lang.as_deref().and_then(|l| l.of(slot));
         let theirs = theme.and_then(|t| match slot {
             LangSlot::Latin => t.latin.as_deref(),
@@ -101,7 +101,7 @@ impl SpanStyle {
             LangSlot::EastAsian => "zh-CN",
             LangSlot::ComplexScript => "ar-SA",
         };
-        named.or(theirs).unwrap_or(default).to_owned()
+        named.or(theirs).unwrap_or(default)
     }
 
     /// [`Self::merged_with`] the formatting `patch` of a command: a language

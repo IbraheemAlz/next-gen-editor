@@ -823,8 +823,17 @@ pub(crate) fn cached_table_tree_is_consistent(
             /* The width the layout offered the cell's blocks — the same
             arithmetic, in the same order, as `layout_table_box_uncached`. */
             let content_width = (cell_box.size.width - pad.start - pad.end).max(0.0);
-            /* Text that is turned (#1061) runs along the cell's height. */
-            let content_width = cell_box.turn.map_or(content_width, |t| t.length);
+            /* Text that is turned (#1061) runs along the cell's height; beside
+            a table it keeps the length that one asked for, also in a row that
+            is higher (`cell_flow::fill_turned_cells`). */
+            let content_width = cell_box.turn.map_or(content_width, |turn| {
+                let mut blocks = cell_box.content.iter();
+                let asked = blocks.find_map(LayoutBlock::as_paragraph);
+                let holds_a_table = cell.blocks.iter().any(|b| b.as_table().is_some());
+                asked
+                    .filter(|_| holds_a_table)
+                    .map_or(turn.length, |text| text.size.width)
+            });
             let layer = styled.format.layer(ri, ci);
             if !cell_content_is_consistent(
                 &cell_box.content,

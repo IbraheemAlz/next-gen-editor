@@ -86,13 +86,22 @@ pub const MAX_CLIPBOARD_MEDIA_BYTES: usize = 16 * 1024 * 1024;
 pub const EMBEDDABLE_IMAGE_TYPES: [&str; 4] =
     ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
+/// What every key of [`mint_media_key`] begins with.
+const MINTED: &str = "nge_img_";
+
+/// Whether `key` names a picture that was put in here, not one that came with
+/// an opened file.
+pub fn is_minted_key(key: &str) -> bool {
+    key.starts_with(MINTED)
+}
+
 /// A fresh engine-owned media key: `nge_img_<n>`, counting up from
 /// `len + 1` past every key `taken` names, so removal-then-insert cycles
 /// never collide. The ONE minting rule (insert, paste, open).
 pub fn mint_media_key(len: usize, taken: impl Fn(&str) -> bool) -> String {
     let mut counter = (len as u64).saturating_add(1);
     loop {
-        let candidate = format!("nge_img_{counter}");
+        let candidate = format!("{MINTED}{counter}");
         if !taken(&candidate) {
             return candidate;
         }

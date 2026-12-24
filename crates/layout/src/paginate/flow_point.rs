@@ -291,7 +291,9 @@ impl FlowPoint {
     /// make equal pages.
     ///
     /// Not part of it: the pages themselves (their number is), the notes
-    /// about them, the churn counters (every block starts them anew).
+    /// about them, the churn counters (every block starts them anew), the
+    /// times of the file (issue #1068: every save moves one. Who has a field
+    /// that shows it does not ask here, but lays out every page).
     pub fn is_where(&self, other: &Self) -> bool {
         let Self {
             state: a,
@@ -414,7 +416,7 @@ impl FlowPoint {
             && *footer_notes == b.footer_notes
             && *footer_room == b.footer_room
             && same(note_once, &b.note_once)
-            && *field_env == b.field_env
+            && field_env.same_but_for_the_file(&b.field_env)
             && *band_notes_placed == b.band_notes_placed
             && *cur_notes == b.cur_notes
             && *footnote_carry == b.footnote_carry

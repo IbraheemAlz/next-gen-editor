@@ -6,17 +6,22 @@ import type { BridgeWatermark } from '@nge/core';
 
 /** Only the reading begun last counts, and none once the dialog has closed: a
  *  photo takes a moment to read, and Cancel is quicker. */
-export function latestReading() {
+export function latestReading<T>() {
     let now = 0;
+    let reading: T | undefined;
     return {
-        /** Begins one; what comes back says whether it still counts. */
-        begin: (): (() => boolean) => {
+        /** Begins that of `file`; what comes back says whether it still counts. */
+        begin: (file: T): (() => boolean) => {
             const mine = ++now;
+            reading = file;
             return () => mine === now;
         },
-        /** None that was begun counts any more. */
+        /** The file that is being read: OK is quicker too, and means this one. */
+        file: () => reading,
+        /** It is done, or none that was begun counts any more. */
         drop: () => {
             now++;
+            reading = undefined;
         },
     };
 }
