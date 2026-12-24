@@ -222,16 +222,12 @@ pub(super) fn run_page_setup_roundtrip() -> Result<()> {
     let change = PageSetupChange {
         landscape: Some(true),
         rtl: Some(true),
-        margins: Some(PageMargins {
-            top: 36.0,
-            right: 54.0,
-            bottom: 36.0,
-            left: 90.0,
-        }),
+        margins: PageMargins::all(36.0, 54.0, 36.0, 90.0),
         mirror_margins: Some(true),
+        ..PageSetupChange::default()
     };
     let set_up = |doc: &DocumentTree| {
-        doc.try_set_page_setup_at(&start(), &change)
+        doc.try_set_page_setup_at(start(), &change)
             .map_err(|refused| anyhow!("{refused}"))
     };
     let edited = set_up(&archive.document)?.context("the setup is a change")?;

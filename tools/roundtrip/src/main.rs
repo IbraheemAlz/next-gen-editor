@@ -544,6 +544,7 @@ fn run_default() -> Result<()> {
     char_styles::run_character_styles_roundtrip()?;
     /* Steps 270 - 279 — breaks, columns, sections and notes. */
     sections_and_notes::run_breaks_roundtrip()?;
+    sections_and_notes::run_page_setup_over_sections()?;
 
     println!("\nPASS");
     Ok(())

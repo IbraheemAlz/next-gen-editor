@@ -62,6 +62,7 @@ import type {
     BridgeTabStop,
     InsertSide,
     PageOrientation,
+    PageSetupScope,
     SectionBreakKind,
     HeaderFooterArea,
     FieldKind,
@@ -175,32 +176,42 @@ export interface ColumnOptions {
  * part is optional; one left out stays as it is.
  */
 export interface PageSetupPatch {
+    /** New paper: its two sides in points, in any order. The page keeps the
+     *  way it lies (`orientation` turns it) and its margins. */
+    paper?: { width: number; height: number };
+    /** The margins turn with the page, as in Word (issue #974). */
     orientation?: PageOrientation;
     /** Word's "Section direction" (see `setSectionDirection`). */
     direction?: Direction;
-    /** All four, in points. In a document with mirrored margins `left` is
-     *  the inside margin and `right` the outside one. */
-    margins?: { top: number; right: number; bottom: number; left: number };
+    /** In points, of the page as it lies in the end; a side left out stays.
+     *  In a document with mirrored margins `left` is the inside margin and
+     *  `right` the outside one. */
+    margins?: { top?: number; right?: number; bottom?: number; left?: number };
     /** Word's "Multiple pages: Mirror margins" — of the whole DOCUMENT; the
-     *  other parts are those of one section. Read back on
+     *  other parts are those of sections. Read back on
      *  `sectionGeometry().mirror_margins`. */
     mirrorMargins?: boolean;
+    /** Issue #998 — Word's "Apply to": the sections the selection touches
+     *  (default), or the whole document. */
+    applyTo?: PageSetupScope;
 }
 
 /** Only the parts `setup` names go on the wire. */
-function pageSetupCommand(at: LogicalPos, setup: PageSetupPatch): Command {
-    const { orientation, direction, margins, mirrorMargins } = setup;
+function pageSetupCommand(at: LogicalPos | undefined, setup: PageSetupPatch): Command {
+    const { paper, orientation, direction, margins, mirrorMargins, applyTo } = setup;
     return {
         type: 'SET_PAGE_SETUP',
-        at,
+        ...(at && { at }),
+        ...(applyTo && { apply_to: applyTo }),
+        ...(paper && { paper: { width_pt: paper.width, height_pt: paper.height } }),
         ...(orientation !== undefined && { orientation }),
         ...(direction !== undefined && { direction }),
         ...(margins && {
             margins: {
-                top_pt: margins.top,
-                right_pt: margins.right,
-                bottom_pt: margins.bottom,
-                left_pt: margins.left,
+                ...(margins.top !== undefined && { top_pt: margins.top }),
+                ...(margins.right !== undefined && { right_pt: margins.right }),
+                ...(margins.bottom !== undefined && { bottom_pt: margins.bottom }),
+                ...(margins.left !== undefined && { left_pt: margins.left }),
             },
         }),
         ...(mirrorMargins !== undefined && { mirror_margins: mirrorMargins }),
@@ -806,7 +817,13 @@ export interface EditorCommands {
      *  and `.characterStyleGallery()`. */
     getStyleGallery(): Promise<Event>;
 
-    /* Page setup (Sprint 4 UI Edition). All margin units are points. */
+    /* Page setup (Sprint 4 UI Edition). All margin units are points.
+     *
+     * Issue #998 — a setter with `at` changes the section there; the
+     * `…AtCaret` twins, and the setters whose `at` is optional, change every
+     * section the engine's selection touches (a caret: its own) in one undo
+     * step. `sectionGeometry()` says how many that are and what they do not
+     * agree on (`selected_sections`, `mixed`). */
     setPageMargins(
         at: LogicalPos,
         topPt: number,
@@ -820,6 +837,7 @@ export interface EditorCommands {
         bottomPt: number,
         leftPt: number,
     ): Promise<Event>;
+    /** Turn the page; its margins turn with it, as in Word (issue #974). */
     setPageOrientation(at: LogicalPos, orientation: PageOrientation): Promise<Event>;
     setPageOrientationAtCaret(orientation: PageOrientation): Promise<Event>;
     /** Issue #705 — Word's "Section direction": the columns of the section
@@ -838,7 +856,7 @@ export interface EditorCommands {
         at?: LogicalPos,
     ): Promise<Event>;
     /** Issue #865 — Word's Layout > Line Numbers for the section at `at`
-     *  (default: the caret's): `undefined` stops numbering, a field left
+     *  (default: the selected ones): `undefined` stops numbering, a field left
      *  out keeps the section's value. Refused (`CannotTrackChange`) while
      *  Track Changes is on. */
     setLineNumbering(
@@ -1217,7 +1235,6 @@ function build(
         setColumnsAtCaret: (count, gutter_pt = 36, options) =>
             dispatch({
                 type: 'SET_COLUMNS',
-                at: currentCaret(),
                 count,
                 gutter_pt,
                 ...options,
@@ -1443,7 +1460,6 @@ function build(
         setPageMarginsAtCaret: (top_pt, right_pt, bottom_pt, left_pt) =>
             dispatch({
                 type: 'SET_PAGE_MARGINS',
-                at: currentCaret(),
                 top_pt,
                 right_pt,
                 bottom_pt,
@@ -1452,30 +1468,22 @@ function build(
         setPageOrientation: (at, orientation) =>
             dispatch({ type: 'SET_PAGE_ORIENTATION', at, orientation }),
         setPageOrientationAtCaret: (orientation) =>
-            dispatch({
-                type: 'SET_PAGE_ORIENTATION',
-                at: currentCaret(),
-                orientation,
-            }),
+            dispatch({ type: 'SET_PAGE_ORIENTATION', orientation }),
         setSectionDirection: (at, direction) =>
             dispatch({ type: 'SET_SECTION_DIRECTION', at, direction }),
         setSectionDirectionAtCaret: (direction) =>
-            dispatch({
-                type: 'SET_SECTION_DIRECTION',
-                at: currentCaret(),
-                direction,
-            }),
+            dispatch({ type: 'SET_SECTION_DIRECTION', direction }),
         setPageBorders: (borders, pages = 'WholeDocument', at) =>
             dispatch({
                 type: 'SET_PAGE_BORDERS',
-                at: at ?? currentCaret(),
+                ...(at && { at }),
                 borders,
                 pages,
             }),
         setLineNumbering: (numbering, at) =>
             dispatch({
                 type: 'SET_LINE_NUMBERING',
-                at: at ?? currentCaret(),
+                ...(at && { at }),
                 ...(numbering === undefined ? {} : { numbering }),
             }),
         suppressLineNumbers: (suppress, range) =>
@@ -1491,7 +1499,7 @@ function build(
                 drop_cap: dropCap,
             }),
         setPageSetup: (at, setup) => dispatch(pageSetupCommand(at, setup)),
-        setPageSetupAtCaret: (setup) => dispatch(pageSetupCommand(currentCaret(), setup)),
+        setPageSetupAtCaret: (setup) => dispatch(pageSetupCommand(undefined, setup)),
 
         clearParagraphBorders: (range) =>
             dispatch({

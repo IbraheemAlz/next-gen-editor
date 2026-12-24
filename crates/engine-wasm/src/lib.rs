@@ -13,8 +13,9 @@ use bridge::{
     Event, FontMetrics as BridgeMetrics, ImageBlob as BridgeImageBlob, ImageFit,
     LayoutDegradeReason, LayoutDegraded, LogicalPos as BridgeLogicalPos,
     LogicalRange as BridgeLogicalRange, MoveDirection, PageOrientation as BridgePageOrientation,
-    PathStep as BridgePathStep, PdfConformance, Point as BridgePoint, Rect as BridgeRect,
-    SelectionKind, SelectionUnit, TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
+    PageSetupScope, PathStep as BridgePathStep, PdfConformance, Point as BridgePoint,
+    Rect as BridgeRect, SelectionKind, SelectionUnit, TextAttrs, TextAttrsPatch, UnderlineStyle,
+    VerticalScript,
 };
 use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
@@ -115,6 +116,8 @@ mod format_commands;
 mod formula;
 /// Issue #865 — page borders and line numbers by command.
 mod page_decor_commands;
+/// Issue #998 — page setup by command, and the sections it is for.
+mod page_setup_commands;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
@@ -12155,20 +12158,15 @@ impl Engine {
                 left_pt,
             } => self.do_set_page_setup(
                 "SetPageMargins",
-                at,
+                self.section_scope("SetPageMargins", at),
                 engine::PageSetupChange {
-                    margins: Some(engine::PageMargins {
-                        top: top_pt,
-                        right: right_pt,
-                        bottom: bottom_pt,
-                        left: left_pt,
-                    }),
+                    margins: engine::PageMargins::all(top_pt, right_pt, bottom_pt, left_pt),
                     ..Default::default()
                 },
             ),
             Command::SetPageOrientation { at, orientation } => self.do_set_page_setup(
                 "SetPageOrientation",
-                at,
+                self.section_scope("SetPageOrientation", at),
                 engine::PageSetupChange {
                     landscape: Some(orientation == BridgePageOrientation::Landscape),
                     ..Default::default()
@@ -12176,7 +12174,7 @@ impl Engine {
             ),
             Command::SetSectionDirection { at, direction } => self.do_set_page_setup(
                 "SetSectionDirection",
-                at,
+                self.section_scope("SetSectionDirection", at),
                 engine::PageSetupChange {
                     rtl: Some(direction == Direction::Rtl),
                     ..Default::default()
@@ -12184,25 +12182,37 @@ impl Engine {
             ),
             Command::SetPageSetup {
                 at,
+                apply_to,
+                paper,
                 orientation,
                 direction,
                 margins,
                 mirror_margins,
-            } => self.do_set_page_setup(
-                "SetPageSetup",
-                at,
-                engine::PageSetupChange {
-                    landscape: orientation.map(|o| o == BridgePageOrientation::Landscape),
-                    rtl: direction.map(|d| d == Direction::Rtl),
-                    margins: margins.map(|m| engine::PageMargins {
-                        top: m.top_pt,
-                        right: m.right_pt,
-                        bottom: m.bottom_pt,
-                        left: m.left_pt,
-                    }),
-                    mirror_margins,
-                },
-            ),
+            } => {
+                let margins = margins.unwrap_or_default();
+                self.do_set_page_setup(
+                    "SetPageSetup",
+                    match apply_to {
+                        PageSetupScope::Selection => self.section_scope("SetPageSetup", at),
+                        PageSetupScope::WholeDocument => Ok(engine::SectionScope::Document),
+                    },
+                    engine::PageSetupChange {
+                        paper: paper.map(|p| engine::PaperSize {
+                            width: p.width_pt,
+                            height: p.height_pt,
+                        }),
+                        landscape: orientation.map(|o| o == BridgePageOrientation::Landscape),
+                        rtl: direction.map(|d| d == Direction::Rtl),
+                        margins: engine::PageMargins {
+                            top: margins.top_pt,
+                            right: margins.right_pt,
+                            bottom: margins.bottom_pt,
+                            left: margins.left_pt,
+                        },
+                        mirror_margins,
+                    },
+                )
+            }
             // Issue #865 — Layout > Page Borders and Line Numbers.
             Command::SetPageBorders { at, borders, pages } => {
                 self.do_set_page_borders(at, borders, pages)
@@ -18528,19 +18538,28 @@ impl Engine {
                 BridgePathStep::Cell { .. } => return None,
             },
         };
-        let (section, section_index, section_count, (page_borders, page_border_pages)) = self
+        /* Issue #998 — the caret's section, unless it only starts where the
+        selection ends: then the last one a page setup command would change. */
+        let (section, section_index, section_count, borders, (selected_sections, mixed)) = self
             .with_cached_sections(|sections| {
-                let idx = sections
+                let own = sections
                     .iter()
                     .position(|s| s.start_block <= top_idx && top_idx < s.end_block)
                     .unwrap_or(sections.len().saturating_sub(1));
+                let selected = self.selected_sections(sections, own);
+                let idx = own.clamp(*selected.start(), *selected.end());
                 (
                     sections.get(idx).cloned().unwrap_or_default(),
-                    idx as u32,
+                    own as u32,
                     sections.len() as u32,
                     page_decor_commands::page_borders_of(sections, idx),
+                    (
+                        (selected.end() - selected.start() + 1) as u32,
+                        page_setup_commands::mixed_parts(sections.get(selected).unwrap_or(&[])),
+                    ),
                 )
             });
+        let (page_borders, page_border_pages) = borders;
         /* Issue #610 — the margins are the document's; the text area is
         what the gutter leaves of them. Issue #872 — an exact margin shows
         as the distance it is. */
@@ -18592,6 +18611,8 @@ impl Engine {
                 .line_numbering
                 .map(page_decor_commands::line_numbering_to_bridge),
             mirror_margins: self.undo.current().settings.mirror_margins,
+            selected_sections,
+            mixed,
         })
     }
 
@@ -23675,54 +23696,6 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// Issues #874 / #610 — `Command::SetPageSetup`, and the commands that
-    /// set one part of it alone (`SetPageMargins`, `SetPageOrientation`,
-    /// `SetSectionDirection`): every part named is made together, or none.
-    /// `command` is the wire name a refusal starts with.
-    ///
-    /// Issue #503 - what no single field shows (the guard bounded each
-    /// margin to 0..=1584): the pair on one axis must leave at least 0.1 in
-    /// of text area on THIS section's page as it will lie, its binding
-    /// gutter (#610) included.
-    fn do_set_page_setup(
-        &mut self,
-        command: &str,
-        at: Option<BridgeLogicalPos>,
-        change: engine::PageSetupChange,
-    ) -> Event {
-        let at = match self.section_pos(command, at) {
-            Ok(at) => at,
-            Err(e) => return *e,
-        };
-        match self
-            .undo
-            .current()
-            .try_set_page_setup_at(&to_engine_pos(at), &change)
-        {
-            Ok(new_doc) => self.commit_page_setup(new_doc),
-            Err(no_room) => Event::error_kind(
-                bridge::ErrorKind::OutOfRange,
-                format!("{command}: {no_room}"),
-            ),
-        }
-    }
-
-    /// The place whose section a page setup command changes: `at`, else the
-    /// caret.
-    fn section_pos(
-        &self,
-        command: &str,
-        at: Option<BridgeLogicalPos>,
-    ) -> Result<BridgeLogicalPos, Box<Event>> {
-        at.or_else(|| self.selection.as_ref().map(|s| s.caret.clone()))
-            .ok_or_else(|| {
-                Box::new(Event::error_kind(
-                    bridge::ErrorKind::NoSelection,
-                    format!("{command}: no caret (pass `at` or set a selection first)"),
-                ))
-            })
-    }
-
     /// Issue #812 — commit what one page-setup command (margins,
     /// orientation, columns, section direction) made of the document: `None`
     /// = the section already had it, so no undo step, no repaint and nothing
@@ -24580,44 +24553,6 @@ impl Engine {
         self.commit_image_edit(&hops, |d| {
             d.try_set_floating_image_wrap_at(&epath, at, kind, behind)
         })
-    }
-
-    /// `Command::SetColumns` (Sprint 2 UI Edition) — set the multi-
-    /// column layout on the section containing `at`. Mutates
-    /// `Section.columns` via
-    /// [`engine::DocumentTree::try_set_section_columns_at`] and triggers a
-    /// full repaint so the paginator re-flows. Issue #705 — a `cols` list
-    /// makes them columns of their own widths, fitted to the section's text
-    /// width; `separator` is Word's "Line between" (`None` = as it is).
-    fn do_set_columns(
-        &mut self,
-        at: Option<BridgeLogicalPos>,
-        count: u8,
-        gutter_pt: f32,
-        cols: Vec<BridgeColumn>,
-        separator: Option<bool>,
-    ) -> Event {
-        let spec = if cols.is_empty() {
-            engine::ColumnSpec::equal(count, gutter_pt)
-        } else {
-            let cols = cols
-                .into_iter()
-                .map(|c| engine::ColumnDef {
-                    width_pt: c.width_pt,
-                    space_pt: c.space_pt,
-                })
-                .collect();
-            engine::ColumnSpec::uneven(cols, gutter_pt)
-        };
-        let at = match self.section_pos("SetColumns", at) {
-            Ok(at) => at,
-            Err(e) => return *e,
-        };
-        let new_doc =
-            self.undo
-                .current()
-                .try_set_section_columns_at(to_engine_pos(at), spec, separator);
-        self.commit_page_setup(new_doc)
     }
 
     /// `Command::SetParagraphBorders` (Sprint 2 UI Edition) — set
@@ -36982,6 +36917,9 @@ mod paragraph_border_tests;
 /// read-back.
 #[cfg(test)]
 mod page_setup_layout_tests;
+/* Issues #998 / #974 - the sections a page setup command is for. */
+#[cfg(test)]
+mod page_setup_scope_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;

@@ -1862,6 +1862,34 @@ pub struct BridgeSectionGeometry {
     /// margins, and an even page has them the other way round. Additive.
     #[serde(default)]
     pub mirror_margins: bool,
+    /// Issue #998 — how many sections a page setup command changes that
+    /// names no place: the ones the selection touches, 1 for a caret. When
+    /// the caret's own is not among them (the selection ends right where it
+    /// starts) everything above but `section_index` is of the last one that
+    /// is. Additive.
+    #[serde(default)]
+    pub selected_sections: u32,
+    /// Issue #998 — what these sections do not agree on: a control that
+    /// shows it has no one value to show. Absent when they agree. Additive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub mixed: Vec<SectionPart>,
+}
+
+/// A part of a section's page setup the selected sections can differ in
+/// ([`BridgeSectionGeometry::mixed`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionPart {
+    PaperSize,
+    Orientation,
+    MarginTop,
+    MarginRight,
+    MarginBottom,
+    MarginLeft,
+    Direction,
+    Columns,
+    LineNumbering,
+    PageBorders,
 }
 
 /// Issue #865 — a section's line numbers (Word's dialog "Line Numbers").

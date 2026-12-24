@@ -209,7 +209,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetLineNumbering {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 numbering: Some(bridge::LineNumberingPatch {
                     distance_pt: Some(bad),
                     ..Default::default()

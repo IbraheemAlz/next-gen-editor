@@ -1523,7 +1523,7 @@ fn page_setup_families() -> Vec<(&'static str, Command)> {
         (
             "section: page borders",
             Command::SetPageBorders {
-                at: at(),
+                at: Some(at()),
                 borders: bridge::PageBordersPatch::default(),
                 pages: bridge::PageBorderPages::FirstPage,
             },
@@ -1531,7 +1531,7 @@ fn page_setup_families() -> Vec<(&'static str, Command)> {
         (
             "section: line numbers",
             Command::SetLineNumbering {
-                at: at(),
+                at: Some(at()),
                 numbering: Some(bridge::LineNumberingPatch {
                     distance_pt: Some(12.5),
                     ..Default::default()

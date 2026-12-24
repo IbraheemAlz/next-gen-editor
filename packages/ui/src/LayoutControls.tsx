@@ -29,8 +29,16 @@
  *   7. Margins menu (`MarginsMenu`) — Word's margin presets →
  *      `Command::SetPageMargins`; "Custom Margins" opens Page Setup on
  *      its margins.
- *   8. Page Setup… → `PageSetupDialog` (orientation, section direction,
- *      mirrored margins, margins) → `Command::SetPageSetup`.
+ *   8. Orientation menu (`OrientationMenu`, issue #974) →
+ *      `Command::SetPageOrientation`: the margins turn with the page.
+ *   9. Size menu (`SizeMenu`, issue #998) — the paper sizes →
+ *      `Command::SetPageSetup`; "More Paper Sizes" opens Page Setup.
+ *  10. Page Setup… → `PageSetupDialog` (paper, orientation, section
+ *      direction, mirrored margins, margins, "Apply to") →
+ *      `Command::SetPageSetup`.
+ *
+ * The section commands (1, 3, 6 to 10) are for every section the selection
+ * touches (issue #998); the engine knows them, the shell sends no position.
  *
  * See `crates/bridge/src/command.rs` for the wire types and
  * `crates/engine/src/lib.rs::set_section_columns_at` /
@@ -51,10 +59,12 @@ import { createMenu } from './createMenu';
 import { DropCapMenu } from './DropCapMenu';
 import { LineNumbersMenu } from './LineNumbersMenu';
 import { MarginsMenu } from './MarginsMenu';
+import { OrientationMenu } from './OrientationMenu';
 import { PageBordersMenu } from './PageBordersMenu';
 import { PageSetupDialog } from './PageSetupDialog';
 import { ParagraphBordersDialog } from './ParagraphBordersDialog';
 import { protectionGate } from './protectionGate';
+import { SizeMenu } from './SizeMenu';
 import './LayoutControls.css';
 import './LayoutMenu.css';
 
@@ -281,12 +291,16 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
 
             <MarginsMenu onCustom={() => setPageSetup('margins')} />
 
+            <OrientationMenu />
+
+            <SizeMenu onCustom={() => setPageSetup('page')} />
+
             <button
                 class="nge-btn nge-layout__btn"
                 type="button"
                 aria-label="Page setup"
                 title={pageSetupGate.title(
-                    'Page setup (orientation, section direction, margins)',
+                    'Page setup (paper size, orientation, section direction, margins)',
                 )}
                 disabled={!ready() || pageSetupGate.locked()}
                 onClick={() => setPageSetup('page')}

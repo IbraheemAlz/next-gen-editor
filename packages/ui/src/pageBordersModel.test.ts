@@ -48,6 +48,22 @@ describe('the Page Borders menu (#865)', () => {
         });
     });
 
+    it('shows no border of selected sections that differ, and can remove them (#998)', () => {
+        const view = pageBorderView({
+            page_borders: { top: line(), left: line(), bottom: line(), right: line() },
+            page_border_pages: 'ThisSection',
+            mixed: ['PageBorders'],
+        });
+        expect(view).toEqual({
+            sides: NO_SIDES,
+            any: true,
+            weight: undefined,
+            style: undefined,
+            color: undefined,
+            pages: 'ThisSection',
+        });
+    });
+
     it('shows what the lines share, and nothing where they differ', () => {
         const red = { r: 255, g: 0, b: 0, a: 255 };
         const view = pageBorderView({

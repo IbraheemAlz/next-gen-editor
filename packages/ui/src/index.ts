@@ -95,8 +95,11 @@ export type { ParagraphBordersDialogProps } from './ParagraphBordersDialog';
 export { BorderEditor } from './BorderEditor';
 export type { BorderEditorProps } from './BorderEditor';
 
+export { OrientationMenu } from './OrientationMenu';
 export { PageSetupDialog } from './PageSetupDialog';
 export type { PageSetupDialogProps } from './PageSetupDialog';
+export { SizeMenu } from './SizeMenu';
+export type { SizeMenuProps } from './SizeMenu';
 
 export { StylesDropdown } from './StylesDropdown';
 export { ListButtons } from './ListButtons';

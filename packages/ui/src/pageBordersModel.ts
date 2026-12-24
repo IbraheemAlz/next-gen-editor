@@ -87,7 +87,8 @@ export function borderColor(id: string): BorderColor {
     return { Rgb: { r: (v >> 16) & 0xff, g: (v >> 8) & 0xff, b: v & 0xff, a: 255 } };
 }
 
-/** What the menu shows. */
+/** What the menu shows. Selected sections with different borders (issue
+ *  #998) show none of them, and a side chosen then is the only one. */
 export interface PageBorderView {
     sides: PageBorderSides;
     /** Is there a line at all? */
@@ -101,8 +102,18 @@ export interface PageBorderView {
 }
 
 export function pageBorderView(
-    g: Pick<BridgeSectionGeometry, 'page_borders' | 'page_border_pages'>,
+    g: Pick<BridgeSectionGeometry, 'page_borders' | 'page_border_pages' | 'mixed'>,
 ): PageBorderView {
+    if (g.mixed?.includes('PageBorders')) {
+        return {
+            sides: NO_SIDES,
+            any: true,
+            weight: undefined,
+            style: undefined,
+            color: undefined,
+            pages: g.page_border_pages ?? 'ThisSection',
+        };
+    }
     const { top, left, bottom, right } = g.page_borders ?? {};
     const lines = [top, left, bottom, right].filter((s) => s !== undefined);
     const shared = <T>(of: (s: (typeof lines)[number]) => T, fresh: T): T | undefined => {

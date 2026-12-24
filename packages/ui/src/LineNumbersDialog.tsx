@@ -1,8 +1,8 @@
 /**
- * LineNumbersDialog — Word's "Line Numbers" (issue #865), for the section of
- * the caret: on or off, the first number, the distance from the text, which
- * numbers show, and where the count restarts. A draft until OK, which sends
- * ONE `Command::SetLineNumbering`.
+ * LineNumbersDialog — Word's "Line Numbers" (issue #865), for the sections
+ * the selection touches: on or off, the first number, the distance from the
+ * text, which numbers show, and where the count restarts. A draft until OK,
+ * which gives all of them what it shows in ONE `Command::SetLineNumbering`.
  */
 import { createEffect, createSignal, createUniqueId, For, on, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';

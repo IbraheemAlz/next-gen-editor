@@ -5,7 +5,7 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, Direction,
-    DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, Point, Rect,
+    DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize, Point, Rect,
     RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
 };
 use crate::table::{
@@ -710,8 +710,9 @@ pub enum Command {
         table_path: BlockPath,
         patch: TablePropertiesPatch,
     },
-    /// Sprint 2 (UI Edition) — set the multi-column layout of the
-    /// section containing `at`. `count == 1` collapses to single
+    /// Sprint 2 (UI Edition) — set the multi-column layout of the sections
+    /// `at` says (issue #998, see [`Command::SetPageSetup`]). `count == 1`
+    /// collapses to single
     /// column (gutter ignored); `count >= 2` enables snake-flow
     /// pagination at the given `gutter_pt`. The engine writes
     /// `Section.columns` and the paginator picks the change up on
@@ -934,8 +935,9 @@ pub enum Command {
         range: LogicalRange,
         borders: BridgeCellBorders,
     },
-    /// Sprint 4 (UI Edition) — set `<w:pgMar>` on the section
-    /// containing `at`. All four edges in points (1 pt = 1/72 inch).
+    /// Sprint 4 (UI Edition) — set `<w:pgMar>` on the sections `at` says
+    /// (issue #998, see [`Command::SetPageSetup`]). All four edges in points
+    /// (1 pt = 1/72 inch).
     SetPageMargins {
         #[serde(default)]
         #[tsify(optional)]
@@ -945,9 +947,11 @@ pub enum Command {
         bottom_pt: f32,
         left_pt: f32,
     },
-    /// Sprint 4 (UI Edition) — flip page orientation on the section
-    /// containing `at`. Swaps `<w:pgSz>` width/height; margins are
-    /// preserved per-edge (no rotation — Word's behavior).
+    /// Sprint 4 (UI Edition) — turn the page of the sections `at` says
+    /// (issue #998, see [`Command::SetPageSetup`]): `<w:pgSz>` width and
+    /// height change places and the margins turn with the paper (issue #974,
+    /// Word's rule): to landscape the left one comes out on top, the top one
+    /// on the right, and back again. A page that lies that way already stays.
     SetPageOrientation {
         #[serde(default)]
         #[tsify(optional)]
@@ -955,8 +959,8 @@ pub enum Command {
         orientation: PageOrientation,
     },
     /// Issue #705 — Word's Page Setup > Layout > "Section direction": the
-    /// reading direction of the section containing `at`
-    /// (`<w:sectPr><w:bidi/>`). Its columns run right to left; no
+    /// reading direction of the sections `at` says (`<w:sectPr><w:bidi/>`;
+    /// issue #998, see [`Command::SetPageSetup`]). Their columns run right to left; no
     /// paragraph changes direction (that is
     /// [`Command::SetParagraphDirection`]).
     SetSectionDirection {
@@ -967,24 +971,31 @@ pub enum Command {
     },
     /// Issue #865 — Word's Layout > Page Borders (`<w:sectPr>
     /// <w:pgBorders>`): change the page borders of the section containing
-    /// `at` and give the result to the pages `pages` names. Where the lines
+    /// `at` and give the result to the pages `pages` names; "this section"
+    /// is every one the selection touches when there is no `at` (issue #998,
+    /// see [`Command::SetPageSetup`]). Where the lines
     /// stand stays each section's own (`w:offsetFrom`, `w:space`); a
     /// section without borders gets Word's 24 pt from the page's edge.
     /// Pages that have these borders already push no undo step. Refused
     /// (`ErrorKind::CannotTrackChange`) with review mode on: the engine
     /// writes no `<w:sectPrChange>` yet.
     SetPageBorders {
-        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         borders: PageBordersPatch,
         #[serde(default)]
         pages: PageBorderPages,
     },
     /// Issue #865 — Word's Layout > Line Numbers (`<w:sectPr>
-    /// <w:lnNumType>`): number the lines of the section containing `at`, or
+    /// <w:lnNumType>`): number the lines of the sections `at` says (issue
+    /// #998, see [`Command::SetPageSetup`]), or
     /// stop (absent `numbering`). Refused with review mode on like
     /// [`Command::SetPageBorders`].
     SetLineNumbering {
-        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         #[serde(default)]
         #[tsify(optional)]
         numbering: Option<LineNumberingPatch>,
@@ -1019,14 +1030,27 @@ pub enum Command {
     /// Issues #874 / #610 — Word's Page Setup > OK: everything the user
     /// changed there as ONE change of the document, one undo step. A part
     /// left out (or already so) stays as it is; when every part is, there
-    /// is no step. `orientation`, `direction` and `margins` are those of
-    /// the section containing `at`, each as in the command that sets it
+    /// is no step. `paper`, `orientation`, `direction` and `margins` are
+    /// those of its sections, each as in the command that sets it
     /// alone. Refused as a whole (`OutOfRange`) when the margins leave no
-    /// text area on the page as it will lie.
+    /// text area on a page as it will lie.
+    ///
+    /// Issue #998 — which sections every page setup command changes: with
+    /// `at` the one containing it, else every one the live selection touches
+    /// (a caret: its own), in one undo step.
     SetPageSetup {
         #[serde(default)]
         #[tsify(optional)]
         at: Option<LogicalPos>,
+        /// Word's "Apply to".
+        #[serde(default, skip_serializing_if = "PageSetupScope::is_default")]
+        #[tsify(optional)]
+        apply_to: PageSetupScope,
+        /// New paper; the page keeps the way it lies (`orientation` turns
+        /// it) and its margins.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        paper: Option<PaperSize>,
         #[serde(default)]
         #[tsify(optional)]
         orientation: Option<PageOrientation>,
@@ -1942,6 +1966,24 @@ pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
     pub size_eighth_pt: u16,
     pub color: Option<Color>,
+}
+
+/// Issue #998 — Word's "Apply to" in Page Setup
+/// ([`Command::SetPageSetup`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum PageSetupScope {
+    /// The section `at` is in, else every one the selection touches ("This
+    /// section", "Selected sections").
+    #[default]
+    Selection,
+    WholeDocument,
+}
+
+impl PageSetupScope {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Issue #865 — what [`Command::SetPageBorders`] changes; an absent field

@@ -365,7 +365,7 @@ fn set_drop_cap_refuses_what_the_dialog_cannot_hold() {
 #[test]
 fn set_line_numbering_refuses_what_the_dialog_cannot_hold() {
     let with = |patch| Command::SetLineNumbering {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         numbering: Some(patch),
     };
     let by = |n| bridge::LineNumberingPatch {

@@ -1,13 +1,14 @@
 /**
  * layoutIcons — the little pages of the layout menus: a sheet with its text
- * (or its margins, its borders) drawn as lines, in the current text colour. They show the
- * PAGE, so they do not mirror in a right-to-left host. Decorative
- * (`aria-hidden`): the label beside them names the choice.
+ * (or its margins, its borders) drawn as lines, in the current text colour.
+ * They show the PAGE, so they do not mirror in a right-to-left host.
+ * Decorative (`aria-hidden`): the label beside them names the choice.
  */
 import { For, type Component, type ParentComponent } from 'solid-js';
 import type { PageBorderSides } from '@nge/core';
 import type { ColumnPreset } from './columnsModel';
 import type { Margins } from './marginPresets';
+import { PAGE_SIZES, upright, type Paper } from './pageSizes';
 
 const PAGE = { x: 4.5, y: 2.5, width: 15, height: 19 };
 const LINE_GAP = 2.5;
@@ -113,6 +114,44 @@ export const DropCapIcon: Component<{ inMargin?: boolean; size?: number }> = (pr
         <path d={props.inMargin ? 'M6 6h3M7.5 6v6' : 'M7.5 6h4M9.5 6v6'} stroke-width="1.75" />
     </Sheet>
 );
+
+/** The longest sheet of the list fills the picture's height. */
+const LONGEST_PT = Math.max(...PAGE_SIZES.map(({ paper }) => paper.height));
+/** The least a side is drawn with: a small sheet stays a sheet. */
+const LEAST = 6;
+
+/** A sheet of this size as it lies, its text running across it. The sizes are
+ *  drawn closer to each other than they are. */
+export const PageIcon: Component<{ page: Paper; size?: number }> = (props) => {
+    const box = () => {
+        const { width, height } = props.page;
+        const long = 12 + 9 * Math.min(1, upright(props.page).height / LONGEST_PT);
+        const k = long / Math.max(width, height, 1);
+        const [w, h] = [Math.max(LEAST, width * k), Math.max(LEAST, height * k)];
+        return { x: 12 - w / 2, y: 12 - h / 2, w, h };
+    };
+    const lines = () => {
+        const { x, y, w, h } = box();
+        const out: string[] = [];
+        for (let at = y + 3; at <= y + h - 2.5; at += LINE_GAP) {
+            out.push(`M${x + 2.5} ${at}h${w - 5}`);
+        }
+        return out.join('');
+    };
+    return (
+        <svg
+            width={props.size ?? 24}
+            height={props.size ?? 24}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            aria-hidden="true"
+        >
+            <rect x={box().x} y={box().y} width={box().w} height={box().h} rx="0.5" />
+            <path d={lines()} />
+        </svg>
+    );
+};
 
 /** A sheet with the margins drawn to scale (a letter page). */
 export const MarginsIcon: Component<{ margins: Margins; size?: number }> = (props) => {
