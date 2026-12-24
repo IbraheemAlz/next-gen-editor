@@ -38,6 +38,7 @@
 use crate::boxes::{
     FloatAnchorRef, FloatBox, LayoutBlock, LineSegment, PageBox, ParagraphBox, Point, WrapSide,
 };
+use crate::dropped_letter;
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use engine::WrapKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -59,6 +60,16 @@ pub struct WrapCutout {
 }
 
 impl WrapCutout {
+    /// Issue #983 — in a plan: cut by the letter it stood beside, the
+    /// paragraph has no room there. It goes to the next column or page
+    /// ([`crate::Paginator::leave_letters`]); no band of it is cut.
+    pub const MOVES_ON: Self = Self {
+        x0: 0.0,
+        x1: 0.0,
+        y0: f32::MIN,
+        y1: f32::MIN,
+    };
+
     /// Does this cutout touch the band `[y0, y1)`?
     pub fn intersects_band(&self, y0: f32, y1: f32) -> bool {
         self.y0 < y1 && self.y1 > y0
@@ -554,7 +565,7 @@ pub fn derive_plan(
                 }
                 (c.y1 > c.y0).then_some(c)
             };
-            let beside = crate::dropped_letter::cuts(page, bi).map(|mut c| {
+            let beside = dropped_letter::cuts(page, bi).map(|mut c| {
                 (c.y0, c.y1) = (c.y0 + offset, c.y1 + offset);
                 c
             });
@@ -649,6 +660,11 @@ pub struct WrapConvergence {
     /// Objects that stay at one y of one page, whatever their anchor does.
     held: BTreeMap<FloatKey, (usize, f32)>,
     frozen: BTreeSet<FloatKey>,
+    /// Issue #983 — where the paragraphs beside a letter began in the last
+    /// pass, and those with no room there once they are cut: whole they fit
+    /// again, so they would come and go.
+    beside: BTreeMap<u32, dropped_letter::Place>,
+    moved_on: BTreeSet<u32>,
     watchdog: Watchdog,
 }
 
@@ -672,6 +688,8 @@ impl WrapConvergence {
             highest: HashMap::new(),
             held: BTreeMap::new(),
             frozen: BTreeSet::new(),
+            beside: BTreeMap::new(),
+            moved_on: BTreeSet::new(),
             watchdog: Watchdog::default(),
         }
     }
@@ -763,11 +781,22 @@ impl WrapConvergence {
     /// per pass.
     fn plan_of(&mut self, pages: &[PageBox]) -> WrapPlan {
         let mut notes = Vec::new();
-        let plan = derive_plan(pages, self.slab_h, &self.frozen, &mut notes);
+        let mut plan = derive_plan(pages, self.slab_h, &self.frozen, &mut notes);
         for n in notes {
             if !self.watchdog.notes().contains(&n) {
                 self.watchdog.note(n.reason, n.page);
             }
+        }
+        let before = std::mem::replace(&mut self.beside, dropped_letter::beside(pages));
+        for (id, place) in before {
+            if !self.beside.contains_key(&id)
+                && dropped_letter::begins(pages, id).is_some_and(|now| now != place)
+            {
+                self.moved_on.insert(id);
+            }
+        }
+        for &id in &self.moved_on {
+            plan.entry(id).or_default().push(WrapCutout::MOVES_ON);
         }
         plan
     }

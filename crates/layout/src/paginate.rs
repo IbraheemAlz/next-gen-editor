@@ -1694,15 +1694,30 @@ impl<'r> Paginator<'r> {
         }
     }
 
-    /// Issue #983 — the cursor goes below the letters it stands beside; the
-    /// way counts as space the block above leaves.
-    fn go_below_letters(&mut self) {
+    /// Issue #983 — how far the letters the cursor stands beside reach below
+    /// it.
+    fn below_letters(&self) -> f32 {
         let x = self.current_column_origin_x();
         let end = x + self.column_width();
         let bottom = dropped_letter::bottom_over(&self.cur_blocks, x, end);
-        let down = bottom.map_or(0.0, |y| (y - self.cur_y).max(0.0));
+        bottom.map_or(0.0, |y| (y - self.cur_y).max(0.0))
+    }
+
+    /// The cursor goes there; the way counts as space the block above leaves.
+    fn go_below_letters(&mut self) {
+        let down = self.below_letters();
         self.cur_y += down;
         self.cur_below += down;
+    }
+
+    /// Issue #983 — the paragraph that comes has no room beside the letter
+    /// above it ([`crate::WrapCutout::MOVES_ON`]): it opens the next column or
+    /// page like anything that moves there.
+    pub fn leave_letters(&mut self) {
+        if self.below_letters() > 0.0 {
+            self.force_column_break();
+            self.cur_follows_break = true;
+        }
     }
 
     /// Issue #80 — the vertical room left for body content in the

@@ -199,6 +199,36 @@ fn a_letter_stands_whole_on_its_page() {
 /// A click and the arrow keys reach every line beside the letter, whose
 /// paragraph it is does not matter.
 #[test]
+fn a_paragraph_without_room_beside_the_letter_moves_on() {
+    let filler = text("", "filler");
+    let fits = paragraphs(&pages_of(&open(&filler.repeat(60), ""))[0]).len();
+    let opened = letter("drop", 3, false) + &text("", "One line");
+    let columns = "<w:cols w:num=\"2\" w:space=\"200\"/>";
+    for sect in ["", columns] {
+        /* So many words are two lines, and three beside the letter. */
+        let lines = |body: String| {
+            let pages = pages_of(&open(&body, sect));
+            let last = paragraphs(&pages[0]).last().expect("it").lines.len();
+            last
+        };
+        let words = |n: usize| text("<w:keepLines/>", &"word ".repeat(n));
+        let n = (5..60).find(|&n| lines(words(n)) == 2 && lines(opened.clone() + &words(n)) == 3);
+        let next = words(n.expect("such a text"));
+        let body = filler.repeat(fits - 3) + &opened + &next + &filler;
+        let pages = pages_of(&open(&body, sect));
+        let all: Vec<_> = pages.iter().flat_map(paragraphs).collect();
+        let (moved, behind) = (all[fits - 1], all[fits]);
+        assert_eq!(moved.lines.len(), 2, "cut by nothing");
+        assert_eq!(moved.origin.y, 0.0);
+        assert!(moved.lines.iter().all(|l| l.origin.x == 0.0));
+        assert_eq!(behind.origin.y, moved.size.height);
+        let own_page = pages[0].blocks.len() == fits - 1;
+        assert_eq!(own_page, sect.is_empty(), "the next page, the next column");
+        assert_eq!(moved.origin.x > 0.0, !sect.is_empty());
+    }
+}
+
+#[test]
 fn a_line_of_the_next_paragraph_beside_the_letter_is_clicked() {
     for rtl in [false, true] {
         let props = if rtl { "<w:bidi/>" } else { "" };
@@ -234,4 +264,40 @@ fn a_line_of_the_next_paragraph_beside_the_letter_is_clicked() {
             bpos_top(2, 0).path
         );
     }
+}
+
+/// A random document comes to rest with its letters as it does without them:
+/// one that does not is laid out in full after every key.
+#[test]
+fn letters_bring_no_unrest_into_a_document() {
+    use crate::varied_documents::{Rng, With, varied_document};
+    let seeds = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok());
+    let mut unrest = Vec::new();
+    for seed in 0..seeds.unwrap_or(8_u64) {
+        let doc = varied_document(&mut Rng::new(seed), 30, With::EVERYTHING);
+        let is_letter = |b: &engine::Block| {
+            let p = b.as_paragraph();
+            p.is_some_and(|p| engine::page_decor::drop_cap_from_bag(&p.props.grab_bag).is_some())
+        };
+        let mut without = doc.clone();
+        without.blocks = doc
+            .blocks
+            .iter()
+            .filter(|b| !is_letter(b))
+            .cloned()
+            .collect();
+        let letters = doc.blocks.len() - without.blocks.len();
+        let rests = |doc| {
+            let e = tests::test_engine_with_doc(doc);
+            let (_, _, _, info) = e.build_pages(2.0, false, None).expect("layout");
+            let swings = LayoutDegradeReason::WrapOscillation;
+            info.degradations.iter().all(|n| n.reason != swings)
+        };
+        let (with, bare) = (rests(doc), rests(without));
+        println!("{seed}: {letters} letters, rests with them {with}, without {bare}");
+        if bare && !with {
+            unrest.push(seed);
+        }
+    }
+    assert!(unrest.is_empty(), "{unrest:?}");
 }

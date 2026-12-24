@@ -10,11 +10,14 @@
 //!   text (measured in Word: it never hangs into the bottom margin);
 //! * the paragraphs behind a text of fewer lines run beside it: it cuts them
 //!   as a floating object does ([`cuts`], read by [`crate::wrap::derive_plan`]);
+//! * a paragraph that has no room beside it goes to the next column or page
+//!   ([`WrapCutout::MOVES_ON`]);
 //! * what cannot run beside it (a table, another letter, the endnotes) begins
 //!   below it ([`bottom_over`]).
 
 use crate::boxes::{LayoutBlock, LineBox, PageBox, ParagraphBox};
 use crate::wrap::WrapCutout;
+use std::collections::BTreeMap;
 
 impl ParagraphBox {
     /// The line of a dropped letter; `None` for any other paragraph.
@@ -96,5 +99,34 @@ pub(crate) fn cuts(page: &PageBox, at: usize) -> impl Iterator<Item = WrapCutout
         };
         let beside = cut.x0 < p.size.width && cut.x1 > 0.0;
         (beside && cut.intersects_band(0.0, p.text_height())).then_some(cut)
+    })
+}
+
+/// Where a paragraph begins: its page and, for its column, its left edge.
+pub(crate) type Place = (usize, f32);
+
+/// The paragraphs that letters cut, by id, and where they begin.
+pub(crate) fn beside(pages: &[PageBox]) -> BTreeMap<u32, Place> {
+    let mut found = BTreeMap::new();
+    let pages = pages.iter().enumerate();
+    for (pi, page) in pages.filter(|(_, page)| !page.decor.letters.is_empty()) {
+        for (i, block) in page.blocks.iter().enumerate() {
+            if let Some(p) = block.as_paragraph()
+                && cuts(page, i).next().is_some()
+            {
+                let place = (pi, p.origin.x);
+                found.entry(p.source_paragraph_id).or_insert(place);
+            }
+        }
+    }
+    found
+}
+
+/// Where paragraph `id` begins.
+pub(crate) fn begins(pages: &[PageBox], id: u32) -> Option<Place> {
+    pages.iter().enumerate().find_map(|(pi, page)| {
+        let mut all = page.blocks.iter().filter_map(LayoutBlock::as_paragraph);
+        let p = all.find(|p| p.source_paragraph_id == id)?;
+        Some((pi, p.origin.x))
     })
 }

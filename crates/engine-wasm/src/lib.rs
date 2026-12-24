@@ -15852,6 +15852,9 @@ impl Engine {
                         (the id `next_para_id` is about to be stamped). */
                         let mut owned_cuts: Vec<layout::WrapCutout> =
                             plan.get(&next_para_id).cloned().unwrap_or_default();
+                        if owned_cuts.contains(&layout::WrapCutout::MOVES_ON) {
+                            pag.leave_letters();
+                        }
                         /* Issue #328 — the paragraph a drop cap anchors
                         to: its first `w:lines` lines wrap around the cap
                         (a left cutout down to the bottom of line N of
