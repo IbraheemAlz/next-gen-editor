@@ -15,6 +15,8 @@
  * - `'none'`: no shortcut chord - plain keys, Alt alone, and every press
  *   AltGr turned into a character ({@link typesAltGrCharacter}).
  *
+ * Issue #971 — and ONE rule for "which key is it?": {@link shortcutCode}.
+ *
  * Pure (reads the event's own fields only), so it is unit-tested.
  */
 
@@ -60,6 +62,15 @@ export function typesAltGrCharacter(e: ChordKeyEvent): boolean {
     if (!e.ctrlKey || !e.altKey) return false;
     if (e.key === 'Dead') return true;
     return Array.from(e.key).length === 1 && !isOwnCharacter(e.code, e.key);
+}
+
+/** The key a shortcut table looks up, as a `KeyboardEvent.code`: the Latin
+ *  letter the press types, wherever the layout has it (Ctrl+Z is `KeyY` on a
+ *  German keyboard, Ctrl+A is `KeyQ` on a French one), else the physical key
+ *  (an Arabic layout types no Latin letter at all). Never compare `code`
+ *  with a letter key yourself. */
+export function shortcutCode(e: Pick<ChordKeyEvent, 'key' | 'code'>): string {
+    return /^[a-z]$/i.test(e.key) ? `Key${e.key.toUpperCase()}` : (e.code ?? '');
 }
 
 /** The shortcut chord this press holds (see the module docs). */
