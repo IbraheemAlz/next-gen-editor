@@ -2164,23 +2164,28 @@ impl FontFamily {
         }
     }
 
-    /// Parse a toolbar / resolution id (e.g. `"amiri"`, `"cairo"`) into a
-    /// family. Unknown ids become a [`Custom`](FontFamily::Custom) face whose
-    /// display name is humanized from the id. Empty input yields `None`.
+    /// Parse what a command names a font by: a toolbar / resolution id
+    /// (`"amiri"`, `"cairo"`) or, issue #430, the family's name
+    /// (`"HP Simplified"`). Either way the family is the one the `.docx`
+    /// reader makes of the name a save writes ([`Self::from_display_name`]),
+    /// so it has the same id after a save and reopen. The name of a bare id
+    /// is spelled as the font spells it where that is known, else guessed
+    /// from the id; the caller that has the font asks it for its name first.
+    /// Empty input yields `None`.
     pub fn from_id(id: &str) -> Option<FontFamily> {
         let id = id.trim();
-        if id.is_empty() {
-            return None;
+        match id {
+            "amiri" => return Some(FontFamily::Amiri),
+            "liberation" => return Some(FontFamily::LiberationSans),
+            "noto-naskh" => return Some(FontFamily::NotoNaskhArabic),
+            _ => {}
         }
-        Some(match id.to_ascii_lowercase().as_str() {
-            "amiri" => FontFamily::Amiri,
-            "liberation" => FontFamily::LiberationSans,
-            "noto-naskh" => FontFamily::NotoNaskhArabic,
-            _ => FontFamily::Custom {
-                id: id.to_string(),
-                display: humanize_font_id(id),
-            },
-        })
+        if slugify_font_name(id) != id {
+            return Self::from_display_name(id);
+        }
+        Self::from_display_name(
+            &text_pipeline::known_spelling(id).map_or_else(|| humanize_font_id(id), str::to_string),
+        )
     }
 
     /// Parse a display / `.docx` / CSS family name (e.g. `"Amiri"`,
@@ -16902,7 +16907,7 @@ mod tests {
             FontFamily::from_id("noto-naskh"),
             Some(FontFamily::NotoNaskhArabic)
         );
-        // Unknown id → Custom, display humanized from the id.
+        // Unknown id → Custom, a name guessed from the id.
         assert_eq!(
             FontFamily::from_id("cairo"),
             Some(FontFamily::Custom {
@@ -16919,6 +16924,31 @@ mod tests {
         );
         assert_eq!(FontFamily::from_id(""), None);
         assert_eq!(FontFamily::from_id("   "), None);
+    }
+
+    /// Issue #430 — whatever a command names a font by, the family is the one
+    /// the reader makes of the name the save writes: one id, one spelling.
+    #[test]
+    fn a_font_picked_by_id_or_name_is_the_one_a_reopened_file_names() {
+        for (picked, id, name) in [
+            ("HP Simplified", "hp-simplified", "HP Simplified"),
+            ("Sakkal Majalla", "sakkal-majalla", "Sakkal Majalla"),
+            ("sakkal-majalla", "sakkal-majalla", "Sakkal Majalla"),
+            /* No rule for capitals finds these; the table knows them. */
+            ("segoe-ui", "segoe-ui", "Segoe UI"),
+            ("times-new-roman", "times-new-roman", "Times New Roman"),
+            /* A name and the slug of a seed face are that face. */
+            ("Liberation Sans", "liberation", "Liberation Sans"),
+            ("liberation-sans", "liberation", "Liberation Sans"),
+            ("noto-naskh-arabic", "noto-naskh", "Noto Naskh Arabic"),
+            ("AMIRI", "amiri", "Amiri"),
+            ("  Cairo ", "cairo", "Cairo"),
+        ] {
+            let family = FontFamily::from_id(picked).expect(picked);
+            assert_eq!((family.id(), family.display_name()), (id, name), "{picked}");
+            let reopened = FontFamily::from_display_name(family.display_name());
+            assert_eq!(reopened, Some(family), "{picked}");
+        }
     }
 
     #[test]

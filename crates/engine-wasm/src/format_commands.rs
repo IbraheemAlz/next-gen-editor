@@ -54,7 +54,7 @@ impl Engine {
             Some(cfg) => (cfg.font_id.as_str(), cfg.px_size),
             None => (SHELL_SEED_FONT_ID, SHELL_PX_SIZE),
         };
-        let font = engine::FontFamily::from_id(id);
+        let font = self.picked_family(id);
         SpanStyle {
             font_size: Some(size),
             font_size_cs: Some(size),

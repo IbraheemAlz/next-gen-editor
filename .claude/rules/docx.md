@@ -1682,9 +1682,9 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   text in the twins, any other run in the Latin set, whatever script its
   letters are in (`SpanStyle::forces_complex_script`; `text-model.md`).
 - Engine-authored formatting sets both (`SpanStyle::with_cs_twins`:
-  `ApplyFormatting` with no `font_slot`, ModifyStyle, HTML paste);
-  `TextAttrsPatch.font_slot` = `Latin` / `ComplexScript` (the `cs_only`
-  flag) narrows it.
+  `ApplyFormatting` and `ModifyStyle` with no `font_slot`, HTML paste);
+  `font_slot` = `Latin` / `ComplexScript` narrows it
+  (`picked_font::into_font_slot`, the one routing).
 - `SpanStyle::char_style` is the run's `<w:rStyle>` id (nothing else of the
   style is in the span, #801); the writer emits it first. A source
   `<w:rPrChange>`'s recorded `<w:rStyle>` rides `Revision::prev_attrs`

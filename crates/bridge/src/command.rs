@@ -2670,6 +2670,12 @@ pub struct BridgeSpanStylePatch {
     pub font_family: Option<String>,
     pub caps: Option<bool>,
     pub small_caps: Option<bool>,
+    /// Issue #430 — which script slot `font_size` / `bold` / `italic` /
+    /// `font_family` write ([`TextAttrsPatch::font_slot`]'s rule); absent =
+    /// [`FontSlot::Both`].
+    #[serde(default)]
+    #[tsify(optional)]
+    pub font_slot: Option<FontSlot>,
 }
 
 /// Issue #21 — the `ModifyStyle` payload. `based_on` re-parents when

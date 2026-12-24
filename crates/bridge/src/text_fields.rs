@@ -256,6 +256,7 @@ impl TextSlots for BridgeSpanStylePatch {
             font_family,
             caps: _,
             small_caps: _,
+            font_slot: _,
         } = self;
         font_family.visit_text("properties.run_props.font_family", TextClass::Line, f)
     }

@@ -306,6 +306,7 @@ export type {
     BridgeFontSources,
     BridgeSlotFormat,
     BridgeSlotFormats,
+    BridgeSlotMixed,
     EngineStats,
     EngineCapabilities,
     A11yTree,

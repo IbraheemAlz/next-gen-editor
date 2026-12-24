@@ -86,6 +86,7 @@ export type {
     BridgeFontSources,
     BridgeSlotFormat,
     BridgeSlotFormats,
+    BridgeSlotMixed,
     EngineStats,
     LayoutDegraded,
     LayoutDegradeReason,

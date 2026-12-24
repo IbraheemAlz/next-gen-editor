@@ -241,6 +241,8 @@ pub struct LoadedFont {
     /// well as against the face's id, so a face registered under any id
     /// still answers to its real name ("Liberation Sans" → `liberation`).
     family_names: Vec<String>,
+    /// See [`Self::family_name`].
+    family_name: Option<String>,
     /// Issue #329 — Word's line metrics for the face ([`LineMetrics`]).
     line_metrics: LineMetrics,
     /// Issue #707 — the face's own weight class and italic / oblique flag
@@ -284,6 +286,7 @@ impl LoadedFont {
         let upem = face.metrics(&[]).units_per_em;
         let rb_face = rustybuzz::Face::from_slice(data, 0).ok_or(FontError::Parse)?;
         let family_names = name_table_families(&rb_face);
+        let family_name = listed_family(&rb_face).or_else(|| family_names.first().cloned());
         let line_metrics = word_line_metrics(&rb_face);
         let attributes = face.attributes();
         let color = [b"CBDT", b"sbix"].into_iter().any(|tag| {
@@ -300,6 +303,7 @@ impl LoadedFont {
             rb_face,
             units_per_em: upem,
             family_names,
+            family_name,
             line_metrics,
             weight: attributes.weight().0,
             italic: !matches!(attributes.style(), swash::Style::Normal),
@@ -335,6 +339,13 @@ impl LoadedFont {
     /// (typographic family first, then the legacy family), as written.
     pub fn family_names(&self) -> &[String] {
         &self.family_names
+    }
+
+    /// Issue #430 — the name a document says for this face: the legacy family
+    /// (name id 1), under which Windows and Word list a font. The typographic
+    /// one joins what they keep apart ("Segoe UI" for "Segoe UI Light").
+    pub fn family_name(&self) -> Option<&str> {
+        self.family_name.as_deref()
     }
 
     /// Issue #329 — the face's line metrics under Word's (Windows) rule,
@@ -537,7 +548,6 @@ impl LoadedFont {
 /// records are kept when they are plain ASCII. Typographic family first,
 /// duplicates (the same name in several platform records) dropped.
 fn name_table_families(face: &rustybuzz::Face<'_>) -> Vec<String> {
-    use rustybuzz::ttf_parser::PlatformId;
     use rustybuzz::ttf_parser::name_id::{FAMILY, TYPOGRAPHIC_FAMILY};
     let mut out: Vec<String> = Vec::new();
     for wanted in [TYPOGRAPHIC_FAMILY, FAMILY] {
@@ -545,22 +555,7 @@ fn name_table_families(face: &rustybuzz::Face<'_>) -> Vec<String> {
             if name.name_id != wanted {
                 continue;
             }
-            let decoded = match name.platform_id {
-                PlatformId::Unicode | PlatformId::Windows => {
-                    let units: Vec<u16> = name
-                        .name
-                        .chunks_exact(2)
-                        .map(|b| u16::from_be_bytes([b[0], b[1]]))
-                        .collect();
-                    String::from_utf16(&units).ok()
-                }
-                PlatformId::Macintosh if name.name.is_ascii() => {
-                    Some(String::from_utf8_lossy(name.name).into_owned())
-                }
-                _ => None,
-            };
-            if let Some(n) = decoded.map(|n| n.trim().to_string())
-                && !n.is_empty()
+            if let Some(n) = decoded_name(&name)
                 && !out.iter().any(|o| family_key(o) == family_key(&n))
             {
                 out.push(n);
@@ -568,6 +563,50 @@ fn name_table_families(face: &rustybuzz::Face<'_>) -> Vec<String> {
         }
     }
     out
+}
+
+/// The text of a `name` record; `None` for a blank one and for an encoding
+/// that is not read.
+fn decoded_name(name: &rustybuzz::ttf_parser::name::Name<'_>) -> Option<String> {
+    use rustybuzz::ttf_parser::PlatformId;
+    let text = match name.platform_id {
+        PlatformId::Unicode | PlatformId::Windows => {
+            let units: Vec<u16> = name
+                .name
+                .chunks_exact(2)
+                .map(|b| u16::from_be_bytes([b[0], b[1]]))
+                .collect();
+            String::from_utf16(&units).ok()?
+        }
+        PlatformId::Macintosh if name.name.is_ascii() => {
+            String::from_utf8_lossy(name.name).into_owned()
+        }
+        _ => return None,
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// [`LoadedFont::family_name`]: the legacy family's record in English (a face
+/// may name itself in its own language too), else its first one.
+fn listed_family(face: &rustybuzz::Face<'_>) -> Option<String> {
+    use rustybuzz::ttf_parser::PlatformId;
+    use rustybuzz::ttf_parser::name_id::FAMILY;
+    let mut first = None;
+    for name in face.names() {
+        if name.name_id != FAMILY {
+            continue;
+        }
+        let Some(text) = decoded_name(&name) else {
+            continue;
+        };
+        /* The low ten bits of a Windows language id are the language. */
+        if name.platform_id == PlatformId::Windows && name.language_id & 0x3ff == 0x009 {
+            return Some(text);
+        }
+        first.get_or_insert(text);
+    }
+    first
 }
 
 /// Issue #329 — how [`FontStack::resolve_family`] matched a requested

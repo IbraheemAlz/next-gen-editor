@@ -43,6 +43,14 @@ paths:
 - **Two colours lie behind text (#1026):** `SpanStyle::highlight` (`<w:highlight>`) over `bg_color` (`<w:shd>`), each with a
   "none" (`NO_COLOR`) that switches off what a style gives. Painters, clipboard and exports read `shading()`; a tool sets
   both through `with_color_behind` (Word's 16 colours are a highlight, any other a shading).
+- **A font is ONE family, however it is named (#430).** What a command names (an id from the font list, a name) becomes a
+  family in `Engine::picked_family`: a loaded face says its own name, `FontFamily::from_id` reads any other text (the
+  spelling of the substitution table, else as it stands). The family's id is the slug of its name, before and after a
+  save; the shell is answered with the id the face is LOADED under (`Engine::shell_font_id`), so the font list shows the
+  entry that was picked. Never store or compare the id a host sent, never build a name from an id beside these.
+- **What a selection does not agree on is one walk, `mixed_look.rs`.** `attrs_mixed` compares what each run SHOWS (the
+  toolbar), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a write to a slot reaches them all, so
+  the Font dialog leaves such a value empty and sends it only when the user says one (`fontSlots.ts`).
 - **Toggle properties (#913, ECMA-376 §17.7.3):** bold, italic, strike, capitals, hidden and their complex-script twins said by a
   table style, a paragraph style and a character style toggle each other (`char_styles::over_level_below`); an explicit off in a
   style leaves the value below, one `basedOn` chain does not toggle itself, docDefaults' on stays, the run's own is absolute.

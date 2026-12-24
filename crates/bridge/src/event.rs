@@ -2183,6 +2183,23 @@ pub struct BridgeSlotFormat {
     pub font_size: f32,
     pub bold: bool,
     pub italic: bool,
+    /// Issue #430 — what the selected text does not agree on in this slot;
+    /// absent when it agrees on everything, and for a caret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub mixed: Option<BridgeSlotMixed>,
+}
+
+/// Issue #430 — the values of one script slot that differ within the
+/// selection. Unlike [`AttrsMixed`], which reads each run in the set its text
+/// SHOWS, this reads the slot of every run: it is what a write to the slot
+/// (the Font dialog's section for it) replaces.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BridgeSlotMixed {
+    pub font_family: bool,
+    pub font_size: bool,
+    pub bold: bool,
+    pub italic: bool,
 }
 
 /// Issue #420 — [`BridgeSlotFormat`] per script slot.

@@ -198,7 +198,9 @@ pub enum JournalForm {
     /// worker asks the engine right after the reply (the reply goes out
     /// first, D2.8). The resolved form replays without layout:
     /// `RestoreSelection` is [`Self::AsSent`], and a band entry that
-    /// carries its `slot` reads no layout.
+    /// carries its `slot` reads no layout. What a command reads off the
+    /// loaded fonts (a drop cap's size, issue #430: a font's name) is
+    /// resolved the same way.
     Resolved,
 }
 
@@ -542,7 +544,9 @@ command_meta! {
     CloseDocument { .. } => M::EDIT.new_document().exits_story() ; (),
     DeleteRange { .. } => M::EDIT.body_only().protection(P::Text) ; (),
     ReplaceRange { .. } => M::EDIT.body_only().protection(P::Text) ; (text: T::Body),
-    ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (attrs: T::Nested),
+    // Issue #430 — a font picked by the id a host loaded it under is
+    // journalled with its name, which only the loaded font knows.
+    ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting).journal_resolved() ; (attrs: T::Nested),
     ToggleFormatting { .. } => M::FORMAT.protection(P::Formatting) ; (),
     SplitParagraph { .. } => M::EDIT.protection(P::Text).inserts() ; (),
     // Issue #396 — stable paragraph ids do not exist yet; Backspace/Delete
@@ -686,7 +690,8 @@ command_meta! {
     ApplyStyle { .. } => M::FORMAT ; (style_id: T::Line),
     ResolveComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (),
     ReplyToComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (text: T::Body, author: T::Line),
-    ModifyStyle { .. } => M::FORMAT ; (style_id: T::Line, properties: T::Nested),
+    // Issue #430 — as ApplyFormatting.
+    ModifyStyle { .. } => M::FORMAT.journal_resolved() ; (style_id: T::Line, properties: T::Nested),
     // Issue #472 - font setup, classified like LoadFont (replay needs it;
     // the shell also re-sends it after every boot / recovery).
     SetFontPriority { .. } => M::VIEW ; (priorities: T::Exempt("font registry ids, looked up and never stored")),
@@ -1313,6 +1318,7 @@ mod tests {
         assert_eq!(
             resolved,
             [
+                K::ApplyFormatting,
                 K::MoveCaret,
                 K::PlaceCaretAtPoint,
                 K::ExtendSelectionToPoint,
@@ -1321,6 +1327,7 @@ mod tests {
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
                 K::SetDropCap,
+                K::ModifyStyle,
                 K::SelectUnitsInPage,
                 K::DistributeTable,
                 K::AutoFitTable,
@@ -1337,10 +1344,13 @@ mod tests {
         for k in &resolved {
             let m = k.meta();
             /* Issues #864 / #1050 — these carry what they read off the
-            layout; issue #47 — a decision the change it was about. */
+            layout; issue #47 — a decision the change it was about; issue
+            #430 — the name of the font they pick. */
             let carries = matches!(
                 k,
-                K::DistributeTable
+                K::ApplyFormatting
+                    | K::ModifyStyle
+                    | K::DistributeTable
                     | K::AutoFitTable
                     | K::InsertPageNumbers
                     | K::ResolveSelectedChanges

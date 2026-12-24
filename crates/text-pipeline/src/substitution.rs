@@ -213,13 +213,36 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
 /// `"times-new-roman"` and `" 'TIMES_NEW  ROMAN' "` all key as
 /// `times-new-roman`. Empty for a blank name.
 pub fn family_key(name: &str) -> String {
-    let trimmed = name.trim().trim_matches(['"', '\'']).trim();
-    trimmed
-        .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
-        .filter(|w| !w.is_empty())
+    family_words(name)
         .map(str::to_ascii_lowercase)
         .collect::<Vec<_>>()
         .join("-")
+}
+
+/// The words two spellings of one family share.
+fn family_words(name: &str) -> impl Iterator<Item = &str> {
+    name.trim()
+        .trim_matches(['"', '\''])
+        .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
+        .filter(|w| !w.is_empty())
+}
+
+/// Issue #430 — whether `a` and `b` have one [`family_key`], without making
+/// either. A blank name is no family.
+pub fn same_family(a: &str, b: &str) -> bool {
+    let (mut a, mut b) = (family_words(a).peekable(), family_words(b));
+    a.peek().is_some()
+        && a.all(|w| b.next().is_some_and(|v| v.eq_ignore_ascii_case(w)))
+        && b.next().is_none()
+}
+
+/// Issue #430 — `family` as the font itself spells it, when the table knows
+/// it: "Segoe UI" for `segoe-ui`, which no rule for capitals finds.
+pub fn known_spelling(family: &str) -> Option<&'static str> {
+    SUBSTITUTIONS
+        .iter()
+        .map(|row| row.family)
+        .find(|name| same_family(name, family))
 }
 
 /// The [`SUBSTITUTIONS`] row for `family` (any spelling — see
@@ -245,6 +268,29 @@ mod tests {
         assert_eq!(family_key(" 'TIMES_NEW  ROMAN' "), "times-new-roman");
         assert_eq!(family_key("\"Calibri\""), "calibri");
         assert_eq!(family_key("   "), "");
+    }
+
+    /// Issue #430 — two spellings are one family exactly when their keys are.
+    #[test]
+    fn same_family_is_an_equal_key() {
+        let names = [
+            "Times New Roman",
+            " 'TIMES_NEW  ROMAN' ",
+            "times-new-roman",
+            "Times New Roman PS",
+            "Times",
+            "\"Calibri\"",
+            "",
+            " ",
+        ];
+        for a in names {
+            for b in names {
+                let equal = family_key(a) == family_key(b) && !family_key(a).is_empty();
+                assert_eq!(same_family(a, b), equal, "{a:?} / {b:?}");
+            }
+        }
+        assert_eq!(known_spelling("segoe-ui"), Some("Segoe UI"));
+        assert_eq!(known_spelling("hp-simplified"), None);
     }
 
     #[test]

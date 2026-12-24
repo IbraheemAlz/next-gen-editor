@@ -175,6 +175,8 @@ pub fn run_theme_fonts_roundtrip() -> Result<()> {
 ///    the theme's Arial.
 /// c. A both-slot pick (the ribbon) writes all three names.
 /// d. The zero-edit save is still byte-identical.
+/// e. Issue #430 — a font is one family however it was picked: by its name,
+///    by the id a font list shows it under, or read back from the saved file.
 pub fn run_unregistered_family_roundtrip() -> Result<()> {
     const NAME: &str = "Sakkal Majalla";
     let fixture = theme_word_default_docx();
@@ -249,8 +251,34 @@ pub fn run_unregistered_family_roundtrip() -> Result<()> {
     if extract_doc_xml(&saved)? != extract_doc_xml(&fixture)? {
         bail!("step 47d: zero-edit save drifted");
     }
+    for picked in [
+        "HP Simplified",
+        "hp-simplified",
+        "Segoe UI",
+        "segoe-ui",
+        "Amiri",
+        "amiri",
+    ] {
+        let family = engine::FontFamily::from_id(picked);
+        let patch = SpanStyle {
+            font_family: family.clone(),
+            ..Default::default()
+        };
+        let edited = doc.apply_style(at(1, 0), at(1, body_len), patch.with_cs_twins());
+        let bytes = write_docx(&archive, &edited).with_context(|| format!("47e {picked}"))?;
+        let back = read_docx(&bytes).with_context(|| format!("47e {picked}: reread"))?;
+        let run = back.document.nth_paragraph(1).context("paragraph 1")?;
+        let style = run.style_at(0);
+        if family.is_none() || style.font_family != family || style.font_family_cs != family {
+            bail!(
+                "step 47e: {picked:?} was picked as {family:?} and reads back as {:?} / {:?}",
+                style.font_family,
+                style.font_family_cs
+            );
+        }
+    }
     println!(
-        "[roundtrip] step 47 OK — an unregistered family ({NAME}) claims exactly the picked slot (cs-only → w:cs, Latin-only → w:ascii/w:hAnsi, both → all three; Custom and raw alike); zero-edit identity holds"
+        "[roundtrip] step 47 OK — an unregistered family ({NAME}) claims exactly the picked slot (cs-only → w:cs, Latin-only → w:ascii/w:hAnsi, both → all three; Custom and raw alike); zero-edit identity holds; a picked font reads back as the same family"
     );
     Ok(())
 }
