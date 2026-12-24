@@ -326,3 +326,48 @@ fn a_replayed_open_with_its_password_restores_the_document() {
     assert_eq!(e.file_password.state(), FilePasswordState::None);
     assert_eq!(text(&e), "");
 }
+
+/// Issue #582 - an old `.doc` opens with its password too, and the `.docx` it
+/// is saved as has the same one.
+#[test]
+fn an_old_doc_with_a_password_becomes_a_docx_with_it() {
+    use format_doc::test_builder::protect::{Protection, Scheme};
+    use format_doc::test_builder::{DocSpec, Para, build};
+    for scheme in [Scheme::Xor, Scheme::Rc4, Scheme::CryptoApi(128)] {
+        let doc = build(&DocSpec {
+            password: Some(Protection::new(scheme, "Pass 97")),
+            ..DocSpec::new(vec![Para::plain("The figures of 2003")])
+        });
+        let mut e = opened();
+        for (password, kind) in [
+            (None, ErrorKind::EncryptedDocument),
+            (Some("pass 97"), ErrorKind::WrongPassword),
+        ] {
+            let evt = open(&mut e, doc.clone(), password);
+            assert_eq!(kind_of(&evt), Some(kind), "{evt:?}");
+            assert!(!format!("{evt:?}").contains("pass 97"), "{evt:?}");
+            assert!(text(&e).contains(ENCRYPTED_FIXTURE_TEXT));
+            assert!(open_ok(save(&mut e), "pass"), "the open one keeps its own");
+        }
+        let evt = open(&mut e, doc, Some("Pass 97"));
+        assert!(matches!(evt, Event::DocumentLoaded { .. }), "{evt:?}");
+        assert_eq!(text(&e), "The figures of 2003");
+        assert_eq!(e.file_password.state(), FilePasswordState::Set);
+
+        let file = save(&mut e);
+        assert_eq!(
+            format_docx::sniff_compound_file(&file),
+            Some(format_docx::CompoundFileKind::EncryptedPackage)
+        );
+        let mut b = engine();
+        open(&mut b, file, Some("Pass 97"));
+        assert_eq!(text(&b), text(&e));
+    }
+
+    /* A password for a `.doc` that has none is nothing to keep. */
+    let mut e = opened();
+    let plain = build(&DocSpec::new(vec![Para::plain("open")]));
+    open(&mut e, plain, Some("any"));
+    assert_eq!(text(&e), "open");
+    assert!(is_zip(&save(&mut e)));
+}

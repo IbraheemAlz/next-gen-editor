@@ -6,8 +6,8 @@
 //! Layout of what [`build`] writes (every field per [MS-DOC]):
 //!
 //! - **`WordDocument` stream** — the FIB at byte 0 (`FibBase`: `wIdent`
-//!   0xA5EC, `nFib` 0x00C1, the `fWhichTblStm` / `fComplex` /
-//!   `fEncrypted` flags; `csw` 14 + `FibRgW97` zeros; `cslw` 22 +
+//!   0xA5EC, `nFib` 0x00C1, the `fWhichTblStm` / `fComplex`
+//!   flags; `csw` 14 + `FibRgW97` zeros; `cslw` 22 +
 //!   `FibRgLw97` with `cbMac` and `ccpText`; `cbRgFcLcb` 0x5D + the
 //!   `FibRgFcLcb97` pairs of the structures below; `cswNew` 0), the text
 //!   from byte 1024 piece by piece in the requested physical order (a
@@ -38,16 +38,20 @@
 //! the order of [MS-DOC] 2.3: footnotes, headers, comments, endnotes, text
 //! boxes, header text boxes, and one more paragraph mark. A spec that uses
 //! none of it, nor the document properties, is written as it always was, byte
-//! for byte: the fuzz corpus holds such files. With [`DocSpec::n_fib`] of a
+//! for byte: the fuzz corpus holds such files. A password to open
+//! ([`protect`], issue #582) puts the encryption header in front of the table
+//! stream and encrypts the three streams last. With [`DocSpec::n_fib`] of a
 //! later Word the FIB has 0x88 pairs and an `nFibNew`, and the text starts at
 //! byte 2048.
 
 pub mod art;
 pub mod changes;
 pub mod lists;
+pub mod protect;
 pub mod stories;
 
 use crate::cp1252;
+use protect::Protection;
 use stories::{BookmarkSpec, CommentSpec, NoteSpec};
 
 /// One run of text and the CHPX grpprl that formats it.
@@ -186,8 +190,8 @@ pub struct DocSpec {
     pub data: Vec<u8>,
     /// `FibBase.fComplex`.
     pub fast_saved: bool,
-    /// `FibBase.fEncrypted` (nothing is actually encrypted).
-    pub encrypted: bool,
+    /// The password to open.
+    pub password: Option<Protection>,
     /// Store the table as `1Table` (`fWhichTblStm` = 1), else `0Table`.
     pub one_table: bool,
     /// The style sheet (`fcStshf`); `None` writes none.
@@ -236,7 +240,7 @@ impl DocSpec {
             sections: Vec::new(),
             data: Vec::new(),
             fast_saved: false,
-            encrypted: false,
+            password: None,
             one_table: true,
             styles: None,
             fonts: Vec::new(),
@@ -1297,7 +1301,9 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
     }
 
     /* The table stream. */
-    let mut table = Vec::new();
+    let sealed = spec.password.as_ref().map(Protection::seal);
+    let mut table = sealed.as_ref().map_or(Vec::new(), |s| s.header.clone());
+    let clx_at = table.len();
     for g in &spec.prcs {
         table.push(0x01);
         table.extend_from_slice(&(g.len() as u16).to_le_bytes());
@@ -1319,7 +1325,7 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
     table.push(0x02);
     table.extend_from_slice(&(plc_pcd.len() as u32).to_le_bytes());
     table.extend_from_slice(&plc_pcd);
-    let clx = (0u32, table.len() as u32);
+    let clx = (clx_at as u32, (table.len() - clx_at) as u32);
     let place = |table: &mut Vec<u8>, bytes: &[u8]| -> (u32, u32) {
         align(table, 2);
         let at = table.len() as u32;
@@ -1427,8 +1433,9 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
     if spec.fast_saved {
         flags |= 0x0004;
     }
-    if spec.encrypted {
-        flags |= 0x0100;
+    if let Some(sealed) = &sealed {
+        flags |= sealed.flags;
+        put_u32(&mut word, 0x0E, sealed.l_key);
     }
     put_u16(&mut word, 0x0A, flags);
     put_u16(&mut word, 0x0C, 0x00BF); // nFibBack
@@ -1459,6 +1466,9 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
         put_u16(&mut word, 0x9A + 8 * pairs, 2);
         put_u16(&mut word, 0x9A + 8 * pairs + 2, spec.n_fib);
     }
+    if let Some(sealed) = &sealed {
+        sealed.turn(&mut word, &mut table);
+    }
     (word, table)
 }
 
@@ -1467,8 +1477,12 @@ pub fn build(spec: &DocSpec) -> Vec<u8> {
     let (word, table) = streams(spec);
     let table_name = if spec.one_table { "1Table" } else { "0Table" };
     let mut entries: Vec<(&str, &[u8])> = vec![("WordDocument", &word), (table_name, &table)];
-    if !spec.data.is_empty() {
-        entries.push(("Data", &spec.data));
+    let mut data = spec.data.clone();
+    if let Some(password) = &spec.password {
+        password.seal().cipher.apply(&mut data, 0);
+    }
+    if !data.is_empty() {
+        entries.push(("Data", &data));
     }
     format_docx::opc::cfb::test_writer::build(&entries)
 }

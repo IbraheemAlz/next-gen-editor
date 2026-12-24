@@ -12,6 +12,8 @@
 //!
 //! # From the file to the tree
 //!
+//! A document with a password is decrypted first, stream by stream ([`crypt`]).
+//!
 //! The text of the whole document is one sequence of characters, cut into
 //! pieces that lie anywhere in the file ([`piece`]); the main text comes
 //! first, then the footnotes, the headers and footers, the comments, the
@@ -53,6 +55,7 @@ mod borders;
 mod bounds_tests;
 mod budget;
 mod cp1252;
+mod crypt;
 #[cfg(test)]
 mod describe;
 mod dop;
@@ -118,6 +121,9 @@ pub struct DocImport {
     pub has_page_setup: bool,
     /// What the importer left out, in [`LegacyContent`] order.
     pub not_imported: Vec<NotImported>,
+    /// The document had a password to open, the one it was read with (issue
+    /// #582).
+    pub had_password: bool,
 }
 
 /// `true` when `bytes` are an OLE compound file that is NOT an
@@ -158,13 +164,25 @@ struct Streams {
 
 /// Import a Word 97-2003 binary document.
 pub fn read_doc(bytes: &[u8]) -> Result<DocImport, DocError> {
+    read_doc_with_password(bytes, None)
+}
+
+/// Issue #582 — [`read_doc`] that also opens a document with a password. One is
+/// [`DocError::Encrypted`] without it and [`DocError::WrongPassword`] with
+/// another; a document that has none does not look at `password`.
+pub fn read_doc_with_password(bytes: &[u8], password: Option<&str>) -> Result<DocImport, DocError> {
     let cf = CompoundFile::parse(bytes).map_err(|e| container(None, e))?;
     let word = stream(&cf, "WordDocument")?.ok_or(DocError::NotWordDocument)?;
-    let fib = fib::Fib::parse(&word)?;
+    let base = fib::Base::parse(&word)?;
+    let password = match (base.encrypted, password) {
+        (false, _) => None,
+        (true, None) => return Err(DocError::Encrypted),
+        (true, password) => password,
+    };
 
     /* The FIB names the table stream; a writer that set the wrong bit is
     tolerated by falling back to the other one. */
-    let (named, other) = if fib.which_tbl_stm {
+    let (named, other) = if base.which_tbl_stm {
         ("1Table", "0Table")
     } else {
         ("0Table", "1Table")
@@ -184,13 +202,19 @@ pub fn read_doc(bytes: &[u8]) -> Result<DocImport, DocError> {
     /* The Data stream holds the pictures, and the properties a PAPX keeps
     out of its page (sprmPHugePapx). */
     let data = stream(&cf, "Data")?.unwrap_or_default();
-    let streams = Streams {
+    let mut streams = Streams {
         word,
         table,
         table_name,
         data,
     };
-    read_streams(&fib, &streams)
+    if let Some(password) = password {
+        crypt::decrypt(&base, password, &mut streams).map_err(|e| e.in_table_stream(table_name))?;
+    }
+    let fib = fib::Fib::parse(&streams.word)?;
+    let mut import = read_streams(&fib, &streams)?;
+    import.had_password = password.is_some();
+    Ok(import)
 }
 
 fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError> {
@@ -307,5 +331,6 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
         document,
         has_page_setup,
         not_imported,
+        had_password: false,
     })
 }

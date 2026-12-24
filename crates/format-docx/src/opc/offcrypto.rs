@@ -96,7 +96,7 @@ impl HashAlg {
     }
 
     /// `H(parts[0] ‖ parts[1] ‖ …)`.
-    pub(super) fn digest(self, parts: &[&[u8]]) -> Vec<u8> {
+    pub fn digest(self, parts: &[&[u8]]) -> Vec<u8> {
         fn run<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
             let mut d = D::new();
             for p in parts {

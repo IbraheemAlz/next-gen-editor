@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect, type Page } from '@playwright/test';
 import { answerBoxes, asked, onDisk, textOnDisk, useDisk, written } from './helpers/disk';
+import { buildDoc } from './helpers/doc';
 import { documentXml, storedDocx } from './helpers/docx';
 import { boot, documentText, settle } from './helpers/editor';
 import { bootWithoutSnapshots, crash, eventLog } from './helpers/event-log';
 import { replyTo } from './helpers/replies';
 
-/* Issues #445 / #446 - a file with a password keeps it: what is saved is
+/* Issues #445 / #446 / #582 - a file with a password keeps it: what is saved is
  * encrypted again, in the file it came from, and a crash changes nothing about
  * that. "Encrypt with password" gives a document one, another one or none.
  * Everything goes through the menu and the keyboard.
@@ -83,6 +84,41 @@ test('a file opened with a password is saved into itself, with that password', a
     await page.keyboard.press('Enter');
     await expect(asksForPassword(page)).toBeHidden();
     await expect.poll(() => documentText(page)).toBe(`One. ${TEXT}`);
+});
+
+test('an old .doc with a password opens with it, and the .docx it becomes has it too', async ({
+    page,
+}) => {
+    /* Longer than one 512-byte block of the cipher. */
+    const lines = Array.from({ length: 12 }, (_, i) => `Figures of the year ${1997 + i}, أرقام`);
+    const paras = lines.map((text) => ({ runs: [{ text }] }));
+    const file = buildDoc(paras, undefined, undefined, 'Año 97');
+    expect(Buffer.from(file).includes(Buffer.from('Figures', 'utf16le'))).toBe(false);
+    await useDisk(page, { 'Old.doc': Buffer.from(file) });
+    await boot(page);
+    const before = await documentText(page);
+    await answerBoxes(page, 'Old.doc', 'Old.docx');
+    await fileMenu(page, /^Open/);
+    await expect(asksForPassword(page)).toContainText('Old.doc');
+    await asksForPassword(page).getByLabel('Document password').fill('año 97');
+    await page.keyboard.press('Enter');
+    await expect(asksForPassword(page).getByRole('alert')).toContainText('incorrect');
+    expect(await documentText(page), 'the document that was open stays').toBe(before);
+    await asksForPassword(page).getByLabel('Document password').fill('Año 97');
+    await replyTo(page, ['OPEN_DOCUMENT'], () => page.keyboard.press('Enter'));
+    await expect(asksForPassword(page)).toBeHidden();
+    await settle(page);
+    expect(await documentText(page)).toBe(lines.join('\n'));
+
+    await type(page, 'New. ');
+    await save(page);
+    await expect(says(page)).toHaveText('Saved “Old.docx”.');
+    await expectEncrypted(page, 'Old.docx', 'Figures');
+    expect(await onDisk(page, 'Old.doc')).toEqual(Buffer.from(file));
+    await fileMenu(page, /^New/);
+    await expect.poll(() => documentText(page)).toBe('');
+    await open(page, 'Old.docx', 'Año 97');
+    expect(await documentText(page)).toBe(`New. ${lines.join('\n')}`);
 });
 
 test('the next document has no password', async ({ page }) => {

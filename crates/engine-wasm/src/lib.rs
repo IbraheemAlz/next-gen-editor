@@ -24188,7 +24188,8 @@ impl Engine {
     /// name says so: `x.doc` → `x.docx`). What the importer does not model
     /// yet rides `DocumentLoaded.warnings` as `LegacyContentNotImported`;
     /// a refusal goes through `open_error::doc_open_error_event` and
-    /// changes nothing (issue #341).
+    /// changes nothing (issue #341). The `.docx` keeps the password of a
+    /// document that had one (issue #582).
     fn load_doc_bytes(
         &mut self,
         bytes: &[u8],
@@ -24196,13 +24197,14 @@ impl Engine {
         defaults: Option<DocumentDefaults>,
         limits: Option<bridge::PackageLimitsOverride>,
         new_name: Option<String>,
+        password: Option<&str>,
     ) -> Event {
         /* A compound file is read in place (nothing inflates): the file
         itself is bounded like one package part. */
         if let Some(refused) = text_file_over_limits(bytes.len(), limits) {
             return refused;
         }
-        let import = match format_doc::read_doc(bytes) {
+        let import = match format_doc::read_doc_with_password(bytes, password) {
             Ok(import) => import,
             Err(e) => return open_error::doc_open_error_event(origin, &e),
         };
@@ -24210,13 +24212,15 @@ impl Engine {
         self.exit_story_to_body();
         self.document_name = new_name.map(|n| docx_name_for_legacy(&n));
         let warnings = read_report::legacy_not_imported_warnings(&import.not_imported);
-        self.open_built_document(
+        let opened = self.open_built_document(
             import.document,
             defaults,
             !import.has_page_setup,
             false,
             warnings,
-        )
+        );
+        self.file_password = file_password::FilePassword::of_opened(password, import.had_password);
+        opened
     }
 
     /// Issue #338 — `Command::CloseDocument` (File > New and File >
@@ -24278,7 +24282,7 @@ impl Engine {
     /// `Event::Error { kind: PackageTooLarge }`; the open document, the
     /// undo stack and every per-document cache stay untouched.
     ///
-    /// Issue #345 — `password` opens an encrypted (MS-OFFCRYPTO) package;
+    /// Issues #345 / #582 — `password` opens an encrypted package or `.doc`;
     /// without it one answers `kind: EncryptedDocument` (also for a scheme
     /// the reader does not decrypt), a wrong one `kind: WrongPassword`. The
     /// document keeps it for its saves ([`file_password`]).
@@ -24295,11 +24299,9 @@ impl Engine {
         (`D0 CF 11 E0 A1 B1 1A E1`) that is not an MS-OFFCRYPTO encrypted
         OOXML package is a legacy binary document — the `.doc` importer
         reads it (and names an `.xls` / Word 95 file for what it is);
-        a ZIP (or anything else) goes to the `.docx` reader as before. A
-        password is ignored for a `.doc` (an encrypted one is refused as
-        `EncryptedDocument`: decryption is not implemented). */
+        a ZIP (or anything else) goes to the `.docx` reader as before. */
         if format_doc::is_legacy_compound_file(bytes) {
-            return self.load_doc_bytes(bytes, origin, defaults, limits, new_name);
+            return self.load_doc_bytes(bytes, origin, defaults, limits, new_name, password);
         }
         let (default_page_size, widow_control_default) = host_defaults(defaults);
         let limits = package_limits(limits);

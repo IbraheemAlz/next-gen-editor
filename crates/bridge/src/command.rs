@@ -220,11 +220,11 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         limits: Option<PackageLimitsOverride>,
-        /// Issue #345 — the password of an encrypted (MS-OFFCRYPTO agile or
-        /// standard) `.docx`. Without one an encrypted package answers
-        /// `Event::Error { kind: EncryptedDocument }`; a wrong one `kind:
-        /// WrongPassword`. Ignored for a plain package and the text
-        /// formats. Additive (`None` = the pre-#345 shape) and NEVER
+        /// Issue #345 — the password of an encrypted `.docx` (MS-OFFCRYPTO
+        /// agile or standard) or `.doc` (issue #582). Without one such a file
+        /// answers `Event::Error { kind: EncryptedDocument }`; a wrong one
+        /// `kind: WrongPassword`. Ignored for a file without a password and
+        /// the text formats. Additive (`None` = the pre-#345 shape) and NEVER
         /// journaled: the worker strips it before the command reaches the
         /// event log. A later save writes the file with it again (issue
         /// #445, [`crate::Event::DocumentPassword`]).

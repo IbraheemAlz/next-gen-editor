@@ -39,9 +39,9 @@
  *     with `html` / `plain_text`. Sprint 9 wired the engine
  *     serializers (`crates/format-html` + `DocumentTree::to_plain_text`).
  *
- * Issue #345 — an encrypted (password-protected) `.docx` picked here
- * answers `ERROR { kind: 'EncryptedDocument' }`; the menu then asks for
- * the password in a dialog and re-opens the file with it
+ * Issue #345 — an encrypted (password-protected) file picked here, an old
+ * `.doc` too (issue #582), answers `ERROR { kind: 'EncryptedDocument' }`; the
+ * menu then asks for the password in a dialog and re-opens the file with it
  * (`openDocument(…, { password })`), saying so on a wrong one. The
  * document keeps it: every save is encrypted with it (issue #445). "Encrypt
  * with password" sets, changes and removes it. The browser's storage never

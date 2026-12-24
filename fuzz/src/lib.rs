@@ -74,9 +74,10 @@ pub fn run_doc_reader(data: &[u8]) {
     }
 }
 
-/// [`run_doc_reader`]'s invariants over one file `bytes`.
+/// [`run_doc_reader`]'s invariants over one file `bytes`, opened with the
+/// password the generator gives a protected one (issue #582).
 pub fn check_doc_import(bytes: &[u8]) {
-    let import = match format_doc::read_doc(bytes) {
+    let import = match format_doc::read_doc_with_password(bytes, Some(doc_gen::PASSWORD)) {
         Ok(import) => import,
         Err(e) => {
             /* The message is shown verbatim: it must render. */
@@ -1538,7 +1539,8 @@ mod tests {
                 .collect();
             if let Some(bytes) = doc_gen::spliced(&data) {
                 check_doc_import(&bytes);
-                imported += usize::from(format_doc::read_doc(&bytes).is_ok());
+                let read = format_doc::read_doc_with_password(&bytes, Some(doc_gen::PASSWORD));
+                imported += usize::from(read.is_ok());
             }
         }
         assert!(imported * 5 >= N, "only {imported} of {N} splices imported");
@@ -1557,8 +1559,8 @@ mod tests {
                 committed == bytes,
                 "{name} is stale — run examples/regen-seeds"
             );
-            let import =
-                format_doc::read_doc(&bytes).unwrap_or_else(|e| panic!("{name} must import: {e}"));
+            let import = format_doc::read_doc_with_password(&bytes, Some(doc_gen::PASSWORD))
+                .unwrap_or_else(|e| panic!("{name} must import: {e}"));
             assert!(import.document.paragraph_count() >= 1, "{name}");
             run_doc_reader(&bytes);
         }

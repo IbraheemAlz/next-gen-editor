@@ -996,8 +996,8 @@ export interface EditorCommands {
      *  (`useDocumentDefaults()`), and omitted there too, the wire field is
      *  left out entirely — `format_docx::read_docx`'s unchanged A4 /
      *  widow-control-ON behaviour. */
-    /** Issue #345 — `opts.password` opens an encrypted (MS-OFFCRYPTO)
-     *  `.docx`: without it such a file answers `ERROR { kind:
+    /** Issues #345 / #582 — `opts.password` opens an encrypted `.docx` or
+     *  `.doc`: without it such a file answers `ERROR { kind:
      *  'EncryptedDocument' }`, with a wrong one `kind: 'WrongPassword'`.
      *  `bytes` is TRANSFERRED to the worker — keep the source (`File`) to
      *  retry with a password. A save writes the file with it again (#445). */
