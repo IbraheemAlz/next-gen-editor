@@ -112,7 +112,8 @@ fn add_objects<'a>(objects: &'a [Object<'a>], entries: &mut Vec<Entry<'a>>) -> u
     let mut ids: Vec<(&str, u32)> = Vec::with_capacity(objects.len());
     for object in objects {
         let id = entries.len() as u32;
-        ids.push((object.name(), id));
+        let at = ids.partition_point(|(name, _)| name_order(name, object.name()).is_lt());
+        ids.insert(at, (object.name(), id));
         match object {
             Object::Stream(name, data) => entries.push(Entry::new(name, 2, data)),
             Object::Storage(name, children) => {
@@ -121,7 +122,6 @@ fn add_objects<'a>(objects: &'a [Object<'a>], entries: &mut Vec<Entry<'a>>) -> u
             }
         }
     }
-    ids.sort_by(|a, b| name_order(a.0, b.0));
     let ids: Vec<u32> = ids.into_iter().map(|(_, id)| id).collect();
     balance(&ids, entries)
 }
