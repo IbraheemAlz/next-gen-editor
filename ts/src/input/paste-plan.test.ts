@@ -1,7 +1,7 @@
 /* Issues #613 / #616 — the paste plan: which flavour of the clipboard a
  * paste inserts, and when a clipboard picture is refused instead. */
 import { describe, expect, it } from 'vitest';
-import { MAX_CLIPBOARD_MEDIA_BYTES } from '@nge/core/paste-notes';
+import { MAX_PICTURE_BYTES } from '@nge/core/picture-files';
 import {
     htmlCarriesPictureData,
     htmlVisibleText,
@@ -60,14 +60,21 @@ describe('planPaste (#613)', () => {
         expect(planPaste(flavours({ images }))).toEqual({ kind: 'image', index: 1 });
     });
 
-    it('refuses a picture over the clipboard budget or in another format (#616)', () => {
-        expect(planPaste(flavours({ images: [png(MAX_CLIPBOARD_MEDIA_BYTES + 1)] }))).toEqual({
+    it('takes every file copied in the file manager, one of a picture in two formats (#1179)', () => {
+        const named = (...names: string[]) =>
+            planPaste(flavours({ images: names.map((name) => ({ ...png(), name })) }));
+        expect(named('IMG_1.jpg', 'IMG_2.jpg')).toEqual({ kind: 'image-files' });
+        expect(named('IMG_1.jpg', 'IMG_1.png')).toEqual({ kind: 'image-files' });
+        expect(named('image.png', 'image.jpeg')).toEqual({ kind: 'image', index: 0 });
+        expect(named('IMG_1.jpg')).toEqual({ kind: 'image', index: 0 });
+    });
+
+    it('refuses a picture larger than the engine takes or in another format (#616)', () => {
+        expect(planPaste(flavours({ images: [png(MAX_PICTURE_BYTES + 1)] }))).toEqual({
             kind: 'refuse-image',
             reason: 'TOO_LARGE',
         });
-        expect(planPaste(flavours({ images: [png(MAX_CLIPBOARD_MEDIA_BYTES)] })).kind).toBe(
-            'image',
-        );
+        expect(planPaste(flavours({ images: [png(MAX_PICTURE_BYTES)] })).kind).toBe('image');
         expect(planPaste(flavours({ images: [{ type: 'image/tiff', size: 10 }] }))).toEqual({
             kind: 'refuse-image',
             reason: 'UNSUPPORTED_FORMAT',

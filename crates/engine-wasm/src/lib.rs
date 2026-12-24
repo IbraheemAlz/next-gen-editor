@@ -124,9 +124,6 @@ mod live_fields;
 /// Issue #964 — where a command that names no place acts.
 mod live_place;
 mod mark_selection;
-/// Issue #506 - which media blobs still need a decoded bitmap (content
-/// fingerprints, so a re-minted key is decoded again).
-mod media_registry;
 mod missing_glyphs;
 mod mixed_look;
 mod note_nav;
@@ -142,6 +139,8 @@ mod own_fonts_tests;
 mod page_facts;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
 mod page_marks;
+/// Issue #1179 — the bitmaps pictures are painted from.
+mod page_pictures;
 /// Issue #379 — the content-keyed table layout cache that survives
 /// between paints.
 mod paragraph_cache;
@@ -178,6 +177,8 @@ mod section_start;
 mod shape_insert;
 mod shape_layout;
 mod shape_look_commands;
+/// Issues #212 / #1150 — the pictures and the package beside a snapshot.
+mod snapshot_apart;
 /// Issue #138 — text around the objects of a header, a cell and a text box.
 mod story_wrap;
 mod text_box_fit;
@@ -570,12 +571,11 @@ struct EngineSnapshotV1 {
     /// written down ([`file_password`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     file_has_password: bool,
-}
-
-/// Issue #212 — the cached detached package (see `Engine::detached_package`).
-struct DetachedPackage {
-    package: Arc<engine::SourcePackage>,
-    key: String,
+    /// Issue #1150 — the pictures the documents name and the larger parts of
+    /// the package, by their names; empty where the caller keeps them
+    /// (`Command::Snapshot.detach_parts`). See `engine::snapshot_parts`.
+    #[serde(skip_serializing_if = "engine::snapshot_parts::Parts::is_empty")]
+    parts: engine::snapshot_parts::Parts,
 }
 
 impl EngineSnapshotV1 {
@@ -1652,11 +1652,18 @@ fn run_caret_extents(run: &layout::VisualRun, faces: &FaceMap) -> Option<(f32, f
 struct PageCanvas {
     ctx: OffscreenCanvasRenderingContext2d,
     painted: Option<(u64, render::scene::DisplayList)>,
+    /// Issue #1179 — a picture of the page has another bitmap now: it is
+    /// painted again, though the list is the same.
+    outdated: bool,
 }
 
 impl PageCanvas {
     fn new(ctx: OffscreenCanvasRenderingContext2d) -> Self {
-        Self { ctx, painted: None }
+        Self {
+            ctx,
+            painted: None,
+            outdated: false,
+        }
     }
 }
 
@@ -1727,13 +1734,11 @@ pub struct Engine {
     /// pattern as `layout_snapshot`, cleared at the same out-of-band
     /// chokepoint (`invalidate_layout_snapshot`).
     sections_memo: RefCell<Option<(u64, Vec<engine::Section>)>>,
-    /// Issue #212 — the source package last handed out by a detached
-    /// snapshot (`Command::Snapshot.detach_package`) and its content key,
-    /// so the 2–7 MB package is encoded and hashed once per document, not
-    /// once per snapshot. Keyed by `Arc` identity: the package is set at
-    /// open and shared (never mutated) by every undo entry. `RefCell`
-    /// because the snapshot handler borrows the engine immutably.
-    detached_package: RefCell<Option<DetachedPackage>>,
+    /// Issues #212 / #1150 — what stands beside a snapshot, the source package
+    /// and the pictures, with their content keys: each is encoded and hashed
+    /// once per document, not once per snapshot. `RefCell` because the snapshot
+    /// handler borrows the engine immutably.
+    detached_package: RefCell<Option<snapshot_apart::Apart>>,
     /// Phase 3 (#39) — the active content story. `Body` outside
     /// header/footer editing.
     active_story: StoryTarget,
@@ -1775,16 +1780,9 @@ pub struct Engine {
     /// delta — that one is a full `Replace`, so a fresh engine after crash
     /// recovery hands the mirror a clean rebuild.
     a11y_cache: Option<a11y_memory::A11yMemory>,
-    /// Phase 7 — decoded inline-image cache keyed by archive relationship
-    /// id. The TS shell decodes every `word/media/*` blob into an
-    /// `ImageBitmap` after the document loads and installs the result
-    /// here via the direct wasm method [`Engine::register_image`]. The
-    /// Canvas2D backend looks each painted inline image up here; a miss
-    /// falls back to a placeholder. Issue #506 - each entry remembers the
-    /// fingerprint of the bytes it was decoded from
-    /// (`media_registry::fingerprint`), so [`Engine::pending_media_entries`]
-    /// can tell a stale bitmap (a re-minted key) from a current one.
-    image_cache: HashMap<String, RegisteredImage>,
+    /// Phase 7 / issue #1179 — what the painter draws pictures from
+    /// ([`page_pictures`]); one without a bitmap is a grey box meanwhile.
+    image_cache: page_pictures::Bitmaps<web_sys::ImageBitmap>,
     /// Last `render_document` output dimensions, cached so the worker
     /// can post a synthetic `Painted` side-channel after every mutating
     /// command without re-rendering. The TS shell drives the CSS
@@ -2019,7 +2017,7 @@ fn assemble_engine(
         field_code_view: false,
         format_marks: Default::default(),
         a11y_cache: None,
-        image_cache: HashMap::new(),
+        image_cache: Default::default(),
         last_paint_dims: LastPaintDims::default(),
         lazy_layout: LazyLayoutState::default(),
         caret_affinity: CaretAffinity::default(),
@@ -2079,14 +2077,12 @@ impl Engine {
             .map_err(|e| JsValue::from_str(&format!("encode event: {e}")))
     }
 
-    /// Phase 7 — list every inline-image media blob the document carries,
-    /// keyed by media key (issue #188: the resolved target path for an
-    /// imported picture, the minted id for an inserted one — the same key
-    /// the display list's `DrawImage.media_key` names, issue #224). The TS
-    /// shell consumes this list once after `OpenDocx`, decodes each blob
-    /// into an `ImageBitmap` via the browser, and installs the result via
-    /// [`Engine::register_image`]. Returns an array of
-    /// `{ rel_id, mime, bytes }` objects.
+    /// Phase 7 — every picture file the document carries, keyed by media key
+    /// (issue #188: the resolved target path for an imported picture, the
+    /// minted id for an inserted one — the same key the display list's
+    /// `DrawImage.media_key` names, issue #224), as `{ rel_id, mime, bytes }`:
+    /// what the clipboard keeps of a copy (#837). What the pages paint is
+    /// decoded one at a time ([`Engine::wanted_pictures`]).
     pub fn media_entries(&self) -> Result<JsValue, JsValue> {
         let doc = self.undo.current();
         let entries: Vec<MediaEntryOut> = doc
@@ -2098,41 +2094,12 @@ impl Engine {
                 Some(MediaEntryOut {
                     rel_id,
                     mime,
-                    bytes,
+                    bytes: bytes.into_owned(),
                 })
             })
             .collect();
         serde_wasm_bindgen::to_value(&entries)
             .map_err(|e| JsValue::from_str(&format!("encode media entries: {e}")))
-    }
-
-    /// Issue #506 - the media blobs that still need a decoded bitmap:
-    /// nothing is cached under their key, or what is cached was decoded
-    /// from different bytes (a key the engine re-minted after an undone
-    /// insert). Same `{ rel_id, mime, bytes }` shape as
-    /// [`Engine::media_entries`] but only the pending ones, sorted by key -
-    /// an empty array on the common path, so the worker can ask after every
-    /// command that may have changed the document without copying a single
-    /// blob. The worker decodes each and hands it to
-    /// [`Engine::register_image`].
-    pub fn pending_media_entries(&self) -> Result<JsValue, JsValue> {
-        let doc = self.undo.current();
-        let pending = media_registry::pending_keys(&doc.media, |key| {
-            self.image_cache.get(key).map(|r| r.fingerprint)
-        });
-        let entries: Vec<MediaEntryOut> = pending
-            .into_iter()
-            .filter_map(|rel_id| {
-                let (mime, bytes) = foreign_pictures::browser_file(&doc.media, &rel_id)?;
-                Some(MediaEntryOut {
-                    rel_id,
-                    mime,
-                    bytes,
-                })
-            })
-            .collect();
-        serde_wasm_bindgen::to_value(&entries)
-            .map_err(|e| JsValue::from_str(&format!("encode pending media entries: {e}")))
     }
 
     /// Issue #85 — `Engine::snapshot()`: serialize the session (document
@@ -2164,29 +2131,6 @@ impl Engine {
         core::arch::wasm32::unreachable();
         #[cfg(not(target_arch = "wasm32"))]
         std::process::abort();
-    }
-
-    /// Phase 7 — install a decoded inline-image bitmap. Idempotent; later
-    /// registrations overwrite earlier ones (lets the worker re-decode on
-    /// DPR change without leaking).
-    pub fn register_image(&mut self, rel_id: String, bitmap: web_sys::ImageBitmap) {
-        /* Issue #506 - the bitmap was decoded from the blob the document
-        holds under `rel_id` right now (the worker decodes inside the
-        command's own queue task, so nothing edits the document between
-        `media_entries` / `pending_media_entries` and this call). */
-        let fingerprint = foreign_pictures::file_of(&self.undo.current().media, &rel_id)
-            .map_or(0, |b| media_registry::fingerprint(&b.data));
-        self.image_cache.insert(
-            rel_id,
-            RegisteredImage {
-                bitmap,
-                fingerprint,
-                washed: Default::default(),
-            },
-        );
-        /* Issue #497 — a page whose display list names this image paints
-        differently now, though its scene is unchanged. */
-        self.forget_painted_pages();
     }
 
     /// Phase 6c — multi-canvas DOM refactor. Register an `OffscreenCanvas`
@@ -2725,29 +2669,8 @@ struct CommentOut {
 
 /// Issue #506 - a decoded picture and the fingerprint of the blob bytes it
 /// was decoded from.
-struct RegisteredImage {
-    bitmap: web_sys::ImageBitmap,
-    fingerprint: u64,
-    /// Issue #1033 - the same in Word's washout, once a page shows it.
-    washed: std::cell::OnceCell<web_sys::ImageBitmap>,
-}
-
-impl RegisteredImage {
-    fn shown(&self, washout: bool) -> web_sys::ImageBitmap {
-        if !washout {
-            return self.bitmap.clone();
-        }
-        let washed = || {
-            let made = render::washout::washed_out(&self.bitmap);
-            made.unwrap_or_else(|_| self.bitmap.clone())
-        };
-        self.washed.get_or_init(washed).clone()
-    }
-}
-
 /// Serialization surface for [`Engine::media_entries`]. Mirrors
-/// `bridge::ImageBlob`'s on-wire shape but keyed by `rel_id` so the TS
-/// shell can route decoded bitmaps back via [`Engine::register_image`].
+/// `bridge::ImageBlob`'s on-wire shape but keyed by `rel_id`.
 #[derive(::serde::Serialize)]
 struct MediaEntryOut {
     rel_id: String,
@@ -12125,9 +12048,13 @@ impl Engine {
                 seq,
                 detach_package,
                 known_package_hash,
+                detach_parts,
             } => self.do_snapshot(
                 seq,
-                detach_package.unwrap_or(false),
+                snapshot_apart::Detach {
+                    package: detach_package.unwrap_or(false),
+                    parts: detach_parts.unwrap_or(false),
+                },
                 known_package_hash.as_deref(),
             ),
             Command::Dispose => phase3_stub("Dispose"),
@@ -12229,13 +12156,19 @@ impl Engine {
                 DocFormat::Html => self.save_html_bytes(),
                 DocFormat::PlainText => self.save_plain_text_bytes(),
             },
-            Command::ExportPdf { conformance } => self.export_pdf(match conformance {
-                PdfConformance::Plain => format_pdf::PdfProfile::Plain,
-                PdfConformance::A1b => format_pdf::PdfProfile::A1b,
-                PdfConformance::A2u => format_pdf::PdfProfile::A2u,
-                PdfConformance::X3 => format_pdf::PdfProfile::X3,
-                PdfConformance::Ua1 => format_pdf::PdfProfile::Ua1,
-            }),
+            Command::ExportPdf {
+                conformance,
+                page_background,
+            } => {
+                let profile = match conformance {
+                    PdfConformance::Plain => format_pdf::PdfProfile::Plain,
+                    PdfConformance::A1b => format_pdf::PdfProfile::A1b,
+                    PdfConformance::A2u => format_pdf::PdfProfile::A2u,
+                    PdfConformance::X3 => format_pdf::PdfProfile::X3,
+                    PdfConformance::Ua1 => format_pdf::PdfProfile::Ua1,
+                };
+                self.export_pdf(profile, page_background != Some(false))
+            }
             Command::CloseDocument { defaults } => self.do_close_document(defaults),
             Command::DeleteRange { range } => self.do_delete_range(range),
             Command::ReplaceRange { range, text } => self.do_replace_range(range, text),
@@ -13828,85 +13761,24 @@ impl Engine {
         }
     }
 
-    /// Issue #85 — `Command::Snapshot` handler. Issue #212 — with
-    /// `detach` the retained source package stays out of `bytes` (see
-    /// [`Self::detached_snapshot`]).
+    /// Issue #85 — `Command::Snapshot` handler (`snapshot_apart.rs`).
     fn do_snapshot(
         &self,
         seq: Option<u64>,
-        detach: bool,
+        detach: snapshot_apart::Detach,
         known_package_hash: Option<&str>,
     ) -> Event {
-        let result = if detach {
-            self.detached_snapshot(known_package_hash)
-        } else {
-            self.snapshot_bytes().map(|bytes| (bytes, None, None))
-        };
-        match result {
-            Ok((bytes, package_hash, package)) => Event::Snapshot {
-                bytes,
+        match self.snapshot_apart(detach, known_package_hash) {
+            Ok(snapshot) => Event::Snapshot {
+                bytes: snapshot.bytes,
                 seq: seq.unwrap_or(0),
                 format_version: engine::snapshot::FORMAT_VERSION,
-                package_hash,
-                package,
+                package_hash: snapshot.package_hash,
+                package: snapshot.package,
+                parts: snapshot.parts,
             },
             Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("Snapshot: {e}")),
         }
-    }
-
-    /// Issue #212 — a snapshot WITHOUT the retained source package: the
-    /// envelope records the package's content key instead, and the
-    /// encoded package is returned beside it only when the caller does
-    /// not already store that key. The package is encoded and hashed
-    /// once per document (cached by `Arc` identity in
-    /// `detached_package`), so a snapshot's size and cost no longer scale
-    /// with embedded fonts / OLE parts. Returns `(bytes, key, package)`.
-    #[allow(clippy::type_complexity)]
-    fn detached_snapshot(
-        &self,
-        known_package_hash: Option<&str>,
-    ) -> Result<(Vec<u8>, Option<String>, Option<Vec<u8>>), SnapshotError> {
-        /* Issue #269 — no media-reference pass for a package that stays
-        out of the envelope (it would hash every referenced blob only to be
-        thrown away). */
-        let mut state = self.capture_snapshot_with(false);
-        let Some(package) = self.undo.current().source_package.clone() else {
-            /* No package (engine-authored document): nothing to detach. */
-            return Ok((engine::snapshot::encode_document(&state)?, None, None));
-        };
-        let mut cache = self.detached_package.borrow_mut();
-        let cached_key = cache
-            .as_ref()
-            .filter(|c| Arc::ptr_eq(&c.package, &package))
-            .map(|c| c.key.clone());
-        let (key, encoded) = match cached_key {
-            Some(key) => (key, None),
-            None => {
-                let encoded = engine::snapshot::encode_document(&*package)?;
-                let key = engine::package::package_key(&encoded);
-                *cache = Some(DetachedPackage {
-                    package: package.clone(),
-                    key: key.clone(),
-                });
-                (key, Some(encoded))
-            }
-        };
-        drop(cache);
-        let shipped = if known_package_hash == Some(key.as_str()) {
-            None
-        } else {
-            match encoded {
-                Some(bytes) => Some(bytes),
-                None => Some(engine::snapshot::encode_document(&*package)?),
-            }
-        };
-        state.source_package = None;
-        state.package_hash = Some(key.clone());
-        Ok((
-            engine::snapshot::encode_document(&state)?,
-            Some(key),
-            shipped,
-        ))
     }
 
     /// Issue #52 — the user zoom fraction the engine renders at; `1.0`
@@ -13940,33 +13812,24 @@ impl Engine {
     }
 
     /// Issue #85 — assemble the session state the snapshot persists.
+    #[cfg(test)]
     fn capture_snapshot(&self) -> EngineSnapshotV1 {
-        self.capture_snapshot_with(true)
+        let state = self.capture_apart(snapshot_apart::Detach::default(), None);
+        state.expect("nothing is encoded").0
     }
 
-    /// [`Self::capture_snapshot`]; `inline_package: false` (a detached
-    /// snapshot, #212) skips building the media-deduplicated inline
-    /// package — the caller replaces it with a key anyway.
-    fn capture_snapshot_with(&self, inline_package: bool) -> EngineSnapshotV1 {
+    /// The session, its documents whole and without the source package of the
+    /// current one (issue #134: it rides once, `snapshot_apart.rs` says where).
+    fn capture_session(&self) -> EngineSnapshotV1 {
         let window = self.snapshot_undo_entries();
         let (mut doc_history, undo_cursor) = self.undo.history_window(window);
         let undo_carets = self.window_undo_carets(window);
-        /* Issue #134 — the package rides the envelope once, not once per
-        undo entry (the entries share one `Arc`). */
         let current = doc_history.get(undo_cursor);
-        let source_package = current.and_then(|d| d.source_package.clone());
-        /* Media parts ride by reference to the current entry's `media`
-        (the same bytes) — see `engine::package`'s snapshot-size notes. */
-        let persisted_package = current.filter(|_| inline_package).and_then(|d| {
-            d.source_package
-                .as_ref()
-                .map(|p| Arc::new(p.deduplicated_against(&d.media)))
-        });
-        if let Some(pkg) = &source_package {
+        if let Some(pkg) = current.and_then(|d| d.source_package.clone()) {
             for d in &mut doc_history {
                 if d.source_package
                     .as_ref()
-                    .is_some_and(|p| Arc::ptr_eq(p, pkg) || **p == **pkg)
+                    .is_some_and(|p| Arc::ptr_eq(p, &pkg) || **p == *pkg)
                 {
                     d.source_package = None;
                 }
@@ -13985,7 +13848,7 @@ impl Engine {
             }
         }
         EngineSnapshotV1 {
-            source_package: persisted_package,
+            source_package: None,
             doc_history,
             undo_cursor: undo_cursor as u32,
             selection: self.selection.clone(),
@@ -14006,6 +13869,7 @@ impl Engine {
             undo_carets,
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
+            parts: Default::default(),
         }
     }
 
@@ -14059,9 +13923,10 @@ impl Engine {
     }
 
     /// Issue #85 — `Engine::snapshot()`: the versioned envelope
-    /// (`engine::snapshot`) of [`Self::capture_snapshot`].
+    /// (`engine::snapshot`) of the session, self-contained.
     fn snapshot_bytes(&self) -> Result<Vec<u8>, SnapshotError> {
-        engine::snapshot::encode_document(&self.capture_snapshot())
+        let alone = self.snapshot_apart(snapshot_apart::Detach::default(), None)?;
+        Ok(alone.bytes)
     }
 
     /// Issue #85 — `Engine::restore()`: decode `bytes`, apply that
@@ -14112,59 +13977,6 @@ impl Engine {
         Ok((decoded.version, report))
     }
 
-    /// Issue #212 — the detached package a snapshot names by `key`, if
-    /// `bytes` are exactly that package. `None` (warned) when it is
-    /// missing, mismatched or unreadable: the session then saves through
-    /// the minimal-package writer, the pre-#134 fallback.
-    fn attach_detached_package(
-        &self,
-        key: &str,
-        bytes: Option<&[u8]>,
-    ) -> Option<Arc<engine::SourcePackage>> {
-        let Some(bytes) = bytes else {
-            warn_console(&format!(
-                "[engine] recovery: detached source package {key} not supplied; \
-                 saving through the minimal-package writer"
-            ));
-            return None;
-        };
-        /* Issue #269 — SHA-256 keys; a format-v1 (`pkg-` FNV) key from a
-        snapshot persisted by the previous build is still verified, for one
-        release (see `engine::snapshot`'s migration notes). */
-        if !engine::package::package_key_matches(key, bytes) {
-            warn_console(&format!(
-                "[engine] recovery: supplied source package does not match {key}; \
-                 saving through the minimal-package writer"
-            ));
-            return None;
-        }
-        match engine::snapshot::decode::<engine::SourcePackage>(bytes) {
-            Ok(decoded) => {
-                let package = Arc::new(decoded.payload);
-                /* Prime the cache: the next detached snapshot need not
-                re-encode or re-ship what the caller already stores.
-                Issue #269 — except under a legacy key: those bytes are a
-                v1 envelope, so the cache stays empty and the next detached
-                snapshot re-encodes the package, names it by the SHA-256 of
-                the bytes it ships, and ships them (the caller's legacy
-                `known_package_hash` never matches). */
-                *self.detached_package.borrow_mut() =
-                    (!engine::package::is_legacy_package_key(key)).then(|| DetachedPackage {
-                        package: package.clone(),
-                        key: key.to_string(),
-                    });
-                Some(package)
-            }
-            Err(e) => {
-                warn_console(&format!(
-                    "[engine] recovery: source package {key} unreadable ({e}); \
-                     saving through the minimal-package writer"
-                ));
-                None
-            }
-        }
-    }
-
     /// Install a decoded snapshot. The report says whether it named a
     /// source package (inline or detached) that could not be re-attached
     /// — the session then saves through the minimal-package writer
@@ -14177,7 +13989,6 @@ impl Engine {
         detached: Option<&[u8]>,
         version: u8,
     ) -> RestoreReport {
-        let named_package = s.source_package.is_some() || s.package_hash.is_some();
         /* Issue #687 (items 4-5) — the entry the rebuilt stack installs as
         CURRENT, asked of the stack's own rule (`UndoStack::
         history_current`: the cursor clamped to the window, past the
@@ -14187,23 +13998,9 @@ impl Engine {
         counted the repairs of an entry the cap then dropped. */
         let current =
             UndoStack::history_current(s.doc_history.len(), s.undo_cursor as usize, UNDO_CAP);
-        /* Issue #134 — re-attach the once-persisted source package to every
-        history entry (see `EngineSnapshotV1::source_package`). */
-        /* Media entries were persisted by reference to the current
-        entry's `media`; an unresolvable reference drops the package (the
-        session then saves through the minimal-package writer). */
-        let inline = s.source_package.take().and_then(|p| {
-            let media = &s.doc_history.get(current?)?.media;
-            p.rehydrated_from(media).map(Arc::new)
-        });
-        /* Issue #212 — a detached snapshot names its package by key; the
-        bytes arrive beside it. */
-        let package = match (inline, s.package_hash.take()) {
-            (Some(p), _) => Some(p),
-            (None, Some(key)) => self.attach_detached_package(&key, detached),
-            (None, None) => None,
-        };
-        let package_lost = named_package && package.is_none();
+        /* Issues #134 / #212 / #1150 — the pictures of every history entry and
+        the once-persisted source package (see `EngineSnapshotV1::parts`). */
+        let (package, package_lost) = self.put_back(&mut s, current, detached, version);
         /* Snapshot bytes may come from anywhere. Issues #283 / #686 /
         #687 — every byte offset (style spans, inline objects on their
         U+FFFC, revisions, hyperlinks, fields, comment anchors) is held to
@@ -16057,7 +15854,7 @@ impl Engine {
             let sheet = marks.as_ref().map(|m| m.sheet(page, &snap.page_paths[idx]));
             let shown = marks.as_ref().zip(sheet.as_ref());
             let stamp = shown.map_or(facts.stamp, |(m, sheet)| m.stamp(facts.stamp, sheet));
-            if slot.painted.as_ref().is_some_and(|(s, _)| *s == stamp) {
+            if !slot.outdated && slot.painted.as_ref().is_some_and(|(s, _)| *s == stamp) {
                 continue;
             }
             let page = std::slice::from_ref(page);
@@ -16073,7 +15870,8 @@ impl Engine {
             The display list is the renderer's sole input; what it reads
             besides (the font map, the decoded images) clears the record
             when it changes (`forget_painted_pages`). */
-            if canvas.width() == want_w
+            if !slot.outdated
+                && canvas.width() == want_w
                 && canvas.height() == want_h
                 && let Some((name, painted)) = slot.painted.as_mut()
                 && *painted == page_scene
@@ -16094,7 +15892,7 @@ impl Engine {
                 &page_scene,
                 &mut self.atlas,
                 |id| self.fonts.get(id).cloned(),
-                |rel, washout| image_cache.get(rel).map(|r| r.shown(washout)),
+                |rel, washout| image_cache.get(rel, washout),
                 clip_rect,
             ) {
                 return Err(Box::new(Event::error_kind(
@@ -16103,6 +15901,7 @@ impl Engine {
                 )));
             }
             slot.painted = Some((stamp, page_scene));
+            slot.outdated = false;
         }
         /* Issue #1020 — what the pages on show are drawn without, a page
         that kept its pixels included. */
@@ -16146,13 +15945,26 @@ impl Engine {
     /// Issue #190 — what the exporter left out rides the reply
     /// (`PdfExported::notes`, [`export_report::bridge_export_notes`]).
     fn do_export_pdf(&self, profile: format_pdf::PdfProfile) -> Event {
+        self.export_pdf_of(self.undo.current(), profile)
+    }
+
+    /// Issue #937 — the same without the page colour. The document is laid out
+    /// as if it had none: text without a colour of its own is white on a dark
+    /// page (issue #1019) and must not be white on white paper.
+    fn export_pdf_on_white(&self, profile: format_pdf::PdfProfile) -> Event {
+        let mut doc = self.undo.current().clone();
+        doc.settings.display_background = false;
+        self.export_pdf_of(&doc, profile)
+    }
+
+    fn export_pdf_of(&self, doc: &engine::DocumentTree, profile: format_pdf::PdfProfile) -> Event {
         /* A PDF export is the committed document, never what an IME is
         composing. */
         /* `target_y: None` — PDF export is a full-document materialization,
         not a viewport paint. The cull budget would corrupt page count. */
         /* Issue #77 — a PDF is the result view whatever the screen shows. */
         let (mut pages, font_stack, _box_paths, _info) = match self.build_pages_of(
-            self.undo.current().clone(),
+            doc.clone(),
             1.0,
             None,
             FieldMode::Resolved,
@@ -16167,7 +15979,6 @@ impl Engine {
         `doc.blocks`, skipping `VMergeRole::Continue`). Paragraphs split
         across pages share an id, so both halves resolve to the same
         source text. */
-        let doc = self.undo.current();
         let mut para_texts: Vec<&str> = Vec::new();
         /* Issue #360 — the semantic side table (headings → outline,
         hyperlinks + bookmarks → link annotations) is indexed like
@@ -23183,7 +22994,7 @@ impl Engine {
         in THIS document (`engine::html::HtmlTarget`), not referenced by
         the source document's key, which names nothing here — or another
         picture. The worker decodes the new blob after the reply
-        (`pending_media_entries`). Issue #714 — a list item names a list
+        (`page_pictures.rs`). Issue #714 — a list item names a list
         of THIS document (its own list when it is still defined here,
         else a new one), and every paragraph is formatted through this
         document's style cascade. */
@@ -24807,8 +24618,9 @@ impl Engine {
     /// `Command::ResizeImage` (Issue #44) — overwrite the inline image's
     /// `<wp:extent>` at `(path, at)` with new EMU dimensions. Clears the
     /// layout cache (the reserved image box changed size) and repaints.
-    /// Issue #206 — `story` addresses a picture inside a text-box story;
-    /// there an address holding no picture is an honest `Event::Error`.
+    /// Issue #206 — `story` addresses a picture inside a text-box story. An
+    /// address that holds no picture is a typed error, there and in the body
+    /// (issue #219).
     fn do_resize_image(
         &mut self,
         path: BridgeBlockPath,
@@ -24819,14 +24631,12 @@ impl Engine {
     ) -> Event {
         let epath = bridge_to_engine_path(path);
         let hops = match self.resolve_story_image("ResizeImage", &story, &epath, at) {
-            Ok((hops, io)) => {
-                if !hops.is_empty() && io.is_none() {
-                    return Event::error_kind(
-                        bridge::ErrorKind::NoSuchTarget,
-                        "ResizeImage: no picture at that address in the text box",
-                    );
-                }
-                hops
+            Ok((hops, Some(_))) => hops,
+            Ok(_) => {
+                return Event::error_kind(
+                    bridge::ErrorKind::NoSuchTarget,
+                    "ResizeImage: no picture at that address",
+                );
             }
             Err(e) => return *e,
         };
@@ -25952,7 +25762,7 @@ mod tests {
             field_code_view: false,
             format_marks: Default::default(),
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -26812,7 +26622,7 @@ mod tests {
             field_code_view: false,
             format_marks: Default::default(),
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -26894,7 +26704,7 @@ mod tests {
             field_code_view: false,
             format_marks: Default::default(),
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -26967,7 +26777,7 @@ mod tests {
             field_code_view: false,
             format_marks: Default::default(),
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -27126,7 +26936,7 @@ mod tests {
             field_code_view: false,
             format_marks: Default::default(),
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -27868,7 +27678,7 @@ mod tests {
                 field_code_view: false,
                 format_marks: Default::default(),
                 a11y_cache: None,
-                image_cache: HashMap::new(),
+                image_cache: Default::default(),
                 last_paint_dims: LastPaintDims::default(),
                 lazy_layout: LazyLayoutState::default(),
                 caret_affinity: CaretAffinity::default(),
@@ -31702,7 +31512,7 @@ mod tests {
             field_code_view: false,
             format_marks: Default::default(),
             a11y_cache: None,
-            image_cache: HashMap::new(),
+            image_cache: Default::default(),
             last_paint_dims: LastPaintDims::default(),
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
@@ -35776,6 +35586,7 @@ mod snapshot_tests {
                 seq: Some(42),
                 detach_package: None,
                 known_package_hash: None,
+                detach_parts: None,
             },
         ) {
             Event::Snapshot {
@@ -35784,8 +35595,10 @@ mod snapshot_tests {
                 format_version,
                 package_hash,
                 package,
+                parts,
             } => {
                 /* Not detached: self-contained, nothing beside it. */
+                assert!(parts.is_empty());
                 assert_eq!(package_hash, None);
                 assert_eq!(package, None);
                 assert_eq!(seq, 42);
@@ -35801,6 +35614,7 @@ mod snapshot_tests {
                     seq: None,
                     detach_package: None,
                     known_package_hash: None,
+                    detach_parts: None,
                 }
             ),
             Event::Snapshot { seq: 0, .. }
@@ -36496,6 +36310,7 @@ mod snapshot_tests {
                 seq: Some(7),
                 detach_package: Some(true),
                 known_package_hash: known.map(str::to_string),
+                detach_parts: None,
             },
         ) {
             Event::Snapshot {
@@ -36773,6 +36588,7 @@ mod snapshot_tests {
                 seq: None,
                 detach_package: Some(true),
                 known_package_hash: None,
+                detach_parts: None,
             },
         ) {
             Event::Snapshot {
@@ -36817,6 +36633,7 @@ mod snapshot_tests {
                     seq: None,
                     detach_package: Some(true),
                     known_package_hash: None,
+                    detach_parts: None,
                 },
             ) {
                 Event::Snapshot { bytes, .. } => bytes.len(),
@@ -37251,6 +37068,9 @@ mod pdf_validate_fixtures_tests;
 /// Issue #328 — page borders, line numbers and drop caps, end to end.
 #[cfg(test)]
 mod border_scale_tests;
+/// Issue #1192 — a drop cap at the foot of a page.
+#[cfg(test)]
+mod drop_cap_break_tests;
 /// Issue #865 — drop caps by command.
 #[cfg(test)]
 mod drop_cap_command_tests;
@@ -37286,13 +37106,22 @@ mod page_part_command_tests;
 /* Issue #1080 - the text of a page in the middle, at the foot, spread. */
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_valign_tests;
+/* Issue #1327 - sections that share a page, objects placed on it. */
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_valign_shared_tests;
 /// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in
 /// front of a table, a row or a cell.
 #[cfg(test)]
 mod pdf_link_tests;
+/// Issue #797 — what a reader of the PDF finds, copies and follows.
+#[cfg(test)]
+mod pdf_reading_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;
+/// Issue #937 — a print without the page colour.
+#[cfg(test)]
+mod print_background_tests;
 /// Issue #460 — uneven `<w:cols>`, the line between and RTL sections, end
 /// to end.
 #[cfg(test)]
@@ -37348,6 +37177,9 @@ mod section_endnote_tests;
 /// Issue #1208 — the line through text goes through its letters.
 #[cfg(test)]
 mod strike_line_tests;
+/// Issue #1213 — lines and backgrounds stand on whole device pixels.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod whole_pixel_tests;
 
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]
@@ -39060,6 +38892,8 @@ mod page_run_tests;
 #[cfg(test)]
 mod header_switch_undo_tests;
 
+#[cfg(test)]
+mod picture_address_tests;
 #[cfg(test)]
 mod picture_insert_tests;
 

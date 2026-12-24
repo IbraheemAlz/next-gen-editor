@@ -17,11 +17,15 @@ import type { Locator, Page } from '@playwright/test';
  * new race spec must be shown to FAIL against a deliberately re-introduced
  * deferral in the shell (see CLAUDE.md, e2e notes). */
 
+/** How long an engine may take to start, in ms: six times what an answer may
+ *  (`E2E_EXPECT_TIMEOUT`, `playwright.config.ts`). */
+export const ENGINE_START = 6 * (Number(process.env.E2E_EXPECT_TIMEOUT) || 5_000);
+
 /** Navigate to the interactive app and wait for the first idle paint. */
 export async function boot(page: Page): Promise<void> {
     await page.goto('/');
     await page.waitForFunction(() => (window as any).__paintIdle === true, undefined, {
-        timeout: 30_000,
+        timeout: ENGINE_START,
     });
 }
 

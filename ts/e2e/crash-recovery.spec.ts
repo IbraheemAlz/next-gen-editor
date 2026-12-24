@@ -459,11 +459,13 @@ test('embedded-font document: snapshots stay small, the package is stored once, 
     /* Before #212 every snapshot carried the font: > 2 MiB each. */
     expect(r.inlineSize).toBeGreaterThan(FONT_BYTES);
     for (const s of snaps) expect(s.size).toBeLessThan(256 * 1024);
-    /* Stored once, named by every snapshot of the document. */
-    expect(r.first.packages).toHaveLength(1);
-    expect(r.second.packages).toHaveLength(1);
-    expect(r.second.packages[0].size).toBeGreaterThan(FONT_BYTES);
-    for (const s of snaps) expect(s.packageHash).toBe(r.second.packages[0].hash);
+    /* Stored once, named by every snapshot of the document; the font has a row
+       of its own beside it (issue #1150). */
+    expect(r.second.packages).toEqual(r.first.packages);
+    expect(r.second.packages.filter((p: any) => p.size >= FONT_BYTES)).toHaveLength(1);
+    const [pkg] = r.second.packages.filter((p: any) => p.hash === snaps[0].packageHash);
+    expect(pkg.size).toBeLessThan(256 * 1024);
+    for (const s of snaps) expect(s.packageHash).toBe(pkg.hash);
 
     expect(r.recoveredEvt?.snapshot_restored, 'base snapshot restored').toBe(true);
     expect(r.info.restored).toBe(true);
@@ -634,7 +636,8 @@ test('a missing package row: recovery prefers an older snapshot that still has i
     expect(r.hashA).not.toBe(r.hashB);
     expect(r.hashA.startsWith('sha256-'), 'issue #269 key').toBe(true);
     /* Set-up: A's package is stored, B's is not, and snapshots name both. */
-    expect(r.before.packages).toEqual([r.hashA]);
+    expect(r.before.packages).toContain(r.hashA);
+    expect(r.before.packages).not.toContain(r.hashB);
     expect(r.before.snaps.some((s: any) => s.packageHash === r.hashB)).toBe(true);
 
     expect(r.info.restored).toBe(true);
@@ -680,7 +683,7 @@ test('a failed package write never leaves a snapshot naming a missing package (#
         g.__snapshotWrites = 0;
         const begin = IDBDatabase.prototype.transaction;
         IDBDatabase.prototype.transaction = function (stores: string[], ...options) {
-            if (stores.includes('packages')) g.__snapshotWrites++;
+            if (stores.includes('snapshots')) g.__snapshotWrites++;
             return begin.call(this, stores, ...options);
         };
         const realPut = IDBObjectStore.prototype.put;
@@ -690,7 +693,9 @@ test('a failed package write never leaves a snapshot naming a missing package (#
             key?: IDBValidKey,
         ): IDBRequest<IDBValidKey> {
             const req = realPut.call(this, value, key);
-            if (this.name === 'packages' && ++g.__pkgPuts === 1) {
+            /* Not the font, which goes ahead of the snapshot (issue #1150). */
+            const inSnapshot = this.transaction.objectStoreNames.contains('snapshots');
+            if (this.name === 'packages' && inSnapshot && ++g.__pkgPuts === 1) {
                 g.__pkgFailing = true;
                 const store = this;
                 const tx = this.transaction;

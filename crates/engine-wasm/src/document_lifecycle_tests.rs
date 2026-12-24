@@ -261,7 +261,7 @@ fn saved_part(e: &mut Engine, name: &str) -> Option<Vec<u8>> {
         .entries
         .iter()
         .find(|p| p.name == name)
-        .map(|p| p.data.clone())
+        .map(|p| p.data.to_vec())
 }
 
 /// Issue #399 — the second document of a session starts clean, whichever
@@ -302,6 +302,7 @@ fn a_second_open_after_a_tracked_session_starts_clean() {
                 seq: Some(1),
                 detach_package: Some(true),
                 known_package_hash: None,
+                detach_parts: None,
             },
         );
         assert!(

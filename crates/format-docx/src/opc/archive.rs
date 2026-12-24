@@ -1001,6 +1001,7 @@ fn read_entries_scoped(
         drawings_alike,
         ..engine::SourcePackage::from_entries(other_entries.iter().cloned())
     };
+    package.share_with(&mut document.media);
     document.source_package = Some(std::sync::Arc::new(package));
     if document.numbering.has_words() {
         document.restamp_lists();

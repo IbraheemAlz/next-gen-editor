@@ -725,6 +725,7 @@ pub use page_decor::{
 pub mod protection;
 pub mod run_content;
 pub mod snapshot;
+pub mod snapshot_parts;
 pub mod sort;
 /// Issue #398 — the encoding of a text file.
 pub mod text_encoding;

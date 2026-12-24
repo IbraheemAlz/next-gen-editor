@@ -29,7 +29,13 @@ fn on_the_canvas(e: &Engine) -> Vec<(f32, f32)> {
 /// The same in a PDF.
 fn in_a_pdf(e: &mut Engine) -> Vec<(f32, f32)> {
     let conformance = bridge::PdfConformance::Plain;
-    let Event::PdfExported { bytes, .. } = ok(e, Command::ExportPdf { conformance }) else {
+    let Event::PdfExported { bytes, .. } = ok(
+        e,
+        Command::ExportPdf {
+            conformance,
+            page_background: None,
+        },
+    ) else {
         panic!("no PDF");
     };
     let mut runs: Vec<(f32, f32)> = Vec::new();
@@ -54,14 +60,20 @@ fn in_a_pdf(e: &mut Engine) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// The canvas puts a line on the nearest whole pixels (issue #1213).
+const HALF_A_PIXEL: f32 = 0.52;
+
 /// A quarter of the size over the foot is the middle of a small letter.
 fn go_through_the_letters(e: &mut Engine, runs: usize, what: &str) {
-    for (place, lines) in [("canvas", on_the_canvas(e)), ("PDF", in_a_pdf(e))] {
+    for (place, lines, near) in [
+        ("canvas", on_the_canvas(e), HALF_A_PIXEL),
+        ("PDF", in_a_pdf(e), 0.05),
+    ] {
         assert_eq!(lines.len(), runs, "{what}, {place}: {lines:?}");
         for (size, over) in lines {
             let want = size * 0.25;
             assert!(
-                (over - want).abs() < 0.05,
+                (over - want).abs() < near,
                 "{what}, {place}: the line of text of {size} px lies {over} over its foot"
             );
         }
@@ -120,6 +132,9 @@ fn a_deleted_note_number_is_struck_through() {
         let lines = on_the_canvas(&e);
         assert_eq!(lines.len(), 1, "{kind:?}: {lines:?}");
         let (size, over) = lines[0];
-        assert!((over - size * 0.25).abs() < 0.05, "{kind:?}: {over}");
+        assert!(
+            (over - size * 0.25).abs() < HALF_A_PIXEL,
+            "{kind:?}: {over}"
+        );
     }
 }

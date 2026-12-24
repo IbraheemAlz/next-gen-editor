@@ -40,13 +40,13 @@ export interface FocusTrapOptions {
 
 /** Put focus on the container's starting control (see the module doc). */
 export function seedFocus(container: HTMLElement, preferWithin?: string): void {
-    const seed =
-        container.querySelector<HTMLElement>('[autofocus]') ??
-        (preferWithin
-            ? container.querySelector<HTMLElement>(`${preferWithin} :is(${FOCUSABLE})`)
-            : null) ??
-        container.querySelector<HTMLElement>(FOCUSABLE);
-    seed?.focus();
+    const wanted = ['[autofocus]', `${preferWithin ?? ''} :is(${FOCUSABLE})`, FOCUSABLE];
+    for (const control of wanted.flatMap((w) => [...container.querySelectorAll<HTMLElement>(w)])) {
+        control.focus();
+        /* One that is closed or out of sight takes no focus: the keys would go
+           on into the document under the dialog. */
+        if (document.activeElement === control) return;
+    }
 }
 
 export function createFocusTrap(options: FocusTrapOptions): void {

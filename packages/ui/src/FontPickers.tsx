@@ -170,7 +170,8 @@ export const FontPickers: Component = () => {
         showFamily();
     };
     const applySize = async (pt: number) => {
-        if (!ready() || !Number.isFinite(pt) || pt <= 0) return;
+        /* 0 or less: the engine refuses it, and the toast says so. */
+        if (!ready() || !Number.isFinite(pt)) return;
         await cmd.setFontSize(pt);
     };
 

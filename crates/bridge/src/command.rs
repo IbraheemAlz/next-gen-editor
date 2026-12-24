@@ -173,6 +173,15 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         known_package_hash: Option<String>,
+        /// Issue #1150 — leave the pictures and the package's larger parts
+        /// OUT of `bytes` (and out of the detached package) too: the reply
+        /// names them (`Event::Snapshot.parts`), and the caller stores each
+        /// once, by its name (`Engine::part_to_store`), and hands them back
+        /// before `Command::Recover` (`Engine::hand_over_part`).
+        /// `false`/absent: they are in `bytes`, each once.
+        #[serde(default)]
+        #[tsify(optional)]
+        detach_parts: Option<bool>,
     },
     /// Tear down the engine and release resources.
     Dispose,
@@ -241,6 +250,14 @@ pub enum Command {
     },
     ExportPdf {
         conformance: PdfConformance,
+        /// Issue #937 — whether the page colour goes into the file. `None` (a
+        /// caller that does not say) is yes: an exported document looks as on
+        /// the screen. File > Print says no unless the user wants it on paper;
+        /// text without a colour of its own is black there then, whatever the
+        /// page's colour is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        page_background: Option<bool>,
     },
     /// Issues #338 / #399 — leave the open document for a new blank one
     /// (File > New and File > Close are the same command): one empty
@@ -3655,7 +3672,22 @@ mod tests {
         assert!(matches!(
             print,
             Command::ExportPdf {
-                conformance: PdfConformance::Plain
+                conformance: PdfConformance::Plain,
+                page_background: None,
+            }
+        ));
+        /* Issue #937 — a print without the page colour. */
+        let white: Command = serde_json::from_value(serde_json::json!({
+            "type": "EXPORT_PDF",
+            "conformance": "Plain",
+            "page_background": false,
+        }))
+        .expect("decodes");
+        assert!(matches!(
+            white,
+            Command::ExportPdf {
+                page_background: Some(false),
+                ..
             }
         ));
         let go: Command =

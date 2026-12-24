@@ -87,7 +87,13 @@ fn the_bars_go_and_come_with_the_view() {
     };
     let pdf = |e: &mut Engine| {
         let conformance = bridge::PdfConformance::Plain;
-        match apply(e, Command::ExportPdf { conformance }) {
+        match apply(
+            e,
+            Command::ExportPdf {
+                conformance,
+                page_background: None,
+            },
+        ) {
             Event::PdfExported { bytes, .. } => bytes,
             other => panic!("{other:?}"),
         }
@@ -193,6 +199,7 @@ fn the_pdf_has_the_bars_of_the_view() {
             &mut e,
             Command::ExportPdf {
                 conformance: PdfConformance::Plain,
+                page_background: None,
             },
         ) else {
             panic!("exported");
