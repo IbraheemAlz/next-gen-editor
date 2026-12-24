@@ -1,4 +1,4 @@
-/* Issues #554 / #506 — the keyboard with a picture OBJECT-selected.
+/* Issues #554 / #506 / #789 — the keyboard with a picture OBJECT-selected.
  *
  * A click on a picture selects it shell-side (`selectImageByPoint`, resize
  * handles, no caret — the engine's caret stays wherever it was). Object
@@ -30,10 +30,19 @@
  *     sits past its sentinel, so the first keystroke continues from there.
  *     "After" is the LOGICAL end (`at + 3`) whatever the paragraph
  *     direction; the arrows below are the visual ones.
- *   - Escape, Tab, Home / End, PageUp / PageDown and Ctrl+V leave the
- *     selection with the caret just BEFORE the anchor and go on (Escape
- *     stops there). Word's behaviour for those was not part of the #780
- *     observation, so they keep the memo §9 rule.
+ *   - Issue #789 (Word for the web, measured 2026-12-24) — Tab / Shift+Tab
+ *     select the next / previous picture of the same story in document
+ *     order and insert nothing; with no further picture the selection
+ *     stays (`adjacentPicture`). PageUp / PageDown keep the picture
+ *     selected and scroll the view by a page. Ctrl/Cmd+V and
+ *     Ctrl/Cmd+Shift+V keep it selected too and let the paste run: the
+ *     paste REPLACES the picture, one undo step (`HiddenInput` puts the
+ *     sentinel in the engine's selection right before the command that
+ *     inserts; nothing to paste = nothing happens), and Ctrl+Z shows the
+ *     picture selected again.
+ *   - Escape and Home / End leave the selection with the caret just BEFORE
+ *     the anchor and go on (Escape stops there): the start / end of the
+ *     picture's line, as in Word.
  *   - Issue #506 — Ctrl/Cmd+C and Ctrl/Cmd+X keep the object selection
  *     and let the native copy / cut event run; its handler puts the
  *     picture's sentinel in the engine's selection first
@@ -133,9 +142,13 @@ export type ImageKeyPlan =
     | { kind: 'keep' }
     /** Remove the picture. */
     | { kind: 'delete' }
-    /** Issue #506 — keep the object selection; the native `copy` / `cut`
-     *  event that follows acts on the picture. */
+    /** Issues #506 / #789 — keep the object selection; the `copy` / `cut` /
+     *  `paste` that follows acts on the picture. */
     | { kind: 'clipboard' }
+    /** Issue #789 — select the next / previous picture of the story. */
+    | { kind: 'step'; forward: boolean }
+    /** Issue #789 — scroll the view by a page, the picture stays selected. */
+    | { kind: 'scroll'; forward: boolean }
     /** Put the caret at `edge` of the picture, optionally apply a motion,
      *  and either consume the key (`consume`) or let it go on. */
     | {
@@ -213,9 +226,10 @@ export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKey
 
     if (k.key === 'Escape') return { kind: 'caret', edge: 'before', consume: true };
 
-    /* Paste inserts at the caret, so the caret goes before the picture
-       first (the native `paste` event follows this keydown). */
-    if (chord && k.code === 'KeyV') return { kind: 'caret', edge: 'before', consume: false };
+    /* Issue #789 — a paste (Ctrl+Shift+V: unformatted) replaces the
+       picture; the native `paste` event, or the Ctrl+Shift+V branch, follows
+       this keydown. */
+    if (chord && k.code === 'KeyV') return { kind: 'clipboard' };
 
     /* Issue #506 — copy / cut the picture itself (Ctrl+Shift+C / X are
        other commands in Word: copy formatting, ...). */
@@ -234,10 +248,52 @@ export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKey
         return { kind: 'caret', edge: 'after', consume: false };
     }
 
-    /* Tab, Home / End, PageUp / PageDown, ...: leave the object selection,
-       caret before the anchor, and let the key do its normal job from
-       there. */
+    if (k.key === 'Tab') return { kind: 'step', forward: !k.shiftKey };
+    /* Shift+PageUp / PageDown extend a text selection: they start from the
+       picture's anchor, like Home / End below. */
+    if (!k.shiftKey && (k.key === 'PageUp' || k.key === 'PageDown')) {
+        return { kind: 'scroll', forward: k.key === 'PageDown' };
+    }
+
+    /* Home / End, ...: leave the object selection, caret before the anchor,
+       and let the key do its normal job from there. */
     return { kind: 'caret', edge: 'before', consume: false };
+}
+
+/** Document order of two positions in one story: by path step (a block's
+ *  index, then the cell's row and column, then the block inside it), then by
+ *  byte. A position in a block comes before one deeper inside it. */
+function comparePositions(a: Pick<KeyedImage, 'path' | 'at'>, b: Pick<KeyedImage, 'path' | 'at'>): number {
+    const keys = (p: BlockPath): number[] =>
+        p.steps.flatMap((s) => (s.kind === 'BLOCK' ? [s.idx] : [s.row, s.col]));
+    const [x, y] = [keys(a.path), keys(b.path)];
+    for (let i = 0; i < Math.min(x.length, y.length); i++) {
+        const d = x[i]! - y[i]!;
+        if (d !== 0) return d;
+    }
+    return x.length - y.length || a.at - b.at;
+}
+
+/** Issue #789 — the picture Tab (`forward`) / Shift+Tab goes to from `from`:
+ *  the next / previous one of the same story in DOCUMENT order (the listed
+ *  order is the painter's: a page's floats come after its text).
+ *  `undefined` at the ends. */
+export function adjacentPicture<T extends KeyedImage>(
+    all: readonly T[],
+    from: KeyedImage,
+    forward: boolean,
+): T | undefined {
+    const story = storyOfImage(from);
+    let best: T | undefined;
+    for (const im of all) {
+        if (!storyMatches(im, story)) continue;
+        const d = comparePositions(im, from);
+        if (forward ? d <= 0 : d >= 0) continue;
+        if (!best || (forward ? comparePositions(im, best) < 0 : comparePositions(im, best) > 0)) {
+            best = im;
+        }
+    }
+    return best;
 }
 
 /** The `SET_SELECTION` that collapses the engine's selection to `edge` of
@@ -281,6 +337,17 @@ export interface ImageKeyClient {
     dispatch(cmd: Command): Promise<Event>;
 }
 
+/** Issue #789 — what a key does to the view and the shell-side object
+ *  selection, without a command. */
+export interface PictureView {
+    /** Select the next / previous picture (`adjacentPicture`). */
+    step(forward: boolean): void;
+    /** Scroll the view by a page. */
+    scrollPage(forward: boolean): void;
+}
+
+const NO_VIEW: PictureView = { step: () => {}, scrollPage: () => {} };
+
 /** Carry out `planImageKey`'s plan. Synchronous up to the commands it
  *  posts (they enter the worker queue in key order, ahead of any later
  *  `beforeinput` or `copy` / `cut` event); `outcome` says whether the
@@ -292,6 +359,7 @@ export function runImageKey(
     client: ImageKeyClient,
     active: ActiveStory | undefined,
     onError: (what: string, e: unknown) => void = () => {},
+    view: PictureView = NO_VIEW,
 ): ImageKeyResult {
     const fail = (what: string) => (e: unknown) => onError(what, e);
     const leave = (outcome: ImageKeyOutcome, settled?: Promise<unknown>): ImageKeyResult =>
@@ -302,9 +370,15 @@ export function runImageKey(
         case 'keep':
             return leave('continue');
         case 'clipboard':
-            /* The copy / cut handler selects the sentinel (it also runs for
-               a copy that did not come from the keyboard). */
+            /* The copy / cut / paste handler selects the sentinel (it also
+               runs for one that did not come from the keyboard). */
             return { outcome: 'continue', keepObject: true };
+        case 'step':
+            view.step(plan.forward);
+            return { outcome: 'consumed', keepObject: true };
+        case 'scroll':
+            view.scrollPage(plan.forward);
+            return { outcome: 'consumed', keepObject: true };
         case 'delete': {
             /* A text-box picture selected from outside its box cannot be
                addressed (positions are story-rooted). The key is swallowed
@@ -357,7 +431,8 @@ export function runImageKey(
 
 /** The `SET_SELECTION` that selects exactly the picture's sentinel (in the
  *  story its path is rooted in, which must be the active one). Issue #506 —
- *  also what copy / cut of an object-selected picture put on the clipboard. */
+ *  also what copy / cut of an object-selected picture put on the clipboard,
+ *  and what a paste over it replaces (#789). */
 export function pictureSelection(img: Pick<KeyedImage, 'path' | 'at'>): Command {
     const start: LogicalPos = { path: img.path, offset: img.at };
     const end: LogicalPos = { path: img.path, offset: img.at + SENTINEL_LEN };

@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, burst, documentText, settle } from './helpers/editor';
+import { boot, burst, documentText, settle, viewportScroll } from './helpers/editor';
 import {
     GREEN,
     RED,
@@ -416,6 +416,235 @@ test.describe('with a picture selected, typing and Enter act AFTER it (#780)', (
         expect(await textWithPictures(page)).toBe(`xx${PIC}\nZyy`);
         const [kept] = await waitForImages(page, 1);
         expect(kept!.at).toBe(2);
+    });
+});
+
+/* Issue #789 — the keys Word for the web was measured for on 2026-12-24,
+ * three lines `aa` · picture · `bb`, each picture selected with a click:
+ * Tab / Shift+Tab select the next / previous picture and insert nothing,
+ * PageUp / PageDown keep it selected (the view scrolls), Ctrl+V replaces it
+ * and one Ctrl+Z brings it back selected. Real keys; the engine's caret is
+ * parked at the top before each click, so a key that fell through to it
+ * would show in front of the first `aa`. */
+test.describe('with a picture selected, Tab, PageDown and Ctrl+V act on the picture (#789)', () => {
+    const PIC = '\u{FFFC}';
+    const LINES = [`a1${PIC}b1`, `a2${PIC}b2`, `a3${PIC}b3`];
+
+    test.beforeEach(async ({ page, context }) => {
+        test.setTimeout(90_000);
+        await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+        await boot(page);
+        await page.locator('textarea[data-nge-hidden-input]').focus();
+        for (const n of [1, 2, 3]) {
+            if (n > 1) await page.keyboard.press('Enter');
+            else await dispatch(page, { type: 'SELECT_ALL' });
+            await page.keyboard.type(`a${n}`);
+            await settle(page);
+            await insertPng(page, n === 2 ? GREEN : RED, { width: 120, height: 60 });
+            await waitForImages(page, n);
+            await expect(page.locator('.image-handles')).toHaveCount(1);
+            await page.keyboard.type(`b${n}`);
+            await settle(page);
+        }
+        expect(await textWithPictures(page)).toBe(LINES.join('\n'));
+    });
+
+    /** Which picture (index in document order) wears the handles, by place. */
+    async function selected(page: Page): Promise<number> {
+        await settle(page);
+        const box = await page.locator('.image-handles').boundingBox();
+        if (!box) return -1;
+        const list = await images(page);
+        for (const [i, im] of list.entries()) {
+            const p = await clientPoint(page, im.rect.x, im.rect.y);
+            if (Math.abs(p.x - box.x) < 3 && Math.abs(p.y - box.y) < 3) return i;
+        }
+        return -1;
+    }
+
+    test('Tab / Shift+Tab select the next / previous picture, insert nothing, and stop at the ends', async ({
+        page,
+    }) => {
+        await clickPicture(page, (await images(page))[0]!.rect);
+        expect(await selected(page)).toBe(0);
+        const depth = async (): Promise<number> =>
+            (await dispatch(page, { type: 'REQUEST_STATS' })).undo_stack_depth as number;
+        const steps = await depth();
+        for (const [key, want] of [
+            ['Tab', 1],
+            ['Tab', 2],
+            ['Tab', 2],
+            ['Shift+Tab', 1],
+            ['Shift+Tab', 0],
+            ['Shift+Tab', 0],
+            ['Tab', 1],
+        ] as const) {
+            await page.keyboard.press(key);
+            expect(await selected(page), key).toBe(want);
+            expect(await caretBox(page), 'no caret').toBeNull();
+        }
+        expect(await depth(), 'no edit').toBe(steps);
+        /* The next key acts on the picture that is selected NOW. */
+        await page.keyboard.type('Z');
+        await settle(page);
+        expect(await textWithPictures(page)).toBe([LINES[0], `a2${PIC}Zb2`, LINES[2]].join('\n'));
+    });
+
+    test('Tab reaches a picture on a page that is not laid out yet, and brings it into view', async ({
+        page,
+    }) => {
+        /* 300 lines with a picture in the first and in the last one, saved and
+           opened again: only the first pages are laid out. */
+        await dispatch(page, { type: 'SELECT_ALL' });
+        await dispatch(page, {
+            type: 'PASTE_PLAIN',
+            text: Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n'),
+        });
+        for (const [i, direction] of (['DocHome', 'DocEnd'] as const).entries()) {
+            await page.keyboard.press('Escape');
+            await dispatch(page, { type: 'MOVE_CARET', direction, extend: false });
+            await settle(page);
+            await insertPng(page, RED, { width: 120, height: 60 });
+            await waitForImages(page, i + 1);
+        }
+        await page.evaluate(async () => {
+            const d = (window as any).__dispatch;
+            const saved = await d({ type: 'SAVE_DOCX' });
+            const evt = await d({ type: 'LOAD_DOCX', bytes: saved.bytes });
+            if (evt.type === 'ERROR') throw new Error(evt.message);
+        });
+        const [first] = await waitForImages(page, 1);
+        await clickRect(page, first!.rect);
+        await expect(page.locator('.image-handles')).toHaveCount(1);
+
+        await page.keyboard.press('Tab');
+        const last = page.locator('.editor-page:not([data-page-index="0"]) .image-handles');
+        await expect(last).toHaveCount(1, { timeout: 30_000 });
+        const seen = async (): Promise<boolean> =>
+            page.evaluate(() => {
+                const v = document.querySelector('.editor-viewport')!.getBoundingClientRect();
+                const h = document.querySelector('.image-handles')!.getBoundingClientRect();
+                return h.top >= v.top && h.bottom <= v.bottom;
+            });
+        await expect.poll(seen, { message: 'the picture is in view' }).toBe(true);
+        expect((await viewportScroll(page)).scrollTop).toBeGreaterThan(1_000);
+        await page.keyboard.press('Shift+Tab');
+        await expect(
+            page.locator('.editor-page[data-page-index="0"] .image-handles'),
+        ).toHaveCount(1);
+        await expect.poll(seen, { message: 'and back' }).toBe(true);
+    });
+
+    test('PageDown / PageUp scroll the view, the picture stays selected', async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 640 });
+        await clickPicture(page, (await images(page))[1]!.rect);
+        const top = (): Promise<number> => viewportScroll(page).then((v) => v.scrollTop);
+        const start = await top();
+        await page.keyboard.press('PageDown');
+        const { scrollTop: down, clientHeight } = await viewportScroll(page);
+        expect(down - start, 'about a page').toBeGreaterThan(clientHeight / 2);
+        expect(await selected(page)).toBe(1);
+        await page.keyboard.press('PageUp');
+        expect(await top()).toBeLessThan(down);
+        expect(await selected(page)).toBe(1);
+        expect(await caretBox(page)).toBeNull();
+        await page.keyboard.type('Z');
+        await settle(page);
+        expect(await textWithPictures(page)).toBe([LINES[0], `a2${PIC}Zb2`, LINES[2]].join('\n'));
+    });
+
+    test('Ctrl+V and Ctrl+Shift+V replace the picture; one Ctrl+Z brings it back selected', async ({
+        page,
+    }) => {
+        for (const [chord, html] of [
+            ['Control+v', false],
+            ['Control+v', true],
+            ['Control+Shift+v', true],
+        ] as const) {
+            const name = `${chord}${html ? ' (HTML)' : ''}`;
+            await page.evaluate(async (rich) => {
+                const flavour = (type: string, text: string): Record<string, Blob> => ({
+                    [type]: new Blob([text], { type }),
+                });
+                await navigator.clipboard.write([
+                    new ClipboardItem({
+                        ...flavour('text/plain', 'new'),
+                        ...(rich ? flavour('text/html', '<b>new</b>') : {}),
+                    }),
+                ]);
+            }, html);
+            const second = (await images(page))[1]!;
+            await clickPicture(page, second.rect);
+            await page.keyboard.press(chord);
+            await waitForImages(page, 2);
+            await expect(page.locator('.image-handles'), name).toHaveCount(0);
+            await expect.poll(() => caretBox(page), `${name}: a caret`).not.toBeNull();
+            /* Typing goes on behind the pasted text. */
+            await page.keyboard.type('Z');
+            await settle(page);
+            await page.keyboard.press('Backspace');
+            expect(await textWithPictures(page), name).toBe([LINES[0], 'a2newb2', LINES[2]].join('\n'));
+
+            /* The `Z`, its Backspace, then the paste: one step. */
+            for (let i = 0; i < 3; i++) await page.keyboard.press('Control+z');
+            const back = await waitForImages(page, 3);
+            await expectPainted(page, back[1]!.rect, GREEN);
+            await expect(page.locator('.image-handles'), `${name}: selected again`).toHaveCount(1);
+            expect(await selected(page), name).toBe(1);
+            expect(await textWithPictures(page), name).toBe(LINES.join('\n'));
+        }
+    });
+
+    test('a pasted picture takes the selected one\'s place; an empty clipboard changes nothing', async ({
+        page,
+    }) => {
+        await page.evaluate(() => navigator.clipboard.writeText(''));
+        await clickPicture(page, (await images(page))[1]!.rect);
+        await page.keyboard.press('Control+v');
+        expect(await selected(page), 'nothing to paste: still selected').toBe(1);
+        expect(await textWithPictures(page)).toBe(LINES.join('\n'));
+
+        /* A screenshot-like clipboard: a picture and no text. */
+        await page.evaluate(async (fill) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 80;
+            canvas.height = 80;
+            const g = canvas.getContext('2d')!;
+            g.fillStyle = fill;
+            g.fillRect(0, 0, 80, 80);
+            const blob = await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), 'image/png'));
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        }, RED);
+        await page.keyboard.press('Control+v');
+        await expect
+            .poll(async () => (await images(page))[1]?.width_emu)
+            .toBe(Math.round((80 / 96) * 914_400));
+        const list = await waitForImages(page, 3);
+        await expectPainted(page, list[1]!.rect, RED);
+        expect(await textWithPictures(page), 'in its place').toBe(LINES.join('\n'));
+        await page.keyboard.press('Control+z');
+        await expect
+            .poll(async () => (await images(page))[1]?.width_emu)
+            .toBe(Math.round((120 / 96) * 914_400));
+    });
+
+    /* The selection of the sentinel, the paste and the letter behind it are
+       posted in one task: with the first deferred, the text would go in at
+       the parked caret and the picture would stay. */
+    test('a click, a paste and a letter in ONE synchronous burst replace the picture', async ({
+        page,
+    }) => {
+        const r = (await images(page))[1]!.rect;
+        await parkCaretAtTop(page);
+        await burst(page, [
+            { pointerdown: { x: r.x + r.w / 2, y: r.y + r.h / 2 } },
+            { pointerup: true },
+            { key: 'v', code: 'KeyV', ctrl: true },
+            { paste: 'new' },
+            { key: 'Z', types: 'Z' },
+        ]);
+        await settle(page);
+        expect(await textWithPictures(page)).toBe([LINES[0], 'a2newZb2', LINES[2]].join('\n'));
     });
 });
 

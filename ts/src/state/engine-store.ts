@@ -27,6 +27,8 @@ import type {
 } from '../engine/types';
 import { topPos } from '../engine/types';
 import {
+    SENTINEL_LEN,
+    adjacentPicture,
     pictureHittable,
     storyMatches,
     storyOfImage,
@@ -403,6 +405,13 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
     return undefined;
 }
 
+/** Issue #789 — whether `range` covers exactly the picture's sentinel. */
+export const coversPicture = (range: LogicalRange, im: Pick<ImageAddr, 'path' | 'at'>): boolean =>
+    range.start.offset === im.at &&
+    range.end.offset === im.at + SENTINEL_LEN &&
+    samePath(range.start.path, im.path) &&
+    samePath(range.end.path, im.path);
+
 /** Clear any selected-image state (e.g. on a caret-placing click). */
 export function clearSelectedImage(): void {
     setSelectedImageSig(null);
@@ -619,6 +628,9 @@ export function createEngineStore(client: EngineClient) {
         setTables(out);
     };
 
+    /** `PAINTED.image_count`: every picture of the body and its text boxes,
+     *  laid out or not. */
+    let imageCount = 0;
     /* Issue #44 — query image geometry and mirror it (device px → CSS
        px) into the module-level signal the overlay + pointer path read.
        If the currently-selected image vanished (deleted / undo), drop the
@@ -647,6 +659,7 @@ export function createEngineStore(client: EngineClient) {
             }));
             batch(() => {
                 setImageRectsSig(rects);
+                reselectUndonePicture(rects);
                 const sel = selectedImageSig();
                 if (sel && !rects.some((r) => sameImageAddr(r, sel))) {
                     setSelectedImageSig(null);
@@ -658,6 +671,57 @@ export function createEngineStore(client: EngineClient) {
         } catch (e) {
             console.error('refreshImageRects failed', e);
         }
+    };
+
+    /* Issue #789 — Ctrl+Z after a paste over a picture (or its cut): the
+       engine restores the selection the step replaced, which is exactly the
+       picture's sentinel, and Word shows the picture selected. It is matched
+       against the first picture list after the undo - never guessed from the
+       range alone - and only while nothing else is on its way to the engine
+       (a key pressed meanwhile acts on the restored text selection). */
+    let undone = false;
+    client.onCommandReply((cmd, evt) => {
+        if (evt.type === 'SELECTION_CHANGED') undone = cmd.type === 'UNDO';
+    });
+    const reselectUndonePicture = (rects: ImageRectCss[]): void => {
+        if (!undone) return;
+        undone = false;
+        if (selectedImageSig() || client.writesInFlight > 0) return;
+        const range = selection().range;
+        const active = editingStoryForKeys();
+        const back = rects.find((r) => coversPicture(range, r) && storyMatches(r, active));
+        if (back) selectImage(back);
+    };
+
+    /** Issue #789 — Tab / Shift+Tab with a picture selected: select the next /
+     *  previous picture of its story (`adjacentPicture`), then `onSelected`
+     *  (bring it into view). None: the selection stays. The engine lists the
+     *  pictures of the laid-out pages only, so on the way down the layout
+     *  grows - doubling, a handful of rounds at most - while the document
+     *  holds pictures that are not listed yet. */
+    const stepSelectedImage = async (forward: boolean, onSelected: () => void): Promise<void> => {
+        const from = selectedImageForKeys();
+        if (!from) return;
+        let next = adjacentPicture(imageRectsSig(), from, forward);
+        while (
+            !next &&
+            forward &&
+            storyOfImage(from) === undefined &&
+            !isFullLayout() &&
+            imageRectsSig().length < imageCount
+        ) {
+            const laidOut = documentHeight();
+            await client.dispatch({ type: 'EXPAND_LAYOUT', target_y: (2 * laidOut) / paintScale() });
+            await refreshImageRects();
+            /* Another key or a click came first: it wins. */
+            const sel = selectedImageSig();
+            if (!sel || !sameImageAddr(sel, from)) return;
+            next = adjacentPicture(imageRectsSig(), from, forward);
+            if (documentHeight() <= laidOut) break;
+        }
+        if (!next) return;
+        selectImage(next);
+        onSelected();
     };
 
     /* Issue #506 — after inserting a picture, the picture is object-selected
@@ -805,6 +869,7 @@ export function createEngineStore(client: EngineClient) {
                document (the common case) never pays the extra worker
                round-trip; the `imageRects` check still fires the final
                clearing refresh when the last image was just removed. */
+            imageCount = ev.image_count;
             if (ev.image_count > 0 || imageRectsSig().length > 0) {
                 void refreshImageRects();
             }
@@ -889,6 +954,7 @@ export function createEngineStore(client: EngineClient) {
         caretHeld: caretHeldSig,
         setSelectedImage: setSelectedImageSig,
         refreshImageRects,
+        stepSelectedImage,
         /* Phase 3 (#39) — active story for overlays + control gating. */
         editingStory: editingStorySig,
         /* Issue #77 — Alt+F9 field-code view flag. */

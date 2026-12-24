@@ -176,6 +176,9 @@ export async function settle(page: Page): Promise<void> {
  *    of its own
  *  - `{ click }`: a `click()` on the element the CSS selector `click`
  *    matches (a toolbar button — its real handler), issue #600
+ *  - `{ paste }`: a `paste` ClipboardEvent carrying that plain text on the
+ *    hidden textarea (what Ctrl+V fires after its keydown), through the
+ *    shell's real paste handler (issue #789)
  *  - any other string: an `insertText` beforeinput carrying that text */
 export type BurstStep =
     | string
@@ -191,6 +194,7 @@ export type BurstStep =
           types?: string;
       }
     | { wheel: { dy: number } }
+    | { paste: string }
     | { click: string };
 
 /** Fire `steps` as ONE synchronous burst on the main thread (see the file
@@ -255,6 +259,16 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
                     const el = document.querySelector<HTMLElement>(s.click);
                     if (!el) throw new Error(`burst click target ${s.click} missing`);
                     el.click();
+                } else if ('paste' in s) {
+                    const clipboardData = new DataTransfer();
+                    clipboardData.setData('text/plain', s.paste);
+                    ta.dispatchEvent(
+                        new ClipboardEvent('paste', {
+                            clipboardData,
+                            bubbles: true,
+                            cancelable: true,
+                        }),
+                    );
                 } else if ('wheel' in s) {
                     const v = document.querySelector<HTMLElement>('.editor-viewport');
                     if (!v) throw new Error('editor viewport missing');
