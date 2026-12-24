@@ -46,6 +46,7 @@
 
 pub mod art;
 pub mod changes;
+pub mod forms;
 pub mod lists;
 pub mod protect;
 pub mod stories;
@@ -184,6 +185,13 @@ pub struct DocSpec {
     pub physical_order: Vec<usize>,
     /// `Prc` grpprls a Prm1 can name.
     pub prcs: Vec<Vec<u8>>,
+    /// Pieces the file says to have its text for behind its own end.
+    pub lost_pieces: Vec<usize>,
+    /// The runs and paragraphs one page of formatting holds at most; 0 = as
+    /// many as fit.
+    pub runs_per_page: usize,
+    /// No page says anything about the run in front of its first one.
+    pub gaps: bool,
     /// Sections: `(end_cp, sepx grpprl)`. Empty = no `PlcfSed`.
     pub sections: Vec<(u32, Vec<u8>)>,
     /// The `Data` stream's bytes (written only when not empty).
@@ -240,6 +248,9 @@ impl DocSpec {
             pieces: Vec::new(),
             physical_order: Vec::new(),
             prcs: Vec::new(),
+            lost_pieces: Vec::new(),
+            runs_per_page: 0,
+            gaps: false,
             sections: Vec::new(),
             data: Vec::new(),
             fast_saved: false,
@@ -500,6 +511,10 @@ pub mod sprm {
         v.extend_from_slice(operand);
         v
     }
+    /// The character property `op`, on, off or as the style says.
+    pub fn toggle(op: u16, value: u8) -> Vec<u8> {
+        prl(op, &[value])
+    }
     pub fn bold(on: bool) -> Vec<u8> {
         prl(0x0835, &[u8::from(on)])
     }
@@ -548,6 +563,31 @@ pub mod sprm {
     /// `sprmPFBiDi`: a right-to-left paragraph.
     pub fn rtl_paragraph(on: bool) -> Vec<u8> {
         prl(0x2441, &[u8::from(on)])
+    }
+    /// `sprmPPc`: what the place of a frame is counted from (0 to 3 each).
+    pub fn frame_from(x: u8, y: u8) -> Vec<u8> {
+        prl(0x261B, &[x << 6 | y << 4])
+    }
+    /// `sprmPDxaAbs` and `sprmPDyaAbs`.
+    pub fn frame_at(x: i16, y: i16) -> Vec<u8> {
+        [prl(0x8418, &x.to_le_bytes()), prl(0x8419, &y.to_le_bytes())].concat()
+    }
+    /// `sprmPDxaWidth` and `sprmPWHeightAbs`.
+    pub fn frame_size(width: u16, height: u16) -> Vec<u8> {
+        let height = prl(0x442B, &height.to_le_bytes());
+        [prl(0x841A, &width.to_le_bytes()), height].concat()
+    }
+    /// `sprmPWr`, `sprmPDxaFromText` and `sprmPDyaFromText`.
+    pub fn frame_wrap(wr: u8, beside: u16, above: u16) -> Vec<u8> {
+        let gaps = [
+            prl(0x842F, &beside.to_le_bytes()),
+            prl(0x842E, &above.to_le_bytes()),
+        ];
+        [prl(0x2423, &[wr]), gaps.concat()].concat()
+    }
+    /// `sprmPDcs`: a drop cap in the text (1) or in the margin (2).
+    pub fn drop_cap(kind: u16, lines: u16) -> Vec<u8> {
+        prl(0x442C, &(kind | lines << 3).to_le_bytes())
     }
     /// `sprmPDxaLeft` (twips, signed).
     pub fn indent_start(tw: i16) -> Vec<u8> {
@@ -659,6 +699,21 @@ pub mod sprm {
         prl(0xD62B, &[2, itc, flag])
     }
     /// `sprmTJc` (logical): 0 leading edge, 1 centered, 2 trailing edge.
+    /// `sprmTCellSpacingDefault` of a row.
+    pub fn cell_spacing(tw: u16) -> Vec<u8> {
+        let [low, high] = tw.to_le_bytes();
+        prl(0xD633, &[6, 0, 1, 0x0F, 3, low, high])
+    }
+    /// `sprmTTextFlow` of cells `first .. lim`.
+    pub fn text_flow(first: u8, lim: u8, flow: u16) -> Vec<u8> {
+        let [low, high] = flow.to_le_bytes();
+        prl(0x7629, &[first, lim, low, high])
+    }
+    /// `sprmTFitText` and `sprmTFCellNoWrap` of cell `itc`.
+    pub fn fit_in_one_line(itc: u8) -> Vec<u8> {
+        let no_wrap = prl(0xD639, &[3, itc, itc + 1, 1]);
+        [prl(0xF636, &[itc, itc + 1, 1]), no_wrap].concat()
+    }
     pub fn table_jc(jc: u16) -> Vec<u8> {
         prl(0x548A, &jc.to_le_bytes())
     }
@@ -684,6 +739,11 @@ pub mod sprm {
         let mut v = special(true);
         v.extend(prl(0x6A03, &at.to_le_bytes()));
         v
+    }
+    /// `sprmCFSpec`, `sprmCFData` and `sprmCPicLocation`: what a field keeps at
+    /// `at` in the Data stream.
+    pub fn field_data(at: u32) -> Vec<u8> {
+        [picture(at), prl(0x0806, &[1])].concat()
     }
     /// `sprmCSymbol`: character `xchar` of font `ftc`.
     pub fn symbol(ftc: u16, xchar: u16) -> Vec<u8> {
@@ -818,6 +878,9 @@ pub mod sprm {
         prl(0x301A, &[vjc])
     }
     /// `sprmSFTitlePage`.
+    pub fn free_in_a_form(on: bool) -> Vec<u8> {
+        prl(0x3006, &[u8::from(on)])
+    }
     pub fn title_page(on: bool) -> Vec<u8> {
         prl(0x300A, &[u8::from(on)])
     }
@@ -1096,8 +1159,12 @@ fn entries<'a>(mut ranges: Vec<(u32, u32, Option<&'a [u8]>)>) -> Vec<Entry<'a>> 
 
 /// Pack `entries` into FKP pages appended to `word`; returns the bin
 /// table (aFc[n + 1] + aPn[n]).
-fn write_fkps(word: &mut Vec<u8>, entries: &[Entry<'_>], papx: bool) -> Vec<u8> {
-    let max_runs = if papx { 0x1D } else { 0x65 };
+fn write_fkps(spec: &DocSpec, word: &mut Vec<u8>, entries: &[Entry<'_>], papx: bool) -> Vec<u8> {
+    let max_runs = match spec.runs_per_page {
+        0 if papx => 0x1D,
+        0 => 0x65,
+        n => n,
+    };
     let per_run = if papx { 13 } else { 1 };
     let mut fcs: Vec<u32> = Vec::new();
     let mut pns: Vec<u32> = Vec::new();
@@ -1109,6 +1176,7 @@ fn write_fkps(word: &mut Vec<u8>, entries: &[Entry<'_>], papx: bool) -> Vec<u8> 
         /* Property data grows down from byte 511 (the crun byte). */
         let mut top = 511usize;
         let mut offsets: Vec<u8> = Vec::new();
+        i += usize::from(spec.gaps && i > 0 && i + 1 < entries.len());
         let first = i;
         while i < entries.len() && offsets.len() < max_runs {
             let crun = offsets.len() + 1;
@@ -1292,8 +1360,8 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
             (fc, fc + len, Some(grpprl_and_istd[*pi].as_slice()))
         })
         .collect();
-    let plc_chpx = write_fkps(&mut word, &entries(chpx_ranges), false);
-    let plc_papx = write_fkps(&mut word, &entries(papx_ranges), true);
+    let plc_chpx = write_fkps(spec, &mut word, &entries(chpx_ranges), false);
+    let plc_papx = write_fkps(spec, &mut word, &entries(papx_ranges), true);
 
     /* Sepx: cb + grpprl, at even offsets. */
     let mut sepx_at = Vec::new();
@@ -1322,6 +1390,12 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
             Encoding::Compressed => (piece_byte[pi] * 2) | 0x4000_0000,
             Encoding::Utf16 => piece_byte[pi],
         };
+        let fc = fc
+            + if spec.lost_pieces.contains(&pi) {
+                1 << 24
+            } else {
+                0
+            };
         plc_pcd.extend_from_slice(&0u16.to_le_bytes());
         plc_pcd.extend_from_slice(&fc.to_le_bytes());
         plc_pcd.extend_from_slice(&p.prm.to_le_bytes());
@@ -1386,7 +1460,8 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
     let of_headers = &spec.header_box_shapes;
     put(58, stories::box_texts(&laid.header_text_boxes, of_headers));
     let shapes = &spec.drawings;
-    put(40, art::DrawingsSpec::places(&shapes.shapes, end));
+    let anchors = [&shapes.shapes[..], &shapes.more_anchors].concat();
+    put(40, art::DrawingsSpec::places(&anchors, end));
     let end_of_headers = laid.headers.last().copied().unwrap_or(0);
     let places = art::DrawingsSpec::places(&shapes.header_shapes, end_of_headers);
     put(41, places);

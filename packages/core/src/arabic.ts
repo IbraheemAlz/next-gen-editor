@@ -2831,6 +2831,27 @@ export const ENGINE_ARABIC: Words = {
         'هذا مستند من Word 6.0/95 أو إصدار أقدم ({name})، ولا يمكن فتح سوى المستندات من Word 97-2003 والإصدارات الأحدث',
     'the compound-file container is damaged ({name})': 'الملف المركب تالف ({name})',
 
+    /* What a Word 97-2003 file could not give (`format-doc`, `report.rs`) */
+    "tables nested too deeply: the innermost tables' cell text was imported as plain paragraphs":
+        'جداول متداخلة بعمق كبير: استُورد نص خلايا الجداول الداخلية كفقرات عادية',
+    'lists, which are damaged: some paragraphs were imported without their number or bullet':
+        'قوائم تالفة: استُوردت بعض الفقرات بلا رقمها أو علامتها النقطية',
+    'pictures and drawn shapes that are damaged or not in the file':
+        'صور وأشكال مرسومة تالفة أو غير موجودة في الملف',
+    'headers and footers, which are damaged': 'رؤوس وتذييلات صفحات تالفة',
+    'footnotes or endnotes, which are damaged': 'حواشٍ سفلية أو تعليقات ختامية تالفة',
+    'comments, which are damaged: some are missing, or mark no text':
+        'تعليقات تالفة: بعضها مفقود أو لا يشير إلى أي نص',
+    'text boxes whose shape is damaged or missing': 'مربعات نص شكلها تالف أو مفقود',
+    'check boxes and lists of a form, which are damaged': 'خانات اختيار وقوائم تالفة في نموذج',
+    "the password of the document's protection: a saved copy is protected without one":
+        'كلمة مرور حماية المستند: النسخة المحفوظة محمية بلا كلمة مرور',
+    'bookmarks, which are damaged': 'إشارات مرجعية تالفة',
+    'the style sheet or font table, which is damaged: what could not be read was imported as direct formatting only':
+        'ورقة أنماط أو جدول خطوط تالف: استُورد ما تعذّرت قراءته كتنسيق مباشر فقط',
+    "tracked changes of a table's formatting, which show as accepted, or the names of the authors, which are damaged":
+        'تغييرات متعقبة في تنسيق جدول تظهر كأنها مقبولة، أو أسماء مؤلفين تالفة',
+
     /* The names Word gives its own styles (`style_gallery.rs`, `builtin_table_styles.rs`) */
     'No Spacing': 'بلا تباعد',
     'Heading {n}': 'عنوان {n}',

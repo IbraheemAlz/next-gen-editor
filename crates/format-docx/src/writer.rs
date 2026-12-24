@@ -420,6 +420,14 @@ fn emit_rpr_adopting(style: &SpanStyle, source: Option<&[u8]>, out: &mut String)
     ch.finish("w:rPr", out);
 }
 
+/// The `<w:rPr>` of a run that looks like `style`; empty when `style` says
+/// nothing. For runs that are kept as bytes (issue #1083).
+pub fn run_properties_xml(style: &SpanStyle) -> String {
+    let mut out = String::new();
+    emit_rpr_adopting(style, None, &mut out);
+    out
+}
+
 /// The children [`emit_rpr_adopting`] writes for `style`, each at its
 /// CT_RPr rank, the grab bag's included (no source adoption). Issue #371
 /// — also what a style element's `<w:rPr>` splice compares.

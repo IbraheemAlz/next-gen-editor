@@ -36,6 +36,7 @@ use engine::{
 
 use crate::borders::{brc, brc80, shd, shd80};
 use crate::ffn::FontTable;
+use crate::frames::Frame;
 use crate::le::{u16_at, u32_at};
 use crate::revisions::{Change, Mark};
 use crate::sprm::Prl;
@@ -71,6 +72,10 @@ const C_F_SPEC: u16 = 0x0855;
 const C_F_DATA: u16 = 0x0806;
 const C_PIC_LOCATION: u16 = 0x6A03;
 const C_SYMBOL: u16 = 0x6A09;
+const C_F_OUTLINE: u16 = 0x0838;
+const C_F_SHADOW: u16 = 0x0839;
+const C_F_IMPRINT: u16 = 0x0854;
+const C_F_EMBOSS: u16 = 0x0858;
 const C_SHD80: u16 = 0x4866;
 const C_SHD: u16 = 0xCA71;
 const C_F_RMARK_INS: u16 = 0x0801;
@@ -266,6 +271,16 @@ pub(crate) struct Special {
     pub(crate) symbol: Option<(u16, u16)>,
 }
 
+/// What the model has no field for, and the child of `<w:rPr>` that says it:
+/// kept for the next save, as that of a `.docx`.
+const EFFECTS: [(u16, &str); 5] = [
+    (C_F_D_STRIKE, "dstrike"),
+    (C_F_OUTLINE, "outline"),
+    (C_F_SHADOW, "shadow"),
+    (C_F_EMBOSS, "emboss"),
+    (C_F_IMPRINT, "imprint"),
+];
+
 /// The character formatting of one level (a run's direct `Chpx` and its
 /// piece's `Prm`, or a style's `UpxChpx`) as read: plain values already
 /// on `style`; the toggles, the fonts and the character style still as
@@ -275,6 +290,7 @@ pub(crate) struct CharProps {
     style: SpanStyle,
     /// The last ToggleOperand of each toggled property ([`toggled`]).
     toggles: [Option<Toggle>; TOGGLED],
+    effects: [Option<Toggle>; EFFECTS.len()],
     /// `sprmCIstd`: the character style (an `istd` into the STSH).
     pub(crate) istd: Option<u16>,
     /// `sprmCRgFtc0` (ASCII) / `sprmCRgFtc2` (other, high-ANSI) /
@@ -302,6 +318,9 @@ impl CharProps {
     /// Apply one character sprm (any other sprm is ignored).
     pub(crate) fn apply(&mut self, p: &Prl) {
         let toggle = Toggle::of(p);
+        if let Some(i) = EFFECTS.iter().position(|(op, _)| *op == p.op) {
+            self.effects[i] = toggle;
+        }
         let s = &mut self.style;
         match p.op {
             C_F_BOLD => self.toggles[T_BOLD] = toggle,
@@ -466,6 +485,14 @@ impl CharProps {
                 *toggled(&mut own, i) = t.resolve(style, on);
             }
         }
+        for ((_, name), effect) in EFFECTS.iter().zip(self.effects) {
+            let says = match effect {
+                Some(Toggle::On | Toggle::NotStyle) => format!("<w:{name}/>"),
+                Some(Toggle::Off) => format!("<w:{name} w:val=\"0\"/>"),
+                Some(Toggle::Style) | None => continue,
+            };
+            GrabBag::push_into(&mut own.grab_bag, says.into_bytes());
+        }
         /* The Latin slot: the ASCII font, else the high-ANSI one (the
         `.docx` reader's `w:ascii`, else `w:hAnsi`). */
         if let Some(fam) = self
@@ -505,6 +532,8 @@ pub(crate) struct ParaProps {
     edges: [Option<BorderStroke>; 5],
     /// What the level does to the tab stops under it.
     tabs: Vec<TabChange>,
+    /// The frame the paragraph stands in.
+    pub(crate) frame: Frame,
     /// The paragraph got other formatting.
     pub(crate) change: Change<ParaProps>,
 }
@@ -775,7 +804,9 @@ impl ParaProps {
                 }
             }
             _ => {
-                self.table.apply(p);
+                if !self.frame.apply(p) {
+                    self.table.apply(p);
+                }
             }
         }
     }
@@ -871,6 +902,9 @@ impl ParaProps {
         if let Some(level) = props.outline_level {
             let xml = format!("<w:outlineLvl w:val=\"{level}\"/>");
             GrabBag::push_into(bag, xml.into_bytes());
+        }
+        if let Some(frame) = self.frame.xml() {
+            GrabBag::push_into(bag, frame.into_bytes());
         }
         props
     }

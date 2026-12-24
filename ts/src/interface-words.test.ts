@@ -161,6 +161,16 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
         expect(reasons.filter((text) => !(text in ENGINE_ARABIC))).toEqual([]);
     });
 
+    it('knows the Arabic for what an old .doc could not give', () => {
+        const report = readFileSync(`${ROOT}crates/format-doc/src/report.rs`, 'utf8');
+        const [, lines] = /fn describe\([^{]*\{(.*?)\n {4}\}/s.exec(report)!;
+        const said = [...lines!.matchAll(/"([^"]+)"/g)].map((found) =>
+            found[1]!.replace(/\\\n\s*/g, ''),
+        );
+        expect(said.length).toBeGreaterThan(10);
+        expect(said.filter((text) => !(text in ENGINE_ARABIC))).toEqual([]);
+    });
+
     it('lists no exception that is gone', () => {
         const gone = Object.entries(AS_THEY_ARE).flatMap(([file, texts]) =>
             texts

@@ -1748,14 +1748,15 @@ mod tests {
         run_format_pdf_image_decode(&[]);
     }
 
-    /// Issue #358 — `dictionaries/docx.dict` parses as a libFuzzer
+    /// Issues #358 / #583 — `dictionaries/<name>` parses as a libFuzzer
     /// dictionary (`[name=]"value"` per line, `\\` / `\"` / `\xNN`
     /// escapes, `#` comments) and every word fits libFuzzer's 64-byte
     /// limit, so a typo cannot silently weaken the nightly `-dict=` legs.
-    #[test]
-    fn docx_dictionary_is_well_formed() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dictionaries/docx.dict");
-        let dict = std::fs::read_to_string(&path).expect("fuzz/dictionaries/docx.dict");
+    fn dictionary(name: &str) -> std::collections::HashSet<Vec<u8>> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("dictionaries")
+            .join(name);
+        let dict = std::fs::read_to_string(&path).expect(name);
         let mut words = std::collections::HashSet::new();
         for (n, line) in dict.lines().enumerate() {
             let line = line.trim();
@@ -1814,8 +1815,18 @@ mod tests {
             );
             assert!(words.insert(word), "line {}: duplicate word", n + 1);
         }
-        assert!(words.len() > 150, "only {} words", words.len());
-        assert!(words.contains(b"<w:fldChar w:fldCharType=\"begin\"/>".as_slice()));
+        words
+    }
+
+    #[test]
+    fn dictionaries_are_well_formed() {
+        let docx = dictionary("docx.dict");
+        assert!(docx.len() > 150, "only {} words", docx.len());
+        assert!(docx.contains(b"<w:fldChar w:fldCharType=\"begin\"/>".as_slice()));
+        let doc = dictionary("doc.dict");
+        for code in doc_gen::SPRMS {
+            assert!(doc.contains(code.to_le_bytes().as_slice()), "{code:#06X}");
+        }
     }
 
     /// Issues #439 / #434 (and #482 / #483, #491 / #492 / #511 / #530 /

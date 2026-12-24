@@ -12,7 +12,7 @@
  * renders these, and a host with its own chrome can render them however
  * it likes.
  */
-import { t, tn } from './i18n';
+import { t, tEngine, tn } from './i18n';
 import type { Event, ReadWarning, ReadWarningKind } from './types';
 
 /** One sentence per warning class: what happened and what it means. */
@@ -120,7 +120,7 @@ export function openWarningSummary(warnings: readonly ReadWarning[]): string {
 export function describeReadWarning(w: ReadWarning): string {
     const label = t(READ_WARNING_LABELS[w.kind] ?? w.kind);
     const where = w.part ? ` [${w.part}]` : '';
-    const detail = w.detail ? ` (${w.detail})` : '';
+    const detail = w.detail ? ` (${tEngine(w.detail)})` : '';
     const times = (w.count ?? 1) > 1 ? ` ×${w.count}` : '';
     return `${label}${detail}${where}${times}`;
 }
