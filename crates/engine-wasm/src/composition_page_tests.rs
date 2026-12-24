@@ -306,8 +306,9 @@ fn page_numbers_in_the_text_are_those_of_the_commit() {
         assert!(notes.is_empty(), "{notes:?}");
         same(&on_the_pages(&snap.pages), &shown(&e), "made from the last");
     }
-    end(&mut e, false);
-    check(&mut e, &"more text ".repeat(40), "in front of page numbers");
+    let composing = shown(&e);
+    end(&mut e, true);
+    same(&composing, &shown(&e), "in front of page numbers");
 }
 
 #[test]

@@ -48,10 +48,10 @@ fn a_first_step_down_goes_from_where_the_caret_is_drawn() {
     }
 }
 
-/// With the field codes shown a field is crossed in one step, and a step back
-/// into the paragraph above ends in front of the field, not behind it.
+/// With the field codes shown a field is crossed in one step, from either
+/// side; a step into the paragraph above ends at that paragraph's end.
 #[test]
-fn a_step_back_over_a_field_of_the_paragraph_above_ends_in_front_of_it() {
+fn a_shown_field_code_is_crossed_in_one_step() {
     let result = "<w:r><w:t>page 12</w:t></w:r>";
     let field = format!("<w:fldSimple w:instr=\"REF here\">{result}</w:fldSimple>");
     let see = "<w:r><w:t xml:space=\"preserve\">see </w:t></w:r>";
@@ -64,6 +64,7 @@ fn a_step_back_over_a_field_of_the_paragraph_above_ends_in_front_of_it() {
     apply(&mut e, Command::SetSelection { range, caret: at });
     let extend = false;
     for (direction, to) in [
+        (MoveDirection::WordLeft, bpos_top(0, 11)),
         (MoveDirection::WordLeft, bpos_top(0, 4)),
         (MoveDirection::WordRight, bpos_top(0, 11)),
     ] {

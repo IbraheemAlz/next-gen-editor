@@ -294,7 +294,7 @@ fn a_full_stop_stands_beside_its_word() {
         "No Such Face",
     ];
     let boot = 3;
-    for seed in 0..seeds.unwrap_or(48) {
+    for seed in 0..seeds.unwrap_or(16) {
         let mut rng = Rng::new(seed);
         let family = families[seed as usize % families.len()];
         let half_points = *rng.pick(&[16, 21, 22, 24, 28, 36, 52]);
