@@ -846,6 +846,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         link: Option<LinkInfo>,
+        /// Issue #133 — the note whose reference is there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        note: Option<NoteTip>,
     },
 
     /// Issue #845 — reply to [`crate::Command::Find`].
@@ -1121,6 +1125,17 @@ pub struct CaptionLabel {
     pub above: Vec<String>,
     /// The number of one made below.
     pub below: Vec<String>,
+}
+
+/// Issue #133 — what a pointer resting on a note's reference is shown.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct NoteTip {
+    /// The note's text, a line per paragraph; a long one is cut.
+    pub text: String,
+    /// The reference, as `LinkInfo.rect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub rect: Option<Rect>,
 }
 
 /// Issues #846 / #149 — one link of the document.

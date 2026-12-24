@@ -4,10 +4,14 @@
 use super::*;
 use engine::{StoryRef, StoryRoot};
 
-const MARK: u32 = '\u{FFFC}'.len_utf8() as u32;
+/// What a mark takes of its paragraph's text.
+pub(crate) const MARK: u32 = '\u{FFFC}'.len_utf8() as u32;
+
+/// The most characters of a note its tip shows.
+const TIP_CHARS: usize = 600;
 
 /// The note whose reference stands at `offset` of `p`.
-fn reference_at(p: &engine::Paragraph, offset: u32) -> Option<engine::NoteAnchor> {
+pub(crate) fn reference_at(p: &engine::Paragraph, offset: u32) -> Option<engine::NoteAnchor> {
     let object = p.inline_objects.iter().find(|o| o.at == offset)?;
     note_ref_anchor(&object.kind)
 }
@@ -29,6 +33,24 @@ impl Engine {
                 None => self.selection_changed(),
             },
             _ => self.selection_changed(),
+        }
+    }
+
+    /// What a pointer resting on the reference to `anchor` is shown.
+    pub(crate) fn note_tip(&mut self, anchor: engine::NoteAnchor) -> String {
+        let note = StoryTarget::Note {
+            kind: anchor.kind,
+            id: anchor.id as i32,
+            page: 0,
+            section_block: 0,
+        };
+        let active = std::mem::replace(&mut self.active_story, note);
+        let text = self.with_selection_doc(DocumentTree::to_plain_text);
+        self.active_story = active;
+        let text = text.trim();
+        match text.char_indices().nth(TIP_CHARS) {
+            Some((end, _)) => format!("{}…", text[..end].trim_end()),
+            None => text.to_owned(),
         }
     }
 

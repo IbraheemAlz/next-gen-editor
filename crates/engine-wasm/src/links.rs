@@ -5,6 +5,12 @@ use super::find_replace::{can_enter, story_area};
 use super::*;
 use engine::StoryRef;
 
+/// The link and the note whose reference are at a point.
+type Under = (
+    Option<bridge::LinkInfo>,
+    Option<(engine::NoteAnchor, Option<BridgeRect>)>,
+);
+
 impl Engine {
     /// `Command::GetDocumentOutline` — the body's headings and the bookmarks
     /// of every story, in document order. Asks the model, not the layout: the
@@ -361,14 +367,22 @@ impl Engine {
         let under = self.story_under(page, at);
         let story = under.part().unwrap_or_default();
         let active = std::mem::replace(&mut self.active_story, under);
-        let link = self.link_under(page, at);
+        let under = self.link_under(page, at);
         self.active_story = active;
-        match link {
-            Ok(mut link) => {
+        match under {
+            Ok(None) => Event::LinkTarget {
+                link: None,
+                note: None,
+            },
+            Ok(Some((mut link, note))) => {
                 if let Some(link) = &mut link {
                     self.link_out(&story, link);
                 }
-                Event::LinkTarget { link }
+                let note = note.map(|(anchor, rect)| bridge::NoteTip {
+                    text: self.note_tip(anchor),
+                    rect,
+                });
+                Event::LinkTarget { link, note }
             }
             Err(e) => *e,
         }
@@ -408,11 +422,7 @@ impl Engine {
 
     /// The link of the active story whose text or picture is at `at` of
     /// `page`.
-    fn link_under(
-        &self,
-        page: u32,
-        at: BridgePoint,
-    ) -> Result<Option<bridge::LinkInfo>, Box<Event>> {
+    fn link_under(&self, page: u32, at: BridgePoint) -> Result<Option<Under>, Box<Event>> {
         let page_top = {
             let snap = self.layout_snapshot.borrow();
             let pages = snap.as_ref().map_or(&[][..], |s| &s.pages);
@@ -432,14 +442,18 @@ impl Engine {
             return Ok(None);
         };
         let path = bridge_to_engine_path(line.path.clone());
-        let link = self.with_selection_doc(|d| {
-            let links = d.paragraph_at_path(&path)?.links();
-            links.into_iter().find(|l| l.start <= byte && byte < l.end)
+        let (link, note) = self.with_selection_doc(|d| {
+            let Some(p) = d.paragraph_at_path(&path) else {
+                return (None, None);
+            };
+            let mut links = p.links().into_iter();
+            let link = links.find(|l| l.start <= byte && byte < l.end);
+            (link, note_nav::reference_at(p, byte))
         });
-        Ok(link.map(|l| {
-            let rect = rect_on_line(&geom, line, &line.path, (l.start, l.end));
-            self.link_info(&path, &l, rect)
-        }))
+        let rect = |start, end| rect_on_line(&geom, line, &line.path, (start, end));
+        let link = link.map(|l| self.link_info(&path, &l, rect(l.start, l.end)));
+        let note = note.map(|anchor| (anchor, rect(byte, byte + note_nav::MARK)));
+        Ok(Some((link, note)))
     }
 
     /// The story `place` is in, and what it covers.

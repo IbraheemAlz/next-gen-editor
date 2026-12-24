@@ -144,6 +144,56 @@ fn a_double_click_follows_either_mark_and_selects_any_other_word() {
     }
 }
 
+/// What the tip at `at` of page 1 says, and that asking moves nothing.
+fn tip(e: &mut Engine, at: BridgePoint) -> Option<String> {
+    let before = (e.selection.clone(), e.active_story.clone(), e.mutation_seq);
+    let Event::LinkTarget { link: None, note } = ok(e, Command::ResolveLinkAtPoint { page: 0, at })
+    else {
+        panic!("no answer about the point");
+    };
+    let after = (e.selection.clone(), e.active_story.clone(), e.mutation_seq);
+    assert!(before == after);
+    note.map(|n| {
+        assert!(n.rect.is_some_and(|r| r.x <= at.x && at.x <= r.x + r.w));
+        n.text
+    })
+}
+
+#[test]
+fn a_pointer_on_a_reference_is_shown_the_note() {
+    for kind in KINDS {
+        for text in ["one two", "واحد اثنان"] {
+            let (mut e, marks) = with_notes(kind, text, true);
+            for mark in &marks {
+                caret_at(&mut e, mark);
+                let mut at = mark_point(&e, mark);
+                assert_eq!(tip(&mut e, at).as_deref(), Some("note"));
+                /* The words beside it are no reference. */
+                at.x += 25.0;
+                assert_eq!(tip(&mut e, at), None);
+            }
+            /* Asked while the note is edited: a second paragraph, and a note
+            too long for a tip. */
+            caret_at(&mut e, &behind(&marks[0]));
+            let at = mark_point(&e, &marks[0]);
+            go(&mut e);
+            ok(
+                &mut e,
+                Command::MoveCaret {
+                    direction: bridge::MoveDirection::DocEnd,
+                    extend: false,
+                },
+            );
+            ok(&mut e, Command::SplitParagraph { at: None });
+            typed(&mut e, "more");
+            assert_eq!(tip(&mut e, at).as_deref(), Some("note\nmore"));
+            typed(&mut e, &"long ".repeat(200));
+            let long = tip(&mut e, at).expect("a tip");
+            assert!(long.ends_with('…') && long.chars().count() <= 601, "{long}");
+        }
+    }
+}
+
 /// Between two references the one in front of the caret is meant.
 #[test]
 fn between_two_references_the_first_is_followed() {

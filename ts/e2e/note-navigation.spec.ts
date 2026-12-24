@@ -83,6 +83,17 @@ test('Ctrl+F8, Escape and Close lead back behind the reference', async ({ page }
     await expect(note(page)).toContainText('a note');
 });
 
+test('resting on a reference shows its note', async ({ page }) => {
+    test.setTimeout(60_000);
+    await withNote(page);
+    const mark = await caretBox(page);
+    const tip = page.getByRole('tooltip');
+    await page.mouse.move(mark.x - 2, mark.y + mark.height / 2, { steps: 3 });
+    await expect(tip).toHaveText('note');
+    await page.mouse.move(mark.x + 60, mark.y + mark.height / 2);
+    await expect(tip).toHaveCount(0);
+});
+
 test('the view goes along to the note and back', async ({ page }) => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: 1280, height: 600 });
