@@ -151,7 +151,8 @@ impl DocumentTree {
     /// Issue #830 — a rejected note is gone whole: the story of every note
     /// that had a reference in `before` and has none any more goes with it.
     /// (A deleted reference leaves its story to the writer, which saves only
-    /// the notes something refers to.)
+    /// the notes something refers to.) The next note may take its number, and
+    /// is not one that came over from the other part.
     fn drop_notes_gone_since(&mut self, before: &Self) {
         let normal = |s: &crate::NoteStory| s.note_type == crate::NoteType::Normal;
         let kinds = [crate::NoteKind::Footnote, crate::NoteKind::Endnote];
@@ -167,6 +168,7 @@ impl DocumentTree {
                 && self.note_stories_mut(gone.kind).remove(&id).is_some()
             {
                 self.notes_dirty.mark(gone.kind);
+                self.notes_dirty.moved.remove(gone);
             }
         }
     }

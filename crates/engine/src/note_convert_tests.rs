@@ -246,6 +246,22 @@ fn a_reference_is_found_wherever_it_stands() {
     }
 }
 
+/// A rejected conversion leaves nothing of the endnote it had made: the next
+/// one takes that number, and what it names is in its own part.
+#[test]
+fn a_rejected_note_leaves_its_number_to_the_next() {
+    let doc = three();
+    let made = doc.try_convert_notes(&[note(FOOT, 1)].into_iter().collect(), Some(NOW));
+    let made = made.expect("free").expect("a note");
+    let is = made.now[&note(FOOT, 1)];
+    assert_eq!(made.doc.note_rows(is), FOOT, "it was read there");
+    let rejected = made.doc.resolve_all_revisions(false);
+    assert!(rejected.notes_dirty.moved.is_empty());
+    let (next, id) = rejected.insert_note_at(at(0, 0), END);
+    assert_eq!(note(END, id), is, "the same number");
+    assert_eq!(next.note_rows(is), END);
+}
+
 /// A mark its author chose is text behind the reference, in the look of one.
 #[test]
 fn the_author_s_own_mark_goes_along() {
