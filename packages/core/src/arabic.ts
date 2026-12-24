@@ -2369,21 +2369,8 @@ export const ARABIC: Words = {
     },
     'What you typed is saved. Word would have put the old text back.':
         'ما كتبته محفوظ. ولولا ذلك لأعاد Word النص القديم.',
-    'A .docx or .dotx file cannot hold macros. The file you opened still has them.':
-        'لا يمكن أن يحتوي ملف ‎.docx أو ‎.dotx على وحدات ماكرو. وما زالت موجودة في الملف الذي فتحته.',
-    '{n} fields you changed are no longer filled in from the document’s properties or data.': {
-        one: 'حقل واحد غيّرته لم يعد يُملأ من خصائص المستند أو بياناته.',
-        two: 'حقلان غيّرتهما لم يعودا يُملآن من خصائص المستند أو بياناته.',
-        few: '{n} حقول غيّرتها لم تعد تُملأ من خصائص المستند أو بياناته.',
-        other: '{n} حقلًا غيّرتها لم تعد تُملأ من خصائص المستند أو بياناته.',
-    },
 
     /* What the opened file is */
-    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
-    'Saving a change removes the signature.': 'حفظ أي تغيير يزيل التوقيع.',
-    'This document has macros': 'يحتوي هذا المستند على وحدات ماكرو',
-    'They stay in the file. They do not run here.': 'تبقى في الملف، ولا تعمل هنا.',
-    'Dismiss notice about the file': 'إخفاء الإشعار الخاص بالملف',
 
     /* What the opened file is */
 

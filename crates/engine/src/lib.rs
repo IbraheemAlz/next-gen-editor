@@ -443,6 +443,9 @@ mod revisions;
 mod revisions_since_tests;
 /// Issue #852 — which runs are marked right-to-left, and who marks them.
 mod run_direction;
+/// Issue #279 — the headers and footers of an exported page.
+mod section_bands;
+pub use section_bands::{Band, BandedSection};
 /// Issue #967 — a tracked change of a section's page setup.
 mod section_change;
 #[cfg(test)]
@@ -682,8 +685,12 @@ mod html_list_read;
 pub mod html_math;
 mod html_note;
 pub mod html_object;
+/// Issue #1173 — how the paragraphs of an exported page look.
+mod html_page;
 mod html_para;
 mod html_para_look;
+/// Issue #1089 — the place and the border of a copied picture.
+mod html_picture;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;
 mod html_run;

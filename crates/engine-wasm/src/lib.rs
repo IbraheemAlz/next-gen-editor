@@ -36931,9 +36931,16 @@ mod clipboard_note_tests;
 /// clipboard whole (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_object_tests;
+/// Issue #1089 — a copied picture keeps what it had; issue #288 — so does a
+/// table, but its name (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_picture_tests;
 /// Issue #1163 — the comments' rectangles and the pictures, per key.
 #[cfg(test)]
 mod comment_marks_tests;
+/// Issue #1172 — an exported file holds no struck text (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod export_review_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;

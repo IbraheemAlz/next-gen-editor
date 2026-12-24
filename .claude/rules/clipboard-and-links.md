@@ -117,6 +117,24 @@ paths:
   turned frame, before the text under it, one behind the text after it (`links.rs` `link_under`); its card and its
   mirror are the picture's. In review mode the link changes in place: no text does.
 
+## An exported page (issues #1173 / #279)
+
+- **Its look is `engine::html::PageLook` (`html_page.rs`), not the clipboard's writer:** only browsers read it, so a
+  paragraph has no `mso-*`, and nothing in the file is a `data-nge-*`. The sheet says how the default paragraph looks,
+  for every element one can be; an element says what differs there, the text of its style and its table's style
+  included; a run what differs from its element (`WrittenText`). Lines under and through text, a colour behind it and
+  raised text are the runs' alone: nothing inside an element takes them back.
+- It keeps the page's rules: the larger of two gaps (a browser's margins do that), contextual spacing, one box for equal
+  neighbours, lines and shading outside the text. `format-html` hands in the neighbours (`PagePlace::around`).
+- **A paragraph with a block in it** (a text box, a shape with text, a line) is `<div role="paragraph" class="p">`: a
+  browser ends a `<p>` there. A bookmark is a `<span id>`: an `<a>` would end the link around it.
+- **Headers and footers: `DocumentTree::banded_sections`,** by the pages' own rule. What none of them parts goes to
+  `emit_blocks` in one piece, or lists start again and boxes fall apart.
+- **A picture's place and border have one writer for a copy and a file, `engine::html::picture_place`.** Only a paste of
+  ours gets the rest: `data-nge-object` on the `<img>` (#1089) is the picture's markup without the picture. A note with
+  its fingerprint stands in for it (`shown_picture`), and `ObjectReader::picture` dresses the bytes the `<img>` brought
+  if they are the ones. A picture's link is not in the model (#894).
+
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
 - **A picture crosses the clipboard by its BYTES, never by its media key alone (issue #579).** A key (`nge_img_<n>`) means something only in the document that minted it — every document counts from one, so in another tab it names nothing or ANOTHER picture. `GetSelectionAsClipboard` writes each picture as `<img src="data:…">` (`engine::html::to_clipboard_html`; the `data-rel-id` / `data-media-key` pointer rides along) plus the additive `ClipboardPayload.media` blobs, and leaves pictures out of `plain` (`DocumentTree::targets_plain_text`, the #561 walk: no U+FFFC — a picture-only copy has an EMPTY `plain`, so the shell's "nothing to copy" test is `isEmptyPayload`, never `plain === ''`). The payload embeds at most `engine::media::MAX_CLIPBOARD_MEDIA_BYTES` (16 MiB) of pictures in all; past it (or for a format outside png / jpeg / gif / webp) a picture travels by key only, marked `data-nge-media="too-large"` / `"unsupported"` with its `data-nge-media-fp` fingerprint. `PasteHtml` (and a `.html` open) resolves every `<img>` through `engine::html::HtmlTarget` (its picture half): a `data:` picture (decoded by `engine::media::decode_image_data_uri` — allow-listed type, matching file signature, size-bounded before decoding) is registered under a key minted in the TARGET (`engine::media::mint_media_key`, the ONE minting rule `insert_inline_image_at` uses too) unless its own key still names those very bytes there (same-document paste keeps the pointer); a key-only picture whose key names no blob here, or another blob than its fingerprint says, is dropped — never a bytes-less picture (it would save as an `r:embed` no relationship resolves) or the wrong one. The worker's #506 decode pass paints the new blob. The shell also writes a lone PNG picture as `image/png` (`pictureFlavour`). `engine::base64` is the ONE base64 codec (format-html / format-docx use it). e2e: `clipboard-picture-cross-document.spec.ts` (two pages; B's own picture owns the source's key).
