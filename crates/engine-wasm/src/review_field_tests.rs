@@ -221,3 +221,172 @@ fn a_table_of_contents_brought_up_to_date_is_recorded() {
         }
     }
 }
+
+/// Text in front of the field in its paragraph, text behind it that is itself
+/// a heading, and a section that ends with the last entry.
+#[test]
+fn a_table_of_contents_beside_text_is_recorded() {
+    let lead = format!("{}{TOC_BEGINS}", text("Contents "));
+    let ends = "<w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+    let headings = format!(
+        "{}{}{}",
+        heading(1, "Boats"),
+        p("Some text."),
+        heading(2, "Ships")
+    );
+    let section = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" \
+        w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" \
+        w:gutter=\"0\"/></w:sectPr></w:pPr>";
+    let two = |lead: &str, behind: &str| {
+        let first = entry(lead, 1, "Rafts", "1", "");
+        format!("{first}{}", entry("", 3, "Yawls", "1", behind))
+    };
+    let title = format!(
+        "<w:bookmarkStart w:id=\"9\" w:name=\"_Toc9\"/>{FIELD_ENDS}{}<w:bookmarkEnd w:id=\"9\"/>",
+        text("Behind it")
+    );
+    for body in [
+        entry(&lead, 1, "Rafts", "1", FIELD_ENDS),
+        entry(&lead, 1, "Rafts", "1", "") + ends,
+        two(&lead, FIELD_ENDS),
+        two(&lead, "") + ends,
+        two(TOC_BEGINS, "").replace("</w:pPr>", section) + ends,
+        entry(TOC_BEGINS, 1, "Rafts", "1", &title).replace("TOC1", "Heading1"),
+        format!("<w:p>{TOC_BEGINS}{FIELD_ENDS}</w:p>"),
+        format!("<w:p>{TOC_BEGINS}{FIELD_ENDS}{}</w:p>", text("Behind it")),
+        format!("<w:p>{lead}{FIELD_ENDS}{}</w:p>", text("Behind it")),
+        format!("<w:p>{lead}</w:p>{ends}"),
+    ] {
+        println!("{body}");
+        let body = format!("{}{body}{headings}{A4}", p("In front."));
+        check(&fixtures::docx_with_styles(&body, STYLES), &update);
+    }
+}
+
+/// One record, of the entries there were at first, whatever comes after it.
+#[test]
+fn a_table_of_contents_has_one_record() {
+    let headings = [(1, "Boats"), (2, "Ships")];
+    let listed = [(1, "Boats", "1"), (2, "Ships", "1")];
+    for end in [End::Behind, End::InFrontOf, End::Inside] {
+        let source = contents(&listed, &headings, end);
+        let mut e = open(&source);
+        let first_heading = match end {
+            End::Behind => 4,
+            _ => 3,
+        };
+        track(&mut e, true);
+        let before = parts(&save(&mut e));
+        let entries = |e: &Engine| -> Vec<String> {
+            let tree = e.undo.stored();
+            let r = tree.toc_regions().remove(0);
+            (r.first..=r.last).map(|b| marked(e, b)).collect()
+        };
+        track(&mut e, false);
+        let rename = |e: &mut Engine, len: u32, says: &str| {
+            let at = first_heading_of(e);
+            let evt = apply(
+                e,
+                Command::ReplaceRange {
+                    range: BridgeLogicalRange {
+                        start: bpos_top(at, 0),
+                        end: bpos_top(at, len),
+                    },
+                    text: says.into(),
+                },
+            );
+            assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        };
+        assert_eq!(first_heading_of(&e), first_heading, "{end:?}");
+        rename(&mut e, 5, "Rafts");
+        track(&mut e, true);
+        update(&mut e);
+        let once = entries(&e);
+        track(&mut e, false);
+        rename(&mut e, 5, "Canoes");
+        track(&mut e, true);
+        update(&mut e);
+        let twice = entries(&e);
+        assert_eq!(
+            once.iter()
+                .map(|t| t.replace("Rafts", "Canoes"))
+                .collect::<Vec<_>>(),
+            twice,
+            "{end:?}: the new entries only"
+        );
+        assert_eq!(twice.concat().matches("Rafts").count(), 0);
+        track(&mut e, false);
+        rename(&mut e, 6, "Boats");
+        track(&mut e, true);
+        update(&mut e);
+        assert_eq!(e.undo.stored().revision_entries().len(), 0, "{end:?}");
+        /* The headings have been typed anew, the contents are as they were. */
+        let contents = |p: &std::collections::BTreeMap<String, String>| {
+            let xml = &p["word/document.xml"];
+            xml.split("<w:p w:rsidR=\"00B1\"").next().map(str::to_owned)
+        };
+        assert_eq!(
+            contents(&before),
+            contents(&parts(&save(&mut e))),
+            "{end:?}"
+        );
+    }
+}
+
+/// The first heading behind the table of contents.
+fn first_heading_of(e: &Engine) -> u32 {
+    let tree = e.undo.stored();
+    let is = |b: &engine::Block| {
+        let p = b.as_paragraph();
+        p.is_some_and(|p| p.style_id.as_deref() == Some("Heading1"))
+    };
+    tree.blocks.iter().position(is).expect("a heading") as u32
+}
+
+/// `source` with the part `name` as `change` makes it.
+fn with_part(source: &[u8], name: &str, change: &dyn Fn(&str) -> String) -> Vec<u8> {
+    let mut source = parts(source);
+    let xml = change(&source[name]);
+    source.insert(name.to_owned(), xml);
+    let entries = source
+        .iter()
+        .map(|(name, xml)| (name.as_str(), xml.as_bytes()));
+    fixtures::zip_entries(entries.collect())
+}
+
+/// A reference in a table cell, in a note and in a header.
+#[test]
+fn references_in_every_story_are_recorded() {
+    let captions = caption(1, "1", ": Boats") + &caption(2, "2", ": Ships");
+    let see = field("REF _Ref2 \\h", "Figure 8");
+    let cell = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>\
+         <w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" \
+         w:type=\"dxa\"/></w:tcPr>{}</w:tc></w:tr></w:tbl>",
+        sees(2, "Figure 9", "7")
+    );
+    let noted = fixtures::note_reference("footnote", 1);
+    let body = format!("{captions}{cell}<w:p>{}{noted}</w:p>{A4}", text("Noted."));
+    let note = fixtures::note_xml("footnote", 1, "", "").replace("</w:p>", &format!("{see}</w:p>"));
+    let notes = fixtures::note_separators("footnote", "") + &note;
+    let source = fixtures::notes_docx(&body, &notes, "", "", "");
+    /* The line break with which a save writes a part of notes. */
+    let source = with_part(&source, "word/footnotes.xml", &|xml| {
+        xml.replacen("?>", "?>\n", 1)
+    });
+    check(&source, &update);
+
+    let source = fixtures::page_margins_docx(1440, 1440, 1, 0);
+    let source = with_part(&source, "word/header1.xml", &|xml| {
+        xml.replacen("</w:p>", &format!("{see}</w:p>"), 1)
+    });
+    let source = with_part(&source, "word/document.xml", &|xml| {
+        xml.replacen("<w:body>", &format!("<w:body>{captions}"), 1)
+    });
+    check(&source, &update);
+    let mut e = open(&source);
+    track(&mut e, true);
+    update(&mut e);
+    let entries = e.undo.stored().revision_entries();
+    assert!(!entries.is_empty() && entries.iter().all(|r| !r.at.story.is_body()));
+}

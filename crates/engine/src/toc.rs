@@ -629,11 +629,8 @@ impl DocumentTree {
             let mut r = r.clone();
             let shares = doc.toc_shares_its_last_mark(&r);
             let split = r.tail_kept && !r.ends_behind();
-            if split && let Some((next, head_at)) = doc.split_off_toc_tail(&r) {
-                doc = next;
-                r.last += 1;
-                r.tail_end = 0;
-                r.field_index = head_at;
+            if split && let Some((next, parted)) = doc.split_off_toc_tail(&r) {
+                (doc, r) = (next, parted);
             }
             let result_last = r.result_last();
             let (styled, style) = doc.with_toc_style(&sw);
@@ -688,10 +685,16 @@ impl DocumentTree {
         entries: &[TocEntry],
         style: Option<&str>,
     ) -> bool {
-        let shares = self.toc_shares_its_last_mark(r);
-        let old = || self.paragraphs_between(r.first, r.result_last());
-        let fresh = || self.toc_result_paragraphs(r, sw, entries, shares, style);
-        (r.ends_behind() || !r.tail_kept) && same_result(&old(), &fresh())
+        let parted = match r.tail_kept && !r.ends_behind() {
+            true => self.split_off_toc_tail(r),
+            false => None,
+        };
+        let (doc, r) = match &parted {
+            Some((doc, r)) => (doc, r),
+            None => (self, r),
+        };
+        let fresh = doc.toc_result_paragraphs(r, sw, entries, true, style);
+        same_result(&doc.paragraphs_between(r.first, r.result_last()), &fresh)
     }
 
     /// Whether the paragraph with the last entry of `r` is the document's too:
@@ -708,10 +711,9 @@ impl DocumentTree {
     /// half — the paragraph's original mark, style and properties, every
     /// overlay past the end — becomes a paragraph of its own carrying the
     /// Tail at its start and the paragraph's bookmarks (the heading's
-    /// `_Toc*` target lives there). Returns the tree and the Head's index
-    /// in the first paragraph's (re-sorted) overlays; `None` when the
-    /// block is no paragraph.
-    fn split_off_toc_tail(&self, r: &TocRegion) -> Option<(DocumentTree, usize)> {
+    /// `_Toc*` target lives there). Returns the tree and the region in it;
+    /// `None` when the block is no paragraph.
+    fn split_off_toc_tail(&self, r: &TocRegion) -> Option<(DocumentTree, TocRegion)> {
         let Some(Block::Paragraph(p)) = self.blocks.get(r.last as usize) else {
             return None;
         };
@@ -758,7 +760,13 @@ impl DocumentTree {
         blocks.insert(r.last as usize + 1, Block::Paragraph(right));
         doc.blocks = blocks;
         doc.remap_paragraph_split(&crate::BlockPath::top(r.last), r.tail_end);
-        Some((doc, head_at))
+        let parted = TocRegion {
+            last: r.last + 1,
+            tail_end: 0,
+            field_index: head_at,
+            ..r.clone()
+        };
+        Some((doc, parted))
     }
 
     /// Every bookmark name a paragraph anywhere holds — the body at every
