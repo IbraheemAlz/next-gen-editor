@@ -44,7 +44,8 @@ paths:
   (`LvlDef::style`, `<w:pStyle>`), the style the level (`<w:numPr>`), the heading nothing, so the next one has its number.
   A level key on such an item changes its STYLE (`style_of_level`, never `bind_list`), a format for the whole list goes
   to the styles (`with_list_rebound`), "None" on one heading is `numId` 0. A style belongs to one level: the old one
-  lets it go (`unlink_heading_levels`). A style's change is not tracked, what a heading itself loses is.
+  lets it go (`unlink_heading_levels`). A style's change is not tracked, what a heading itself loses is. It reaches
+  every story at once (`restamp_other_stories`, behind `with_styles_applied`).
 - **"Start at…" (#1222)** is a restart with a number, `start_numbering_at`; its box shows `item_number`.
 - A new property of a level goes into: the reader, `writer_numbering::level_children`, the layout key, `bounds_repair`.
   roundtrip 260-262 hold `numbering.xml` to "changes only where it must".

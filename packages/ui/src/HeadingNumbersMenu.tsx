@@ -11,6 +11,7 @@ import { focusEditorInput } from './focus';
 import { headingChoices, shows } from './headingNumbers';
 import { Chevron, Icon, Tick } from './icons';
 import { t } from './language';
+import { languageOf } from './listFormats';
 import { protectionGate } from './protectionGate';
 import { shownNumbering } from './shownNumbering';
 import './HeadingNumbersMenu.css';
@@ -68,6 +69,7 @@ export const HeadingNumbersMenu: Component = () => {
                                     role="menuitemradio"
                                     aria-checked={shows(shown(), choice.numbers)}
                                     aria-label={choice.markers.join(t(', '))}
+                                    lang={languageOf(choice.markers)}
                                     onClick={() => void pick(choice.numbers)}
                                 >
                                     <Tick on={shows(shown(), choice.numbers)} />

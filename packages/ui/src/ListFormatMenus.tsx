@@ -26,6 +26,7 @@ import {
     BULLET_COLUMNS,
     BULLETS,
     documentCells,
+    languageOf,
     levelCells,
     NUMBER_COLUMNS,
     numberCells,
@@ -115,6 +116,7 @@ const FormatParts: Component<PartsProps> = (props) => {
                                 aria-checked={isOn(cell.format)}
                                 aria-label={name()}
                                 title={cell.name === undefined ? undefined : name()}
+                                lang={cell.name === undefined ? languageOf(cell.markers) : undefined}
                                 dir={rtl() ? 'rtl' : 'ltr'}
                                 data-nge-command="SET_LIST_FORMAT"
                                 onClick={() => props.onPick(cell.format)}

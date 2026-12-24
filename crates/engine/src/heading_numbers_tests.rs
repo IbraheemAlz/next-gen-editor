@@ -4,8 +4,9 @@
 
 use crate::numbering::{ListSynthesisKind, LvlSuffix, NumFmt};
 use crate::{
-    ARABIC_DIGITS, Block, BlockPath, DocumentTree, HeadingNumbering, HeadingNumbers, ListFormat,
-    ListMarker, ListReach, ListScheme, LogicalPos, NumPr, Paragraph, ReviewStamp,
+    ARABIC_DIGITS, Block, BlockPath, DocumentTree, HeadingNumbering, HeadingNumbers, InlineKind,
+    InlineObject, ListFormat, ListMarker, ListReach, ListScheme, LogicalPos, NoteStory, NumPr,
+    Paragraph, ReviewStamp, TextBoxStory,
 };
 
 fn top(at: u32) -> LogicalPos {
@@ -255,7 +256,7 @@ fn a_format_chosen_at_a_heading_is_the_one_of_all() {
 }
 
 #[test]
-fn headings_of_cells_and_stories_count_with_the_others() {
+fn headings_of_cells_count_with_the_others() {
     let d = doc("11").insert_table(BlockPath::top(1), 1, 1);
     let cells = d.blocks.iter().filter(|b| b.as_table().is_some()).count();
     assert_eq!(cells, 1);
@@ -274,6 +275,45 @@ fn headings_of_cells_and_stories_count_with_the_others() {
     let d = numbered(&d, &numbers(""));
     let shown = d.paragraph_at_path(&cell.path).expect("a cell");
     assert_eq!(shown.resolved_marker.as_deref(), Some("1.1"));
+}
+
+/// A header, a note and a text box count on their own, from the choice on.
+#[test]
+fn the_other_stories_have_their_numbers_too() {
+    let mut d = doc("1t");
+    let body = vec![d.blocks[0].clone()];
+    let mut host = paragraph(&d, 1).clone();
+    host.text = "\u{FFFC}".into();
+    host.inline_objects.push(InlineObject {
+        at: 0,
+        kind: InlineKind::TextBox {
+            width_emu: 914_400,
+            height_emu: 457_200,
+            story: Box::new(TextBoxStory {
+                body: body.clone(),
+                ..TextBoxStory::default()
+            }),
+        },
+        anchor: None,
+        source_xml: None,
+        drawing: None,
+    });
+    d.blocks.set(1, Block::Paragraph(host));
+    d.headers.insert("rId7".into(), body.clone());
+    let note = NoteStory {
+        body,
+        ..NoteStory::default()
+    };
+    d.footnote_stories.insert(2, note);
+    let shown = |d: &DocumentTree| {
+        let mut out: Vec<String> = Vec::new();
+        d.for_each_paragraph_anywhere(&mut |p| out.extend(p.resolved_marker.clone()));
+        out
+    };
+    let d = numbered(&d, &numbers(""));
+    assert_eq!(shown(&d), ["1"; 4]);
+    let off = d.try_set_heading_numbers(None).expect("off");
+    assert!(shown(&off).is_empty());
 }
 
 #[test]

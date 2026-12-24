@@ -122,6 +122,13 @@ const ARABIC_LEVELS: readonly FormatCell[] = [
 export const levelCells = (rtl: boolean): readonly FormatCell[] =>
     rtl ? [...ARABIC_LEVELS, ...LEVELS] : LEVELS;
 
+/** The language the letters of a list's markers are read out in, whatever the
+ *  interface speaks: "A." and "Chapter 1" are no words of it. */
+export const languageOf = (markers: readonly string[]): 'ar' | 'en' | undefined => {
+    if (markers.some((marker) => /\p{Script_Extensions=Arabic}/u.test(marker))) return 'ar';
+    return markers.some((marker) => /\p{Script=Latin}/u.test(marker)) ? 'en' : undefined;
+};
+
 /** The formats the document uses, of the kind the menu is for. */
 export const documentCells = (
     used: readonly ListFormatInUse[],

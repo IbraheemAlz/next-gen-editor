@@ -3,6 +3,7 @@ import type { ListFormat, ListFormatInUse } from '@nge/core';
 import {
     BULLETS,
     documentCells,
+    languageOf,
     levelCells,
     numberCells,
     sameFormat,
@@ -31,6 +32,17 @@ describe('the formats the list menus offer (#1221)', () => {
         expect(rtl.slice(10)).toEqual(numberCells(false));
         expect(levelCells(true)[0]!.markers[2]).toBe('١.١.١.');
         expect(levelCells(true)).toHaveLength(5);
+    });
+
+    it('are read out in the language of their letters', () => {
+        const read = (rtl: boolean) => numberCells(rtl).map((cell) => languageOf(cell.markers));
+        expect(read(false).map((is) => is ?? '-').join(' ')).toBe(
+            'en en - en en en en - en en en en - en en',
+        );
+        expect(new Set(read(true).slice(0, 10))).toEqual(new Set(['ar']));
+        expect(languageOf(['Chapter 1', '1.1'])).toBe('en');
+        expect(languageOf(['الفصل 1', '1.1'])).toBe('ar');
+        expect(languageOf(['•'])).toBeUndefined();
     });
 
     it('are told apart', () => {
