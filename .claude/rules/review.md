@@ -19,8 +19,9 @@ paths:
   find, copy) runs whole inside the view; an edit runs on the stored document
   (`decide_on_page`). Caches ask `Engine::page_revision()`, never
   `mutation_seq` alone.
-- A view is no edit: no undo step, never in a `.docx`; PDF, print, HTML and text
-  exports follow it. Original is read-only (`ErrorKind::OriginalView`);
+- A view is no edit: no undo step, never in a `.docx`; PDF and print follow it
+  (HTML and text exports too, but never with struck text: #1102,
+  `clipboard-and-links.md`). Original is read-only (`ErrorKind::OriginalView`);
   deciding, undo and comments work there.
 - **Previous / Next go over `Change`s, not over records** (`change_steps.rs`):
   what one decision takes with it is one change, in document order, stories
@@ -54,6 +55,14 @@ paths:
   resolver cannot do it afterwards: a heading typed over and joined later reads
   the same and stays one. `review_random_tests` holds both ways against each
   other after every edit.
+- **A content control (#1121):** text typed over the text of one stands BEHIND
+  what is struck, inside it (`content_controls::place_beside_struck`);
+  everywhere else in front. A decision that empties a control puts its prompt
+  back in the same step, in every story (`Engine::with_prompts_back`).
+- **A change keeps its id** while others that are alike are decided (#383,
+  `decided_revision_ids`): a click that comes late decides nothing else. The
+  marks of a move between two paragraphs go with the decision
+  (`engine/src/move_marks.rs`).
 - **One harness checks every recorded command**, `review_record_tests::check`:
   Reject All = the package before, byte for byte; Accept All = the command
   without review mode; the same after a reopen; one undo step.

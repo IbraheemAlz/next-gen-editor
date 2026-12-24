@@ -35,7 +35,11 @@ paths:
   comments and empty spans on all four clipboard paths; the async ones turn `href="#x"` into an address of the
   page, so a place in the document is also in `data-nge-href`.
 - **Hidden text is on no flavour.** The copy that has it (`CLIPBOARD_PAYLOAD.own_html`) stays in the page
-  (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none.
+  (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none:
+- **What leaves the document holds no struck text (#1102, `engine-wasm/src/taken_away.rs`).** A copy on every flavour,
+  the Word fragment included, a cut, a web page and a text file are made of the document with every change accepted, so
+  the resolver says what that means for a row, a paragraph mark, a note or a move. A new way out asks `taken_from` or
+  `taken_whole`. Original goes along as it is shown; a selection of nothing but struck text leaves the clipboard alone.
 - **A field** is `data-nge-field` (and Word's `mso-field-code`) around its result; one over several paragraphs is
   written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its settings.
 - **What a table's style makes of the text in a cell** (`html_cell_text`) stands on one `<span>` per paragraph;
