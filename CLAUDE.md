@@ -306,7 +306,7 @@ Engine backlog" references a real issue.
   real browser + the wasm engine. `engine.worker.ts` imports the wasm
   engine and cannot be loaded by vitest: extract a pure decision into its
   own module (as `retry-schedule.ts`) to unit-test it. CI runs it as the
-  `unit` step of the `e2e` job, before Playwright.
+  `unit` step of the `e2e` job, behind `pnpm -r tsc` and before Playwright.
 - `pnpm exec playwright test` (from `ts/`) — the full e2e suite in `ts/e2e/`
   all green: about 900 tests, 8 minutes with `--workers=4` (the config's local
   default is one worker, because many checkouts share a machine).

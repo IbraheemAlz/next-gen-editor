@@ -260,6 +260,11 @@ jobs:
         # this exact trap: the workspace lockfile lives at the repo root).
         run: pnpm install --frozen-lockfile
 
+      # Issue #1052 - vitest and Playwright strip the types without looking at
+      # them. This reads them all: `packages/`, `ts/src` and `ts/e2e`.
+      - name: Check TypeScript types
+        run: pnpm -r tsc
+
       # Issue #332 - the TypeScript unit tests (vitest, node environment,
       # fake-indexeddb): event-log scoring / GC / write-confirm, EngineClient
       # trap handling, recoveryNotices, dev-hook gating. Seconds, no browser
