@@ -52,6 +52,10 @@ paths:
   one column take the older loops, bit for bit.
 - **How wide a note is says `Section::note_width`:** the layout asks it, and whoever puts a picture or a table into a
   note (`story_page`, #1176).
+- **A note that goes on has the page to itself (#1079, measured):** `turn_page` closes a page whose first notes go on
+  again without a line of text, even where one is free; the text begins again on the page where the note ends. What finds
+  no room below that end goes on to the next page (`page_is_fresh`), it is never clipped there. The last two lines of a
+  note's paragraph stay together, as in text (`note_lines_above_cut`).
 - **Notes of table rows (#131, #160; not measured in Word).** A note stands on the page that shows the line of its
   reference. How deep a row is cut is SEARCHED (`table_split::CutNotes`, over `cut_depths`): the deepest cut whose
   notes still fit; a row that must not be cut moves on whole. Only a page of the row's own may cut a note. The notes of

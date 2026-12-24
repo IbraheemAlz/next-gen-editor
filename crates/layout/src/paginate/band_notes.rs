@@ -11,9 +11,12 @@
 //! stands on the first page that shows it, and a note that several places refer
 //! to ([`Paginator::with_notes_once`]) stands with the first of them.
 //!
-//! No loop: notes take at most `1 - NOTE_BODY_RESERVE_FRACTION` of what is left
-//! of a page; the first that does not fit is cut, every one behind it waits, and
-//! both open the band of the next page, where the first of them always begins.
+//! The notes of a header or a footer take at most
+//! `1 - NOTE_BODY_RESERVE_FRACTION` of what is left of a page; the first that
+//! does not fit is cut, every one behind it waits, and both open the band of the
+//! next page, where the first of them always begins. There they have all the
+//! room, and no text comes before the page they end on (issue #1079,
+//! `Paginator::turn_page`).
 
 use super::*;
 use std::collections::HashSet;
@@ -60,9 +63,16 @@ impl<'r> Paginator<'r> {
         self.uncut_notes(fresh)
     }
 
-    /// How much of what is left of the page more notes may take; the first of
-    /// them is `continued` from the page before. Past the page cap, all.
-    fn band_room(&self, continued: bool) -> f32 {
+    /// How much of what is left of the page the notes of its header and footer
+    /// may take.
+    fn band_room(&self) -> f32 {
+        self.note_room(1.0 - NOTE_BODY_RESERVE_FRACTION, false)
+    }
+
+    /// The room for more notes in `share` of what is left of the page; the
+    /// first of them is `continued` from the page before. Past the page cap,
+    /// all there is.
+    fn note_room(&self, share: f32, continued: bool) -> f32 {
         if self.capped {
             return f32::INFINITY;
         }
@@ -71,7 +81,7 @@ impl<'r> Paginator<'r> {
         } else {
             self.footnote_gap(continued)
         };
-        (self.body_budget().max(0.0) * (1.0 - NOTE_BODY_RESERVE_FRACTION) - separator).max(0.0)
+        (self.body_budget().max(0.0) * share - separator).max(0.0)
     }
 
     /// The notes of the page's header, and room for its footer's: once per
@@ -85,7 +95,7 @@ impl<'r> Paginator<'r> {
             self.band_notes_placed
                 .extend(header.iter().map(|n| n.anchor));
             if self.footnote_carry.is_empty() {
-                self.footnote_carry = self.extend_band(header, self.band_room(false), true);
+                self.footnote_carry = self.extend_band(header, self.band_room(), true);
                 self.recompute_footnote_height();
             } else {
                 self.footnote_carry.extend(header);
@@ -117,7 +127,7 @@ impl<'r> Paginator<'r> {
             } else {
                 notes.iter().map(|blocks| stacked_height(blocks)).sum()
             };
-            self.footer_room = self.band_room(false).min(need);
+            self.footer_room = self.band_room().min(need);
             self.recompute_footnote_height();
         }
     }
@@ -139,14 +149,36 @@ impl<'r> Paginator<'r> {
     }
 
     /// Issue #80 — open the band of a fresh page with what the page before left
-    /// over.
+    /// over. Issue #1079 — it has the whole page: text comes only behind it.
     pub(super) fn apply_footnote_carry(&mut self) {
         let carry = std::mem::take(&mut self.footnote_carry);
         if let Some(first) = carry.first() {
-            let room = self.band_room(first.continued);
+            let room = self.note_room(1.0, first.continued);
             self.footnote_carry = self.extend_band(carry, room, true);
             self.recompute_footnote_height();
         }
+    }
+
+    /// The notes that open the page being filled have their room anew: it is
+    /// another section's now, of another size perhaps.
+    pub(super) fn refit_carried_notes(&mut self) {
+        let notes = std::mem::take(&mut self.cur_notes);
+        if notes.is_empty() {
+            return;
+        }
+        let carried = notes.into_iter().map(|n| NoteCarry {
+            anchor: n.anchor,
+            marker: n.marker,
+            blocks: n.blocks,
+            first_block_index: n.first_block_index,
+            continued: n.continued_from_previous,
+            columns: n.columns,
+        });
+        let waiting = std::mem::take(&mut self.footnote_carry);
+        self.footnote_carry = carried.chain(waiting).collect();
+        self.recompute_footnote_height();
+        self.apply_footnote_carry();
+        self.pass_pages_of_notes(false);
     }
 
     /// `notes` behind those of the page, in `room` for them. The one that does

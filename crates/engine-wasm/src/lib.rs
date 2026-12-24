@@ -893,8 +893,8 @@ struct LazyLayoutInfo {
     /// verify_prefix_open`). Issue #181 — likewise when the cull stopped
     /// while a footnote cut on that page still waits for its
     /// continuation (`Paginator::has_pending_note_continuation`): the
-    /// band drains it onto notes-only pages that a longer band shares
-    /// with body text. `None` — every page is final (up to the usual
+    /// band drains it onto notes-only pages, the last of which a longer
+    /// band shares with body text. `None` — every page is final (up to the usual
     /// partial last page).
     open_from_page: Option<usize>,
     /// The numbers of the notes, where only the pages say them (issue #319).
@@ -15713,8 +15713,8 @@ impl Engine {
                         /* Issue #181 — stopping while a footnote cut on
                         the in-progress page still waits for its
                         continuation: `finish` drains it onto notes-only
-                        pages a longer band fills with body text, so the
-                        page is provisional too. (Document-end endnotes
+                        pages, and a longer band has body text on the last
+                        of them, so the page is provisional too. (Document-end endnotes
                         need no flag: they trail the last body block, so
                         a band that ends before them is a plain prefix.) */
                         let notes_pending = paginator
@@ -37897,6 +37897,9 @@ mod balanced_columns_tests;
 mod note_columns_tests;
 
 /// Issue #929 — columns of notes that are not those of the text.
+/// Issue #1079 — a note longer than a page.
+#[cfg(test)]
+mod long_note_tests;
 #[cfg(test)]
 mod note_column_count_tests;
 
