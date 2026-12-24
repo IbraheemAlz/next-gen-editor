@@ -61,7 +61,7 @@ pub fn renamed(data: &[u8], names: &[(u16, &str)]) -> Vec<u8> {
     let count = names.len() as u16;
     let mut table: Vec<u8> = Vec::new();
     let mut text: Vec<u8> = Vec::new();
-    let mut push = |table: &mut Vec<u8>, values: &[u16]| {
+    let push = |table: &mut Vec<u8>, values: &[u16]| {
         table.extend(values.iter().flat_map(|v| v.to_be_bytes()));
     };
     push(&mut table, &[0, count, 6 + 12 * count]);
@@ -75,7 +75,44 @@ pub fn renamed(data: &[u8], names: &[(u16, &str)]) -> Vec<u8> {
         );
     }
     table.extend(text);
-    let record = sfnt_record(data, b"name").expect("a name table");
+    with_table(data, b"name", &table)
+}
+
+/// `data` with a `cmap` of these characters alone, each drawn with the glyph
+/// of the second one: a font for a script none of the shipped ones has
+/// (issue #415).
+///
+/// # Panics
+/// When `data` is no font, or has none of the second characters.
+pub fn remapped(data: &[u8], chars: &[(char, char)]) -> Vec<u8> {
+    let face = rustybuzz::ttf_parser::Face::parse(data, 0).expect("a font");
+    let mut chars = chars.to_vec();
+    chars.sort_unstable();
+    chars.dedup_by_key(|(c, _)| *c);
+    let mut table: Vec<u8> = Vec::new();
+    for v in [0u16, 1, 3, 10] {
+        table.extend(v.to_be_bytes());
+    }
+    table.extend(12u32.to_be_bytes());
+    for v in [12u16, 0] {
+        table.extend(v.to_be_bytes());
+    }
+    let groups = chars.len() as u32;
+    for v in [16 + 12 * groups, 0, groups] {
+        table.extend(v.to_be_bytes());
+    }
+    for (c, like) in chars {
+        let glyph = face.glyph_index(like).expect("a glyph").0;
+        for v in [u32::from(c), u32::from(c), u32::from(glyph)] {
+            table.extend(v.to_be_bytes());
+        }
+    }
+    with_table(data, b"cmap", &table)
+}
+
+/// `data` with other bytes for its table `tag`.
+fn with_table(data: &[u8], tag: &[u8; 4], table: &[u8]) -> Vec<u8> {
+    let record = sfnt_record(data, tag).expect("the table exists");
     let mut out = data.to_vec();
     out.resize(out.len().next_multiple_of(4), 0);
     let at = out.len() as u32;

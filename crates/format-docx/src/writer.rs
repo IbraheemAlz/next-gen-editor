@@ -322,6 +322,45 @@ fn rfonts_theme_attrs(style: &SpanStyle) -> Vec<(&'static str, &str)> {
     }
 }
 
+/// Issue #415 — the name one slot of `style` says ([`engine::FontBinding`]):
+/// the style's Latin family `own`, or one of its own.
+fn rfonts_name_of<'a>(
+    style: &'a SpanStyle,
+    own: Option<&'a str>,
+    slot: impl Fn(&'a engine::RunFontBindings) -> Option<&'a engine::FontBinding>,
+) -> Option<&'a str> {
+    match slot(style.font_bindings.as_deref()?)? {
+        engine::FontBinding::Name => own,
+        engine::FontBinding::Named(family) => Some(family_docx_name(family)),
+        engine::FontBinding::Theme(_) => None,
+    }
+}
+
+/// The `w:ascii` / `w:hAnsi` names of `style`, whose Latin family is `own`:
+/// the slots it names, both when it names a family alone. A name beside a
+/// theme reference is the producer's cache of it, unless it is the other
+/// slot's name.
+fn rfonts_latin_names<'a>(
+    style: &'a SpanStyle,
+    own: Option<&'a str>,
+) -> impl Iterator<Item = (&'static str, &'a str)> {
+    let slots = style.font_bindings.as_deref();
+    let (ascii, h_ansi) = slots.map_or((None, None), |b| (b.ascii.as_ref(), b.h_ansi.as_ref()));
+    let alone = ascii.is_none() && h_ansi.is_none();
+    let is_name = |slot: Option<&engine::FontBinding>| slot == Some(&engine::FontBinding::Name);
+    let cached = !is_name(ascii) && !is_name(h_ansi);
+    let says = |slot: Option<&engine::FontBinding>| {
+        own.filter(|_| alone || is_name(slot) || (cached && slot.is_some()))
+    };
+    let other = rfonts_name_of(style, own, |b| b.h_ansi.as_ref());
+    [
+        ("w:ascii", says(ascii)),
+        ("w:hAnsi", other.or(says(h_ansi))),
+    ]
+    .into_iter()
+    .filter_map(|(k, name)| Some((k, name?)))
+}
+
 /// [`emit_rpr`] for a run regenerated from a source `<w:rPr>` (`source`):
 /// regenerated children keep the source spelling of an unchanged element
 /// (issue #106, [`PrChildren::adopt`]).
@@ -377,7 +416,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     ([`rfonts_theme_attrs`]; `w:cstheme` is the `cs` slot's). */
     let cs_name = style.font_family_cs.as_ref().map(family_docx_name);
     let theme_attrs = rfonts_theme_attrs(style);
-    if rfonts_name.is_some() || cs_name.is_some() || !theme_attrs.is_empty() {
+    let east_asia = rfonts_name_of(style, None, |b| b.east_asia.as_ref()).is_some();
+    if rfonts_name.is_some() || cs_name.is_some() || east_asia || !theme_attrs.is_empty() {
         let mut s = String::from("<w:rFonts");
         let mut attr = |k: &str, v: &str| {
             s.push(' ');
@@ -386,12 +426,15 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
             push_escaped_attr(v, &mut s);
             s.push('"');
         };
-        if let Some(n) = rfonts_name.as_deref() {
-            attr("w:ascii", n);
-            attr("w:hAnsi", n);
+        let own = rfonts_name.as_deref();
+        for (k, n) in rfonts_latin_names(style, own) {
+            attr(k, n);
         }
         if let Some(n) = cs_name {
             attr("w:cs", n);
+        }
+        if let Some(n) = rfonts_name_of(style, own, |b| b.east_asia.as_ref()) {
+            attr("w:eastAsia", n);
         }
         for (k, v) in theme_attrs {
             attr(k, v);
@@ -12076,6 +12119,11 @@ mod complex_script_tests;
 #[cfg(test)]
 #[path = "writer_theme_tests.rs"]
 mod theme_tests;
+
+/// Issue #415 — `<w:rFonts>` slot by slot.
+#[cfg(test)]
+#[path = "writer_font_slots_tests.rs"]
+mod font_slots_tests;
 
 /// Issue #460 — uneven `<w:cols>`, `w:sep` and the section's `<w:bidi/>`.
 #[cfg(test)]

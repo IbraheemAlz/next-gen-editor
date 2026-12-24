@@ -1681,6 +1681,17 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   Word): `<w:rtl/>` (`SpanStyle::rtl`) or a grab-bag `<w:cs/>` shows all its
   text in the twins, any other run in the Latin set, whatever script its
   letters are in (`SpanStyle::forces_complex_script`; `text-model.md`).
+- **A run has four fonts, and Word picks one for every CHARACTER (issue
+  #415, `engine/src/font_slots.rs`).** `font_family` is the name of `w:ascii`
+  (of `w:hAnsi` where that has none); `font_bindings` says what each slot
+  holds: that `Name`, one of its own (`Named`), a `Theme` font, or nothing (the
+  slot keeps what the level below showed). No bindings = one name in both Latin
+  slots. `FontClass::of` has Word's ranges, `SpanStyle::font_stretches` cuts a
+  run where its font changes: never ask one class for a whole run. A font from
+  a tool claims `ascii` + `hAnsi` (+ `cs`), and `eastAsia` when it is loaded
+  and has such letters (`Engine::picked_font`, `FontSlot::All`). A save spells
+  the slots the run names, no others. `w:hint` is kept and not read. Harness:
+  `tools/roundtrip` step 47f.
 - Engine-authored formatting sets both (`SpanStyle::with_cs_twins`:
   `ApplyFormatting` and `ModifyStyle` with no `font_slot`, HTML paste);
   `font_slot` = `Latin` / `ComplexScript` narrows it
@@ -1696,10 +1707,10 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 - A regenerated `<w:rPr>` adopts its source by MEANING
   (`schema::source_markup::adopt_source_rpr_children`): a child whose
   source twin folds to the same model value keeps the source bytes
-  (`<w:b w:val="false" />`, `<w:rFonts w:ascii="X" />` without the
-  regenerated `w:hAnsi`); a
+  (`<w:b w:val="false" />`); a
   changed `<w:rFonts>` / `<w:u>` keeps its unowned attributes
-  (`w:eastAsia`, `w:hint`, `w:color`); a source child the model reads as
+  (`w:hint`, the name beside a `w:eastAsiaTheme` that stays, `w:color`); a
+  source child the model reads as
   nothing (`<w:rFonts w:hint="cs"/>`, `<w:color w:val="auto"/>`) is
   re-emitted. `<w:rStyle>` is never resurrected.
 - `raw_font_family` (a family the registry does not ship) follows the

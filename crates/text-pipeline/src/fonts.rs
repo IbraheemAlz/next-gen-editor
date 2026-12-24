@@ -321,6 +321,12 @@ impl LoadedFont {
         self.color
     }
 
+    /// Issue #415 — whether the face is one for Chinese, Japanese or Korean:
+    /// it has one of their four alphabets (one for Japanese has no Hangul).
+    pub fn has_east_asian_letters(&self) -> bool {
+        ['一', 'あ', '가', 'ㄅ'].iter().any(|&c| self.covers(c))
+    }
+
     /// Issue #858 — is this a font made for formulas (a usable `MATH` table)?
     pub fn has_math_table(&self) -> bool {
         self.math
@@ -734,15 +740,10 @@ impl FontStack {
         math.sort();
         let mut by_script: HashMap<Script, Vec<FontId>> = HashMap::new();
         for id in text_faces(faces.keys().cloned().collect()) {
-            let (id, face) = (&id, &faces[&id]);
-            if face.covers('\u{0628}') {
-                by_script
-                    .entry(Script::Arabic)
-                    .or_default()
-                    .push(id.clone());
-            }
-            if face.covers('A') {
-                by_script.entry(Script::Latin).or_default().push(id.clone());
+            for script in [Script::Arabic, Script::Latin, Script::EastAsian] {
+                if has_letters_of(&faces[&id], script) {
+                    by_script.entry(script).or_default().push(id.clone());
+                }
             }
         }
         /* Deterministic priority within each script. */
@@ -834,10 +835,10 @@ impl FontStack {
     /// Amiri (`amiri` < `liberation`) used to win Latin text.
     ///
     /// An id that is not loaded is skipped; so is a face that does not
-    /// cover the script (Latin is probed with `A`, Arabic with BEH, the
-    /// same probes [`Self::from_faces`] classifies with). `Script::Common`
-    /// and `Script::Other` have no probe, so any loaded id is accepted for
-    /// them. A later call for the same script replaces the earlier list.
+    /// cover the script (`has_letters_of`, which [`Self::from_faces`]
+    /// classifies with too). `Script::Common` and `Script::Other` are not
+    /// probed, so any loaded id is accepted for them. A later call for the
+    /// same script replaces the earlier list.
     pub fn with_priority<S: AsRef<str>>(mut self, script: Script, ids: &[S]) -> Self {
         self.set_priority(script, ids);
         self
@@ -855,7 +856,13 @@ impl FontStack {
                 (face.data().as_ptr() as usize, face.data().len()).hash(&mut h);
             }
         }
-        for script in [Script::Latin, Script::Arabic, Script::Common] {
+        for script in [
+            Script::Latin,
+            Script::Arabic,
+            Script::Common,
+            Script::EastAsian,
+            Script::Other,
+        ] {
             self.priority.get(&script).hash(&mut h);
         }
         h.finish()
@@ -864,14 +871,13 @@ impl FontStack {
     /// Issue #472 — [`Self::with_priority`] in place. An empty (or fully
     /// filtered-out) list clears the script's priority.
     pub fn set_priority<S: AsRef<str>>(&mut self, script: Script, ids: &[S]) {
-        let probe = script_probe(script);
         let mut ordered: Vec<FontId> = Vec::new();
         for id in ids {
             let id = id.as_ref();
             let Some(face) = self.faces.get(id) else {
                 continue;
             };
-            if probe.is_some_and(|c| !face.covers(c)) || ordered.iter().any(|o| o == id) {
+            if !has_letters_of(face, script) || ordered.iter().any(|o| o == id) {
                 continue;
             }
             ordered.push(id.to_string());
@@ -905,7 +911,7 @@ impl FontStack {
     ///    Arabic text in Simplified Arabic or Arial, …).
     ///
     /// Issue #709 — every branch only matches faces that cover `script`
-    /// (its probe character; Latin and Arabic have one): Arabic text in a
+    /// ([`Self::covers`]): Arabic text in a
     /// run named "Liberation Sans" (the ribbon's picker sets both slots) is
     /// not shaped to `.notdef` with it — like Word's font fallback, it
     /// takes the script's default family, keeping its weight / slant.
@@ -920,9 +926,9 @@ impl FontStack {
         bold: bool,
         italic: bool,
     ) -> Option<FamilyResolution<'_>> {
-        let probe = script_probe(script);
+        let covers = |face: &LoadedFont| self.covers(face, script);
         if let Some((id, face)) = self.faces.get_key_value(family)
-            && probe.is_none_or(|c| face.covers(c))
+            && covers(face)
             && !face.is_color()
         {
             let (id, face) = closest_style(
@@ -938,7 +944,7 @@ impl FontStack {
             });
         }
         if let Some((id, face)) =
-            self.pick_family(&family_key(family), probe, bold, italic, Some(script))
+            self.pick_family(&family_key(family), script, bold, italic, covers)
         {
             return Some(FamilyResolution {
                 id,
@@ -950,20 +956,16 @@ impl FontStack {
         let class = ScriptClass::of(script);
         let row = substitution_for(family, class)?;
         let (id, face) = row.substitutes.iter().find_map(|name| {
-            self.pick_family(
-                &family_key(name),
-                Some(class.probe()),
-                bold,
-                italic,
-                Some(script),
-            )
+            self.pick_family(&family_key(name), script, bold, italic, |face| {
+                face.covers(class.probe()) && covers(face)
+            })
         })?;
         /* Issue #709 — the original family's line metrics are its Latin
         metric clone's at the RUN's weight / slant, the clone's files
         ranked by the Latin declared order (it stands in for a Latin face
         such as Arial whatever script the run is). */
         let metrics_id = row.metrics_from.and_then(|m| {
-            self.pick_family(&family_key(m), None, bold, italic, Some(Script::Latin))
+            self.pick_family(&family_key(m), Script::Latin, bold, italic, |_| true)
                 .map(|(id, _)| id.as_str())
                 .or_else(|| published_line_metrics(m).map(|_| m))
         });
@@ -975,8 +977,17 @@ impl FontStack {
         })
     }
 
+    /// Whether `face` can be the one for `script` text: it has the script's
+    /// letters, as far as one character tells. While no loaded face has East
+    /// Asian ones any will do: the text keeps the face its run names, and
+    /// its line that height, until the cluster lookup finds what draws it.
+    fn covers(&self, face: &LoadedFont, script: Script) -> bool {
+        let nobody = script == Script::EastAsian && !self.by_script.contains_key(&script);
+        nobody || has_letters_of(face, script)
+    }
+
     /// The face answering to family `key` (see [`Self::resolve_family`]):
-    /// one covering `probe` when given, the closest to `bold` / `italic`
+    /// of those `fits` accepts the closest to `bold` / `italic`
     /// ([`closest_style`], issue #707).
     ///
     /// Issue #472 — when several loaded faces answer to one name (the same
@@ -989,10 +1000,10 @@ impl FontStack {
     fn pick_family(
         &self,
         key: &str,
-        probe: Option<char>,
+        script: Script,
         bold: bool,
         italic: bool,
-        script: Option<Script>,
+        fits: impl Fn(&LoadedFont) -> bool,
     ) -> Option<(&FontId, &LoadedFont)> {
         let mut candidates: Vec<(&FontId, &LoadedFont)> = self
             .by_family
@@ -1000,9 +1011,9 @@ impl FontStack {
             .iter()
             .filter_map(|id| self.faces.get_key_value(id))
             .map(|(id, face)| (id, face.as_ref()))
-            .filter(|(_, face)| probe.is_none_or(|c| face.covers(c)))
+            .filter(|(_, face)| fits(face))
             .collect();
-        if let Some(ranked) = script.and_then(|s| self.priority.get(&s)) {
+        if let Some(ranked) = self.priority.get(&script) {
             /* Stable: ties (ids outside the priority) keep id order. */
             candidates
                 .sort_by_key(|(id, _)| ranked.iter().position(|r| r == *id).unwrap_or(usize::MAX));
@@ -1012,15 +1023,15 @@ impl FontStack {
 
     /// Issue #707 — `anchor` and the other loaded faces of its family
     /// (the `families` index), `anchor` first, the rest in `script`'s
-    /// declared order then by id. When `anchor` covers `script` (its probe
-    /// character; Latin and Arabic have one) a sibling must too, so a
+    /// declared order then by id. When `anchor` covers `script`
+    /// ([`Self::covers`]) a sibling must too, so a
     /// family's bold file can never bring `.notdef` into text its regular
     /// face shapes.
     fn family_members(&self, anchor: &str, script: Script) -> Vec<(&FontId, &LoadedFont)> {
         let Some((anchor_id, anchor_face)) = self.faces.get_key_value(anchor) else {
             return Vec::new();
         };
-        let probe = script_probe(script).filter(|&c| anchor_face.covers(c));
+        let covered = self.covers(anchor_face, script);
         let mut siblings: Vec<(&FontId, &LoadedFont)> = self
             .families
             .get(anchor)
@@ -1029,7 +1040,7 @@ impl FontStack {
             .filter(|id| id.as_str() != anchor)
             .filter_map(|id| self.faces.get_key_value(id))
             .map(|(id, face)| (id, face.as_ref()))
-            .filter(|(_, face)| probe.is_none_or(|c| face.covers(c)))
+            .filter(|(_, face)| !covered || self.covers(face, script))
             .collect();
         if let Some(ranked) = self.priority.get(&script) {
             siblings
@@ -1272,15 +1283,15 @@ impl FontStack {
     }
 }
 
-/// The character a face must map to count as covering `script` — the
-/// probes [`FontStack::from_faces`] classifies faces with: BEH for Arabic,
-/// `A` for Latin; the script-neutral `Common` and the unspecialised
-/// `Other` have none.
-fn script_probe(script: Script) -> Option<char> {
+/// Whether `face` counts as covering `script`, told by one letter: BEH for
+/// Arabic, `A` for Latin. The script-neutral `Common` and the unspecialised
+/// `Other` have no such letter: every face will do.
+fn has_letters_of(face: &LoadedFont, script: Script) -> bool {
     match script {
-        Script::Arabic => Some('\u{0628}'),
-        Script::Latin => Some('A'),
-        Script::Common | Script::Other => None,
+        Script::Arabic => face.covers('\u{0628}'),
+        Script::Latin => face.covers('A'),
+        Script::EastAsian => face.has_east_asian_letters(),
+        Script::Common | Script::Other => true,
     }
 }
 

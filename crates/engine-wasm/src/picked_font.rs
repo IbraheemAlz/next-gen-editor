@@ -20,6 +20,28 @@ impl Engine {
             .or_else(|| EngineFontFamily::from_id(named))
     }
 
+    /// The font a command names and the slots it goes to: a loaded one with
+    /// East Asian letters is that text's font too (issue #415).
+    pub(crate) fn picked_font(
+        &self,
+        named: Option<&str>,
+        slot: Option<bridge::FontSlot>,
+    ) -> (Option<EngineFontFamily>, Option<bridge::FontSlot>) {
+        let family = named.and_then(|named| self.picked_family(named));
+        let face = family
+            .as_ref()
+            .and_then(|f| self.fonts.get(self.shell_font_id(f)));
+        let slot = match slot {
+            None | Some(bridge::FontSlot::Both)
+                if face.is_some_and(|f| f.has_east_asian_letters()) =>
+            {
+                Some(bridge::FontSlot::All)
+            }
+            slot => slot,
+        };
+        (family, slot)
+    }
+
     /// The id the shell knows `family` by: that of the loaded font which
     /// answers to its name (its regular file), else the family's own. Runs on
     /// every `SelectionChanged`: no font stack, nothing allocated.
@@ -42,17 +64,23 @@ impl Engine {
     /// `cmd` as the journal keeps it: the font it picks by name. A replay has
     /// no fonts to ask for it.
     pub(crate) fn with_named_font(&self, mut cmd: Command) -> Command {
-        let font = match &mut cmd {
-            Command::ApplyFormatting { attrs, .. } => &mut attrs.font_family,
-            Command::SetDropCap { drop_cap, .. } => &mut drop_cap.font_family,
+        let (font, slot) = match &mut cmd {
+            Command::ApplyFormatting { attrs, .. } => {
+                (&mut attrs.font_family, Some(&mut attrs.font_slot))
+            }
+            Command::SetDropCap { drop_cap, .. } => (&mut drop_cap.font_family, None),
             Command::ModifyStyle { properties, .. } => match &mut properties.run_props {
-                Some(run) => &mut run.font_family,
+                Some(run) => (&mut run.font_family, Some(&mut run.font_slot)),
                 None => return cmd,
             },
             _ => return cmd,
         };
-        if let Some(family) = font.as_deref().and_then(|named| self.picked_family(named)) {
+        let (family, slots) = self.picked_font(font.as_deref(), slot.as_deref().copied().flatten());
+        if let Some(family) = family {
             *font = Some(family.display_name().to_string());
+        }
+        if let Some(slot) = slot {
+            *slot = slots;
         }
         cmd
     }
@@ -65,5 +93,6 @@ pub(crate) fn into_font_slot(patch: SpanStyle, slot: Option<bridge::FontSlot>) -
         bridge::FontSlot::Both => patch.with_cs_twins(),
         bridge::FontSlot::Latin => patch,
         bridge::FontSlot::ComplexScript => patch.into_cs_only(),
+        bridge::FontSlot::All => patch.with_cs_twins().with_east_asian_font(),
     }
 }

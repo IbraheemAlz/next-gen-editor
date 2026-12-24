@@ -176,6 +176,8 @@ pub mod find;
 mod find_tests;
 pub mod form_field;
 pub use change_case::{CaseChange, LetterCase};
+/// Issue #415 — the four fonts of a run and which character shows which.
+mod font_slots;
 /// Issue #847 — the Format Painter's copy and paste of formatting.
 mod format_painter;
 #[cfg(test)]
@@ -3295,8 +3297,9 @@ pub struct SpanStyle {
     /// replaces both. Skipped when `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_theme: Option<Box<ThemeColorRef>>,
-    /// Issue #326 — `<w:lang w:val w:bidi>`: the language of the run's
-    /// Latin and complex-script text (which hyphenation patterns apply).
+    /// Issue #326 — `<w:lang w:val w:eastAsia w:bidi>`: the language of the
+    /// run's Latin text (which hyphenation patterns apply), its East Asian
+    /// and its complex-script text.
     /// READ-ONLY, like `ParaProperties::outline_level`: the element rides
     /// the grab bag verbatim (`rpr_child_is_modeled` stays false) and the
     /// writer never regenerates it; this typed copy cascades docDefaults →
@@ -3305,9 +3308,9 @@ pub struct SpanStyle {
     pub lang: Option<Box<Lang>>,
 }
 
-/// Issue #326 — the languages one `<w:lang>` names (`w:eastAsia` is not
-/// modeled). Each attribute cascades on its own ([`Lang::merged_with`]):
-/// a run naming only `w:val` keeps the inherited `w:bidi`.
+/// Issue #326 — the languages one `<w:lang>` names. Each attribute
+/// cascades on its own ([`Lang::merged_with`]): a run naming only `w:val`
+/// keeps the inherited `w:bidi`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[serde(default)]
 pub struct Lang {
@@ -3317,6 +3320,10 @@ pub struct Lang {
     /// `w:bidi` — the language of complex-script text (`ar-SA`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bidi: Option<String>,
+    /// Issue #415 — `w:eastAsia`, the language of Chinese, Japanese and
+    /// Korean text (`ja-JP`): which of a theme's fonts it shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub east_asia: Option<String>,
 }
 
 impl Lang {
@@ -3338,6 +3345,7 @@ impl Lang {
         let out = Lang {
             val: patch.val.or(base.val),
             bidi: patch.bidi.or(base.bidi),
+            east_asia: patch.east_asia.or(base.east_asia),
         };
         (out != Lang::default()).then(|| Box::new(out))
     }
@@ -3451,7 +3459,7 @@ impl SpanStyle {
             let view = RunFontBindings {
                 ascii: b.cs.clone(),
                 h_ansi: b.cs.clone(),
-                east_asia: b.east_asia.clone(),
+                east_asia: b.cs.clone(),
                 cs: b.cs.clone(),
             };
             (!view.is_empty()).then(|| Box::new(view))
@@ -3528,35 +3536,27 @@ impl SpanStyle {
 
     /// Overlay `patch`'s set fields onto `self`.
     pub fn merged_with(self, patch: SpanStyle) -> SpanStyle {
-        /* Issue #355 — an engine-authored family (no slot bindings) claims
-        the slots its writer spells; see `theme::merge_font_bindings`.
-        Issue #249 — per script slot: a Latin family (`w:ascii` /
-        `w:hAnsi`) claims those two, a complex-script one (`w:cs`) the
-        `cs` slot, so a Latin-only font pick leaves the Arabic text on
-        its theme face. */
-        let names_latin = patch.names_latin_family();
-        let claims = theme::SlotClaims {
-            latin: patch.font_bindings.is_none() && names_latin,
-            complex_script: patch.font_bindings.is_none() && patch.font_family_cs.is_some(),
-        };
-        /* Issue #424 — `font_family` and `raw_font_family` are one slot (the
-        Latin name): a level naming it either way replaces both, so a raw
-        pick is never shadowed by an inherited modeled family (layout and
-        the writer both prefer `font_family`), nor a modeled pick trailed
-        by a stale raw name. A blank raw name names nothing. */
-        let (font_family, raw_font_family) = if names_latin {
-            (patch.font_family, patch.raw_font_family)
-        } else {
-            (
-                patch.font_family.or(self.font_family),
-                patch.raw_font_family.or(self.raw_font_family),
-            )
-        };
-        let font_theme = if claims.latin && patch.font_theme.is_none() {
+        let bare_family = patch.font_bindings.is_none() && patch.names_latin_family();
+        let font_theme = if bare_family && patch.font_theme.is_none() {
             None
         } else {
             patch.font_theme.or(self.font_theme)
         };
+        /* Issues #355 / #249 / #424 / #415 — the families and what the
+        slots say, slot by slot. */
+        let fonts = font_slots::merge(
+            font_slots::LevelFonts {
+                family: self.font_family,
+                raw: self.raw_font_family,
+                bindings: self.font_bindings,
+            },
+            font_slots::LevelFonts {
+                family: patch.font_family,
+                raw: patch.raw_font_family,
+                bindings: patch.font_bindings,
+            },
+            patch.font_family_cs.is_some(),
+        );
         /* Issue #355 — a level that sets a colour (`<w:color>`, the colour
         picker) replaces the theme binding with its own (or none). */
         let color_theme = if patch.color.is_some() || patch.color_theme.is_some() {
@@ -3576,7 +3576,7 @@ impl SpanStyle {
             strike: patch.strike.or(self.strike),
             bg_color: patch.bg_color.or(self.bg_color),
             highlight: patch.highlight.or(self.highlight),
-            font_family,
+            font_family: fonts.family,
             font_family_cs: patch.font_family_cs.or(self.font_family_cs),
             /* Issue #801 — an empty id in a patch says "in none". */
             char_style: SpanStyle::patched_char_style(self.char_style, patch.char_style),
@@ -3586,18 +3586,14 @@ impl SpanStyle {
             vanish: patch.vanish.or(self.vanish),
             advanced: self.advanced.merged_with(patch.advanced),
             rtl: patch.rtl.or(self.rtl),
-            raw_font_family,
+            raw_font_family: fonts.raw,
             font_theme,
             /* Issue #84 — same "set field wins" rule as every slot above:
             a formatting patch (no bag) keeps the run's bag; a direct
             `<w:rPr>` folded onto a cascade baseline (which never carries
             one) contributes its own. */
             grab_bag: patch.grab_bag.or(self.grab_bag),
-            font_bindings: theme::merge_font_bindings(
-                self.font_bindings,
-                patch.font_bindings,
-                claims,
-            ),
+            font_bindings: fonts.bindings,
             color_theme,
             /* Issue #326 — attribute by attribute. */
             lang: Lang::merged_with(self.lang, patch.lang),

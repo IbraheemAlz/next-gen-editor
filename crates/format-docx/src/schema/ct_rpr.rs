@@ -413,8 +413,9 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             legacy single-slot `font_theme`; every slot's binding rides
             `font_bindings` (issue #355), which the writer prefers. */
             let name = attr_val(e, b"w:ascii").or_else(|| attr_val(e, b"w:hAnsi"));
+            let own = name.as_deref().and_then(family_from_docx);
             if let Some(n) = name {
-                match family_from_docx(&n) {
+                match own.clone() {
                     Some(fam) => style.font_family = Some(fam),
                     None => style.raw_font_family = Some(n),
                 }
@@ -427,8 +428,8 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             Arabic run naming `w:ascii="Times New Roman"
             w:cs="Simplified Arabic"` shapes its Latin with the first and
             its Arabic with the second (`w:cs` alone no longer becomes the
-            Latin face either). `w:eastAsia` / `w:hint` stay unmodeled —
-            the writer carries them over from the source element. */
+            Latin face either). `w:hint` stays unmodeled — the writer
+            carries it over from the source element. */
             let cs_family = attr_val(e, b"w:cs").and_then(|n| family_from_docx(&n));
             let cs_modeled = cs_family.is_some();
             if let Some(fam) = cs_family {
@@ -437,7 +438,7 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             /* Issue #355 — the per-slot bindings layout resolves through
             (name vs theme reference per ascii / hAnsi / eastAsia / cs);
             `w:cstheme` lives only here, on the `cs` slot. */
-            style.font_bindings = crate::parts::theme::rfonts_bindings(e, cs_modeled);
+            style.font_bindings = crate::parts::theme::rfonts_bindings(e, own.as_ref(), cs_modeled);
         }
         /* `<w:sz w:val="N"/>` and `<w:szCs w:val="N"/>` — N is half-points
         (Word's native encoding; `w:val="24"` = 12 pt). `w:sz` sizes the
@@ -464,6 +465,7 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             let lang = engine::Lang {
                 val: attr(b"w:val"),
                 bidi: attr(b"w:bidi"),
+                east_asia: attr(b"w:eastAsia"),
             };
             style.lang = (lang != engine::Lang::default()).then(|| Box::new(lang));
         }

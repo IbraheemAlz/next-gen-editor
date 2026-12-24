@@ -2796,6 +2796,10 @@ pub enum FontSlot {
     /// The complex-script set only — the `cs_only` flag (Word's Font
     /// dialog, "Complex scripts").
     ComplexScript,
+    /// Issue #415 — [`FontSlot::Both`], and the font for East Asian text too
+    /// (`w:eastAsia`). A font without a slot is taken so when it is loaded and
+    /// has East Asian letters, as in Word; the journal says it in this way.
+    All,
 }
 
 /// unchanged. The resolved counterpart is [`crate::TextAttrs`].

@@ -30,7 +30,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
 - Issues #359 / #104 / #249 / #852 — a run shows ONE of its two sets
   (size, weight, slant, family), picked by its mark in engine-wasm
   (`StyleContext::run_face`, `text-model.md`); the `StyleSpan` holds that
-  one. Only DrawingML text, which has no mark (a chart's labels), still
+  one. `push_run_spans` makes a run's spans, one per font its characters show
+  (issue #415, `docx.md`). Only DrawingML text, which has no mark (a chart's
+  labels), still
   carries a second set (`StyleSpan::cs`). `build_line` and the width probe
   segment by script AND complex-script class (`segment_by_script_class`)
   and shape each piece with `StyleSpan::face_for(complex)` — keep the two
@@ -358,7 +360,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `resolve_family`; a substitution row's own family order stays the
   document's mapping and wins over it. The shell's Latin default is also
   its seed face (`cfg.font_id`, the fallback root), so scripts the stack
-  does not specialise take it.
+  does not specialise take it. `Script::EastAsian` (Han, kana, Hangul,
+  Bopomofo, issue #415) is a class like Latin and Arabic once ONE loaded face
+  has such letters (a host's: none is shipped); before that its text stays in
+  the run's font, whose line height it has.
 - **ONE walk order for "which face?" (issue #490).** `FontStack::walk_order`
   (the script's explicit priority, then the id-sorted covering faces, then
   the fallback chain) is the only place that order lives: `resolve_detailed`

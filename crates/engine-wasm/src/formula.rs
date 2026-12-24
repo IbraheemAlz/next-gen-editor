@@ -42,7 +42,8 @@ pub(crate) fn set_formula(
     }
     let base = sctx.run_base(para.style_id.as_deref());
     let style = sctx.text_style(&base, None);
-    let (family, family_cs) = sctx.run_font_ids(&style, "");
+    let family = sctx.font_id(&style, engine::FontClass::Latin);
+    let family_cs = sctx.font_id(&style, engine::FontClass::ComplexScript);
     let (start, end, first, hanging) = effective_layout_indents(para, scale);
     /* The first line's, for an equation array that fills its line. */
     let width = max_width - start - end - (first - hanging).max(0.0);

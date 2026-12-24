@@ -180,8 +180,7 @@ impl Engine {
         let doc = self.undo.current().clone();
         let site = doc.drop_cap_site(&bridge_path_to_engine(&at.path));
         let has = settings_to_bridge(self, site.as_ref().and_then(|s| s.current.as_ref()));
-        let named = want.font_family.as_deref();
-        let family = named.and_then(|named| self.picked_family(named));
+        let (family, _) = self.picked_font(want.font_family.as_deref(), None);
         let want = BridgeDropCap {
             /* `w:hSpace` is whole twips. */
             distance_pt: (want.distance_pt * 20.0).round() / 20.0,

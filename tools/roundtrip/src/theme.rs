@@ -7,7 +7,7 @@
 use super::{assert_document_xml_well_formed, entry_bytes, extract_doc_xml, read_docx, write_docx};
 use anyhow::{Context, Result, bail};
 use engine::{BlockPath, FontClass, LogicalPos, SpanStyle};
-use format_docx::test_fixtures::{THEME_FIXTURE_TEXTS, theme_word_default_docx};
+use format_docx::test_fixtures::{THEME_FIXTURE_TEXTS, docx_with_body, theme_word_default_docx};
 
 fn at(block: u32, offset: usize) -> LogicalPos {
     LogicalPos::new(BlockPath::top(block), offset as u32)
@@ -177,6 +177,8 @@ pub fn run_theme_fonts_roundtrip() -> Result<()> {
 /// d. The zero-edit save is still byte-identical.
 /// e. Issue #430 — a font is one family however it was picked: by its name,
 ///    by the id a font list shows it under, or read back from the saved file.
+/// f. Issue #415 — a run that names a font per slot: see
+///    [`run_font_slots_roundtrip`].
 pub fn run_unregistered_family_roundtrip() -> Result<()> {
     const NAME: &str = "Sakkal Majalla";
     let fixture = theme_word_default_docx();
@@ -279,6 +281,82 @@ pub fn run_unregistered_family_roundtrip() -> Result<()> {
     }
     println!(
         "[roundtrip] step 47 OK — an unregistered family ({NAME}) claims exactly the picked slot (cs-only → w:cs, Latin-only → w:ascii/w:hAnsi, both → all three; Custom and raw alike); zero-edit identity holds; a picked font reads back as the same family"
+    );
+    run_font_slots_roundtrip()
+}
+
+/// Step 47f (issue #415) — `ascii`, `hAnsi` and `eastAsia` name three fonts:
+/// a save that changes nothing about them keeps the element's bytes, typing
+/// into the run is a pure insertion, and a picked font takes `ascii` and
+/// `hAnsi` alone. What each character is shown in survives the save.
+fn run_font_slots_roundtrip() -> Result<()> {
+    const FONTS: &str =
+        r#"<w:rFonts w:ascii="Arial" w:hAnsi="Georgia" w:eastAsia="SimSun" w:hint="eastAsia"/>"#;
+    const TEXT: &str = "naïve 東京";
+    let fixture = docx_with_body(&format!(
+        "<w:p><w:r><w:rPr>{FONTS}</w:rPr><w:t>{TEXT}</w:t></w:r></w:p>"
+    ));
+    let archive = read_docx(&fixture).context("47f: read")?;
+    let doc = &archive.document;
+    let source = String::from_utf8(extract_doc_xml(&fixture)?)?;
+    let end = at(0, TEXT.len());
+    let bold = SpanStyle {
+        bold: Some(true),
+        ..Default::default()
+    };
+    let verdana = SpanStyle {
+        font_family: engine::FontFamily::from_display_name("Verdana"),
+        ..Default::default()
+    };
+    let slots = |ascii: &str, h_ansi: &str| {
+        format!(
+            r#"<w:rFonts w:ascii="{ascii}" w:hAnsi="{h_ansi}" w:eastAsia="SimSun" w:hint="eastAsia"/>"#
+        )
+    };
+    for (what, edited, want, fonts) in [
+        (
+            "nothing",
+            doc.clone(),
+            source.clone(),
+            ["Arial", "Georgia", "SimSun"],
+        ),
+        (
+            "typed",
+            doc.insert_text(end.clone(), "é"),
+            source.replacen("東京", "東京é", 1),
+            ["Arial", "Georgia", "SimSun"],
+        ),
+        (
+            "bold",
+            doc.apply_style(at(0, 0), end.clone(), bold),
+            source.replacen(FONTS, &format!("{FONTS}<w:b/>"), 1),
+            ["Arial", "Georgia", "SimSun"],
+        ),
+        (
+            "picked",
+            doc.apply_style(at(0, 0), end.clone(), verdana),
+            source.replacen(FONTS, &slots("Verdana", "Verdana"), 1),
+            ["Verdana", "Verdana", "SimSun"],
+        ),
+    ] {
+        let bytes = write_docx(&archive, &edited).with_context(|| format!("47f {what}"))?;
+        assert_document_xml_well_formed(&bytes).with_context(|| format!("47f {what}"))?;
+        let out = String::from_utf8(extract_doc_xml(&bytes)?)?;
+        if out != want {
+            bail!("step 47f ({what}): saved\n{out}\nexpected\n{want}");
+        }
+        let back = read_docx(&bytes).with_context(|| format!("47f {what}: reread"))?;
+        let run = back.document.nth_paragraph(0).context("paragraph 0")?;
+        let style = run.style_at(0);
+        for (letter, font) in ["a", "ï", "東"].into_iter().zip(fonts) {
+            let shown = style.font_of(None, letter);
+            if shown.as_ref().map(|f| f.display_name()) != Some(font) {
+                bail!("step 47f ({what}): {letter} is shown in {shown:?}, expected {font}");
+            }
+        }
+    }
+    println!(
+        "[roundtrip] step 47f OK — a run that names a font per slot keeps each of them, and a picked font takes the two Latin ones"
     );
     Ok(())
 }
