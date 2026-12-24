@@ -55,8 +55,9 @@ function filled(
     });
 }
 
-/** Arabic words and plain numbers need nothing around them. */
-const READS_IN_PLACE = /^(?:\d[\d.,]*|[\p{Script=Arabic}\p{M}\d\s]*)$/u;
+/** Arabic words, plain numbers and what is isolated already need nothing
+ *  around them. */
+const READS_IN_PLACE = /^(?:\d[\d.,]*|\u2068.*\u2069|[\p{Script=Arabic}\p{M}\d\s]*)$/su;
 
 /** A value inside an Arabic sentence keeps its own order: `report.docx` or
  *  `-3` would else take the signs next to it along (U+2068 / U+2069). */
@@ -82,15 +83,21 @@ export function t(english: string, values?: TextValues): string {
     return values ? filled(text, values, isolated) : text;
 }
 
-/** A text about `n` things: `tn(count, '{n} page', '{n} pages')`. The Arabic
- *  table has it under the second one. `values.n` is how the number is written,
- *  when that is not plain digits. */
+/** A text about `n` things: `tn(count, '1 page', '{n} pages')`. The Arabic
+ *  table has its forms under the second one; what is said of ONE thing may have
+ *  an entry of its own. `values.n` is how the number is written, when that is
+ *  not plain digits. */
 export function tn(n: number, one: string, other: string, values?: TextValues): string {
     const all = { n, ...values };
     if (language() === 'en') return filled(n === 1 ? one : other, all, String);
-    const entry = ARABIC[other];
+    const entry = (n === 1 ? ARABIC[one] : undefined) ?? ARABIC[other];
     if (entry === undefined) return filled(n === 1 ? one : other, all, String);
     return filled(formFor(entry, n), all, isolated);
+}
+
+/** `a, b and c`, inside a sentence. */
+export function tList(words: Iterable<string>, english = 'en-GB'): string {
+    return new Intl.ListFormat(language() === 'en' ? english : 'ar').format(words);
 }
 
 /** A sentence with elements in its `{places}`, ready to draw. */
@@ -124,11 +131,11 @@ const enginePatterns = Object.keys(ENGINE_ARABIC)
         ),
     }));
 
-/** What the engine says (its announcements are English sentences), in the
- *  language of the interface. */
+/** A sentence of the engine (its refusals and announcements are English), or
+ *  one of ours that is only known as a text. */
 export function tEngine(said: string): string {
     if (language() === 'en') return said;
-    const whole = ENGINE_ARABIC[said];
+    const whole = ENGINE_ARABIC[said] ?? ARABIC[said];
     if (whole !== undefined) return formFor(whole, 1);
     for (const { entry, names, pattern } of enginePatterns) {
         const found = pattern.exec(said);

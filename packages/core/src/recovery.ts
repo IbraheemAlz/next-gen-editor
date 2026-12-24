@@ -13,6 +13,7 @@
  * Headless and pure: `@nge/ui`'s `RecoveryBanner` renders the list, and a
  * host with its own chrome can render it however it likes.
  */
+import { interfaceLocale, t, tn } from './i18n';
 import type { PreviousSessionInfo, RecoveryReport } from './types';
 
 export type RecoveryNoticeKind =
@@ -61,7 +62,10 @@ export interface RecoveryNoticeOptions {
 }
 
 function defaultTime(ms: number): string {
-    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return new Date(ms).toLocaleTimeString(interfaceLocale(), {
+        hour: '2-digit',
+        minute: '2-digit',
+    });
 }
 
 /**
@@ -78,115 +82,145 @@ export function recoveryNotices(
     if (report.cause === 'session-kept') {
         notices.push({
             kind: 'session-kept',
-            title: 'Your unsaved changes were reopened',
-            detail:
+            title: t('Your unsaved changes were reopened'),
+            detail: t(
                 'The page was closed or reloaded with unsaved changes, and the editor could ' +
                 'not set them aside (the browser storage may be full), so it reopened them ' +
                 'instead of starting a new document.',
-            action: 'Save your work now; free browser storage to keep earlier sessions aside.',
+            ),
+            action: t('Save your work now; free browser storage to keep earlier sessions aside.'),
         });
     }
     if (report.logTruncated) {
         notices.push({
             kind: 'log-truncated',
-            title: 'Your document could not be recovered',
-            detail:
+            title: t('Your document could not be recovered'),
+            detail: t(
                 'The editor crashed and none of its recovery points could be read, so it ' +
                 'started over with a new document. Changes since you last saved are lost.',
-            action: 'Open your last saved copy to continue working.',
+            ),
+            action: t('Open your last saved copy to continue working.'),
         });
     }
     if (report.tailDropped) {
-        const when =
-            report.baseSnapshotAt !== undefined
-                ? `as it was at ${formatTime(report.baseSnapshotAt)}`
-                : 'as it was at an earlier recovery point';
+
         notices.push({
             kind: 'tail-dropped',
-            title: 'Recovered an earlier version of your document',
+            title: t('Recovered an earlier version of your document'),
             detail:
-                `The editor crashed and could only restore the document ${when}; ` +
-                'changes made after that were lost.',
-            action: 'Review the document and redo your most recent edits before saving.',
+                report.baseSnapshotAt !== undefined
+                    ? t(
+                          'The editor crashed and could only restore the document as it was at ' +
+                              '{time}; changes made after that were lost.',
+                          { time: formatTime(report.baseSnapshotAt) },
+                      )
+                    : t(
+                          'The editor crashed and could only restore the document as it was at an ' +
+                              'earlier recovery point; changes made after that were lost.',
+                      ),
+            action: t('Review the document and redo your most recent edits before saving.'),
         });
     }
     if (report.packageLost) {
         notices.push({
             kind: 'package-lost',
-            title: 'Parts of the original file could not be restored',
-            detail:
+            title: t('Parts of the original file could not be restored'),
+            detail: t(
                 'After the crash, the original file’s styles, headers, settings and embedded ' +
                 'files could not be re-attached. Saving now writes a minimal document ' +
                 'without them.',
-            action:
+            ),
+            action: t(
                 'Use Save As to keep this version as a new file instead of overwriting the ' +
                 'original, which still has them.',
+            ),
         });
     }
     if (report.journalGap !== undefined && report.journalGap > 0) {
         const n = report.journalGap;
         notices.push({
             kind: 'journal-gap',
-            title: 'Some of your latest edits could not be restored',
-            detail:
-                `The editor could not record ${n} recent ${n === 1 ? 'change' : 'changes'} ` +
-                'before it crashed (browser storage was failing), so the recovered document ' +
-                'is missing them.',
-            action: 'Review the document and redo your most recent edits before saving.',
+            title: t('Some of your latest edits could not be restored'),
+            detail: tn(
+                n,
+                'The editor could not record 1 recent change before it crashed (browser storage ' +
+                    'was failing), so the recovered document is missing them.',
+                'The editor could not record {n} recent changes before it crashed (browser ' +
+                    'storage was failing), so the recovered document is missing them.',
+            ),
+            action: t('Review the document and redo your most recent edits before saving.'),
         });
     }
     if (report.refusedCommands !== undefined && report.refusedCommands > 0) {
         const n = report.refusedCommands;
         notices.push({
             kind: 'commands-refused',
-            title: 'Some edits could not be replayed',
-            detail:
-                `${n} logged ${n === 1 ? 'edit' : 'edits'} outside Word’s limits ` +
-                `${n === 1 ? 'was' : 'were'} skipped while recovering, so the recovered ` +
-                'document does not include them.',
-            action: 'Review the document and redo any edit you expected to see.',
+            title: t('Some edits could not be replayed'),
+            detail: tn(
+                n,
+                '1 logged edit outside Word’s limits was skipped while recovering, so the ' +
+                    'recovered document does not include them.',
+                '{n} logged edits outside Word’s limits were skipped while recovering, so the ' +
+                    'recovered document does not include them.',
+            ),
+            action: t('Review the document and redo any edit you expected to see.'),
         });
     }
     if (report.layoutDependentCommands !== undefined && report.layoutDependentCommands > 0) {
         const n = report.layoutDependentCommands;
         notices.push({
             kind: 'layout-dependent',
-            title: 'Some edits may have been restored differently',
-            detail:
-                `${n} logged ${n === 1 ? 'edit depends' : 'edits depend'} on the page layout ` +
-                '(a click position, page numbers, a table of contents), which recovery ' +
-                'cannot rebuild, so the recovered document may differ where ' +
-                `${n === 1 ? 'it' : 'they'} applied.`,
-            action:
+            title: t('Some edits may have been restored differently'),
+            detail: tn(
+                n,
+                '1 logged edit depends on the page layout (a click position, page numbers, a ' +
+                    'table of contents), which recovery cannot rebuild, so the recovered ' +
+                    'document may differ where it applied.',
+                '{n} logged edits depend on the page layout (a click position, page numbers, a ' +
+                    'table of contents), which recovery cannot rebuild, so the recovered ' +
+                    'document may differ where they applied.',
+            ),
+            action: t(
                 'Review the document around your latest edits and update fields (F9) ' +
                 'before saving.',
+            ),
         });
     }
     if (report.boundsRepaired !== undefined && report.boundsRepaired > 0) {
         const n = report.boundsRepaired;
         notices.push({
             kind: 'bounds-repaired',
-            title: 'Some values were adjusted during recovery',
+            title: t('Some values were adjusted during recovery'),
             detail:
-                `${n} ${n === 1 ? 'value' : 'values'} outside Word’s limits ` +
-                `${n === 1 ? 'was' : 'were'} clamped (font sizes to 1–1638 pt; margins, ` +
-                'indents, spacing, tab stops, picture and table sizes to 22 in). ' +
-                'Formatting, pictures and comments that pointed outside their text ' +
-                'count too: they were trimmed, or removed when nothing was left.',
-            action: 'Check sizes and spacing in the recovered document.',
+                tn(
+                    n,
+                    '1 value outside Word’s limits was clamped (font sizes to 1–1638 pt; ' +
+                        'margins, indents, spacing, tab stops, picture and table sizes to 22 in).',
+                    '{n} values outside Word’s limits were clamped (font sizes to 1–1638 pt; ' +
+                        'margins, indents, spacing, tab stops, picture and table sizes to 22 in).',
+                ) +
+                ' ' +
+                t(
+                    'Formatting, pictures and comments that pointed outside their text ' +
+                        'count too: they were trimmed, or removed when nothing was left.',
+                ),
+            action: t('Check sizes and spacing in the recovered document.'),
         });
     }
     if (report.rendererDowngraded && report.rendererDowngrade) {
         const d = report.rendererDowngrade;
         notices.push({
             kind: 'renderer-downgrade',
-            title: 'Switched to the compatibility renderer',
-            detail:
-                `The ${d.from} renderer crashed ${d.consecutive_traps} times in a row, so the ` +
-                `editor now draws with ${d.to}. Your document is intact.`,
-            action:
+            title: t('Switched to the compatibility renderer'),
+            detail: t(
+                'The {from} renderer crashed {n} times in a row, so the editor now draws with ' +
+                    '{to}. Your document is intact.',
+                { from: d.from, n: d.consecutive_traps, to: d.to },
+            ),
+            action: t(
                 'Drawing may be slower. To try the GPU renderer again, use Retry in the ' +
                 'Dev HUD (Ctrl+Shift+D).',
+            ),
         });
     }
     return notices;
@@ -213,24 +247,26 @@ export function checkpointNotices(failing: boolean, journalFailing = false): Rec
         return [
             {
                 kind: 'journal-failing',
-                title: 'Your edits are not being recorded',
-                detail:
+                title: t('Your edits are not being recorded'),
+                detail: t(
                     'The editor could not write its recovery journal (the browser storage ' +
                     'may be full or blocked). If the editor crashes now, recovery will miss ' +
                     'your recent edits.',
-                action: 'Save your work now.',
+                ),
+                action: t('Save your work now.'),
             },
         ];
     }
     return [
         {
             kind: 'checkpoint-failing',
-            title: 'Changes are not being checkpointed',
-            detail:
+            title: t('Changes are not being checkpointed'),
+            detail: t(
                 'The editor could not write its automatic recovery points (the browser ' +
                 'storage may be full or blocked). If the editor crashes now, recent edits ' +
                 'may be lost.',
-            action: 'Save your work now.',
+            ),
+            action: t('Save your work now.'),
         },
     ];
 }
@@ -256,11 +292,12 @@ export function previousSessionNotice(
         return [
             {
                 kind: 'previous-session',
-                title: 'Recover a previous document?',
-                detail:
-                    `${list.length} earlier documents were kept aside ` +
-                    `(the newest: last edit around ${when}).`,
-                action: 'Recover the one you want to carry on with, or discard them.',
+                title: t('Recover a previous document?'),
+                detail: t(
+                    '{n} earlier documents were kept aside (the newest: last edit around {time}).',
+                    { n: list.length, time: when },
+                ),
+                action: t('Recover the one you want to carry on with, or discard them.'),
             },
         ];
     }
@@ -269,22 +306,26 @@ export function previousSessionNotice(
         return [
             {
                 kind: 'previous-session',
-                title: 'Recover previous document?',
-                detail:
-                    `The document you had open (last edit around ${when}) was saved as a download. ` +
-                    'If that download was cancelled, its changes are in no file.',
-                action: 'Recover it if you do not have the file, or discard it.',
+                title: t('Recover previous document?'),
+                detail: t(
+                    'The document you had open (last edit around {time}) was saved as a download. ' +
+                        'If that download was cancelled, its changes are in no file.',
+                    { time: when },
+                ),
+                action: t('Recover it if you do not have the file, or discard it.'),
             },
         ];
     }
     return [
         {
             kind: 'previous-session',
-            title: 'Recover previous document?',
-            detail:
-                `The page was closed or reloaded with unsaved changes (last edit around ${when}). ` +
-                'They have been kept aside; this new session starts from a blank document.',
-            action: 'Recover them to carry on where you left off, or discard them.',
+            title: t('Recover previous document?'),
+            detail: t(
+                'The page was closed or reloaded with unsaved changes (last edit around {time}). ' +
+                    'They have been kept aside; this new session starts from a blank document.',
+                { time: when },
+            ),
+            action: t('Recover them to carry on where you left off, or discard them.'),
         },
     ];
 }

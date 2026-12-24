@@ -17,6 +17,7 @@
  * Headless and pure (no DOM, no engine): `@nge/ui`'s `RecoveryBanner`
  * renders the notice, a host with its own chrome can word it differently.
  */
+import { t, tList, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
 import type { PictureSkipReason } from './types';
 
@@ -43,52 +44,96 @@ export function pictureNotPastedCount(notes: readonly PictureLeftOut[]): number 
     return total;
 }
 
-function plural(n: number, one: string, many: string): string {
-    return n === 1 ? one : many;
-}
-
-/** Why, per reason. A `Record`, so a new bridge reason fails `tsc` until
- *  it is worded here. */
-const WHY: Record<LeftOutReason, (n: number) => string> = {
-    TOO_LARGE: (n) => `${plural(n, 'is', 'are')} larger than 16 MiB, too large to paste.`,
+/** How many stayed out, and why, per reason. A `Record`, so a new bridge
+ *  reason fails `tsc` until it is worded here. */
+const LINES: Record<LeftOutReason, (n: number) => string> = {
+    TOO_LARGE: (n) =>
+        tn(
+            n,
+            '1 picture is larger than 16 MiB, too large to paste.',
+            '{n} pictures are larger than 16 MiB, too large to paste.',
+        ),
     UNSUPPORTED_FORMAT: (n) =>
-        `${plural(n, 'is', 'are')} in a format the editor cannot paste ` +
-        '(only PNG, JPEG, GIF and WebP pictures can be pasted).',
+        tn(
+            n,
+            '1 picture is in a format the editor cannot paste ' +
+                '(only PNG, JPEG, GIF and WebP pictures can be pasted).',
+            '{n} pictures are in a format the editor cannot paste ' +
+                '(only PNG, JPEG, GIF and WebP pictures can be pasted).',
+        ),
     WEB_ADDRESS: (n) =>
-        `${plural(n, 'was', 'were')} only linked to a web address; ` +
-        'the editor does not download pictures from the web.',
+        tn(
+            n,
+            '1 picture was only linked to a web address; ' +
+                'the editor does not download pictures from the web.',
+            '{n} pictures were only linked to a web address; ' +
+                'the editor does not download pictures from the web.',
+        ),
     LINKED_FILE: (n) =>
-        `${plural(n, 'was', 'were')} only linked to a file the editor cannot open ` +
-        '(the copy carried no picture data).',
-    NO_DATA: () => 'carried no picture data.',
-    TOO_MANY: (n) => `${plural(n, 'is', 'are')} too much for one paste.`,
+        tn(
+            n,
+            '1 picture was only linked to a file the editor cannot open ' +
+                '(the copy carried no picture data).',
+            '{n} pictures were only linked to a file the editor cannot open ' +
+                '(the copy carried no picture data).',
+        ),
+    NO_DATA: (n) =>
+        tn(n, '1 picture carried no picture data.', '{n} pictures carried no picture data.'),
+    TOO_MANY: (n) =>
+        tn(
+            n,
+            '1 picture is too much for one paste.',
+            '{n} pictures are too much for one paste.',
+        ),
     DRAWING: (n) =>
-        `${plural(n, 'is', 'are')} of a kind that cannot be copied yet ` +
-        '(SmartArt, an embedded object); only the text was pasted.',
-    TEXT_BOX: () =>
-        'cannot stand in a footnote, an endnote or another text box; only the text was pasted.',
+        tn(
+            n,
+            '1 drawing is of a kind that cannot be copied yet ' +
+                '(SmartArt, an embedded object); only the text was pasted.',
+            '{n} drawings are of a kind that cannot be copied yet ' +
+                '(SmartArt, an embedded object); only the text was pasted.',
+        ),
+    TEXT_BOX: (n) =>
+        tn(
+            n,
+            '1 text box cannot stand in a footnote, an endnote or another text box; ' +
+                'only the text was pasted.',
+            '{n} text boxes cannot stand in a footnote, an endnote or another text box; ' +
+                'only the text was pasted.',
+        ),
 };
 
-/** The same for files. The last two cannot be said of a file. */
-const WHY_FILE: Record<LeftOutReason, (n: number) => string> = {
-    ...WHY,
-    TOO_LARGE: (n) =>
-        `${plural(n, 'is', 'are')} larger than 64 MiB. Make ${plural(n, 'it', 'them')} smaller first.`,
-    UNSUPPORTED_FORMAT: (n) =>
-        `${plural(n, 'is not a picture', 'are not pictures')} the editor can insert. ` +
-        `Save ${plural(n, 'it', 'them')} as PNG or JPEG first.`,
-    NO_DATA: (n) => `${plural(n, 'is', 'are')} empty or damaged.`,
-    TOO_MANY: () =>
-        'are too many at once. Up to 200 pictures, 112 MiB together, go in at a time.',
+/** What can be said of files, with their names. */
+const FILE_LINES: Partial<Record<LeftOutReason, (n: number, files: string) => string>> = {
+    TOO_LARGE: (n, files) =>
+        tn(
+            n,
+            '{files} is larger than 64 MiB. Make it smaller first.',
+            '{files} are larger than 64 MiB. Make them smaller first.',
+            { files },
+        ),
+    UNSUPPORTED_FORMAT: (n, files) =>
+        tn(
+            n,
+            '{files} is not a picture the editor can insert. Save it as PNG or JPEG first.',
+            '{files} are not pictures the editor can insert. Save them as PNG or JPEG first.',
+            { files },
+        ),
+    NO_DATA: (n, files) =>
+        tn(n, '{files} is empty or damaged.', '{files} are empty or damaged.', { files }),
+    TOO_MANY: (_, files) =>
+        t(
+            '{files} are too many at once. Up to 200 pictures, 112 MiB together, go in at a time.',
+            { files },
+        ),
 };
 
 /** Names in a sentence, each in its own direction. */
 function fileNames(names: readonly string[]): string {
     const shown = names.slice(0, 3).map((name) => `\u2068${name}\u2069`);
     const more = names.length - shown.length;
-    if (more > 0) return `${shown.join(', ')} and ${more} more`;
-    const last = shown.pop() ?? '';
-    return shown.length > 0 ? `${shown.join(', ')} and ${last}` : last;
+    if (more === 0) return tList(shown);
+    return t('{names} and {n} more', { names: shown.join(t(', ')), n: more });
 }
 
 /** What was left behind, by the reason: one, several, and how to bring it
@@ -96,14 +141,20 @@ function fileNames(names: readonly string[]): string {
 const NOUNS = {
     picture: {
         many: 'pictures',
+        title: (n: number) =>
+            tn(n, '1 picture was not pasted', '{n} pictures were not pasted'),
         way: 'Save a missing picture to your computer, then add it with Insert \u2192 Image.',
     },
     drawing: {
         many: 'drawings',
+        title: (n: number) =>
+            tn(n, '1 drawing was not pasted', '{n} drawings were not pasted'),
         way: 'To move a drawing inside its document, cut it and paste it.',
     },
-    'text box': {
+    box: {
         many: 'text boxes',
+        title: (n: number) =>
+            tn(n, '1 text box was not pasted', '{n} text boxes were not pasted'),
         way: 'Paste a text box into the text of the document, a header or a footer.',
     },
 } as const;
@@ -111,20 +162,14 @@ const NOUNS = {
 type Noun = keyof typeof NOUNS;
 
 function noun(n: PictureLeftOut): Noun {
-    if (n.reason === 'TEXT_BOX') return 'text box';
+    if (n.reason === 'TEXT_BOX') return 'box';
     return n.reason === 'DRAWING' ? 'drawing' : 'picture';
 }
 
 /** One line for one reason: how many pictures, and why they are missing. */
 export function describePictureNotPasted(n: PictureLeftOut): string {
-    if (n.files) return `${fileNames(n.files)} ${WHY_FILE[n.reason](n.count)}`;
-    return `${n.count} ${plural(n.count, noun(n), NOUNS[noun(n)].many)} ${WHY[n.reason](n.count)}`;
-}
-
-/** `a`, `a and b`, `a, b and c`. */
-function listed(words: readonly string[]): string {
-    const last = words.at(-1) ?? '';
-    return words.length < 2 ? last : `${words.slice(0, -1).join(', ')} and ${last}`;
+    const line = n.files && FILE_LINES[n.reason];
+    return line ? line(n.count, fileNames(n.files ?? [])) : LINES[n.reason](n.count);
 }
 
 /**
@@ -141,22 +186,28 @@ export function pasteNotices(notes: readonly PictureLeftOut[]): RecoveryNotice[]
         return [
             {
                 kind: 'paste-notes',
-                title: `${total} ${plural(total, 'file was', 'files were')} not inserted`,
-                detail: 'What stayed out, and why:',
+                title: tn(total, '1 file was not inserted', '{n} files were not inserted'),
+                detail: t('What stayed out, and why:'),
                 lines,
             },
         ];
     }
     const all = Object.keys(NOUNS) as Noun[];
     const kinds = all.filter((k) => left.some((n) => noun(n) === k));
-    const what = total === 1 ? `${kinds[0]} was` : `${listed(kinds.map((k) => NOUNS[k].many))} were`;
+    const [only] = kinds;
     return [
         {
             kind: 'paste-notes',
-            title: `${total} ${what} not pasted`,
-            detail: 'What was left behind, and why:',
+            title:
+                only && kinds.length === 1
+                    ? NOUNS[only].title(total)
+                    : t('{n} {things} were not pasted', {
+                          n: total,
+                          things: tList(kinds.map((k) => t(NOUNS[k].many))),
+                      }),
+            detail: t('What was left behind, and why:'),
             lines,
-            action: kinds.map((k) => NOUNS[k].way).join(' '),
+            action: kinds.map((k) => t(NOUNS[k].way)).join(' '),
         },
     ];
 }

@@ -124,6 +124,7 @@ export {
     interfaceDirection,
     interfaceLanguage,
     interfaceLocale,
+    tList,
     setInterfaceLanguage,
     t,
     tEngine,

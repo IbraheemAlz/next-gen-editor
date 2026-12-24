@@ -11,6 +11,7 @@
  * A failure is not here: it is an alert, in the banner.
  */
 import { Match, Switch, type Component } from 'solid-js';
+import { t } from './language';
 
 export interface SaveMessageProps {
     /** The file being written, once that takes a while. */
@@ -25,12 +26,12 @@ export const SaveMessage: Component<SaveMessageProps> = (props) => (
             {(file) => (
                 <div class="nge-fm__note">
                     <span class="nge-fm__spinner" aria-hidden="true" />
-                    <span>Saving “{file()}”…</span>
+                    <span>{t('Saving “{name}”…', { name: file() })}</span>
                 </div>
             )}
         </Match>
         <Match when={props.saved}>
-            {(file) => <div class="nge-fm__note">Saved “{file()}”.</div>}
+            {(file) => <div class="nge-fm__note">{t('Saved “{name}”.', { name: file() })}</div>}
         </Match>
     </Switch>
 );
@@ -46,14 +47,17 @@ export const FontWaitMessage: Component<FontWaitMessageProps> = (props) => (
     <div class="nge-fm__note">
         <span class="nge-fm__spinner" aria-hidden="true" />
         <span>
-            Waiting for a font this document uses.{' '}
-            {props.what === 'print' ? 'Printed' : 'Exported'} now, its characters would be missing.
+            {t(
+                props.what === 'print'
+                    ? 'Waiting for a font this document uses. Printed now, its characters would be missing.'
+                    : 'Waiting for a font this document uses. Exported now, its characters would be missing.',
+            )}
         </span>
         <button class="nge-btn" type="button" onClick={props.onNow}>
-            {props.what === 'print' ? 'Print now' : 'Export now'}
+            {t(props.what === 'print' ? 'Print now' : 'Export now')}
         </button>
         <button class="nge-btn" type="button" onClick={props.onCancel}>
-            Cancel
+            {t('Cancel')}
         </button>
     </div>
 );
@@ -65,12 +69,12 @@ export interface OneMoreClickProps {
 
 export const OneMoreClick: Component<OneMoreClickProps> = (props) => (
     <div class="nge-fm__note">
-        <span>The browser needs one more click before it shows your files.</span>
+        <span>{t('The browser needs one more click before it shows your files.')}</span>
         <button class="nge-btn nge-btn--primary" type="button" onClick={props.onChoose}>
-            Choose a file…
+            {t('Choose a file…')}
         </button>
         <button class="nge-btn" type="button" onClick={props.onDismiss}>
-            Dismiss
+            {t('Dismiss')}
         </button>
     </div>
 );

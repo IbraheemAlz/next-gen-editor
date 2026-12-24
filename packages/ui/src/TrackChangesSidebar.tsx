@@ -19,12 +19,14 @@ import { createEffect, createMemo, For, Show, onCleanup, type Component } from '
 import {
     createEditorCommands,
     createEditorState,
+    interfaceLocale,
     useDebugSurfaces,
     useEngine,
 } from '@nge/core';
 import { cardTone, changeCards, type ChangeCard } from './changeCards';
 import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
+import { t, tParts } from './language';
 import { protectionGate } from './protectionGate';
 import { reviewPaneFor } from './reviewPane';
 import { locationLabel, storyLabel } from './revisionLocation';
@@ -39,7 +41,7 @@ function fmtDate(iso: string): string {
     if (!iso) return '–';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString(undefined, {
+    return d.toLocaleString(interfaceLocale(), {
         dateStyle: 'medium',
         timeStyle: 'short',
     });
@@ -107,15 +109,15 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
     });
 
     return (
-        <aside class="nge-tc" aria-label="Track changes">
+        <aside class="nge-tc" aria-label={t('Track changes')}>
             <header class="nge-tc__head">
-                <h3 class="nge-tc__title">{props.title ?? 'Track Changes'}</h3>
+                <h3 class="nge-tc__title">{props.title ?? t('Track Changes')}</h3>
                 <span class="nge-tc__count">{cards()?.length}</span>
                 <button
                     class="nge-btn nge-btn--icon nge-tc__refresh"
                     type="button"
-                    aria-label="Refresh"
-                    title="Refresh"
+                    aria-label={t('Refresh')}
+                    title={t('Refresh')}
                     onClick={() => void refresh()}
                 >
                     <Icon name="refresh" size={16} />
@@ -125,7 +127,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                 <div class="nge-tc__error" role="alert">{error()}</div>
             </Show>
             <Show when={cards()?.length === 0}>
-                <div class="nge-tc__empty">No tracked changes in this document.</div>
+                <div class="nge-tc__empty">{t('No tracked changes in this document.')}</div>
             </Show>
             <Show when={cards()?.length}>
                 <ul class="nge-tc__list">
@@ -141,7 +143,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                 <button
                                     class="nge-tc__goto"
                                     type="button"
-                                    title="Go to this change"
+                                    title={t('Go to this change')}
                                     onClick={() => goTo(card)}
                                 >
                                     <span class="nge-tc__row-head">
@@ -149,7 +151,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                             {card.label}
                                         </span>
                                         <span class="nge-tc__author">
-                                            {card.first.author || 'Anonymous'}
+                                            {card.first.author || t('Anonymous')}
                                         </span>
                                     </span>
                                     <Show when={card.words || card.by}>
@@ -171,24 +173,24 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                     <button
                                         class="nge-btn nge-tc__action nge-tc__action--accept"
                                         type="button"
-                                        aria-label="Accept revision"
+                                        aria-label={t('Accept revision')}
                                         disabled={locked(card)}
-                                        title={revisionGate.title('Accept revision')}
+                                        title={revisionGate.title(t('Accept revision'))}
                                         onClick={() => void decide(card, true)}
                                     >
                                         <Icon name="accept" size={16} />
-                                        Accept
+                                        {t('Accept')}
                                     </button>
                                     <button
                                         class="nge-btn nge-tc__action nge-tc__action--reject"
                                         type="button"
-                                        aria-label="Reject revision"
+                                        aria-label={t('Reject revision')}
                                         disabled={locked(card)}
-                                        title={revisionGate.title('Reject revision')}
+                                        title={revisionGate.title(t('Reject revision'))}
                                         onClick={() => void decide(card, false)}
                                     >
                                         <Icon name="reject" size={16} />
-                                        Reject
+                                        {t('Reject')}
                                     </button>
                                 </div>
                             </li>
@@ -212,7 +214,10 @@ const CardWords: Component<{ card: ChangeCard }> = (props) => (
         }
     >
         <span class="nge-tc__words">
-            <bdi class="nge-tc__was">{props.card.words}</bdi> with <bdi>{props.card.by}</bdi>
+            {tParts('{was} with {now}', {
+                was: <bdi class="nge-tc__was">{props.card.words}</bdi>,
+                now: <bdi>{props.card.by}</bdi>,
+            })}
         </span>
     </Show>
 );

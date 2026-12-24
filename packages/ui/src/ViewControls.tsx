@@ -7,6 +7,7 @@ import { createSignal, For, Show, type Component } from 'solid-js';
 import { keep, kept } from './browserStore';
 import { createMenu } from './createMenu';
 import { Chevron, Icon, Tick, type IconName } from './icons';
+import { t } from './language';
 import { chooseTheme, themeChoice, type ThemeChoice } from './theme';
 
 const RULER = 'nge.ruler';
@@ -24,7 +25,7 @@ export const RulerButton: Component = () => (
     <button
         class="nge-btn"
         type="button"
-        title="The ruler above the page: indents and tab stops"
+        title={t('The ruler above the page: indents and tab stops')}
         aria-pressed={ruler()}
         data-active={ruler()}
         onClick={() => {
@@ -33,7 +34,7 @@ export const RulerButton: Component = () => (
         }}
     >
         <Icon name="ruler" />
-        <span class="nge-btn__word">Ruler</span>
+        <span class="nge-btn__word">{t('Ruler')}</span>
     </button>
 );
 
@@ -50,11 +51,11 @@ export const ThemeMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title="Light or dark controls; the page stays white"
+                title={t('Light or dark controls; the page stays white')}
                 {...menu.trigger}
             >
                 <Icon name="dark-mode" />
-                <span class="nge-btn__word">Dark Mode</span>
+                <span class="nge-btn__word">{t('Dark Mode')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -74,7 +75,7 @@ export const ThemeMenu: Component = () => {
                                 >
                                     <Tick on={themeChoice() === theme.choice} />
                                     <Icon name={theme.icon} />
-                                    {theme.word}
+                                    {t(theme.word)}
                                 </button>
                             </li>
                         )}

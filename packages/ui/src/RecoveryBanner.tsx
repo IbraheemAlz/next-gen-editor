@@ -40,6 +40,7 @@ import {
     createEditorState,
     missingFontNotice,
     exportNotices,
+    interfaceLocale,
     pasteNotices,
     previousSessionNotice,
     recoveryNotices,
@@ -53,10 +54,14 @@ import {
     type RecoveryReport,
     type SaveNote,
 } from '@nge/core';
+import { t } from './language';
 import './RecoveryBanner.css';
 
 function localTime(ms: number): string {
-    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return new Date(ms).toLocaleTimeString(interfaceLocale(), {
+        hour: '2-digit',
+        minute: '2-digit',
+    });
 }
 
 export interface RecoveryBannerProps {
@@ -212,9 +217,12 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                             >
                                                 <Show when={state.previousSessions().length > 1}>
                                                     <span class="nge-recovery-banner__session">
-                                                        {`Last edit ${(props.formatTime ?? localTime)(
-                                                            entry.lastEditAt ?? entry.archivedAt,
-                                                        )} \u00b7 ${entry.commandCount} edits`}
+                                                        {t('Last edit {time} · {n} edits', {
+                                                            time: (props.formatTime ?? localTime)(
+                                                                entry.lastEditAt ?? entry.archivedAt,
+                                                            ),
+                                                            n: entry.commandCount,
+                                                        })}
                                                     </span>
                                                 </Show>
                                                 <button
@@ -223,7 +231,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                                     disabled={busy()}
                                                     onClick={() => void decide('recover', entry.id)}
                                                 >
-                                                    Recover
+                                                    {t('Recover')}
                                                 </button>
                                                 <button
                                                     class="nge-btn nge-recovery-banner__discard"
@@ -231,7 +239,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                                     disabled={busy()}
                                                     onClick={() => void decide('discard', entry.id)}
                                                 >
-                                                    Discard
+                                                    {t('Discard')}
                                                 </button>
                                             </div>
                                         )}
@@ -251,7 +259,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                 <button
                     class="nge-btn nge-recovery-banner__dismiss"
                     type="button"
-                    aria-label="Dismiss recovery notice"
+                    aria-label={t('Dismiss recovery notice')}
                     onClick={() => {
                         setDismissed(() => state.lastRecovery());
                         setCheckpointDismissed(true);
@@ -263,7 +271,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         void engine.dismissPreviousSessions?.();
                     }}
                 >
-                    Dismiss
+                    {t('Dismiss')}
                 </button>
             </div>
         </Show>
