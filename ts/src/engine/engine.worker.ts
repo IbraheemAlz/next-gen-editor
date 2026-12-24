@@ -32,6 +32,15 @@ import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { journalEntry } from './journal-safe';
 import { clockAfter, journalRows, renderClock, type RenderClock } from './render-clock';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
+import {
+    forgetCopies,
+    forgetOldCopies,
+    keepCopy,
+    keptPictures,
+    writtenCopy,
+} from './copy-store';
+import { namedPictures, type NamedPicture } from './large-copy';
+import { pasteNamedPictures, picturesOf, type LargePasteIo } from './large-paste';
 import type { LoggedCommand, RecoveryCandidate } from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
    `/fonts/...` paths. Absolute paths break under a deploy subpath (e.g.
@@ -150,6 +159,15 @@ type SaveWrittenMsg = { id: number; type: 'SAVE_WRITTEN'; save: number };
 /* Issue #1022 - copy this session into the archive ring: another document is
    about to take its place, and all that was saved of it is a download. */
 type SetAsideMsg = { id: number; type: 'SET_ASIDE' };
+/* Issue #837 - the copy `copy` is on the clipboard: keep the pictures its HTML
+   only names. The reply says that they are written, or that they cannot be. */
+type KeepPicturesMsg = {
+    id: number;
+    type: 'KEEP_PICTURES';
+    copy: string;
+    at: number;
+    pictures: NamedPicture[];
+};
 /* Phase 8a — side-channel snapshot request. The reply carries the array
    the engine's `comments_snapshot()` wasm method returns; the TS shell
    feeds it into the comments sidebar signal. */
@@ -209,6 +227,7 @@ type Msg =
     | ForceContextLossMsg
     | SaveWrittenMsg
     | SetAsideMsg
+    | KeepPicturesMsg
     | RetireMsg;
 
 const LATIN_ID = 'liberation-sans';
@@ -300,6 +319,16 @@ const snap = newSnapshotState();
    `bridge::meta` (`CommandMeta.new_document`: OPEN_DOCUMENT, LOAD_DOCX,
    RENDER_PAGE, CLOSE_DOCUMENT), not a hand-kept list. */
 const startsNewDocument = (cmd: Command): boolean => commandMeta(cmd.type).new_document;
+
+/* Issue #837 - the copies on their way to the store, one behind the other. */
+let copyWrites: Promise<unknown> = Promise.resolve();
+const SWEEP_COPIES_MS = 60 * 60 * 1000;
+
+/** Issue #837 - no copy outlives its day by much, also in a tab nobody reloads. */
+function sweepCopies(): void {
+    void forgetOldCopies(Date.now()).catch(() => undefined);
+    setTimeout(sweepCopies, SWEEP_COPIES_MS);
+}
 
 /* Issue #96 — every OffscreenCanvas this worker generation was handed, by
    page index (0 = the INIT / RECOVER surface). Only the DEV paint probe
@@ -1600,6 +1629,7 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         pageSurfaces.set(0, msg.canvas);
         watchSurface(0, msg.canvas);
         if (msg.logDb) setActiveLogDb(msg.logDb);
+        sweepCopies();
         await openEventLog(msg.documentId);
         cleanMark = { clean: true };
         snap.committedPackageHash = undefined;
@@ -1636,6 +1666,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             ),
         });
         if (msg.logDb) setActiveLogDb(msg.logDb);
+        sweepCopies();
         /* Issue #66 — re-probe the backend exactly as INIT does. The fresh
            canvas has taken no context yet, so Vello is available again
            whenever the GPU is. The engine reports what it ACTUALLY paints
@@ -1835,6 +1866,31 @@ function shouldLogCommand(cmd: Command): boolean {
     return commandMeta(cmd.type).logged;
 }
 
+/** Issue #837 - what a paste with pictures the clipboard only names asks of this
+ *  worker. `log` gets the commands it runs, for the event log. */
+function largePasteIo(running: Engine, log: Command[]): LargePasteIo {
+    const resolve = (cmd: Command, ok: boolean) => running.journal_entry(cmd, ok) as Command;
+    return {
+        run: async (cmd) => {
+            const evt = await dispatch(cmd);
+            log.push(journalEntry(cmd, evt.type !== 'ERROR', resolve));
+            /* Only the paste is news. */
+            if (cmd.type !== 'PASTE_HTML') running.drain_announcements();
+            return evt;
+        },
+        media: () => running.media_entries() as MediaEntry[],
+        freshMedia: () => running.pending_media_entries() as MediaEntry[],
+        selection: () => running.selection_event() as Event,
+        /* What the log keeps of a command that depends on the layout: the
+           selection it left. */
+        selectionAgain: () => resolve({ type: 'GO_TO_PAGE', page: 0 }, false),
+        kept: async (copy) => {
+            await writtenCopy(copy);
+            return keptPictures(copy, Date.now());
+        },
+    };
+}
+
 async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
     if (!engine) {
         self.postMessage({ id: msg.id, ok: false, error: 'engine not initialized' });
@@ -1866,7 +1922,14 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            unsaved-changes fold reads the same signal as the log's marker. */
         const ran = engine;
         const revisionBefore = ran.document_mutation_seq();
-        const evt = refusedText ?? (await dispatch(msg.cmd));
+        const pasted: Command[] = [];
+        const large =
+            refusedText === undefined &&
+            msg.cmd.type === 'PASTE_HTML' &&
+            namedPictures(msg.cmd.html).length > 0
+                ? await pasteNamedPictures(msg.cmd.html, largePasteIo(ran, pasted))
+                : undefined;
+        const evt = refusedText ?? large?.evt ?? (await dispatch(msg.cmd));
         const documentChanged = ran.document_mutation_seq() !== revisionBefore;
         const elapsed = performance.now() - t0;
         notePaintVersion(evt);
@@ -1890,6 +1953,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             elapsed,
             documentChanged,
             ...(msg.forFile ? { forFile: true } : {}),
+            ...(large && large.leftOut.length > 0 ? { leftOut: large.leftOut } : {}),
         });
         /* Issue #388 - fold the command into the clean marker (off the
            critical path, queued ahead of this command's log row). */
@@ -1904,13 +1968,14 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                journalled as what it resolved to (the engine's answer, read
                now: nothing else has reached the engine since the reply).
                Issue #751 - the clock it read goes in front of it. */
-            const entry = journalEntry(
-                msg.cmd,
-                evt.type !== 'ERROR',
-                (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
-            );
+            const entry = (): Command =>
+                journalEntry(
+                    msg.cmd,
+                    evt.type !== 'ERROR',
+                    (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
+                );
             let seq = logSequence;
-            for (const row of journalRows(entry, clock)) seq = logCommand(row);
+            for (const row of journalRows(large ? pasted : [entry()], clock)) seq = logCommand(row);
             /* Issue #268 — a new document: its first snapshot is pinned. */
             if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') {
                 snap.pinNextSnapshot = true;
@@ -2510,6 +2575,28 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
         void enqueue(async () => {
             noteCleanMark(foldWritten(cleanMark, msg.save));
             self.postMessage({ id: msg.id, ok: true });
+        });
+        return;
+    }
+
+    /* Issue #837 - the pictures are taken in their turn, from the document they
+       were copied from; writing them holds nobody up. */
+    if (msg.type === 'KEEP_PICTURES') {
+        void enqueue(async () => {
+            try {
+                const media = msg.pictures.length > 0 ? engine?.media_entries() : [];
+                const kept = picturesOf(msg.pictures, (media ?? []) as MediaEntry[]);
+                copyWrites = copyWrites
+                    .then(() =>
+                        kept.length > 0 ? keepCopy(msg.copy, msg.at, kept) : forgetCopies(msg.at),
+                    )
+                    .catch((e: unknown) => {
+                        console.warn('[clipboard] the pictures of the copy are not kept', e);
+                    })
+                    .then(() => self.postMessage({ id: msg.id, ok: true }));
+            } catch (e: unknown) {
+                replyError(msg.id, e);
+            }
         });
         return;
     }

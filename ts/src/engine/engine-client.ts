@@ -42,6 +42,8 @@ import {
 } from './event-log';
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
 import { claimTabSession } from './tab-session';
+import { whileWriting } from './copy-store';
+import { namedPictures } from './large-copy';
 import { devHooksEnabled } from '../dev-hooks';
 
 type WorkerReply = {
@@ -53,6 +55,9 @@ type WorkerReply = {
      *  by the worker around the dispatch. The unsaved-changes fold's input
      *  (`nextCleanState`); absent from a worker that does not report it. */
     documentChanged?: boolean;
+    /** Issue #837 - a paste's reply: the pictures its HTML only named and
+     *  nobody has any more, or that this document has no room for. */
+    leftOut?: PictureLeftOut[];
     /** Issue #1022 - SET_ASIDE reply: the archive entry just made. */
     aside?: string;
     error?: string;
@@ -1235,6 +1240,14 @@ export class EngineClient {
         for (const fn of this.pasteNoteListeners) fn(notes);
     }
 
+    /** Issue #837 - `html` is on the clipboard as the copy `copy`: this browser
+     *  keeps the pictures it only names, in place of those of the copy before. */
+    keepPictures(copy: string, html: string): void {
+        const pictures = namedPictures(html);
+        const kept = this.send({ type: 'KEEP_PICTURES', copy, at: Date.now(), pictures });
+        void whileWriting(copy, kept).catch(() => undefined);
+    }
+
     /** Issue #333 — observe checkpoint health changes. */
     onCheckpointStatus(fn: (s: CheckpointStatus) => void): () => void {
         this.checkpointListeners.add(fn);
@@ -1652,6 +1665,10 @@ export class EngineClient {
             r.documentChanged,
             forFile ? r.id : undefined,
         );
+        /* Issue #837 - one report, behind the reply's own. */
+        if (r.leftOut && r.evt?.type === 'SELECTION_CHANGED') {
+            this.reportPasteNotes([...(r.evt.pictures_not_pasted ?? []), ...r.leftOut]);
+        }
         return r;
     }
 
