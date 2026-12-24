@@ -491,6 +491,7 @@ export type ChangedObject =
     | 'chart'
     | 'shape'
     | 'text-box'
+    | 'equation'
     | 'horizontal-line'
     | 'watermark'
     | 'page-break'

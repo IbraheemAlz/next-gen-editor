@@ -94,7 +94,7 @@ fn caret_rect(e: &mut Engine) -> BridgeRect {
 /// it is taller than a line without tall letters.
 fn caret_is_inside(e: &mut Engine) {
     assert!(e.in_equation(), "{:?}", e.selection);
-    let frame = state(e).expect("an equation").rects[0].clone();
+    let frame = state(e).expect("an equation").rects[0];
     let caret = caret_rect(e);
     let near = |v: f32, lo: f32, hi: f32| lo - 1.0 <= v && v <= hi + 1.0;
     assert!(
@@ -434,7 +434,7 @@ fn a_double_click_selects_a_word_of_the_formula() {
     let (mut e, [_, middle, _]) = a_fraction();
     let select = Command::SelectUnitsInPage {
         page: 0,
-        from: middle.clone(),
+        from: middle,
         to: middle,
         unit: SelectionUnit::Word,
     };
@@ -536,6 +536,13 @@ fn review_mode_records_a_formula_as_one_change() {
     assert!(e.in_equation());
     let list = e.undo.current().revision_entries();
     assert_eq!(list.len(), 2, "{list:?}");
+    /* The review pane: one card, "Replaced x with a/b+cx". */
+    let mut words = e.undo.current().change_words(&list);
+    words.sort_by_key(|w| w.place);
+    let said: Vec<_> = words.iter().map(|w| (w.change, &*w.text)).collect();
+    let change = words[0].change;
+    assert_eq!(said, [(change, "x"), (change, "a/b+cx")]);
+    assert!(words.iter().all(|w| w.holds == ["equation"]));
     assert_eq!(bytes(&e, 0), before);
     let changed = e.undo.current().clone();
     ok(&mut e, Command::RejectAllRevisions);
@@ -707,6 +714,27 @@ fn typing_is_one_step_until_the_caret_moves() {
     ok(&mut e, Command::Undo);
     assert_eq!(says(&e), ["[abc]"]);
     caret_is_inside(&mut e);
+}
+
+/// The page sets the space beside an operator: one typed there changes
+/// nothing, so it is no step, and the typing goes on in the step it is in.
+#[test]
+fn a_space_the_page_sets_itself_is_no_step() {
+    let mut e = blank("");
+    ok(&mut e, equation("a+"));
+    let steps = e.undo.depth();
+    type_keys(&mut e, " ");
+    assert_eq!((says(&e), e.undo.depth()), (vec!["[a+]".into()], steps));
+
+    let live = session(blank(""), |e, key| {
+        key(e, equation(""));
+        for c in "a + b = c".chars() {
+            let text = c.to_string();
+            key(e, Command::InsertText { at: None, text });
+        }
+    });
+    assert_eq!(says(&live), ["[a+b=c]"]);
+    assert_eq!(live.undo.depth(), steps + 1);
 }
 
 /// What the reader does not know stays where it is.
