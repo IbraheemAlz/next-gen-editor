@@ -986,6 +986,29 @@ impl FieldEnv {
         }))
     }
 
+    /// Whether both tell the fields the same, but for the times of the file:
+    /// every save moves one of them (issue #1068), and few documents show any
+    /// ([`DocumentTree::shows_file_times`]).
+    pub fn same_but_for_the_file(&self, other: &Self) -> bool {
+        let Self {
+            page,
+            date,
+            clock,
+            second,
+            document_name,
+            author,
+            file: _,
+            language,
+        } = self;
+        *page == other.page
+            && *date == other.date
+            && *clock == other.clock
+            && *second == other.second
+            && *document_name == other.document_name
+            && *author == other.author
+            && *language == other.language
+    }
+
     /// Copy of `self` with the page context replaced.
     pub fn with_page(&self, current: Option<(u32, String)>, total: Option<u32>) -> FieldEnv {
         let mut env = self.clone();
