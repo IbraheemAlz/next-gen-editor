@@ -68,6 +68,15 @@ export const TabStopFields: Component<TabStopFieldsProps> = (props) => {
                     </p>
                 }
             >
+                {/* Each box says it by itself, with the number of its row. */}
+                <div
+                    class="nge-tab-stops__row nge-tab-stops__head nge-form__hint"
+                    aria-hidden="true"
+                >
+                    <span>{t('Position')}</span>
+                    <span>{t('Alignment')}</span>
+                    <span>{t('Leader')}</span>
+                </div>
                 <div class="nge-tab-stops" role="list">
                     <Index each={props.stops}>
                         {(stop, row) => (

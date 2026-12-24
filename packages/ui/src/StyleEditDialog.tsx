@@ -10,7 +10,7 @@
  *
  * It is the Font dialog for both sets of a run (issue #430), the colours, lines
  * and capitals the ribbon has (issue #1375), and for a paragraph style the
- * Paragraph dialog and its tab stops.
+ * Paragraph dialog, its tab stops and the lines around it.
  */
 import { createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
 import {
@@ -22,6 +22,7 @@ import {
     type StyleReport,
     type UnderlineStyle,
 } from '@nge/core';
+import { NO_EDGES } from './borderDraft';
 import { HIGHLIGHT_SWATCHES } from './ColorPickers';
 import { Dialog } from './Dialog';
 import { createAnswer } from './dialogAnswer';
@@ -31,6 +32,7 @@ import { CharacterSpacing } from './FontEffectsSection';
 import { slotFromTheme } from './fontSourceMarkers';
 import type { SlotDraft } from './fontSlots';
 import { t } from './language';
+import { ParagraphBorderEditor } from './ParagraphBorderEditor';
 import { ParagraphFields } from './ParagraphFields';
 import {
     AUTOMATIC,
@@ -92,15 +94,17 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     const name = (): string => tEngine(props.style.name);
 
     const apply = (): void => {
-        const now = form();
-        const change = styleChange(opened, now, registry.nameOf);
-        if ('error' in change) {
-            answer.say(change.error);
-            if (change.box) document.getElementById(`${ID}-${change.box}`)?.focus();
-            return;
-        }
-        const { properties } = change;
+        /* All of it in `send`: what a box refused on this very key is said, not
+         * what else is wrong. */
         void answer.send(() => {
+            const now = form();
+            const change = styleChange(opened, now, registry.nameOf);
+            if ('error' in change) {
+                answer.say(change.error);
+                if (change.box) document.getElementById(`${ID}-${change.box}`)?.focus();
+                return false;
+            }
+            const { properties } = change;
             if (!properties) return undefined;
             /* As from the ribbon: the file comes behind (issue #1349). */
             for (const font of fontsPicked(opened, now)) void registry.bringFont(font);
@@ -367,6 +371,15 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                                 onChange={(tab_stops) => change({ tab_stops })}
                                 onRefused={answer.refuse}
                             />
+                            <fieldset class="nge-paragraph__section" data-nge-field="borders">
+                                <legend class="nge-form__label">{t('Borders')}</legend>
+                                <ParagraphBorderEditor
+                                    value={form().borders}
+                                    mixed={NO_EDGES}
+                                    onChange={(borders) => change({ borders })}
+                                    onRefused={answer.refuse}
+                                />
+                            </fieldset>
                         </>
                     )}
                 </Show>

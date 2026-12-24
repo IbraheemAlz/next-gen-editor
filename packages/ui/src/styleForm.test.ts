@@ -54,6 +54,7 @@ const heading = {
         keep_next: true,
     },
     tab_stops: [{ position_pt: 468, kind: 'Right', leader: 'Dot' }],
+    borders: { bottom: { style: 'Single', size_eighth_pt: 8, space_pt: 1, shadow: false } },
 } as unknown as StyleReport;
 
 /** A character style that says "bold" and nothing else. */
@@ -73,6 +74,7 @@ const strong = {
     },
     paragraph: undefined,
     tab_stops: [],
+    borders: undefined,
     based_on: undefined,
     next: undefined,
     heirs: [],
@@ -214,6 +216,18 @@ describe('the boxes of "Edit style" (issue #1348)', () => {
             'Two tab stops are at the same position.',
             'tab-2-at',
         ]);
+    });
+
+    it('say the lines that look otherwise (issue #1375)', () => {
+        const { borders } = openStyle(heading);
+        const { bottom } = borders;
+        expect(sent(heading, { borders: { ...borders, top: bottom, bottom: undefined } })).toEqual({
+            borders: {
+                lines: { top: bottom },
+                edges: { top: true, left: false, bottom: true, right: false, between: false },
+            },
+        });
+        expect(openStyle(strong).borders).toEqual({});
     });
 
     it('name a font by its name, in both sets with one value', () => {

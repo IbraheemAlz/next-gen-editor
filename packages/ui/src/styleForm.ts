@@ -10,6 +10,7 @@
  */
 import {
     tEngine,
+    type BridgeCellBorders,
     type BridgeSpanStylePatch,
     type BridgeStyleProperties,
     type BridgeTabStop,
@@ -22,6 +23,7 @@ import {
     type UnderlineStyle,
     type VerticalScript,
 } from '@nge/core';
+import { bordersChange, NO_BORDERS } from './borderDraft';
 import {
     effectsPatch,
     effectsProblem,
@@ -57,8 +59,10 @@ export interface StyleForm {
     effects: EffectsDraft;
     /** Absent for a character style. */
     paragraph: ParagraphForm | undefined;
-    /** Those of its paragraphs; a character style has none. */
+    /** Those of its paragraphs, like the lines around them; a character style
+     *  has none. */
     tab_stops: readonly BridgeTabStop[];
+    borders: BridgeCellBorders;
     /** The id of the style it is based on; empty: on none. */
     based_on: string;
     /** The id of the style of the next paragraph; a character style has none. */
@@ -89,6 +93,7 @@ export function openStyle(style: StyleReport): StyleForm {
         },
         paragraph: style.paragraph && openForm(style.paragraph),
         tab_stops: style.tab_stops,
+        borders: style.borders ?? NO_BORDERS,
         based_on: style.based_on?.id ?? '',
         next: style.next?.id,
     };
@@ -230,6 +235,7 @@ export function styleChange(
     }
     const tabs = stopsChange(opened.tab_stops, form.tab_stops);
     if ('error' in tabs) return { error: tabs.error, box: `tab-${tabs.row}-at` };
+    const borders = bordersChange(opened.borders, form.borders);
 
     /* What is said once for all text stands with the first set. */
     const latin = slotPatch(opened.latin, form.latin);
@@ -268,6 +274,7 @@ export function styleChange(
         !complex_script &&
         !settings &&
         !tabs.stops &&
+        !borders &&
         !moved &&
         next === undefined &&
         display_name === undefined
@@ -285,6 +292,7 @@ export function styleChange(
             ...(complex_script ? { complex_script } : {}),
             ...(settings ? { paragraph: settings } : {}),
             ...(tabs.stops ? { tab_stops: tabs.stops } : {}),
+            ...(borders ? { borders } : {}),
         },
     };
 }

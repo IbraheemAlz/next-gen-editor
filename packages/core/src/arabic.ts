@@ -2334,6 +2334,7 @@ export const ARABIC: Words = {
     'Tab stops': 'علامات الجدولة',
     'None: the Tab key goes to the next automatic stop.':
         'لا توجد علامات: ينقل مفتاح Tab النص إلى العلامة التلقائية التالية.',
+    Leader: 'الأحرف السابقة',
     'Position of tab stop {n}': 'موضع علامة الجدولة {n}',
     'Alignment of tab stop {n}': 'محاذاة علامة الجدولة {n}',
     'Leader of tab stop {n}': 'الأحرف السابقة لعلامة الجدولة {n}',

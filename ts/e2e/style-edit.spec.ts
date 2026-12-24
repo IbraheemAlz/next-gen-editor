@@ -4,6 +4,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { documentState, watchDocument } from './helpers/dialogs';
 import { documentXml, storedDocx, stylesXml } from './helpers/docx';
 import { boot, settle, styleTool } from './helpers/editor';
+import { pixels } from './helpers/images';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 import { block, caretRectAt } from './helpers/tables';
 
@@ -416,6 +417,11 @@ test('a style shows and takes tab stops', async ({ page }) => {
     await expect(at(2)).toHaveValue('5');
     await expect(leader(2)).toHaveValue('Dot');
     await expect(at(3)).toHaveCount(0);
+    /* A stop is one row. */
+    const tops = [at(1), kind(1), leader(1)].map((box) =>
+        box.evaluate((el) => el.getBoundingClientRect().top),
+    );
+    expect(new Set(await Promise.all(tops)).size).toBe(1);
     await apply.click();
     await expect(dialog).toHaveCount(0);
     expect(await documentState(page)).toEqual(start);
@@ -434,7 +440,8 @@ test('a style shows and takes tab stops', async ({ page }) => {
     await at(2).fill('99');
     await at(2).press('Enter');
     await expect(dialog.getByRole('alert')).toHaveText('Enter a position up to 22".');
-    await at(2).fill('2.54 cm');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('2.54 cm');
     await apply.click();
     await expect(dialog).toHaveCount(0);
     await settle(page);
@@ -445,6 +452,73 @@ test('a style shows and takes tab stops', async ({ page }) => {
     const entry = /<w:style [^>]*w:styleId="Entry".*?<\/w:style>/s.exec(saved)?.[0] ?? '';
     expect(entry).toContain(
         '<w:tabs><w:tab w:val="left" w:pos="1440"/><w:tab w:val="clear" w:pos="2880"/></w:tabs>',
+    );
+    await page.keyboard.press('Control+z');
+    await settle(page);
+    expect(partXml(await saveThroughFileMenu(page), 'word/styles.xml')).toBe(file);
+});
+
+/* Issue #1375 - "Note" is a style on "Frame", which has a red line above. */
+test('a style shows and takes lines around its paragraphs', async ({ page }) => {
+    test.setTimeout(90_000);
+    const styles =
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Frame"><w:name w:val="Frame"/><w:qFormat/><w:pPr><w:pBdr><w:top w:val="double" w:sz="6" w:space="3" w:color="FF0000"/></w:pBdr></w:pPr></w:style>' +
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Note"><w:name w:val="Note"/><w:basedOn w:val="Frame"/><w:qFormat/></w:style>';
+    const body = '<w:p><w:pPr><w:pStyle w:val="Note"/></w:pPr><w:r><w:t>framed</w:t></w:r></w:p>';
+    const file = stylesXml(styles);
+    await openThroughFileMenu(page, storedDocx(documentXml(body), file));
+    await expect(mirror(page)).toContainText('framed');
+    await watchDocument(page);
+    const start = await documentState(page);
+    const dialog = page.getByRole('dialog', { name: /Edit style/ });
+    const edge = (name: string): Locator => dialog.getByRole('button', { name, exact: true });
+    const apply = dialog.getByRole('button', { name: 'Apply' });
+    /** Whether a red line is above the text, and below it. */
+    const red = async (): Promise<boolean[]> => {
+        const dpr = await page.evaluate(() => window.devicePixelRatio);
+        const { y, h } = await caretRectAt(page, block(0), 0);
+        const seen = async (from: number): Promise<boolean> => {
+            const points = Array.from({ length: 40 * dpr }, (_, i) => ({
+                x: 400 * dpr,
+                y: from + i / 2,
+            }));
+            const inks = await pixels(page, points);
+            return inks.some((p) => !!p && p[0] > 180 && p[1] < 90 && p[3] > 200);
+        };
+        return [await seen(y - 20 * dpr), await seen(y + h)];
+    };
+
+    expect(await red()).toEqual([true, false]);
+    await (await styleTool(page, 'Note', 'Edit style…')).click();
+    await expect(edge('Top border')).toHaveAttribute('aria-pressed', 'true');
+    await expect(edge('Bottom border')).toHaveAttribute('aria-pressed', 'false');
+    await expect(dialog.getByLabel('Top', { exact: true })).toHaveValue('3');
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    expect(await documentState(page)).toEqual(start);
+    expect(partXml(await saveThroughFileMenu(page), 'word/styles.xml')).toBe(file);
+
+    /* The pen has the line of the style: a click takes it away, another draws
+     * it below. */
+    await (await styleTool(page, 'Note', 'Edit style…')).click();
+    await edge('Top border').click();
+    await edge('Bottom border').click();
+    await expect(edge('Top border')).toHaveAttribute('aria-pressed', 'false');
+    const below = dialog.getByLabel('Bottom', { exact: true });
+    await expect(below).toHaveValue('1');
+    await below.fill('99');
+    await below.press('Enter');
+    await expect(dialog.getByRole('alert')).toHaveText('Enter a distance up to 31 pt.');
+    await below.fill('2');
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    await settle(page);
+    expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 1);
+    expect(await red()).toEqual([false, true]);
+    const saved = partXml(await saveThroughFileMenu(page), 'word/styles.xml');
+    const note = /<w:style [^>]*w:styleId="Note".*?<\/w:style>/s.exec(saved)?.[0] ?? '';
+    expect(note).toContain(
+        '<w:pBdr><w:top w:val="none" w:sz="0"/><w:bottom w:val="double" w:sz="6" w:space="2" w:color="FF0000"/></w:pBdr>',
     );
     await page.keyboard.press('Control+z');
     await settle(page);
