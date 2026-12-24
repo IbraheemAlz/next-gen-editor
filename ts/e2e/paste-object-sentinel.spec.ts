@@ -79,6 +79,8 @@ test('Ctrl+Shift+V of a bare U+FFFC inserts no orphan sentinel; a copied picture
         { text: '\u{FFFC}', reply: 'SELECTION_CHANGED' },
     ]);
     await settle(page);
+    /* Asked first: `documentText` selects the whole text. */
+    await expect(page.locator('.image-handles'), 'still selected').toHaveCount(1);
 
     /* Nothing went in: the text and the one picture are as they were —
        before the fix a second, object-less U+FFFC sat in front of it (an
@@ -87,5 +89,4 @@ test('Ctrl+Shift+V of a bare U+FFFC inserts no orphan sentinel; a copied picture
     expect(after).toBe(before);
     expect(sentinels(after)).toBe(0);
     await waitForImages(page, 1);
-    await expect(page.locator('.image-handles'), 'still selected').toHaveCount(1);
 });
