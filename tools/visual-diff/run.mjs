@@ -91,6 +91,7 @@ const VIEWPORTS = {
     'tab-stops-right-kind-ltr': { width: 595, height: 842 },
     'tab-stops-decimal-kind-ltr': { width: 595, height: 842 },
     'table-merges': { width: 595, height: 842 },
+    'table-styles': { width: 595, height: 842 },
     'autofit-long-url-overflow': { width: 595, height: 842 },
     'list-bullet-numbered': { width: 595, height: 842 },
     'rich-text-caps': { width: 595, height: 842 },

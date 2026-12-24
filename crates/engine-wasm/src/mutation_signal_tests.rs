@@ -663,6 +663,18 @@ fn query_cases() -> Vec<Case> {
             Command::GetStyleGallery,
         ),
         case(
+            "table: properties",
+            text_doc,
+            vec![],
+            Command::GetTableProperties,
+        ),
+        case(
+            "table: style gallery",
+            text_doc,
+            vec![],
+            Command::GetTableStyleGallery { accent: Some(1) },
+        ),
+        case(
             "formatting: copy",
             text_doc,
             vec![],

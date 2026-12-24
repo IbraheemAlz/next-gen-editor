@@ -62,8 +62,21 @@ import type {
     RendererDowngrade,
     SelectionKind,
     StyleGalleryEntry,
+    TablePropertiesReport,
+    TableStyleTile,
     TextAttrs,
 } from './types';
+
+/** Issue #864 — the table style gallery (`Event::TableStyleGallery`). */
+export interface TableStyleGallery {
+    /** The accent of the built-in tiles: 0 neutral, 1-6 the theme's. */
+    accent: number;
+    /** The current table's style in that accent, when it comes in accents. */
+    styleInAccent: string | undefined;
+    /** The seven "Table colour" swatches (CSS). */
+    swatches: string[];
+    tiles: TableStyleTile[];
+}
 
 export interface EditorState {
     /** Current selection (anchor + caret), `undefined` before first SELECTION_CHANGED. */
@@ -469,6 +482,12 @@ export interface EditorState {
      * outline) when it moves. Shared like `zoom`.
      */
     documentRevision: Accessor<number>;
+    /** Issue #864 — the table the selection was in when
+     *  `cmd.getTableProperties()` last asked; `undefined` outside a table and
+     *  after a document opens / closes. */
+    tableProperties: Accessor<TablePropertiesReport | undefined>;
+    /** Issue #864 — the last answer to `cmd.getTableStyleGallery()`. */
+    tableStyleGallery: Accessor<TableStyleGallery | undefined>;
 }
 
 /**
@@ -543,6 +562,8 @@ interface ViewState {
     fontSubstitutions: Accessor<FontSubstitution[]>;
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     documentRevision: Accessor<number>;
+    tableProperties: Accessor<TablePropertiesReport | undefined>;
+    tableStyleGallery: Accessor<TableStyleGallery | undefined>;
 }
 
 const viewStates = new WeakMap<EngineHandle, ViewState>();
@@ -675,6 +696,13 @@ function viewStateFor(engine: EngineHandle): ViewState {
            never shown. */
         const [documentRevision, setDocumentRevision] = createSignal(0);
         let engineRevision: number | undefined;
+        /* Issue #864 — the table tools' read-backs. */
+        const [tableProperties, setTableProperties] = createSignal<
+            TablePropertiesReport | undefined
+        >(undefined);
+        const [tableStyleGallery, setTableStyleGallery] = createSignal<
+            TableStyleGallery | undefined
+        >(undefined);
         engine.subscribe((evt: Event) => {
             if (evt.type === 'SELECTION_CHANGED') {
                 if (evt.document_revision !== engineRevision) setDocumentRevision((n) => n + 1);
@@ -712,9 +740,20 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 setLastSaveNotes([]);
                 setLastExportNotes([]);
                 setStyleGallery(undefined);
+                setTableProperties(undefined);
+                setTableStyleGallery(undefined);
                 setLastPasteNotes([]);
             } else if (evt.type === 'STYLE_GALLERY') {
                 setStyleGallery(evt.paragraph_styles);
+            } else if (evt.type === 'TABLE_PROPERTIES') {
+                setTableProperties(evt.table);
+            } else if (evt.type === 'TABLE_STYLE_GALLERY') {
+                setTableStyleGallery({
+                    accent: evt.accent,
+                    styleInAccent: evt.style_in_accent,
+                    swatches: evt.swatches,
+                    tiles: evt.tiles,
+                });
             } else if (evt.type === 'DOCUMENT_SAVED') {
                 /* Issue #485 - every save replaces the report (a clean
                    save, an HTML / plain-text export, sends none). */
@@ -820,6 +859,8 @@ function viewStateFor(engine: EngineHandle): ViewState {
             fontSubstitutions,
             styleGallery,
             documentRevision,
+            tableProperties,
+            tableStyleGallery,
         };
     });
     viewStates.set(engine, state);
@@ -1034,5 +1075,7 @@ export function createEditorState(): EditorState {
         commentHighlights: view.commentHighlights,
         styleGallery: view.styleGallery,
         documentRevision: view.documentRevision,
+        tableProperties: view.tableProperties,
+        tableStyleGallery: view.tableStyleGallery,
     };
 }

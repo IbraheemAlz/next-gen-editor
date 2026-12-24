@@ -657,10 +657,14 @@ mod tests {
     /// declaration is fixed.
     #[test]
     fn every_command_string_field_is_classified() {
-        let srcs: Vec<String> = [include_str!("command.rs"), include_str!("common.rs")]
-            .iter()
-            .map(|s| strip(s))
-            .collect();
+        let srcs: Vec<String> = [
+            include_str!("command.rs"),
+            include_str!("common.rs"),
+            include_str!("table.rs"),
+        ]
+        .iter()
+        .map(|s| strip(s))
+        .collect();
         let defs = struct_defs(&srcs);
         let variants = command_variants(&srcs[0]);
         assert_eq!(
@@ -705,10 +709,14 @@ mod tests {
     /// leaves are reached.
     #[test]
     fn every_nested_string_struct_has_a_text_slots_impl() {
-        let srcs: Vec<String> = [include_str!("command.rs"), include_str!("common.rs")]
-            .iter()
-            .map(|s| strip(s))
-            .collect();
+        let srcs: Vec<String> = [
+            include_str!("command.rs"),
+            include_str!("common.rs"),
+            include_str!("table.rs"),
+        ]
+        .iter()
+        .map(|s| strip(s))
+        .collect();
         let defs = struct_defs(&srcs);
         let this = include_str!("text_fields.rs");
         let variants = command_variants(&srcs[0]);

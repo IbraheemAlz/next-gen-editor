@@ -569,7 +569,8 @@ paths:
   `tools/corpus-native`'s `unstyled_runs` / `default_char_style_formats`
   columns; e2e `default-character-style.spec.ts`.
 
-- **Table styles are read, resolved and never written (issue #356).**
+- **Table styles are read, resolved and never materialised (issue #356);
+  the only ones written are Word's built-ins (#864, below).**
   `parts::styles` reads every `<w:style w:type="table">` into
   `engine::TableStyle` (`StyleDef::table`): its BASE `<w:pPr>` / `<w:rPr>`
   / `<w:tcPr>` (shading fill, `<w:tcBorders>`) as the whole-table part
@@ -579,21 +580,33 @@ paths:
   part never leaks into the base); the archive mirrors them into
   `DocumentTree::table_styles` (the last `w:default="1"` table style is
   `is_default`). `<w:tblLook>` (hex mask and attributes, an attribute
-  winning) and the table's own band sizes are typed READ-ONLY views
+  winning; none at all = Header Row + First Column, no
+  bands, `TableLook::WHEN_ABSENT`) and the table's own band sizes are typed views
   (`TableProperties::look` / `row_band_size` / `col_band_size`, read by
-  `ct_tbl::read_tbl_pr_view`) of bytes that stay in the table's grab bag;
+  `ct_tbl::read_tbl_pr_view`) of bytes that stay in the table's grab bag
+  until a style option is switched (`TableProperties::set_look`);
   `<w:cnfStyle>` is transported, never read (conditions come from the
   live position). The resolver (`engine::resolve_table_format`, see
   `render.md`) folds them at layout; nothing inherited is ever
   materialised, so a zero-edit save is byte-identical and an edited
   styled cell regenerates to source + insert (`writer_table_style_tests`).
+  **Built-in table styles (issue #864)** are ONE parametric table,
+  `engine/src/builtin_table_styles.rs` (pattern x accent, measured from
+  files Word for the web saved; theme links AND resolved hex on every
+  colour): `builtin_table_style` is what the editor formats with and
+  `builtin_table_style_xml` what `styles.xml` gets, and a test reads every
+  one back equal. The first use of one (`try_apply_table_style`) adds it,
+  with `TableNormal`, to `DocumentTree::table_styles`; the writer appends the
+  definitions the source part lacks (`writer_styles_patch`) and never
+  respells one the document already has. A table the editor inserts is
+  Word's: style `TableGrid`, `<w:tblLook>` 04A0, a `<w:tcW>` per cell, no
+  direct borders.
   Word for the web's "Table Grid" (base borders + base pPr, no part) is
   the most common case. Issue #725 — a cell the editor mints into an
   EXISTING table (a new row / column, the cells a split restores) is
   formatted like its neighbour (`cell_formatted_like`: borders, shading,
   vertical alignment, margins — never span / merge / width), so a styled
-  table's new cells carry no direct `<w:tcBorders>`; only a table the
-  editor inserts gives its cells `default_word_borders`. Fixtures `banded_table_style.docx`,
+  table's new cells carry no direct `<w:tcBorders>`. Fixtures `banded_table_style.docx`,
   `table_grid.docx` (built in code, `test_fixtures_table_style.rs`); e2e
   `table-style-conditional.spec.ts`.
 

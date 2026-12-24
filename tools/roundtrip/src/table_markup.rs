@@ -190,7 +190,7 @@ pub(crate) fn run_table_markup_roundtrip() -> Result<()> {
     let bytes = write_docx(&archive, &merged).context("write merged")?;
     assert_document_xml_well_formed(&bytes)?;
     let got = String::from_utf8(extract_doc_xml(&bytes)?).context("utf8")?;
-    let owner = r#"<w:tcPr><w:tcW w:w="2400" w:type="dxa"/><w:gridSpan w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="FFEB78" w:themeFill="accent1"/></w:tcPr>"#;
+    let owner = r#"<w:tcPr><w:tcW w:w="4800" w:type="dxa"/><w:gridSpan w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="FFEB78" w:themeFill="accent1"/></w:tcPr>"#;
     let tr_pr = r#"<w:trPr><w:cnfStyle w:val="100000000000"/><w:trHeight w:val="400"/></w:trPr>"#;
     /* Issue #263 — the merged-away cell's content is appended into the owner,
     so `B1` must survive the merge (inside the owner cell). */

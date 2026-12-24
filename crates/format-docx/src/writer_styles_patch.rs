@@ -15,8 +15,8 @@
 
 use super::ppr_splice::{StyleParts, splice_style};
 use super::{
-    emit_doc_defaults, emit_link_style, emit_paragraph_style, emit_ppr, emit_rpr, ppr_children,
-    rpr_children,
+    emit_builtin_table_styles, emit_doc_defaults, emit_link_style, emit_paragraph_style, emit_ppr,
+    emit_rpr, ppr_children, rpr_children,
 };
 use crate::parts::styles::{StyleDef, StyleKind, parse_styles_xml};
 use engine::{DocumentTree, ParagraphStyle};
@@ -250,6 +250,11 @@ pub(super) fn patch_styles_xml(source: &[u8], doc: &DocumentTree) -> Option<Vec<
     for style in doc.link_styles.iter().filter(|s| !in_source(&s.id)) {
         emit_link_style(style, table.default_character.as_deref(), &mut appended);
     }
+    emit_builtin_table_styles(
+        doc,
+        |id| layout.styles.iter().any(|s| s.id.as_deref() == Some(id)),
+        &mut appended,
+    );
     replace(&mut out, &mut copied, layout.close, layout.close, &appended);
     out.push_str(&text[copied..]);
     Some(out.into_bytes())

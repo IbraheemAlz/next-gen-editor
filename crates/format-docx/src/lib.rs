@@ -16,6 +16,8 @@
 //! [`write_docx`], [`DocxArchive`], [`DocxError`], and
 //! [`writer::build_minimal_docx`] keep their pre-refactor paths.
 
+#[cfg(test)]
+mod builtin_table_styles_tests;
 pub mod error;
 mod media_plan;
 pub mod opc;

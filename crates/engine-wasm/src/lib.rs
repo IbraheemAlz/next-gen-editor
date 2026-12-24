@@ -108,7 +108,11 @@ mod formula;
 /// multiples stay inside Word's limits).
 mod point_guard;
 mod table_cache;
+/// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
+mod table_commands;
 mod table_rooms;
+/// Issue #864 — an autofit table laid out from the widths it states.
+mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
@@ -5997,6 +6001,9 @@ struct TableLayout<'r, 'a> {
     /// `(table address, available width bits, grid role)` → the autofit
     /// column widths.
     columns: HashMap<(usize, u32, GridRole), Vec<f32>>,
+    /// Issue #864 — the same key → the column widths of a table that states
+    /// widths ([`table_widths::stated_columns`]).
+    stated: HashMap<(usize, u32, GridRole), Vec<f32>>,
     /// `(cell blocks address, block count)` → `(min_content,
     /// max_content)` — width-independent, measured once per cell.
     intrinsic: HashMap<(usize, usize), (f32, f32)>,
@@ -6053,6 +6060,7 @@ impl<'r, 'a> TableLayout<'r, 'a> {
             cache,
             boxes: HashMap::new(),
             columns: HashMap::new(),
+            stated: HashMap::new(),
             intrinsic: HashMap::new(),
             asked: HashMap::new(),
             styled: HashMap::new(),
@@ -6231,14 +6239,19 @@ fn table_columns(
         .iter()
         .map(|&t| twips_to_layout_px(t, tl.scale))
         .collect();
-    if matches!(table.props.layout, engine::TableLayout::Autofit) {
-        /* Issue #875 — a table that fills its band does so from the outer
-        side of its first border to the outer side of its last one. */
-        let room = tl.styled(table).rooms.inside(available_width_px);
-        autofit_distribute_at(tl, table, room, &grid, depth, role)
-    } else {
-        grid
+    if !matches!(table.props.layout, engine::TableLayout::Autofit) {
+        return grid;
     }
+    /* Issue #875 — a table that fills its band does so from the outer side
+    of its first border to the outer side of its last one. */
+    let room = tl.styled(table).rooms.inside(available_width_px);
+    /* Issue #864 — a table that states widths is laid out from them. */
+    if role != GridRole::Ignored
+        && let Some(widths) = table_widths::stated_columns(tl, table, room, &grid, depth, role)
+    {
+        return widths;
+    }
+    autofit_distribute_at(tl, table, room, &grid, depth, role)
 }
 
 /// A table's laid-out width (`TableBox::size.width`): its columns' sum,
@@ -11677,6 +11690,31 @@ impl Engine {
             Command::GetLinkContext => self.do_get_link_context(),
             Command::ResolveLinkAtPoint { page, at } => self.do_resolve_link_at_point(page, at),
             Command::GoToPlace { place } => self.do_go_to_place(place),
+            Command::GetTableProperties => self.do_get_table_properties(),
+            Command::GetTableStyleGallery { accent } => self.do_get_table_style_gallery(accent),
+            Command::ApplyTableStyle {
+                table_path,
+                style_id,
+            } => self.do_apply_table_style(table_path, style_id),
+            Command::DistributeTable {
+                table_path,
+                axis,
+                from,
+                to,
+                measured,
+            } => self.do_distribute_table(table_path, axis, (from, to), measured),
+            Command::AutoFitTable {
+                table_path,
+                mode,
+                measured,
+            } => self.do_autofit_table(table_path, mode, measured),
+            Command::SortTable {
+                table_path,
+                from,
+                to,
+                keys,
+                header,
+            } => self.do_sort_table(table_path, (from, to), keys, header),
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
             Command::SelectUnitsInPage {
@@ -18037,9 +18075,13 @@ impl Engine {
             let table = d.table_at_path(&bridge_to_engine_path(table_path.clone()))?;
             let cell = table.rows.get(row as usize)?.cells.get(col as usize)?;
             let region = table.cell_region(row, col)?;
+            /* Issue #864 — the edges the cell shows, the ones its table and
+            table style draw included: `SetCellBorders` takes them back. */
+            let (shown, _) =
+                engine::resolve_cell_borders(table, row as usize, col as usize, &d.table_styles)?;
             Some(BridgeCellProperties {
                 shading: cell.props.shading.map(rgba_to_bridge_color),
-                borders: engine_borders_to_bridge(cell.props.borders.as_ref()),
+                borders: engine_borders_to_bridge(Some(&painted_borders(&shown))),
                 table_bidi_visual: d.table_is_bidi_visual(table),
                 address: Some(bridge::TableCellAddress {
                     table_path,
@@ -18063,18 +18105,10 @@ impl Engine {
         let engine_path = bridge_path_to_engine(path);
         self.with_selection_doc(|d| {
             let para = d.paragraph_at_path(&engine_path)?;
-            let painted = |e: &Option<engine::BorderStroke>| {
-                e.clone().filter(|s| s.style != engine::BorderStyle::None)
-            };
-            para.props.borders.as_ref().map(|b| {
-                engine_borders_to_bridge(Some(&engine::CellBorders {
-                    top: painted(&b.top),
-                    left: painted(&b.left),
-                    bottom: painted(&b.bottom),
-                    right: painted(&b.right),
-                    ..b.clone()
-                }))
-            })
+            para.props
+                .borders
+                .as_ref()
+                .map(|b| engine_borders_to_bridge(Some(&painted_borders(b))))
         })
     }
 
@@ -20547,6 +20581,9 @@ impl Engine {
         from the next save (design review B5). */
         new_real.numbering = mutated.numbering.clone();
         new_real.styles = mutated.styles.clone();
+        /* Issue #864 — Insert Table and the style gallery define table
+        styles. */
+        new_real.table_styles = mutated.table_styles.clone();
         new_real.styles_dirty |= mutated.styles_dirty;
         self.undo.push(new_real);
         if preserve_selection {
@@ -24605,35 +24642,6 @@ impl Engine {
             true,
         )
     }
-    /// Issue #79 — apply a [`bridge::TablePropertiesPatch`]. An empty
-    /// patch (or a path that is not a table) is a no-op that still
-    /// replies `SelectionChanged`, never an undo step.
-    fn do_set_table_properties(
-        &mut self,
-        path: bridge::BlockPath,
-        patch: bridge::TablePropertiesPatch,
-    ) -> Event {
-        let Some(bidi_visual) = patch.bidi_visual else {
-            return self.selection_changed();
-        };
-        /* Issue #116 — the same validated boundary as every table
-        command (typed error for a non-table / nested path). */
-        if let Err(e) = self.validate_table_cmd("SetTableProperties", &path, None, None, |_| Ok(()))
-        {
-            return *e;
-        }
-        let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(
-            |d| d.try_set_table_bidi_visual(epath, bidi_visual),
-            if bidi_visual {
-                "Table set to right-to-left"
-            } else {
-                "Table set to left-to-right"
-            },
-            true,
-        )
-    }
-
     fn do_set_cell_borders(
         &mut self,
         path: bridge::BlockPath,
@@ -25290,6 +25298,21 @@ fn rgba_to_bridge_color(c: [u8; 4]) -> bridge::Color {
 /// Sprint 10 — engine `CellBorders` (option-of-strokes) → bridge wire
 /// shape. `None` collapses to an all-`None` `BridgeCellBorders` (a
 /// `Default` value) so the dialog sees "no overrides".
+/// The outer edges of `b` that paint: an explicit `none` edge (a removal)
+/// is no border to a border picker.
+fn painted_borders(b: &engine::CellBorders) -> engine::CellBorders {
+    let painted = |e: &Option<engine::BorderStroke>| {
+        e.clone().filter(|s| s.style != engine::BorderStyle::None)
+    };
+    engine::CellBorders {
+        top: painted(&b.top),
+        left: painted(&b.left),
+        bottom: painted(&b.bottom),
+        right: painted(&b.right),
+        ..b.clone()
+    }
+}
+
 fn engine_borders_to_bridge(b: Option<&engine::CellBorders>) -> bridge::BridgeCellBorders {
     let Some(b) = b else {
         return bridge::BridgeCellBorders::default();
@@ -32911,6 +32934,7 @@ mod tests {
             BridgeBlockPath::top(1),
             bridge::TablePropertiesPatch {
                 bidi_visual: Some(true),
+                ..Default::default()
             },
         );
         assert_eq!(bidi_of(&evt), Some(true));
@@ -32935,6 +32959,7 @@ mod tests {
             BridgeBlockPath::top(0),
             bridge::TablePropertiesPatch {
                 bidi_visual: Some(true),
+                ..Default::default()
             },
         );
         assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -36629,6 +36654,10 @@ mod insert_table_at_caret_tests;
 /// Issues #846 / #149 / #850 — links and the document's outline.
 #[cfg(test)]
 mod link_tests;
+
+/// Issue #864 — the table tools through `Engine::apply`.
+#[cfg(test)]
+mod table_commands_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]

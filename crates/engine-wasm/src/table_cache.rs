@@ -351,9 +351,9 @@ pub(crate) fn table_content_key(
     model struct is a compile error HERE until it is hashed or shown
     layout-inert — a key blind to a layout input would serve stale boxes
     that the verified-hit check (structural, not a re-layout) can miss.
-    Layout-inert today: the preferred widths (`tblW` / `tcW` — autofit
-    measures content), the verbatim grab bags and source markup, and the
-    writer's dirty flag. Issue #356 — the table-style resolver
+    Layout-inert today: the verbatim grab bags and source markup, and the
+    writer's dirty flag (the preferred widths `tblW` / `tcW` decide an
+    autofit table's columns since #864). Issue #356 — the table-style resolver
     (`engine::resolve_table_format`) reads the style id (hashed as the
     folded style it names, below), `<w:tblLook>`, the band sizes and the
     row / cell structure, header flags and own borders / shading hashed
@@ -368,7 +368,7 @@ pub(crate) fn table_content_key(
         source_markup: _,
     } = table;
     let engine::TableProperties {
-        width: _,
+        width,
         alignment,
         indent_twips,
         borders,
@@ -397,6 +397,7 @@ pub(crate) fn table_content_key(
     let styled = (!tl.sctx.table_styles.is_empty())
         .then(|| engine::resolve_table_layers(table, tl.sctx.table_styles));
     look.hash(&mut h);
+    hash_debug(width, &mut h);
     row_band_size.hash(&mut h);
     col_band_size.hash(&mut h);
     grid.hash(&mut h);
@@ -436,7 +437,7 @@ pub(crate) fn table_content_key(
                     engine::CellProperties {
                         grid_span,
                         v_merge,
-                        width: _,
+                        width: cell_width,
                         borders,
                         shading,
                         v_align,
@@ -448,6 +449,7 @@ pub(crate) fn table_content_key(
             } = cell;
             grid_span.hash(&mut h);
             hash_debug(v_merge, &mut h);
+            hash_debug(cell_width, &mut h);
             hash_debug(borders, &mut h);
             shading.hash(&mut h);
             hash_debug(v_align, &mut h);

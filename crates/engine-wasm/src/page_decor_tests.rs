@@ -245,8 +245,10 @@ fn line_numbers_count_body_lines_and_skip_suppressed_paragraphs_and_tables() {
 
 /// Pinned geometry (page + numbers) of `line_numbers_docx`. Issue #702 —
 /// a word that fits only without its trailing space no longer wraps; was
-/// `0x526587202909f420`.
-const LINE_NUMBERS_FINGERPRINT: &str = "0xf865d0cd18ea417a";
+/// `0x526587202909f420`. Issue #864 — the fixture's one-column table is as
+/// wide as its cell's `<w:tcW>` (200 pt), not stretched to the margins; was
+/// `0xf865d0cd18ea417a`.
+const LINE_NUMBERS_FINGERPRINT: &str = "0x41597f5816d56947";
 
 /// Issue #487 — a right-to-left section numbers its lines in the RIGHT
 /// margin: each number starts `w:distance` past the text column's right edge

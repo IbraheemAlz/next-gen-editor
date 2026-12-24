@@ -62,6 +62,7 @@ mod styles_patch;
 mod table_markup;
 mod table_merge;
 mod table_toggles;
+mod table_tools;
 mod theme;
 mod tracked_coverage;
 mod tracked_format;
@@ -499,6 +500,8 @@ fn run_default() -> Result<()> {
     char_effects::run_character_spacing_roundtrip()?;
     /* Steps 210-213 — issue #860: page colour, watermarks, horizontal lines. */
     page_marks::run_page_marks_roundtrip()?;
+    /* Issue #864 — the table tools (step 185). */
+    table_tools::run_table_tools_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

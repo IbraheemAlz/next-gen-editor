@@ -721,6 +721,7 @@ pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     for style in &doc.link_styles {
         emit_link_style(style, None, &mut out);
     }
+    emit_builtin_table_styles(doc, |_| false, &mut out);
     out.push_str("</w:styles>");
     out.into_bytes()
 }
@@ -751,6 +752,38 @@ fn emit_link_style(style: &engine::LinkStyle, based_on: Option<&str>, out: &mut 
     out.push_str("<w:unhideWhenUsed/>");
     emit_rpr(&style.run, out);
     out.push_str("</w:style>");
+}
+
+/// Issue #864 — the definitions of the built-in table styles the document
+/// took on (a table given one from the gallery, an inserted table), each
+/// in the document's theme colours. A table style the source part holds
+/// (`in_source`) keeps its bytes there; one that is no built-in can only
+/// come from the source.
+fn emit_builtin_table_styles(
+    doc: &engine::DocumentTree,
+    in_source: impl Fn(&str) -> bool,
+    out: &mut String,
+) {
+    let mut ids: Vec<&String> = doc
+        .table_styles
+        .keys()
+        .filter(|id| !in_source(id))
+        .collect();
+    ids.sort();
+    for id in ids {
+        let Some(xml) =
+            engine::builtin_table_styles::builtin_table_style_xml(id, doc.theme.as_deref())
+        else {
+            continue;
+        };
+        /* The document's own default table style keeps its claim. */
+        let xml = if doc.table_styles[id].is_default {
+            xml
+        } else {
+            xml.replacen(" w:default=\"1\"", "", 1)
+        };
+        out.push_str(&crate::schema::family::to_family(&xml, doc_family(doc)));
+    }
 }
 
 /// `<w:docDefaults>` from the model's defaults.
@@ -6971,7 +7004,10 @@ mod tests {
             .insert_table(engine::BlockPath::top(1), 1, 2)
             .set_table_bidi_visual(engine::BlockPath::top(1), true);
         let xml = build_document_xml(&doc, &HashMap::new());
-        assert!(xml.contains("<w:tblPr><w:bidiVisual/>"), "{xml}");
+        assert!(
+            xml.contains("<w:tblPr><w:tblStyle w:val=\"TableGrid\"/><w:bidiVisual/>"),
+            "{xml}"
+        );
     }
 
     #[test]

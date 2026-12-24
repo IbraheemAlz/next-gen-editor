@@ -185,6 +185,12 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     GET_LINK_CONTEXT: 'getLinkContext',
     RESOLVE_LINK_AT_POINT: 'resolveLinkAtPoint',
     GO_TO_PLACE: 'goToPlace',
+    GET_TABLE_PROPERTIES: 'getTableProperties',
+    APPLY_TABLE_STYLE: 'applyTableStyle',
+    GET_TABLE_STYLE_GALLERY: 'getTableStyleGallery',
+    DISTRIBUTE_TABLE: 'distributeTable',
+    AUTO_FIT_TABLE: 'autoFitTable',
+    SORT_TABLE: 'sortTable',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -313,6 +319,12 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         applyStyle: ['APPLY_STYLE'],
         modifyStyle: ['MODIFY_STYLE'],
         getStyleGallery: ['GET_STYLE_GALLERY'],
+        getTableProperties: ['GET_TABLE_PROPERTIES'],
+        applyTableStyle: ['APPLY_TABLE_STYLE'],
+        getTableStyleGallery: ['GET_TABLE_STYLE_GALLERY'],
+        distributeTable: ['DISTRIBUTE_TABLE'],
+        autoFitTable: ['AUTO_FIT_TABLE'],
+        sortTable: ['SORT_TABLE'],
         setPageMargins: ['SET_PAGE_MARGINS'],
         setPageMarginsAtCaret: ['SET_PAGE_MARGINS'],
         setPageOrientation: ['SET_PAGE_ORIENTATION'],

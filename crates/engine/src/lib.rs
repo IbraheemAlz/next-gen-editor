@@ -170,6 +170,10 @@ pub use stories::{StoryRef, StoryRoot, forked_story};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
+/// Issue #864 — Word's built-in table styles, materialized on first use.
+pub mod builtin_table_styles;
+#[cfg(test)]
+mod builtin_table_styles_tests;
 /// Issue #847 — Clear All Formatting, Ctrl+Space and Ctrl+Q.
 mod clear_format;
 #[cfg(test)]
@@ -260,18 +264,30 @@ mod outline;
 #[cfg(test)]
 mod outline_tests;
 pub use outline::{BookmarkPlace, OutlineHeading, is_hidden_bookmark};
-/// Issue #356 — table styles and their conditional formatting.
 mod table_insert;
 pub use table_insert::TableSeed;
 #[cfg(test)]
 mod table_insert_tests;
+/// Issue #864 — Table Properties: place, widths, rows, columns, cells.
+mod table_props;
+pub use table_props::{
+    AutoFit, CellPropsEdit, ColumnPropsEdit, RowPropsEdit, SharedTableProps, TablePropsEdit,
+};
+#[cfg(test)]
+mod table_props_tests;
+/// Issue #864 — rows sorted by the text, numbers or dates of columns.
+mod table_sort;
+pub use table_sort::{SortKey, SortKind, SortRefusal};
+#[cfg(test)]
+mod table_sort_tests;
+/// Issue #356 — table styles and their conditional formatting.
 mod table_style;
 #[cfg(test)]
 mod table_style_tests;
 pub use table_style::{
     CellFormat, FoldedTableStyle, RegionSet, TableCellLayer, TableFormat, TableLook, TableRegion,
-    TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_layer,
-    resolve_table_format, resolve_table_layers,
+    TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
+    resolve_cell_layer, resolve_table_format, resolve_table_layers,
 };
 mod text_remap;
 mod tracked;
@@ -12703,12 +12719,19 @@ impl DocumentTree {
             .text_area_at(&at)
             .width_twips()
             .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
-        let grid: Vec<i32> = vec![(width / cols as i32).clamp(1, MAX_POINT_FIELD_TWIPS); cols];
+        let grid = table_props::even_columns(width, cols);
+        /* Issue #864 — a Word table: the Table Grid style draws its lines
+        (so another style can replace them), the cells carry no borders of
+        their own, and each states its column's width (#625). */
+        let styled = self
+            .with_table_style(builtin_table_styles::TABLE_GRID)
+            .unwrap_or_else(|| self.clone());
         /* Issue #560 — the cells and the escape paragraph take the
         document's cascade (a nested table's too: a cell paragraph naming
         no style reads back through `Normal` like a body one), then the
         insertion point's mark and direction (#771 / #779). */
         let mut fresh_cell = self.new_table_cell();
+        fresh_cell.props.borders = None;
         if let Some(Block::Paragraph(p)) = fresh_cell.blocks.first_mut() {
             seed.format(p);
         }
@@ -12717,8 +12740,10 @@ impl DocumentTree {
         let mut row_vec: Vec<TableRow> = Vec::with_capacity(rows as usize);
         for _ in 0..rows {
             let mut cells = Vec::with_capacity(cols);
-            for _ in 0..cols {
-                cells.push(fresh_cell.clone());
+            for &column in &grid {
+                let mut cell = fresh_cell.clone();
+                cell.props.width = Some(CellWidth::Dxa(column));
+                cells.push(cell);
             }
             row_vec.push(TableRow {
                 props: RowProperties::default(),
@@ -12726,18 +12751,18 @@ impl DocumentTree {
                 source_markup: None,
             });
         }
+        let mut props = TableProperties {
+            table_style_id: Some(builtin_table_styles::TABLE_GRID.to_owned()),
+            width: Some(CellWidth::Auto),
+            /* Issue #779 — a table inserted from a right-to-left
+            paragraph is right-to-left: first cell on the right. */
+            bidi_visual: seed.rtl,
+            ..TableProperties::default()
+        };
+        props.set_look(TableLook::INSERTED);
         let table = Table {
             grid,
-            /* Word-style default outer borders — 0.5 pt single black on
-            every edge so a freshly inserted table is visible without
-            the user opening the borders panel. */
-            props: TableProperties {
-                borders: Some(default_word_borders()),
-                /* Issue #779 — a table inserted from a right-to-left
-                paragraph is right-to-left: first cell on the right. */
-                bidi_visual: seed.rtl,
-                ..TableProperties::default()
-            },
+            props,
             rows: row_vec,
             /* Engine-synthesised — no source bytes, fully regenerated on
             save. */
@@ -12764,7 +12789,7 @@ impl DocumentTree {
             }
             (insert_at, needs_trailing)
         };
-        let mut blocks = self.blocks.clone();
+        let mut blocks = styled.blocks.clone();
         let spliced = if container.is_empty() {
             Some(splice(&mut blocks, table))
         } else {
@@ -12773,7 +12798,7 @@ impl DocumentTree {
         let Some((insert_at, needs_trailing)) = spliced else {
             return self.clone();
         };
-        let mut out = self.with_blocks(blocks);
+        let mut out = styled.with_blocks(blocks);
         /* Issue #152 — the table (+ its escape paragraph) slid every
         later block of its container down: keep comment anchors on their
         paragraphs. */
@@ -12951,11 +12976,18 @@ impl DocumentTree {
         let placeholder = self.new_paragraph();
         self.mutate_table(table_path, |t| {
             let insert_at = at.min(t.rows.len());
-            let new_row = TableRow {
+            let mut new_row = TableRow {
                 props: RowProperties::default(),
                 cells: t.inserted_row_cells(self, insert_at, &fresh_cell, &placeholder),
                 source_markup: None,
             };
+            /* Issue #864 — its cells state their columns' widths where the
+            table's cells do. */
+            if t.rows.iter().any(table_props::row_states_widths) {
+                for i in 0..new_row.cells.len() {
+                    table_props::restate_cell_width(&t.grid, &mut new_row, i);
+                }
+            }
             t.rows.insert(insert_at, new_row);
             true
         })
@@ -13283,8 +13315,13 @@ impl DocumentTree {
             let c = col as usize;
             let mut changed = false;
             if c < t.grid.len() {
-                t.grid.remove(c);
+                let gone = t.grid.remove(c).max(0);
                 changed = true;
+                /* Issue #864 — a table as wide as its columns gets
+                narrower with them; the others keep their widths. */
+                if let Some(CellWidth::Dxa(w)) = &mut t.props.width {
+                    *w = (*w - gone).max(0);
+                }
             }
             for row in &mut t.rows {
                 match column_delete_in_row(row, c) {
@@ -13295,6 +13332,9 @@ impl DocumentTree {
                     ColumnDelete::Narrow(i) => {
                         let cell = &mut row.cells[i];
                         cell.props.grid_span = cell.props.grid_span.max(1) - 1;
+                        if matches!(cell.props.width, Some(CellWidth::Dxa(_))) {
+                            table_props::restate_cell_width(&t.grid, row, i);
+                        }
                         changed = true;
                     }
                     ColumnDelete::Untouched => {}
@@ -13487,6 +13527,7 @@ impl DocumentTree {
                 }
                 let survivor = &mut row.cells[lo];
                 survivor.props.grid_span = span;
+                let states_width = matches!(survivor.props.width, Some(CellWidth::Dxa(_)));
                 survivor.props.v_merge = if r != r0 {
                     VMergeRole::Continue
                 } else if r0 == r1 {
@@ -13494,6 +13535,9 @@ impl DocumentTree {
                 } else {
                     VMergeRole::Restart
                 };
+                if states_width {
+                    table_props::restate_cell_width(&t.grid, row, lo);
+                }
             }
             t.rows[r0 as usize].cells[owner_col].blocks.extend(appended);
             true
@@ -13528,16 +13572,23 @@ impl DocumentTree {
 
     /// [`Self::try_split_cell`] for the cell at index `col` of row `row`.
     fn split_cell_at_index(&self, table_path: BlockPath, row: u32, col: u32) -> Option<Self> {
-        let restore_row = |row: &mut TableRow, idx: usize, span: usize, fresh: &TableCell| {
-            row.cells[idx].props.grid_span = 1;
-            row.cells[idx].props.v_merge = VMergeRole::None;
-            /* Issue #725 — the restored cells are formatted like the cell
-            they were split from. */
-            let restored = cell_formatted_like(self, fresh, Some(&row.cells[idx]));
-            for k in 0..span.saturating_sub(1) {
-                row.cells.insert(idx + 1 + k, restored.clone());
-            }
-        };
+        let restore_row =
+            |row: &mut TableRow, idx: usize, span: usize, fresh: &TableCell, grid: &[i32]| {
+                row.cells[idx].props.grid_span = 1;
+                row.cells[idx].props.v_merge = VMergeRole::None;
+                /* Issue #725 — the restored cells are formatted like the cell
+                they were split from. */
+                let restored = cell_formatted_like(self, fresh, Some(&row.cells[idx]));
+                for k in 0..span.saturating_sub(1) {
+                    row.cells.insert(idx + 1 + k, restored.clone());
+                }
+                /* Issue #864 — each states its own column again. */
+                if matches!(row.cells[idx].props.width, Some(CellWidth::Dxa(_))) {
+                    for i in idx..idx + span {
+                        table_props::restate_cell_width(grid, row, i);
+                    }
+                }
+            };
         /* Issue #560 — the restored cells take the document's cascade. */
         let fresh_cell = self.new_table_cell();
         /* Cell index in `row` whose starting grid column == `grid_col`. */
@@ -13595,7 +13646,13 @@ impl DocumentTree {
                 .iter()
                 .map(|c| c.props.grid_span.max(1) as usize)
                 .sum();
-            restore_row(&mut t.rows[row as usize], col as usize, span, &fresh_cell);
+            restore_row(
+                &mut t.rows[row as usize],
+                col as usize,
+                span,
+                &fresh_cell,
+                &t.grid,
+            );
             if was_restart {
                 for r in (row as usize + 1)..t.rows.len() {
                     let Some(i) = cell_at_grid_col(&t.rows[r], owner_grid_col) else {
@@ -13604,7 +13661,7 @@ impl DocumentTree {
                     if !matches!(t.rows[r].cells[i].props.v_merge, VMergeRole::Continue) {
                         break;
                     }
-                    restore_row(&mut t.rows[r], i, span, &fresh_cell);
+                    restore_row(&mut t.rows[r], i, span, &fresh_cell, &t.grid);
                 }
             }
             true
@@ -13651,7 +13708,9 @@ impl DocumentTree {
     }
 
     /// Set the per-edge borders of the cell that visually owns GRID
-    /// position `(row, col)` (issue #484, [`Table::owner_at_grid`]).
+    /// position `(row, col)` (issue #484, [`Table::owner_at_grid`]): the
+    /// cell shows exactly these edges, whatever its table and table style
+    /// draw (issue #864, `direct_borders::cell_borders_showing`).
     pub fn set_cell_borders(
         &self,
         table_path: BlockPath,
@@ -13664,7 +13723,7 @@ impl DocumentTree {
     }
 
     /// Issue #642 — [`Self::set_cell_borders`], `None` when the cell
-    /// already has those borders (or no cell covers the position).
+    /// already shows those borders (or no cell covers the position).
     pub fn try_set_cell_borders(
         &self,
         table_path: BlockPath,
@@ -13672,8 +13731,17 @@ impl DocumentTree {
         col: u32,
         borders: CellBorders,
     ) -> Option<Self> {
+        let table = self.table_at_path(&table_path)?;
+        let (r, i) = table.owner_at_grid(row, col)?;
+        let (shown, inherited) =
+            table_style::resolve_cell_borders(table, r as usize, i, &self.table_styles)?;
         self.try_mutate_owner_cell(table_path, row, col, |cell| {
-            cell.props.borders = Some(borders)
+            cell.props.borders = direct_borders::cell_borders_showing(
+                &borders,
+                cell.props.borders.as_ref(),
+                &shown,
+                &inherited,
+            );
         })
     }
 
@@ -13721,20 +13789,7 @@ impl DocumentTree {
         table_path: BlockPath,
         bidi_visual: bool,
     ) -> Option<Self> {
-        self.try_mutate_table(table_path, |t| {
-            if self.table_is_bidi_visual(t) == bidi_visual {
-                return false;
-            }
-            let inherited = table_style::fold_table_style(
-                &self.table_styles,
-                t.props.table_style_id.as_deref(),
-            )
-            .and_then(|s| s.bidi_visual)
-            .unwrap_or(false);
-            t.props.bidi_visual = bidi_visual;
-            t.props.bidi_visual_off = !bidi_visual && inherited;
-            true
-        })
+        self.try_mutate_table(table_path, |t| self.set_bidi_visual_of(t, bidi_visual))
     }
 
     /// Helper — open `table_path`'s `Block::Table`, run `f`, flip dirty,
@@ -19210,9 +19265,8 @@ mod tests {
 
     /// PR 4 visibility fix — a freshly inserted table must paint:
     /// each cell carries an empty paragraph placeholder so layout has
-    /// something to measure, and Word-default 0.5pt single black
-    /// borders on every cell + the table outer perimeter so the user
-    /// sees the table on the canvas immediately.
+    /// something to measure, and the 0.5 pt single lines of the Table
+    /// Grid style, so the user sees the table on the canvas immediately.
     #[test]
     fn insert_table_seeds_placeholder_paragraph_and_default_borders() {
         let d = DocumentTree::new().insert_table(BlockPath::top(0), 3, 3);
@@ -19227,19 +19281,27 @@ mod tests {
                     .as_paragraph()
                     .expect("cell placeholder is a Paragraph");
                 assert!(p.text.is_empty(), "placeholder is the empty paragraph");
-                let borders = cell
-                    .props
-                    .borders
-                    .as_ref()
-                    .expect("cell needs default Word borders");
-                assert!(borders.top.is_some());
-                assert!(borders.bottom.is_some());
-                assert!(borders.left.is_some());
-                assert!(borders.right.is_some());
+                /* Issue #864 — the lines are the Table Grid style's, so
+                another style can replace them. */
+                assert_eq!(cell.props.borders, None);
+                assert_eq!(cell.props.width, Some(CellWidth::Dxa(t.grid[c])));
+                let format = d.table_format(t);
+                let borders = &format.cell(r, c).unwrap().borders;
+                let drawn = |e: &Option<BorderStroke>| {
+                    e.as_ref()
+                        .is_some_and(|s| s.style == BorderStyle::Single && s.size_eighth_pt == 4)
+                };
+                assert!(
+                    drawn(&borders.top)
+                        && drawn(&borders.left)
+                        && drawn(&borders.bottom)
+                        && drawn(&borders.right),
+                    "cell ({r},{c}) paints its four edges"
+                );
             }
         }
-        let outer = t.props.borders.as_ref().expect("outer borders");
-        assert!(outer.top.is_some() && outer.bottom.is_some());
+        assert_eq!(t.props.borders, None);
+        assert_eq!(t.props.table_style_id.as_deref(), Some("TableGrid"));
     }
 
     /// PR 4 follow-up — Bug 4. A fresh table's grid must fit the A4

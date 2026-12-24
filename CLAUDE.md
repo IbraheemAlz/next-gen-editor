@@ -667,6 +667,25 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   `try_set_table_bidi_visual` -> `None`, `mutate_table`'s closure answers
   `changed`) is no undo step and leaves the table clean (#642,
   `Engine::apply_table_edit`).
+- **The table tools (issue #864): "Table design", "Table layout", Table
+  Properties, Sort.** The engine says what is selected and how it looks
+  (`GET_TABLE_PROPERTIES`: the rectangle in grid columns, every value the
+  selection SHARES, absent = mixed, plus the laid-out sizes); the shell asks
+  right before each action (`packages/ui/src/createTableTools.ts`, shared by the
+  menu and the context menu) and never derives a rectangle itself. A dialog's OK
+  is ONE `SetTableProperties` patch holding only what the user changed
+  (`tablePropertiesForm.ts`, pure) = one undo step. `DistributeTable` and
+  `AutoFitTable` work from the LAID-OUT sizes, so they are journalled resolved
+  (`Engine::table_journal_entry` fills `measured`, #708). A width edit keeps
+  `<w:tblGrid>` and every `<w:tcW>` in step (`engine/src/table_props.rs`).
+  `SortTable` (`engine/src/table_sort.rs`: the documented collation, numbers,
+  dates; repeating header rows never move) refuses cells merged across rows.
+  A cell's borders are the ones it SHOWS (`engine::resolve_cell_borders`): the
+  read-back reports them, and `SetCellBorders` stores only what differs from the
+  table's own lines, an edge switched off as an explicit removal
+  (`direct_borders::cell_borders_showing`, the #432 rule).
+  Table property changes are not tracked in review mode yet (#660). e2e:
+  `table-tools.spec.ts`.
 - **Paragraph commands write DIRECT formatting; the shown value is the cascade's
   (issues #630 / #432).** The list a paragraph is in is ONE rule,
   `ParaProperties::list_binding`: its own `<w:numPr>` (`direct_overrides.list_item`)
