@@ -487,6 +487,7 @@ fn repair_text_box_story(story: &mut TextBoxStory) -> u32 {
         story_ranges: _,
         host_range: _,
         dirty: _,
+        unstyled: _,
     } = story;
     let mut n = 0;
     /* `ST_Coordinate32` insets: a VML `inset` may be negative. */

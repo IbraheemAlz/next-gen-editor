@@ -79,7 +79,9 @@ fn a_new_table_has_its_lines_in_the_fragment() {
         let base = doc.run_cascade_at(&at, p.style_id.as_deref());
         (p.style_id.clone(), format!("{base:?} {:?}", p.props))
     };
-    assert_eq!(look(&doc), look(e.undo.current()), "the heading's look");
+    /* The page names no font, a package made from it names the shown one. */
+    let page = e.with_shown_look(e.undo.current().clone());
+    assert_eq!(look(&doc), look(&page), "the heading's look");
     let format = doc.table_format(table(&doc));
     for cell in format.rows.iter().flatten() {
         let b = &cell.borders;

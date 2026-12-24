@@ -3810,6 +3810,11 @@ pub struct TextBoxStory {
     /// `true` once the engine mutated the story: the writer regenerates
     /// the `<w:txbxContent>` elements.
     pub dirty: bool,
+    /// DrawingML text (`<a:p>`: SmartArt, a locked canvas): the paragraph
+    /// styles and defaults of the document are not for it, so nothing
+    /// cascades it again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unstyled: bool,
 }
 
 impl Default for TextBoxStory {
@@ -3828,6 +3833,7 @@ impl Default for TextBoxStory {
             story_ranges: Vec::new(),
             host_range: None,
             dirty: false,
+            unstyled: false,
         }
     }
 }

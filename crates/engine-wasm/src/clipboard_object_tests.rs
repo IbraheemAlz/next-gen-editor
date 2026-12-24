@@ -235,8 +235,8 @@ fn smart_art() -> Vec<u8> {
     let drawing = format!(
         "<dsp:drawing xmlns:dsp=\"{dsp}\" xmlns:a=\"{a}\"><dsp:spTree><dsp:sp modelId=\"1\">\
          <dsp:spPr><a:xfrm><a:off x=\"100\" y=\"200\"/><a:ext cx=\"900000\" cy=\"900000\"/>\
-         </a:xfrm><a:prstGeom prst=\"rect\"/></dsp:spPr><dsp:txBody><a:bodyPr/><a:p><a:r>\
-         <a:t>Step one</a:t></a:r></a:p></dsp:txBody></dsp:sp></dsp:spTree></dsp:drawing>"
+         </a:xfrm><a:prstGeom prst=\"rect\"/></dsp:spPr><dsp:txBody><a:bodyPr/><a:p>\
+         <a:pPr algn=\"ctr\"/><a:r><a:t>Step one</a:t></a:r></a:p></dsp:txBody></dsp:sp></dsp:spTree></dsp:drawing>"
     );
     fx::docx_of(
         &xml,
