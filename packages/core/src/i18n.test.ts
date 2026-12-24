@@ -97,9 +97,24 @@ describe('the words of the interface (issue #454)', () => {
         expect(tEngine(said)).toBe(said);
         setInterfaceLanguage('ar');
         expect(tEngine('Row inserted')).toBe('تم إدراج صف');
-        expect(tEngine(said)).toBe('تم إدراج جدول من 3 صف و4 عمود');
+        expect(tEngine(said)).toBe('تم إدراج جدول، عدد الصفوف 3 وعدد الأعمدة 4');
         expect(tEngine('2 pictures inserted')).toBe('تم إدراج صورتين');
         expect(tEngine('Something new')).toBe('Something new');
+    });
+
+    it('translates what the engine put into its sentence, but not a name', () => {
+        setInterfaceLanguage('ar');
+        expect(tEngine('Table style Grid Table 4 Accent 1')).toBe(
+            'نمط الجدول: جدول شبكة 4، تمييز 1',
+        );
+        expect(
+            tEngine('This document is protected (comments only): only comments can be added.'),
+        ).toBe('هذا المستند محمي (التعليقات فقط): لا يمكن سوى إضافة تعليقات.');
+        expect(tEngine('Bookmark Table deleted')).toBe(
+            `تم حذف الإشارة المرجعية ${LEFT}Table${RIGHT}`,
+        );
+        /* A heading of the user's own that only begins like Word's. */
+        expect(tEngine('Heading of mine')).toBe('Heading of mine');
     });
 
     it('formats with Latin digits and the Gregorian calendar', () => {

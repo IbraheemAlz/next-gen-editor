@@ -57,7 +57,7 @@ function filled(
 
 /** Arabic words, plain numbers and what is isolated already need nothing
  *  around them. */
-const READS_IN_PLACE = /^(?:\d[\d.,]*|\u2068.*\u2069|[\p{Script=Arabic}\p{M}\d\s]*)$/su;
+const READS_IN_PLACE = /^(?:\d[\d.,]*|\u2068.*\u2069|[\p{Script_Extensions=Arabic}\p{M}\d\s]*)$/su;
 
 /** A value inside an Arabic sentence keeps its own order: `report.docx` or
  *  `-3` would else take the signs next to it along (U+2068 / U+2069). */
@@ -123,16 +123,19 @@ const enginePatterns = Object.keys(ENGINE_ARABIC)
         pattern: new RegExp(
             `^${key
                 .split(PLACE)
-                .map((piece, i) =>
-                    i % 2 === 1 ? '(.*)' : piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-                )
+                .map((piece, i) => {
+                    if (i % 2 === 0) return piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    return piece === 'n' ? '(\\d+)' : '(.*)';
+                })
                 .join('')}$`,
             's',
         ),
     }));
 
-/** A sentence of the engine (its refusals and announcements are English), or
- *  one of ours that is only known as a text. */
+/** A sentence of the engine (its refusals and announcements are English), a
+ *  name it gives (Heading 1), or a text of ours that is only known as one.
+ *  What stands in a sentence is the engine's word too; only a `{name}` is
+ *  somebody else's and stays as it is. */
 export function tEngine(said: string): string {
     if (language() === 'en') return said;
     const whole = ENGINE_ARABIC[said] ?? ARABIC[said];
@@ -140,7 +143,9 @@ export function tEngine(said: string): string {
     for (const { entry, names, pattern } of enginePatterns) {
         const found = pattern.exec(said);
         if (!found) continue;
-        const values = Object.fromEntries(names.map((name, i) => [name, t(found[i + 1]!)]));
+        const values = Object.fromEntries(
+            names.map((name, i) => [name, name === 'name' ? found[i + 1]! : tEngine(found[i + 1]!)]),
+        );
         return filled(formFor(entry, Number(values['n'] ?? 1)), values, isolated);
     }
     return said;
