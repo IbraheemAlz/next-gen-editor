@@ -374,6 +374,34 @@ fn a_band_made_from_the_last_one_is_the_one_made_in_full() {
     nothing_was_lost();
 }
 
+/// Issue #1086 — a pasted note changes the numbers of those behind it, on
+/// pages the paste does not touch.
+#[test]
+fn a_pasted_note_renumbers_the_pages_behind_it() {
+    let text = "many words that fill a line of the page ".repeat(12);
+    let doc = DocumentTree::from_paragraphs((0..40).map(|_| text.clone()));
+    let mut twins = Twins::new(doc, 1.0e9);
+    let mut steps = Vec::new();
+    for idx in [38, 20] {
+        steps.push(Command::InsertFootnote {
+            at: Some(bpos_top(idx, 4)),
+        });
+        steps.push(type_text("a note"));
+        steps.push(Command::ExitHeaderFooter);
+    }
+    for idx in [0, 21] {
+        steps.push(select(bpos_top(idx, 4), bpos_top(idx, 4)));
+        steps.push(Command::PasteHtml {
+            html: PASTED_NOTE.to_string(),
+        });
+    }
+    steps.push(Command::Undo);
+    for (i, cmd) in steps.iter().enumerate() {
+        twins.apply(cmd, &format!("step {i}"));
+    }
+    assert_eq!(twins.quick.undo.current().note_references().len(), 3);
+}
+
 /// Plain pages, where an edit leaves most of them alone.
 #[test]
 fn an_edit_in_a_longer_text_lays_out_its_own_pages() {
