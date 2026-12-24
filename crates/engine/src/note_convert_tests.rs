@@ -434,3 +434,59 @@ fn a_locked_mark_keeps_its_note() {
         .collect();
     assert_eq!(kinds, [FOOT, END, END]);
 }
+
+/// Text whose runs somebody else marked, or nobody did, is not marked anew
+/// because its note is of the other kind now (issue #1210).
+#[test]
+fn right_to_left_text_keeps_the_marks_it_has() {
+    let doc = three();
+    let words = "\u{062D}\u{0627}\u{0634}\u{064A}\u{0629} 12 abc";
+    let mut p = typed(body(&doc, note(FOOT, 1)), 4, words);
+    p.props.direction = Some(crate::TextDirection::Rtl);
+    p.direct_overrides.direction = p.props.direction;
+    let mut before = doc.clone();
+    before.set_note_story(FOOT, 1, vec![Block::Paragraph(p)]);
+    let marks = |d: &DocumentTree, of| {
+        let spans = body(d, of).spans.iter().map(|s| s.style.rtl);
+        spans.collect::<Vec<_>>()
+    };
+    assert_eq!(marks(&before, note(FOOT, 1)), [None, None], "nobody did");
+
+    let done = convert(&before, &[note(FOOT, 1)]);
+    let now = done.now[&note(FOOT, 1)];
+    let marked = done.doc.with_run_marks(&before, None);
+    assert_eq!(marks(&marked, now), [None, None]);
+    /* As new text they would get them. */
+    let fresh = convert(&before, &[note(FOOT, 1)]);
+    let fresh = fresh.doc.with_run_marks(&doc, None);
+    assert!(marks(&fresh, now).contains(&Some(true)));
+}
+
+/// A cross-reference to the note is one to whichever of the two marks is left.
+#[test]
+fn a_cross_reference_follows_the_mark() {
+    let number = crate::ReferenceContent::NoteNumber;
+    let (doc, name) = three()
+        .with_reference_mark(&at(0, 3), number)
+        .expect("a note");
+    let repeats = |d: &DocumentTree| {
+        let (_, over) = d.bookmark(&name).expect("the bookmark");
+        let (start, end) = (over.start.offset, over.end.offset);
+        let objects = para(d, 0).inline_objects.iter();
+        let objects = objects.filter(|o| start <= o.at && o.at < end);
+        let kinds = objects.filter_map(|o| Some(o.kind.note_reference()?.kind));
+        (end - start, kinds.collect::<Vec<_>>())
+    };
+    assert_eq!(repeats(&doc), (3, vec![FOOT]));
+    let notes = [note(FOOT, 1)].into();
+    let at_once = doc.try_convert_notes(&notes, None);
+    let at_once = at_once.expect("free").expect("it").doc;
+    assert_eq!(repeats(&at_once), (3, vec![END]));
+    let recorded = doc.try_convert_notes(&notes, Some(NOW));
+    let recorded = recorded.expect("free").expect("it").doc;
+    assert_eq!(repeats(&recorded), (6, vec![FOOT, END]));
+    let accepted = recorded.resolve_all_revisions(true);
+    assert_eq!(repeats(&accepted), (3, vec![END]));
+    let rejected = recorded.resolve_all_revisions(false);
+    assert_eq!(repeats(&rejected), (3, vec![FOOT]));
+}

@@ -117,8 +117,8 @@ paths:
   together; a style of one's own stays. The note gets an id above all of the other kind, so swapping both never meets
   itself. `Command::ConvertNotes` names no position: the open note, else the reference beside the caret, else all of a
   kind; an open note stays open as what it is now. In review mode the old mark is struck and the new one stands behind
-  it, both with their note until it is decided; a mark one put in oneself changes in place, a struck one stays. A mark
-  in locked content stays, and its note with it.
+  it, both with their note until it is decided, and a cross-reference reaches over both; a mark one put in oneself
+  changes in place, a struck one stays. A mark in locked content stays, and its note with it.
 - **The markup of a converted note still names rows of the part it was READ from** (`NotesDirty::moved`). Whoever
   resolves an id in a note asks `DocumentTree::note_rows(note)`, never the note's kind: the save
   (`format-docx/src/moved_notes.rs`: the rows such bytes name go into the other part, under a free id of the same
