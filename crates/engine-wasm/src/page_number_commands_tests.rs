@@ -168,21 +168,9 @@ fn an_arabic_document_counts_in_arabic() {
 }
 
 #[test]
-fn review_mode_refuses_what_it_cannot_record() {
+fn how_a_section_counts_is_recorded_with_the_section() {
     let mut e = tests::test_engine_with_doc(two_page_sections(1));
-    apply(&mut e, number(HEADER, PageNumberPlace::Left, false));
     e.tracking_changes = true;
-    let depth = e.undo.depth();
-    let refused = |evt: Event| matches!(evt, Event::Error { kind, .. } if kind == Some(ErrorKind::CannotTrackChange));
-    let right = number(HEADER, PageNumberPlace::Right, false);
-    for cmd in [right, Command::RemovePageNumbers] {
-        let evt = apply(&mut e, cmd);
-        assert!(refused(evt.clone()), "{evt:?}");
-    }
-    assert_eq!(e.undo.depth(), depth);
-    /* What changes nothing needs no record. */
-    let evt = apply(&mut e, number(HEADER, PageNumberPlace::Left, false));
-    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
     /* How the pages count is the section's, which has its record (#967). */
     let numbering = Command::SetPageNumbering {
         format: "lowerRoman".into(),

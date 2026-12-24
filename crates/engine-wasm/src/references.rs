@@ -142,27 +142,109 @@ impl Engine {
     /// The fields that depend on each other, in the order they do: the
     /// numbers of the captions, the references that repeat them, the tables
     /// that list both, and last the pages, which all of these can move.
+    ///
+    /// Issue #1095 — recorded in review mode, with the page numbers the
+    /// document has without it: what is deleted takes room on this page only
+    /// until somebody decides.
     pub(crate) fn updated_references_and_tocs(&self) -> (DocumentTree, bool) {
+        let (doc, changed, pages) = self.references_and_tocs(None);
+        if !self.tracking_changes {
+            return (doc, changed);
+        }
+        let date = self.current_review_date();
+        let review = ReviewStamp {
+            author: &self.review_author,
+            date: &date,
+        };
+        let (doc, changed, _) = self.references_and_tocs(Some((review, &doc, pages)));
+        (doc, changed)
+    }
+
+    /// `recorded`: by whom, and the document updated without review mode with
+    /// the pages it has.
+    fn references_and_tocs(
+        &self,
+        recorded: Option<(ReviewStamp<'_>, &DocumentTree, Pages)>,
+    ) -> (DocumentTree, bool, Pages) {
+        let review = recorded.as_ref().map(|(review, ..)| *review);
         let current = self.undo.current();
-        let mut next = current.renumber_sequences();
+        let mut next = current.renumber_sequences(review);
         let mut env = ReferenceEnv::default();
         let doc = next.as_ref().unwrap_or(current);
         if doc.has_references(|_| true) {
             env.notes = self.painted_note_markers(doc);
-            next = doc.updated_references(&env).or(next);
+            next = doc.updated_references(&env, review).or(next);
         }
-        let (doc, toc) = self.regenerate_tocs_converged(next.as_ref().unwrap_or(current));
-        let changed = toc || next.is_some();
-        if doc.has_references(|keyword| keyword == "PAGEREF")
-            && let Some(pages) = self.first_pages(&doc)
-        {
-            env.pages = pages;
-            if let Some(paged) = doc.updated_references(&env) {
-                return (paged, true);
+        let doc = next.as_ref().unwrap_or(current);
+        let headings = match &recorded {
+            Some((.., pages)) => pages.headings.clone(),
+            None => self.heading_pages(doc),
+        };
+        let page_of = |at: usize| headings.as_ref()?.get(at)?.clone();
+        let (doc, toc) = match review {
+            Some(review) => doc.with_tocs_recorded(&page_of, review),
+            None => doc.regenerate_tocs(&page_of),
+        };
+        let mut done = (doc, toc || next.is_some());
+        let mut paragraphs = None;
+        if done.0.has_references(|keyword| keyword == "PAGEREF") {
+            paragraphs = match recorded {
+                Some((_, plain, pages)) => pages
+                    .paragraphs
+                    .map(|pages| pages_across_tocs(plain, &done.0, pages)),
+                None => self.first_pages(&done.0),
+            };
+            if let Some(pages) = &paragraphs {
+                env.pages = pages.clone();
+                if let Some(paged) = done.0.updated_references(&env, review) {
+                    done = (paged, true);
+                }
             }
         }
-        (doc, changed)
+        let pages = Pages {
+            headings,
+            paragraphs,
+        };
+        (done.0, done.1, pages)
     }
+}
+
+/// The pages the fields of a document name.
+struct Pages {
+    /// Of what a table of contents lists, by content ordinal.
+    headings: Option<Vec<Option<String>>>,
+    /// The first page of each paragraph.
+    paragraphs: Option<HashMap<EngineBlockPath, String>>,
+}
+
+/// `pages` of the paragraphs of `from`, for the same ones of `to`, which
+/// differs from it in the results of its tables of contents.
+fn pages_across_tocs(
+    from: &DocumentTree,
+    to: &DocumentTree,
+    pages: HashMap<EngineBlockPath, String>,
+) -> HashMap<EngineBlockPath, String> {
+    let regions = from.toc_regions();
+    if regions.is_empty() {
+        return pages;
+    }
+    let moved = |path: EngineBlockPath| {
+        let Some(EnginePathStep::Block(block)) = path.steps.first().copied() else {
+            return None;
+        };
+        let region = regions.iter().find(|r| (r.first..=r.last).contains(&block));
+        let offset = match region {
+            Some(r) if r.tail_kept && block == r.last => r.tail_end,
+            Some(r) if block != r.first => return None,
+            _ => 0,
+        };
+        let at = to_bridge_pos(EnginePos::new(path, offset));
+        Some(to_engine_pos(shift_pos_across_tocs(from, to, at)).path)
+    };
+    pages
+        .into_iter()
+        .filter_map(|(path, page)| Some((moved(path)?, page)))
+        .collect()
 }
 
 #[cfg(test)]

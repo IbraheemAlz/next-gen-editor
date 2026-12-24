@@ -1,0 +1,333 @@
+//! Issue #1095 — a table of contents brought up to date in review mode.
+//!
+//! Its result is paragraphs, so the old entries are deleted and the new ones
+//! inserted as paragraphs: text and marks. In Word's own files the field ends
+//! at the start of a paragraph behind the last entry, and every entry goes or
+//! comes whole. Where the last entry shares its paragraph with something that
+//! stays (the field's own end, text behind it, a section break), the last new
+//! entry goes in front of the old one there, so that paragraph keeps its mark.
+//! The field's `begin` stays in front of everything and its `end` behind it, so
+//! whatever is decided leaves a table of contents. The reviewer's own older
+//! record is taken back first: there is one record, of the entries there were
+//! at first.
+
+use std::collections::HashSet;
+
+use crate::toc::{TocRegion, inserted_by, region_tail_index, with_paragraph_format_of};
+use crate::tracked::{mark_change, stamp_inserted, tracked_delete_span};
+use crate::{
+    Block, BlockPath, DocumentTree, Field, FieldSpan, Paragraph, PathStep, ReviewStamp, Revision,
+    RevisionKind, RevisionPick, RevisionSlot,
+};
+
+impl DocumentTree {
+    /// [`Self::regenerate_tocs`], recorded by `review`.
+    pub fn with_tocs_recorded(
+        &self,
+        page_of: &dyn Fn(usize) -> Option<String>,
+        review: ReviewStamp<'_>,
+    ) -> (Self, bool) {
+        let regions = self.toc_regions();
+        if regions.is_empty() {
+            return (self.clone(), false);
+        }
+        let (mut doc, mut changed) = self.with_toc_bookmarks(&regions);
+        /* Last first: the ones in front keep their places. */
+        for i in (0..regions.len()).rev() {
+            if let Some(next) = doc.with_toc_recorded(i, page_of, review) {
+                doc = next;
+                changed = true;
+            }
+        }
+        (doc, changed)
+    }
+
+    /// The table of contents `i` of this tree up to date; `None` when it is.
+    fn with_toc_recorded(
+        &self,
+        i: usize,
+        page_of: &dyn Fn(usize) -> Option<String>,
+        review: ReviewStamp<'_>,
+    ) -> Option<Self> {
+        let region = |doc: &Self| doc.toc_regions().into_iter().nth(i).filter(|r| r.closed);
+        let r = region(self)?;
+        let switches = Self::toc_switches_of(&r);
+        let entries = self.toc_entries(&switches, page_of);
+        let (styled, style) = self.with_toc_style(&switches);
+        let shows = |doc: &Self| {
+            let r = region(doc);
+            r.is_some_and(|r| doc.toc_shows(&r, &switches, &entries, style.as_deref()))
+        };
+        if shows(&styled.with_own_toc_changes(&r, review.author, true)) {
+            return None;
+        }
+        /* One the reviewer put in stays an insertion. */
+        let old = self.paragraphs_between(r.first, r.last);
+        if self.toc_is_inserted(&r) && inserted_by(&old).is_some_and(|(by, _)| by == review.author)
+        {
+            let (doc, changed) = self.regenerated(std::slice::from_ref(&r), page_of);
+            return changed.then_some(doc);
+        }
+        let first = styled.with_own_toc_changes(&r, review.author, false);
+        if shows(&first) {
+            return Some(first);
+        }
+        let r = region(&first)?;
+        let new = first.toc_entry_paragraphs(&r, &switches, &entries, style.as_deref());
+        first.with_toc_result_recorded(&r, new, review)
+    }
+
+    /// This tree with the pending changes `author` made to the result of `r`
+    /// accepted or taken back.
+    fn with_own_toc_changes(&self, r: &TocRegion, author: &str, accept: bool) -> Self {
+        let from = match self.blocks.get(r.first as usize) {
+            Some(Block::Paragraph(p)) => p.fields.get(r.field_index).map_or(0, |f| f.start),
+            _ => return self.clone(),
+        };
+        let inside = |b: u32, slot: RevisionSlot, rev: &Revision| match slot {
+            RevisionSlot::Text(_) => {
+                (b > r.first || rev.start >= from) && (b < r.last || rev.end <= r.tail_end)
+            }
+            RevisionSlot::Mark(_) => b < r.last,
+            RevisionSlot::Props => b < r.last || !r.tail_kept,
+            _ => false,
+        };
+        let picked: HashSet<_> = self
+            .revision_entries()
+            .into_iter()
+            .filter(|e| e.at.story.is_body() && e.revision.author == author)
+            .filter(|e| match e.at.path.steps.as_slice() {
+                [PathStep::Block(b)] => {
+                    (r.first..=r.last).contains(b) && inside(*b, e.at.slot, &e.revision)
+                }
+                _ => false,
+            })
+            .map(|e| e.at)
+            .collect();
+        match picked.is_empty() {
+            true => self.clone(),
+            false => self.resolve_revisions(accept, &RevisionPick::Only(picked)),
+        }
+    }
+
+    /// This tree with `new` in the place of the result of `r`, recorded.
+    fn with_toc_result_recorded(
+        &self,
+        r: &TocRegion,
+        new: Vec<Paragraph>,
+        review: ReviewStamp<'_>,
+    ) -> Option<Self> {
+        let mark = |kind| mark_change(kind, review.author, review.date);
+        let mut new: Vec<Paragraph> = new
+            .into_iter()
+            .filter_map(|p| {
+                let p = stamp_inserted(&Block::Paragraph(p), review.author, review.date);
+                Some(Paragraph {
+                    mark_revisions: vec![mark(RevisionKind::Insert)],
+                    ..p.as_paragraph()?.clone()
+                })
+            })
+            .collect();
+        let entry = new.first()?.clone();
+        let owner = r.result_last();
+        let shares = self.toc_shares_its_last_mark(r);
+        let paragraph = |b: u32| self.blocks.get(b as usize).and_then(Block::as_paragraph);
+        let (first, was) = (paragraph(r.first)?, paragraph(owner)?);
+        let start = first.fields.get(r.field_index)?.start;
+        let mut doc = self.clone();
+        for b in r.first..=owner {
+            doc = doc.with_paragraph(&BlockPath::top(b), |p| {
+                let from = if b == r.first { start } else { 0 };
+                let to = match b == r.last {
+                    true => r.tail_end,
+                    false => p.text.len() as u32,
+                };
+                tracked_delete_span(p, from, to, review.author, review.date);
+                let dead = |m: &Revision| m.kind == RevisionKind::Delete;
+                if (b < owner || !shares) && !p.mark_revisions.iter().any(dead) {
+                    p.mark_revisions.push(mark(RevisionKind::Delete));
+                }
+            })?;
+        }
+        if shares {
+            let last = new.last_mut()?;
+            last.keep_attachments_of(was);
+            last.settle_props_change(was, Some(review));
+        }
+        if start > 0 {
+            /* The text in front of the field stays, in the look of the first
+            entry behind it. */
+            let led = |p: &mut Paragraph| {
+                *p = with_paragraph_format_of(p.clone(), &entry);
+                p.keep_attachments_of(first);
+                p.settle_props_change(first, Some(review));
+            };
+            if !shares || owner > r.first {
+                doc = doc.with_paragraph(&BlockPath::top(r.first), led)?;
+            } else if new.len() > 1 {
+                led(&mut new[0]);
+            }
+        }
+        if shares {
+            return doc.with_shared_entry(r, new, mark(RevisionKind::Insert));
+        }
+        let count = new.len() as u32;
+        doc.insert_paragraphs(owner + 1, new);
+        doc.remap_block_splice(&[], owner + 1, 0, count);
+        Some(doc)
+    }
+
+    /// `new` in front of the struck last entry of `r` in the paragraph it
+    /// shares ([`Self::toc_shares_its_last_mark`]): the last new one in that
+    /// paragraph, the others in front of it in their own. Text behind the
+    /// field gets a paragraph for itself, parted by the mark `inserted`.
+    fn with_shared_entry(
+        mut self,
+        r: &TocRegion,
+        mut new: Vec<Paragraph>,
+        inserted: Revision,
+    ) -> Option<Self> {
+        let owner = r.result_last();
+        let mut p = self.blocks.get(owner as usize)?.as_paragraph()?.clone();
+        let ends = |p: &Paragraph, span| p.fields.iter().position(|f| f.span == Some(span));
+        let (one, ends_here) = (owner == r.first, owner == r.last);
+        let from = match one {
+            true => p.fields.get(r.field_index)?.start,
+            false => 0,
+        };
+        let tail = match ends_here {
+            true => Some(region_tail_index(&p, one.then_some(from))?),
+            false => None,
+        };
+        let tail = tail.map(|i| p.fields.remove(i));
+        let head = match one {
+            true => Some(ends(&p, FieldSpan::Head)?),
+            false => None,
+        };
+        let head = head.map(|i| p.fields.remove(i));
+        let mut behind = None;
+        if r.tail_kept && ends_here {
+            let (left, mut right) = p.split_at(r.tail_end);
+            p = left;
+            p.mark_revisions = vec![inserted];
+            right.bookmarks = std::mem::take(&mut p.bookmarks);
+            behind = Some(right);
+        }
+        let last = new.pop()?;
+        let alone = new.is_empty();
+        let (lead, rest) = match one {
+            true => p.split_at(from),
+            false => (Paragraph::default(), p),
+        };
+        let shared = match new.first_mut().filter(|_| one) {
+            _ if alone => lead.concat(&last).concat(&rest),
+            Some(entry) => {
+                *entry = with_paragraph_format_of(lead.concat(entry), entry);
+                last.concat(&rest)
+            }
+            None => last.concat(&rest),
+        };
+        let mut shared = with_paragraph_format_of(shared, &last);
+        if !alone || from == 0 {
+            shared.keep_source_of(&rest, true);
+        }
+        let ends_at = shared.text.len() as u32;
+        let (others, joined) = (new.len() as u32, last.text.len() as u32);
+        new.push(shared);
+        if let Some(head) = head {
+            let end = new[0].text.len() as u32;
+            new[0].fields.push(Field { end, ..head });
+        }
+        let parted = behind.is_some();
+        new.extend(behind);
+        if let Some(tail) = tail {
+            let end = if parted { 0 } else { ends_at };
+            new.last_mut()?.fields.push(Field {
+                start: 0,
+                end,
+                ..tail
+            });
+        }
+        for p in &mut new {
+            crate::sort::by_key(&mut p.fields, |f| (f.start, f.span.is_none()));
+            p.dirty = true;
+        }
+        self.blocks.remove(owner as usize);
+        self.insert_paragraphs(owner, new);
+        /* The anchors go where their text went. */
+        if one && !alone {
+            self.remap_paragraph_split(&BlockPath::top(owner), from);
+            self.remap_block_splice(&[], owner + 1, 0, others - 1);
+        } else {
+            self.remap_block_splice(&[], owner, 0, others);
+        }
+        let shared = BlockPath::top(owner + others);
+        self.remap_text_edit(&shared, if alone { from } else { 0 }, 0, joined);
+        if parted {
+            self.remap_paragraph_split(&shared, ends_at);
+        }
+        Some(self)
+    }
+
+    fn insert_paragraphs(&mut self, at: u32, new: Vec<Paragraph>) {
+        for (k, p) in new.into_iter().enumerate() {
+            self.blocks.insert(at as usize + k, Block::Paragraph(p));
+        }
+    }
+
+    /// A table of contents nothing is left of goes whole: a field nobody sees
+    /// would come back with the next update. `before` is the tree in front of
+    /// the change; `goes` is asked about its region.
+    pub(crate) fn drop_emptied_tocs(&mut self, before: &Self, goes: impl Fn(&TocRegion) -> bool) {
+        if !self.has_toc() {
+            return;
+        }
+        let (was, now) = (before.toc_regions(), self.toc_regions());
+        if was.len() != now.len() {
+            return;
+        }
+        let emptied: Vec<&TocRegion> = was
+            .iter()
+            .zip(&now)
+            .filter(|(w, n)| n.closed && self.is_empty_toc(n) && !before.is_empty_toc(w) && goes(w))
+            .map(|(_, n)| n)
+            .collect();
+        for r in emptied {
+            for b in [r.first, r.last] {
+                let next = self.with_paragraph(&BlockPath::top(b), |p| {
+                    p.fields.retain(Field::is_local);
+                });
+                if let Some(next) = next {
+                    *self = next;
+                }
+            }
+        }
+    }
+
+    fn is_empty_toc(&self, r: &TocRegion) -> bool {
+        (r.first..=r.last).all(|b| match self.blocks.get(b as usize) {
+            Some(Block::Paragraph(p)) => {
+                let head = p.fields.get(r.field_index).filter(|_| b == r.first);
+                let to = match b == r.last {
+                    true => r.tail_end,
+                    false => p.text.len() as u32,
+                };
+                to <= head.map_or(0, |f| f.start)
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether the table of contents of `r` was put in with review mode on:
+    /// the mark at one of its ends is inserted too.
+    pub(crate) fn toc_is_inserted(&self, r: &TocRegion) -> bool {
+        let inserted = |b: u32| match self.blocks.get(b as usize) {
+            Some(Block::Paragraph(p)) => {
+                let kinds = |m: &Revision| m.kind == RevisionKind::Insert;
+                p.mark_revisions.iter().any(kinds)
+            }
+            _ => false,
+        };
+        inserted(r.last) || r.first.checked_sub(1).is_some_and(inserted)
+    }
+}

@@ -16,7 +16,8 @@ export const SortButton: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const tools = createTableTools(cmd, state);
-    const gate = protectionGate(state, 'sortTable', 'sortParagraphs');
+    const rowsGate = protectionGate(state, 'sortTable');
+    const linesGate = protectionGate(state, 'sortParagraphs');
     const [target, setTarget] = createSignal<SortTarget>();
 
     const overSeveral = () => {
@@ -26,10 +27,15 @@ export const SortButton: Component = () => {
             JSON.stringify(s.start.path) !== JSON.stringify(s.end.path)
         );
     };
+    /** Why it is closed. A change of rows is recorded under review, one of
+     *  paragraphs is not yet (issue #1095). */
     const why = () => {
         if (state.selection() === undefined) return undefined;
+        const rows = state.selectionKind()?.kind === 'TABLE_CELLS' || !overSeveral();
+        const refusal = (rows ? rowsGate : linesGate).refusal();
+        if (refusal) return refusal.title;
         if (!tools.inTable() && !overSeveral()) return 'Sort: select the paragraphs to sort first';
-        return untrackedReason(state);
+        return rows ? undefined : untrackedReason(state);
     };
     const open = async () => {
         const cells = state.selectionKind()?.kind === 'TABLE_CELLS';
@@ -48,8 +54,8 @@ export const SortButton: Component = () => {
                 class="nge-btn nge-btn--icon"
                 type="button"
                 aria-label="Sort"
-                title={gate.title(why() ?? 'Sort the selected paragraphs or the rows of the table')}
-                disabled={state.selection() === undefined || gate.locked() || why() !== undefined}
+                title={why() ?? 'Sort the selected paragraphs or the rows of the table'}
+                disabled={state.selection() === undefined || why() !== undefined}
                 onClick={() => void open()}
             >
                 <Icon name="sort" />

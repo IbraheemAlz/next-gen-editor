@@ -83,6 +83,19 @@ pub struct TocRegion {
     pub tail_kept: bool,
 }
 
+impl TocRegion {
+    /// Whether the field ends at the start of a paragraph BEHIND its result,
+    /// so that the result ends with a paragraph mark, as Word writes it.
+    pub(crate) fn ends_behind(&self) -> bool {
+        self.tail_kept && self.tail_end == 0 && self.last > self.first
+    }
+
+    /// The paragraph with the last entry.
+    pub(crate) fn result_last(&self) -> u32 {
+        self.last - u32::from(self.ends_behind())
+    }
+}
+
 /// One heading (or caption) a TOC collects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocHeading {
@@ -461,7 +474,7 @@ impl DocumentTree {
                     None => return,
                 },
             };
-            let shown = hidden.visible(p);
+            let shown = hidden.visible(p).without_deleted(p);
             let from = shown.to_visible(p.snap_offset(from));
             let text = entry_text_of(p, &shown, from);
             if text.is_empty() {
@@ -517,10 +530,16 @@ impl DocumentTree {
         if regions.is_empty() {
             return (self.clone(), false);
         }
-        /* 1. `\h` TOCs link to `_Toc*` bookmarks: stamp one on every
+        self.regenerated(&regions, page_of)
+    }
+
+    /// Every heading the TOCs `regions` link to has its bookmark; whether one
+    /// was missing.
+    pub(crate) fn with_toc_bookmarks(&self, regions: &[TocRegion]) -> (DocumentTree, bool) {
+        /* `\h` TOCs link to `_Toc*` bookmarks: stamp one on every
         collected heading that lacks it. Deterministic names so a second
-        regeneration is a no-op. Issue #697 — only for the TOCs step 2
-        regenerates (an open region is never rebuilt, so stamping its
+        regeneration is a no-op. Issue #697 — only for the TOCs that are
+        regenerated (an open region is never rebuilt, so stamping its
         headings would only dirty them), and a name is new only when no
         paragraph ANYWHERE holds it (cells, headers, footers, notes, text
         boxes — a duplicate name in the saved file otherwise). */
@@ -554,56 +573,71 @@ impl DocumentTree {
                 }
             }
         }
-        /* 2. Replace each region's result (last first, so earlier indices
+        (doc, changed)
+    }
+
+    /// What a TOC with `sw` lists now.
+    pub(crate) fn toc_entries(
+        &self,
+        sw: &TocSwitches,
+        page_of: &dyn Fn(usize) -> Option<String>,
+    ) -> Vec<TocEntry> {
+        self.toc_headings(sw)
+            .into_iter()
+            .map(|h| TocEntry {
+                level: h.level,
+                page: if sw.shows_page_number(h.level) {
+                    page_of(h.content_ordinal)
+                } else {
+                    None
+                },
+                anchor: if sw.hyperlinks { h.bookmark } else { None },
+                text: h.text,
+                number: h.number,
+                rtl: h.rtl,
+            })
+            .collect()
+    }
+
+    /// This tree with the style of the entries of a table of figures, and its
+    /// id; a table of contents has one per level.
+    pub(crate) fn with_toc_style(&self, sw: &TocSwitches) -> (DocumentTree, Option<String>) {
+        match &sw.captions {
+            Some(_) => {
+                let (styled, id) = self.with_style_for("TableofFigures");
+                (styled, Some(id))
+            }
+            None => (self.clone(), None),
+        }
+    }
+
+    /// [`Self::regenerate_tocs`] for `regions` of this tree.
+    pub(crate) fn regenerated(
+        &self,
+        regions: &[TocRegion],
+        page_of: &dyn Fn(usize) -> Option<String>,
+    ) -> (DocumentTree, bool) {
+        let (mut doc, mut changed) = self.with_toc_bookmarks(regions);
+        /* Replace each region's result (last first, so earlier indices
         hold). */
         for r in regions.iter().rev().filter(|r| r.closed) {
             let sw = TocSwitches::from_instruction(&crate::FieldInstruction::parse(&r.instruction));
-            let entries: Vec<TocEntry> = doc
-                .toc_headings(&sw)
-                .into_iter()
-                .map(|h| TocEntry {
-                    level: h.level,
-                    page: if sw.shows_page_number(h.level) {
-                        page_of(h.content_ordinal)
-                    } else {
-                        None
-                    },
-                    anchor: if sw.hyperlinks { h.bookmark } else { None },
-                    text: h.text,
-                    number: h.number,
-                    rtl: h.rtl,
-                })
-                .collect();
+            let entries = doc.toc_entries(&sw, page_of);
             /* Text after the `end` in its paragraph becomes a paragraph of
             its own first (the result then ends with a paragraph mark, as
             Word writes it), so the replacement below never glues it to an
             entry. The content ordinal does not move. */
             let mut r = r.clone();
-            let split = r.tail_kept && r.tail_end > 0;
-            if split && let Some((next, head_at)) = doc.split_off_toc_tail(&r) {
-                doc = next;
-                r.last += 1;
-                r.tail_end = 0;
-                r.field_index = head_at;
+            let shares = doc.toc_shares_its_last_mark(&r);
+            let split = r.tail_kept && !r.ends_behind();
+            if split && let Some((next, parted)) = doc.split_off_toc_tail(&r) {
+                (doc, r) = (next, parted);
             }
-            /* The result's last paragraph: the one before a kept Tail
-            paragraph, else the Tail paragraph itself. */
-            let result_last = if r.tail_kept { r.last - 1 } else { r.last };
-            let (styled, style) = match &sw.captions {
-                Some(_) => {
-                    let (styled, id) = doc.with_style_for("TableofFigures");
-                    (styled, Some(id))
-                }
-                None => (doc.clone(), None),
-            };
+            let result_last = r.result_last();
+            let (styled, style) = doc.with_toc_style(&sw);
             let mut fresh =
-                styled.toc_result_paragraphs(&r, &sw, &entries, result_last, style.as_deref());
-            let old: Vec<&Paragraph> = (r.first..=result_last)
-                .filter_map(|b| match doc.blocks.get(b as usize) {
-                    Some(Block::Paragraph(p)) => Some(p),
-                    _ => None,
-                })
-                .collect();
+                styled.toc_result_paragraphs(&r, &sw, &entries, shares, style.as_deref());
+            let old = doc.paragraphs_between(r.first, result_last);
             if !split && same_result(&old, &fresh) {
                 continue;
             }
@@ -634,16 +668,53 @@ impl DocumentTree {
         (doc, changed)
     }
 
+    /// The top-level paragraphs among blocks `first..=last`.
+    pub(crate) fn paragraphs_between(&self, first: u32, last: u32) -> Vec<&Paragraph> {
+        (first..=last)
+            .filter_map(|b| match self.blocks.get(b as usize) {
+                Some(Block::Paragraph(p)) => Some(p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether region `r` shows `entries` already.
+    pub(crate) fn toc_shows(
+        &self,
+        r: &TocRegion,
+        sw: &TocSwitches,
+        entries: &[TocEntry],
+        style: Option<&str>,
+    ) -> bool {
+        let parted = match r.tail_kept && !r.ends_behind() {
+            true => self.split_off_toc_tail(r),
+            false => None,
+        };
+        let (doc, r) = match &parted {
+            Some((doc, r)) => (doc, r),
+            None => (self, r),
+        };
+        let fresh = doc.toc_result_paragraphs(r, sw, entries, true, style);
+        same_result(&doc.paragraphs_between(r.first, r.result_last()), &fresh)
+    }
+
+    /// Whether the paragraph with the last entry of `r` is the document's too:
+    /// the field ends inside it, or a section does with it. Such a paragraph
+    /// stays when the entries change.
+    pub(crate) fn toc_shares_its_last_mark(&self, r: &TocRegion) -> bool {
+        let last = self.blocks.get(r.result_last() as usize);
+        !r.ends_behind() || matches!(last, Some(Block::Paragraph(p)) if p.section_end.is_some())
+    }
+
     /// Issue #696 — split region `r`'s Tail paragraph at the field `end`
     /// (`r.tail_end > 0`, text after it): the left half keeps the result's
     /// tail (and the Head when the region is one paragraph), the right
     /// half — the paragraph's original mark, style and properties, every
     /// overlay past the end — becomes a paragraph of its own carrying the
     /// Tail at its start and the paragraph's bookmarks (the heading's
-    /// `_Toc*` target lives there). Returns the tree and the Head's index
-    /// in the first paragraph's (re-sorted) overlays; `None` when the
-    /// block is no paragraph.
-    fn split_off_toc_tail(&self, r: &TocRegion) -> Option<(DocumentTree, usize)> {
+    /// `_Toc*` target lives there). Returns the tree and the region in it;
+    /// `None` when the block is no paragraph.
+    fn split_off_toc_tail(&self, r: &TocRegion) -> Option<(DocumentTree, TocRegion)> {
         let Some(Block::Paragraph(p)) = self.blocks.get(r.last as usize) else {
             return None;
         };
@@ -690,7 +761,13 @@ impl DocumentTree {
         blocks.insert(r.last as usize + 1, Block::Paragraph(right));
         doc.blocks = blocks;
         doc.remap_paragraph_split(&crate::BlockPath::top(r.last), r.tail_end);
-        Some((doc, head_at))
+        let parted = TocRegion {
+            last: r.last + 1,
+            tail_end: 0,
+            field_index: head_at,
+            ..r.clone()
+        };
+        Some((doc, parted))
     }
 
     /// Every bookmark name a paragraph anywhere holds — the body at every
@@ -720,13 +797,13 @@ impl DocumentTree {
     /// and the old result's last mark (a section break, a trailing block
     /// envelope; for a result ending inside its paragraph, the paragraph
     /// mark after the `end`) ends the last entry. Bookmarks the old result
-    /// held move to its start.
+    /// held move to its start. `shares`: [`Self::toc_shares_its_last_mark`].
     fn toc_result_paragraphs(
         &self,
         r: &TocRegion,
         sw: &TocSwitches,
         entries: &[TocEntry],
-        result_last: u32,
+        shares: bool,
         style: Option<&str>,
     ) -> Vec<Paragraph> {
         let para = |b: u32| match self.blocks.get(b as usize) {
@@ -734,7 +811,8 @@ impl DocumentTree {
             _ => self.new_paragraph(),
         };
         /* The old result, the region's own field ends taken out. */
-        let mut old: Vec<Paragraph> = (r.first..=result_last).map(para).collect();
+        let mut old: Vec<Paragraph> = (r.first..=r.result_last()).map(para).collect();
+        let (was_first, was_last) = (old[0].clone(), old[old.len() - 1].clone());
         let head = old[0]
             .fields
             .get(r.field_index)
@@ -777,21 +855,7 @@ impl DocumentTree {
         old[last] = inner;
         let (moved_bookmarks, moved_markers) = result_bookmarks(&old);
 
-        let tab_pos = self.section_for_block(r.first).column_width_pt();
-        let mut paras: Vec<Paragraph> = if entries.is_empty() {
-            let mut p = self.new_paragraph();
-            p.text = match sw.captions {
-                Some(_) => NO_FIGURES_TEXT.to_string(),
-                None => NO_ENTRIES_TEXT.to_string(),
-            };
-            p.dirty = true;
-            vec![p]
-        } else {
-            entries
-                .iter()
-                .map(|e| self.toc_entry_paragraph(e, sw, tab_pos, style))
-                .collect()
-        };
+        let mut paras = self.toc_entry_paragraphs(r, sw, entries, style);
         /* The first paragraph: the kept prefix, then the first entry. */
         let prefix_len = prefix.text.len() as u32;
         let mut p0 = with_paragraph_format_of(prefix.concat(&paras[0]), &paras[0]);
@@ -841,10 +905,46 @@ impl DocumentTree {
             });
         }
         paras[n - 1] = pl;
+        /* Issue #1095 — a paragraph with text of the document in it is still
+        the one it was: its mark, and what the file calls it. */
+        if prefix_len > 0 {
+            paras[0].keep_attachments_of(&was_first);
+        }
+        if shares && (n > 1 || prefix_len == 0) {
+            let last = &mut paras[n - 1];
+            last.keep_attachments_of(&was_last);
+            let named = old.len() == 1 && prefix_len > 0;
+            last.keep_source_of(&was_last, !named);
+        }
         for p in paras.iter_mut() {
             crate::sort::by_key(&mut p.fields, |f| (f.start, f.span.is_none()));
         }
         paras
+    }
+
+    /// What the field of region `r` shows, one paragraph per entry; Word's
+    /// placeholder when there is none.
+    pub(crate) fn toc_entry_paragraphs(
+        &self,
+        r: &TocRegion,
+        sw: &TocSwitches,
+        entries: &[TocEntry],
+        style: Option<&str>,
+    ) -> Vec<Paragraph> {
+        let tab_pos = self.section_for_block(r.first).column_width_pt();
+        if entries.is_empty() {
+            let mut p = self.new_paragraph();
+            p.text = match sw.captions {
+                Some(_) => NO_FIGURES_TEXT.to_string(),
+                None => NO_ENTRIES_TEXT.to_string(),
+            };
+            p.dirty = true;
+            return vec![p];
+        }
+        entries
+            .iter()
+            .map(|e| self.toc_entry_paragraph(e, sw, tab_pos, style))
+            .collect()
     }
 
     /// One entry paragraph, in `style` or the level's `TOC N`.
@@ -1019,11 +1119,16 @@ impl DocumentTree {
             return self.clone();
         };
         /* Rejecting takes a mark away with each paragraph: its own, or the
-        one in front of it when nothing it could join follows. */
-        let joins = matches!(
-            self.blocks.get(r.last as usize + 1),
-            Some(Block::Paragraph(_))
-        );
+        one in front of it when nothing it could join follows. One that ends a
+        section was there before and stays (issue #1216). */
+        let before = first
+            .checked_sub(1)
+            .and_then(|b| self.blocks.get(b as usize)?.as_paragraph());
+        let joins = before.is_some_and(|p| p.section_end.is_some())
+            || matches!(
+                self.blocks.get(r.last as usize + 1),
+                Some(Block::Paragraph(_))
+            );
         let mut doc = self.clone();
         for b in r.first..=r.last {
             let mark = joins || b < r.last;
@@ -1033,15 +1138,21 @@ impl DocumentTree {
                 })
                 .unwrap_or(doc);
         }
-        if (split || !joins)
-            && let Some(before) = first.checked_sub(1)
-        {
-            doc = doc
-                .with_paragraph(&BlockPath::top(before), |p| {
-                    let kind = RevisionKind::Insert;
-                    p.mark_revisions = vec![mark_change(kind, review.author, review.date)];
-                })
+        let end = BlockPath::top(r.last);
+        let Some(before) = first.checked_sub(1).map(BlockPath::top) else {
+            return doc;
+        };
+        if joins && split {
+            let new = mark_change(RevisionKind::Insert, review.author, review.date);
+            return doc
+                .with_paragraph(&before, |p| p.mark_revisions = vec![new.clone()])
                 .unwrap_or(doc);
+        }
+        if !joins && let Some(mut last) = doc.paragraph_at_path(&end).cloned() {
+            doc = doc
+                .with_paragraph(&before, |p| last.take_over_mark(p, review))
+                .unwrap_or(doc);
+            doc = doc.with_paragraph(&end, |p| *p = last).unwrap_or(doc);
         }
         doc
     }
@@ -1075,7 +1186,7 @@ fn record_inserted(p: &mut Paragraph, author: &str, date: &str, mark: bool) {
 }
 
 /// Who inserted a whole TOC result in review mode, and when.
-fn inserted_by(result: &[&Paragraph]) -> Option<(String, String)> {
+pub(crate) fn inserted_by(result: &[&Paragraph]) -> Option<(String, String)> {
     let mut by = None;
     for p in result {
         let whole = p.revisions.iter().find(|r| {
@@ -1089,7 +1200,7 @@ fn inserted_by(result: &[&Paragraph]) -> Option<(String, String)> {
 /// Index of the Tail overlay ending a region in `p`: the one with the
 /// furthest `end` (at or after `head_start` when the Head shares the
 /// paragraph).
-fn region_tail_index(p: &Paragraph, head_start: Option<u32>) -> Option<usize> {
+pub(crate) fn region_tail_index(p: &Paragraph, head_start: Option<u32>) -> Option<usize> {
     p.fields
         .iter()
         .enumerate()
@@ -1110,7 +1221,7 @@ fn head_index_after(head: usize, removed: usize) -> usize {
 
 /// `p` with `fmt`'s paragraph formatting — what a fresh TOC entry keeps
 /// when a kept piece is merged into it (`concat` keeps the head's).
-fn with_paragraph_format_of(mut p: Paragraph, fmt: &Paragraph) -> Paragraph {
+pub(crate) fn with_paragraph_format_of(mut p: Paragraph, fmt: &Paragraph) -> Paragraph {
     p.props = fmt.props.clone();
     p.style_id = fmt.style_id.clone();
     p.direct_overrides = fmt.direct_overrides.clone();

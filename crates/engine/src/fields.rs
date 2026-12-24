@@ -42,9 +42,10 @@ use crate::Vector;
 use crate::captions::sequence_name;
 use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
+use crate::tracked_fields::NewResult;
 use crate::{
     Block, BlockPath, DateCalendar, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph,
-    PathStep, SourceMarkup, StoryRef, TextEdit,
+    PathStep, ReviewStamp, StoryRef, TextEdit,
 };
 
 /* ================================================================
@@ -915,21 +916,20 @@ impl Paragraph {
 
     /// Index of the field a caret at `off` addresses: strictly inside
     /// wins, then the field ending exactly at `off` (caret just after
-    /// it), then the field starting at `off`.
+    /// it), then the field starting at `off`. One that is deleted in review
+    /// mode is no field any more (issue #1095).
     pub fn field_index_at(&self, off: u32) -> Option<usize> {
-        self.fields
-            .iter()
-            .position(|f| f.is_local() && f.start < off && off < f.end)
-            .or_else(|| {
-                self.fields
-                    .iter()
-                    .position(|f| f.is_local() && f.end == off && f.start < f.end)
+        let at = |is_there: &dyn Fn(&Field) -> bool| {
+            self.fields.iter().position(|f| {
+                f.is_local()
+                    && f.start < f.end
+                    && is_there(f)
+                    && !self.live_ranges(f.start, f.end).is_empty()
             })
-            .or_else(|| {
-                self.fields
-                    .iter()
-                    .position(|f| f.is_local() && f.start == off && f.start < f.end)
-            })
+        };
+        at(&|f| f.start < off && off < f.end)
+            .or_else(|| at(&|f| f.end == off))
+            .or_else(|| at(&|f| f.start == off))
             /* Issue #81 — a caret anywhere in a TOC's first paragraph
             addresses the TOC (Update TOC / edit switches). */
             .or_else(|| {
@@ -1235,6 +1235,7 @@ impl DocumentTree {
                     paragraph: para,
                 })
             },
+            NewResult::Unasked,
             &mut body_edits,
         );
         if let Some(body) = body {
@@ -1262,6 +1263,7 @@ impl DocumentTree {
                         paragraph: para,
                     })
                 },
+                NewResult::Unasked,
                 &mut Vec::new(),
             );
             if let Some(changed) = changed {
@@ -1285,6 +1287,7 @@ impl DocumentTree {
                         paragraph: para,
                     })
                 },
+                NewResult::Unasked,
                 &mut Vec::new(),
             );
             if let Some(changed) = changed {
@@ -1297,9 +1300,11 @@ impl DocumentTree {
     /// Issue #866 — the results `value` gives to the local fields of every
     /// story, notes and text boxes included; `None` when each field already
     /// shows its own. The fields that refer to each other (`SEQ`, `REF`)
-    /// update through it: a reference stands in a footnote as well.
+    /// update through it: a reference stands in a footnote as well. Recorded
+    /// with `review` (issue #1095).
     pub(crate) fn with_field_results(
         &self,
+        review: Option<ReviewStamp<'_>>,
         mut value: impl FnMut(StoryField<'_>) -> Option<String>,
     ) -> Option<DocumentTree> {
         let mut out: Option<DocumentTree> = None;
@@ -1334,6 +1339,7 @@ impl DocumentTree {
                         field,
                     })
                 },
+                NewResult::asked(review),
                 &mut edits,
             ) else {
                 continue;
@@ -1373,10 +1379,11 @@ impl DocumentTree {
 fn restamp_blocks(
     blocks: &Vector<Block>,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
+    how: NewResult<'_>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<Vector<Block>> {
     let mut steps = Vec::new();
-    restamp_block_list(blocks.iter(), &mut steps, 0, resolve, edits)
+    restamp_block_list(blocks.iter(), &mut steps, 0, resolve, how, edits)
         .map(|v| v.into_iter().collect())
 }
 
@@ -1386,6 +1393,7 @@ fn restamp_block_list<'a>(
     steps: &mut Vec<PathStep>,
     depth: u32,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
+    how: NewResult<'_>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<Vec<Block>> {
     let blocks: Vec<&Block> = blocks.collect();
@@ -1397,10 +1405,10 @@ fn restamp_block_list<'a>(
                 let path = BlockPath {
                     steps: steps.clone(),
                 };
-                restamp_paragraph(p, &path, resolve, edits).map(Block::Paragraph)
+                restamp_paragraph(p, &path, resolve, how, edits).map(Block::Paragraph)
             }
             Block::Table(t) if depth < crate::MAX_TABLE_NESTING => {
-                restamp_table(t, steps, depth, resolve, edits).map(Block::Table)
+                restamp_table(t, steps, depth, resolve, how, edits).map(Block::Table)
             }
             Block::Table(_) => None,
         };
@@ -1420,6 +1428,7 @@ fn restamp_table(
     steps: &mut Vec<PathStep>,
     depth: u32,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
+    how: NewResult<'_>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<crate::Table> {
     let mut table: Option<crate::Table> = None;
@@ -1429,7 +1438,8 @@ fn restamp_table(
                 row: ri as u32,
                 col: ci as u32,
             });
-            let changed = restamp_block_list(cell.blocks.iter(), steps, depth + 1, resolve, edits);
+            let changed =
+                restamp_block_list(cell.blocks.iter(), steps, depth + 1, resolve, how, edits);
             steps.pop();
             if let Some(blocks) = changed {
                 table.get_or_insert_with(|| t.clone()).rows[ri].cells[ci].blocks = blocks;
@@ -1468,6 +1478,7 @@ fn restamp_paragraph(
     p: &Paragraph,
     path: &BlockPath,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
+    how: NewResult<'_>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<Paragraph> {
     if p.fields.is_empty() {
@@ -1481,8 +1492,11 @@ fn restamp_paragraph(
         if f.start >= f.end || !f.is_local() {
             continue;
         }
+        let Some(shown) = how.shown(p, f) else {
+            continue;
+        };
         if let Some(v) = resolve(path, i, f, p)
-            && p.text.get(f.start as usize..f.end as usize) != Some(v.as_str())
+            && shown != v
         {
             subs.push((f.start, f.end, v));
         }
@@ -1497,36 +1511,21 @@ fn restamp_paragraph(
     let keep = field_splice_order(subs);
     let outers: Vec<(u32, u32)> = keep.iter().map(|(s, e, _)| (*s, *e)).collect();
     let mut para = p.clone();
-    para.fields = p
-        .fields
-        .iter()
-        .filter(|f| {
+    if !matches!(how, NewResult::Recorded(_)) {
+        para.fields.retain(|f| {
             !(f.is_local()
                 && outers
                     .iter()
                     .any(|&(s, e)| s <= f.start && f.end <= e && (s, e) != (f.start, f.end)))
-        })
-        .cloned()
-        .collect();
+        });
+    }
     for (start, end, v) in keep {
-        /* Issues #250 / #252 — `with_spliced_range` is the layout-clone
-        primitive and leaves the source markup alone; this splice is a
-        MODEL edit, so the markup and (via `edits`) the comment anchors
-        follow the same snapped replacement. Issue #697 — ONE snapped
-        range feeds all three. */
-        let old_len = para.text.len() as u32;
+        /* Issues #250 / #252 / #697 — the text, the source markup and (via
+        `edits`) the comment anchors follow ONE snapped replacement. */
         let s = para.snap_offset(start);
         let e = para.snap_offset(end).max(s);
-        para = para.with_spliced_range(s, e, &v);
-        SourceMarkup::note_replace(&mut para.source_markup, old_len, s, e, v.len() as u32);
-        edits.push((
-            path.clone(),
-            TextEdit {
-                at: s,
-                removed: e - s,
-                inserted: v.len() as u32,
-            },
-        ));
+        let done = how.put(&mut para, s, e, &v);
+        edits.extend(done.into_iter().map(|edit| (path.clone(), edit)));
     }
     para.dirty = true;
     para.source_xml = None;

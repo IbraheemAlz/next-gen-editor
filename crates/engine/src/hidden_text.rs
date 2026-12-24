@@ -135,6 +135,26 @@ impl<'p> VisibleText<'p> {
         }
     }
 
+    /// This text of `p` without what is tracked as deleted either: what a
+    /// field that repeats it shows (issue #1095).
+    pub(crate) fn without_deleted(self, p: &'p Paragraph) -> Self {
+        let end = p.text.len() as u32;
+        let shown = visible_pieces(self.hidden(), 0, end);
+        let live = p.live_ranges(0, end);
+        if live == [(0, end)] || end == 0 {
+            return self;
+        }
+        let kept: Vec<(u32, u32)> = shown
+            .iter()
+            .flat_map(|&(a, b)| {
+                live.iter()
+                    .map(move |&(c, d)| (a.max(c), b.min(d)))
+                    .filter(|(s, e)| s < e)
+            })
+            .collect();
+        VisibleText::new(&p.text, crate::tracked::subtract(&[(0, end)], &kept))
+    }
+
     /// The hidden byte ranges of the stored text.
     pub fn hidden(&self) -> &[(u32, u32)] {
         self.hidden.ranges()

@@ -11,7 +11,9 @@ export function locationLabel(rev: RevisionSnapshot): string {
     if (depth > 0) {
         parts.push(depth === 1 ? 'table' : `table depth ${depth}`);
     }
-    parts.push(rev.row !== undefined ? `row ${rev.row + 1}` : `${rev.start}–${rev.end}`);
+    if (rev.row !== undefined) parts.push(`row ${rev.row + 1}`);
+    /* Issue #660 — a whole table has no bytes. */
+    else if (rev.formatted === undefined) parts.push(`${rev.start}–${rev.end}`);
     return parts.join(' · ');
 }
 
@@ -36,9 +38,11 @@ export function storyLabel(rev: RevisionSnapshot): string | undefined {
  *  #372: a mark formatting change as a formatted mark; issue #365: a
  *  table-row revision as a row insertion / deletion; issue #382: a
  *  paragraph-property change as a formatted paragraph; issue #967: a
- *  section-property change as a formatted section). */
+ *  section-property change as a formatted section; issue #660: a table's, a
+ *  row's or a cell's as a formatted table). */
 export function kindLabel(rev: RevisionSnapshot): string {
     if (rev.formatted === 'section') return 'Section formatted';
+    if (rev.formatted === 'table') return 'Table formatted';
     if (rev.para_props) {
         return 'Paragraph formatted';
     }

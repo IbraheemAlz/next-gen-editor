@@ -2340,8 +2340,9 @@ struct RevisionOut {
     /// addressed by the empty range `start == end == text length`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     mark: bool,
-    /// Issue #365 — a tracked table-ROW insertion / deletion: the row's
-    /// index in the top-level table at `block` (`start == end == 0`).
+    /// Issue #365 — a tracked table-ROW insertion / deletion, or (issue #660,
+    /// `formatted`) the row that was set another way: its index in the table
+    /// (`start == end == 0`).
     #[serde(skip_serializing_if = "Option::is_none")]
     row: Option<u32>,
     /// Issue #382 — a tracked PARAGRAPH-PROPERTY change (`<w:pPrChange>`,
@@ -2350,8 +2351,9 @@ struct RevisionOut {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     para_props: bool,
     /// What a `format` change is about when that is neither text nor a
-    /// paragraph: `section` (issue #967; `path` = its last block). Address it
-    /// by `revision_id`.
+    /// paragraph: `section` (issue #967; `path` = its last block), `table`
+    /// (issue #660: the table, one of its rows, a cell of that `row`). Address
+    /// it by `revision_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     formatted: Option<&'static str>,
     /// Issue #304 — the revision's stable id
@@ -2427,11 +2429,19 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                     .iter()
                     .filter(|s| matches!(s, EnginePathStep::Cell { .. }))
                     .count() as u32
-                    + u32::from(matches!(e.at.slot, engine::RevisionSlot::Row { .. }));
+                    + u32::from(matches!(
+                        e.at.slot,
+                        engine::RevisionSlot::Row { .. }
+                            | engine::RevisionSlot::Table
+                            | engine::RevisionSlot::RowProps { .. }
+                            | engine::RevisionSlot::CellProps { .. }
+                    ));
             let r = e.revision;
             let mark = matches!(e.at.slot, engine::RevisionSlot::Mark(_));
             let row = match e.at.slot {
-                engine::RevisionSlot::Row { row, .. } => Some(row),
+                engine::RevisionSlot::Row { row, .. }
+                | engine::RevisionSlot::RowProps { row }
+                | engine::RevisionSlot::CellProps { row, .. } => Some(row),
                 _ => None,
             };
             let para_props = matches!(e.at.slot, engine::RevisionSlot::Props);
@@ -2439,14 +2449,17 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 engine::RevisionSlot::Section | engine::RevisionSlot::BodySection => {
                     Some("section")
                 }
+                engine::RevisionSlot::Table
+                | engine::RevisionSlot::RowProps { .. }
+                | engine::RevisionSlot::CellProps { .. } => Some("table"),
                 _ => None,
             };
-            let (start, end) = if mark || formatted.is_some() {
+            let (start, end) = if mark || formatted == Some("section") {
                 let end = e.paragraph.map_or(0, |p| p.text.len() as u32);
                 (end, end)
             } else if para_props {
                 (0, e.paragraph.map_or(0, |p| p.text.len() as u32))
-            } else if row.is_some() {
+            } else if row.is_some() || formatted.is_some() {
                 (0, 0)
             } else {
                 (r.start, r.end)
@@ -7020,7 +7033,9 @@ impl<'t> TablePlan<'t> {
             border_closing,
             closed: false,
             spaced: format.is_spaced(),
-            changed: !row.props.revisions.is_empty(),
+            changed: !row.props.revisions.is_empty()
+                || self.table.props.change.is_some()
+                || row.has_props_change(),
             repeated: false,
         }
     }
@@ -17041,7 +17056,9 @@ impl Engine {
     /// `Command::SetFieldInstruction` (issue #77) — replace the code of
     /// the field the caret at `at` addresses. The cached result stays
     /// (Word keeps the stale result until the next update); the
-    /// selection is preserved. Body or story.
+    /// selection is preserved. Body or story. The code it has already is no
+    /// edit; in review mode the change is recorded (issue #1095), and what
+    /// was selected of the field is selected of the one in its place.
     fn do_set_field_instruction(&mut self, at: BridgeLogicalPos, instruction: String) -> Event {
         if instruction.trim().is_empty() {
             return Event::error_kind(
@@ -17076,30 +17093,38 @@ impl Engine {
                 return Event::error_kind(kind, format!("SetFieldInstruction: {refusal}"));
             }
         };
-        if self.story_active() {
-            let Some(temp) = self.story_doc() else {
-                return self.story_vanished();
-            };
-            let Some(mutated) = temp.set_field_instruction_at(&epath, index, &instruction) else {
-                return Event::error_kind(
-                    bridge::ErrorKind::NoFieldAtCaret,
-                    "SetFieldInstruction: no field at the caret",
-                );
-            };
-            self.announce(AnnouncementPriority::Polite, "Field code updated");
-            return self.story_mutate(|_| mutated, at, true);
+        if instruction == field.instruction {
+            return self.selection_changed();
         }
-        let Some(new_doc) =
-            self.undo
-                .current()
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let changed = self.with_selection_doc(|d| match self.review_stamp(date.as_deref()) {
+            Some(review) => d.tracked_set_field_instruction(&epath, index, &instruction, review),
+            None => d
                 .set_field_instruction_at(&epath, index, &instruction)
-        else {
-            return Event::error_kind(
-                bridge::ErrorKind::NoFieldAtCaret,
-                "SetFieldInstruction: no field at the caret",
-            );
+                .map(|d| (d, field.start)),
+        });
+        let Some((changed, starts)) = changed else {
+            return self
+                .refuse_untracked("a change of this field's code")
+                .unwrap_or_else(|| {
+                    Event::error_kind(
+                        bridge::ErrorKind::NoFieldAtCaret,
+                        "SetFieldInstruction: no field at the caret",
+                    )
+                });
         };
-        self.push_edit(new_doc);
+        if let Some(sel) = &mut self.selection {
+            for end in [&mut sel.anchor, &mut sel.caret] {
+                if end.path == at.path && end.offset >= field.start {
+                    end.offset = end.offset - field.start + starts;
+                }
+            }
+        }
+        if self.story_active() {
+            self.announce(AnnouncementPriority::Polite, "Field code updated");
+            return self.story_mutate(|_| changed, at, true);
+        }
+        self.push_edit(changed);
         if let Some(sel) = self.selection.clone() {
             let doc = self.undo.current();
             self.selection = Some(SelectionState {
@@ -21515,8 +21540,15 @@ impl Engine {
     /// `PageRefCap` degradation note for the next paint. Without a
     /// layout (no fonts yet) entries carry no numbers.
     fn regenerate_tocs_converged(&self, doc: &DocumentTree) -> (DocumentTree, bool) {
+        let pages = self.heading_pages(doc);
+        doc.regenerate_tocs(&|ord| pages.as_ref()?.get(ord)?.clone())
+    }
+
+    /// The page of everything the tables of contents of `doc` can list, by
+    /// content ordinal, once they are up to date.
+    pub(crate) fn heading_pages(&self, doc: &DocumentTree) -> Option<Vec<Option<String>>> {
         if !doc.has_toc() {
-            return (doc.clone(), false);
+            return None;
         }
         type Refs = Option<Vec<Option<String>>>;
         let stamp = |refs: Option<&Refs>| -> DocumentTree {
@@ -21541,11 +21573,7 @@ impl Engine {
         if result.degraded.is_some() {
             note_layout_degradation(LayoutDegradeReason::PageRefCap);
         }
-        let final_refs = result.refs;
-        match final_refs {
-            Some(v) => doc.regenerate_tocs(&|ord| v.get(ord).cloned().flatten()),
-            None => doc.regenerate_tocs(&|_| None),
-        }
+        result.refs
     }
 
     /// `Command::InsertToc` (issue #81) — insert a TOC stub at `at` and
@@ -25269,6 +25297,9 @@ impl Engine {
         }) {
             return *e;
         }
+        if let Some(refused) = self.refuse_untracked("InsertColumn: an added column") {
+            return refused;
+        }
         /* Issue #641 — the new column's width comes out of `col`'s. */
         let after = matches!(side, bridge::InsertSide::After);
         if self.story_active() {
@@ -25296,6 +25327,9 @@ impl Engine {
         if let Err(e) = self.validate_table_cmd("DeleteColumn", &path, None, Some(col), |_| Ok(()))
         {
             return *e;
+        }
+        if let Some(refused) = self.refuse_untracked("DeleteColumn: a deleted column") {
+            return refused;
         }
         if self.story_active() {
             let epath = bridge_to_engine_path(path);
@@ -25343,6 +25377,9 @@ impl Engine {
         }) {
             return *e;
         }
+        if let Some(refused) = self.refuse_untracked("MergeCells: merged cells") {
+            return refused;
+        }
         let epath = bridge_to_engine_path(path);
         self.apply_table_edit(
             |d| d.try_merge_cells(epath, from_row, from_col, to_row, to_col),
@@ -25355,6 +25392,9 @@ impl Engine {
             self.validate_table_cmd("SplitCell", &path, Some(row), Some(col), |_| Ok(()))
         {
             return *e;
+        }
+        if let Some(refused) = self.refuse_untracked("SplitCell: a split cell") {
+            return refused;
         }
         let epath = bridge_to_engine_path(path);
         self.apply_table_edit(|d| d.try_split_cell(epath, row, col), "Cell split", false)
@@ -25373,14 +25413,14 @@ impl Engine {
             return *e;
         }
         let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(
-            |d| d.try_set_cell_shading(epath, row, col, rgba),
+        self.apply_table_format(
+            &epath,
+            |d| d.try_set_cell_shading(epath.clone(), row, col, rgba),
             if rgba.is_some() {
                 "Cell shading updated"
             } else {
                 "Cell shading cleared"
             },
-            true,
         )
     }
     fn do_set_cell_borders(
@@ -25397,9 +25437,31 @@ impl Engine {
         }
         let epath = bridge_to_engine_path(path);
         let engine_borders = bridge_to_engine_borders(borders);
-        self.apply_table_edit(
-            |d| d.try_set_cell_borders(epath, row, col, engine_borders),
+        self.apply_table_format(
+            &epath,
+            |d| d.try_set_cell_borders(epath.clone(), row, col, engine_borders),
             "Cell borders updated",
+        )
+    }
+
+    /// Issue #660 — [`Self::apply_table_edit`] of a command that sets the
+    /// table at `path`, its rows or its cells another way: the ONE door of
+    /// those commands. In review mode what they were is recorded.
+    fn apply_table_format(
+        &mut self,
+        path: &EngineBlockPath,
+        edit: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
+        announcement: &str,
+    ) -> Event {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let author = self.review_author.clone();
+        let review = date.as_deref().map(|date| engine::ReviewStamp {
+            author: &author,
+            date,
+        });
+        self.apply_table_edit(
+            |d| edit(d).map(|next| next.settle_table_changes(d, path, review)),
+            announcement,
             true,
         )
     }
@@ -39068,6 +39130,31 @@ mod review_paragraph_tests;
 /// ... of a command that changes sections (issue #967).
 #[cfg(test)]
 mod review_section_tests;
+
+/// ... of a sorted table (issue #1095).
+#[cfg(test)]
+mod review_sort_tests;
+
+/// ... of fields brought up to date and of field codes (issue #1095).
+#[cfg(test)]
+mod review_field_tests;
+
+/// ... of page numbers put in and taken out (issue #1054).
+#[cfg(test)]
+mod review_page_number_tests;
+
+/// ... of a table set another way (issue #660).
+#[cfg(test)]
+mod review_table_tests;
+
+/// ... and of every command that a document for tracked changes takes
+/// (issue #814).
+#[cfg(test)]
+mod recorded_class_tests;
+
+/// ... of a new line that runs on in an old one (issue #1219).
+#[cfg(test)]
+mod review_join_tests;
 
 /// ... of many commands after one another, chosen at random.
 #[cfg(test)]

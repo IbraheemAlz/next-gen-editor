@@ -1851,9 +1851,9 @@ pub enum Command {
     /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
     /// a line of its own at the top of the header (footer), in every section
     /// that shows this kind of page. It replaces the number that band has;
-    /// the same number again changes nothing. One undo step; refused in
-    /// review mode (`CannotTrackChange`). The caret stays where it is, unless
-    /// that header is being edited: then it stands behind the number.
+    /// the same number again changes nothing. One undo step, recorded in
+    /// review mode (issue #1054). The caret stays where it is, unless that
+    /// header is being edited: then it stands behind the number.
     InsertPageNumbers {
         /// `Header` or `Footer`; anything else is an `InvalidArgument`.
         area: HeaderFooterArea,

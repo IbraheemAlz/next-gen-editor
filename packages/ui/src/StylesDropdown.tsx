@@ -92,10 +92,10 @@ export const StylesDropdown: Component = () => {
     >(undefined);
 
     const ready = () => state.selection() !== undefined;
-    /* Issue #449 - APPLY_STYLE / MODIFY_STYLE are refused by every
-       protection mode; a character style is run formatting, which a
-       "tracked changes only" document admits. */
-    const gate = protectionGate(state, 'applyStyle', 'modifyStyle');
+    /* Issue #449 - a "tracked changes only" document records a style that is
+       applied, not one that is defined anew. */
+    const gate = protectionGate(state, 'applyStyle');
+    const editGate = protectionGate(state, 'modifyStyle');
     const characterGate = protectionGate(state, 'applyCharacterStyle');
     const locked = () => gate.locked() && characterGate.locked();
 
@@ -174,8 +174,8 @@ export const StylesDropdown: Component = () => {
             type="button"
             role="menuitem"
             aria-label={`Edit style ${props.entry.name}`}
-            disabled={gate.locked()}
-            title={gate.title(`Edit the "${props.entry.name}" style definition`)}
+            disabled={editGate.locked()}
+            title={editGate.title(`Edit the "${props.entry.name}" style definition`)}
             onClick={() => {
                 menu.close();
                 setEditTarget({ entry: props.entry, character: props.character });

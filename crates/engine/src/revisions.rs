@@ -198,7 +198,11 @@ impl DocumentTree {
 
     /// [`Self::resolve_revisions_mapped`] over this tree's own blocks — the
     /// body, or the story the tree is rooted in.
-    fn resolve_own_revisions(&self, accept: bool, pick: &RevisionPick) -> (Self, StoryMap) {
+    pub(crate) fn resolve_own_revisions(
+        &self,
+        accept: bool,
+        pick: &RevisionPick,
+    ) -> (Self, StoryMap) {
         let mut out = self.clone();
         let mut map = StoryMap::default();
         let mut moves = ResolvedMoves::default();
@@ -230,8 +234,10 @@ impl DocumentTree {
                 out.remap_text_edit_record(&path, e);
             }
         }
+        out.drop_emptied_tocs(self, |r| accept || self.toc_is_inserted(r));
         out.resolve_props_changes(accept, pick);
         out.resolve_section_changes(accept, pick);
+        out.resolve_table_changes(accept, pick);
         out.resolve_marks_in(&[], accept, pick, &mut map);
         out.drop_move_range_markers(&moves, pick);
         (out.with_list_markers_refreshed(), map)
@@ -363,7 +369,7 @@ impl DocumentTree {
                 Some(Block::Paragraph(p))
                     if (0..p.mark_revisions.len()).any(|j| pick.mark(&path, j)) =>
                 {
-                    self.resolve_mark(container, i, accept, pick)
+                    self.resolve_mark(container, i, accept, pick, map.lost_text(&path))
                 }
                 _ => BlockFate::Stays,
             };
@@ -388,6 +394,7 @@ impl DocumentTree {
         i: u32,
         accept: bool,
         pick: &RevisionPick,
+        lost_text: bool,
     ) -> BlockFate {
         let path = child(container, i);
         let Some(Block::Paragraph(head)) = self.block_at(&path) else {
@@ -407,7 +414,7 @@ impl DocumentTree {
         let (vanishes, len) = (vanishes_whole(head), head.text.len() as u32);
         let merged = removes
             && match accept {
-                true => self.merge_paragraph_with_next(container, i),
+                true => self.merge_paragraph(container, i, lost_text),
                 false => self.take_back_mark(container, i),
             };
         if merged {
@@ -591,13 +598,14 @@ impl DocumentTree {
 
     /// Issue #755 — a mark of paragraph `i` of `container` that goes but
     /// cannot merge because a table follows it: when its paragraph is left
-    /// empty ([`vanishes_whole`]) and its mark ends no section, the
-    /// paragraph goes. Accepting a deletion then leaves what the untracked
-    /// deletion of a range from a paragraph's start into a table does
-    /// (#615, `range_delete.rs`); rejecting an insertion (#866, a caption
-    /// above a table) leaves the document as it was. `false` — nothing
+    /// empty ([`vanishes_whole`]), the paragraph goes. Accepting a deletion
+    /// then leaves what the untracked deletion of a range from a paragraph's
+    /// start into a table does (#615, `range_delete.rs`); rejecting an
+    /// insertion (#866, a caption above a table) leaves the document as it
+    /// was. A section break in the mark goes with it, as in
+    /// [`Self::merge_paragraph_with_next`] (issue #839). `false` — nothing
     /// done — otherwise (the mark just loses its revision).
-    fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
+    pub(crate) fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
         let path = child(container, i);
         let (Some(Block::Paragraph(head)), Some(Block::Table(_))) = (
             self.block_at(&path),
@@ -605,13 +613,22 @@ impl DocumentTree {
         ) else {
             return false;
         };
-        if !vanishes_whole(head) || head.section_end.is_some() {
+        if !vanishes_whole(head) {
             return false;
         }
+        let dropped = head
+            .section_end
+            .as_deref()
+            .map(|s| (s.header_refs.clone(), s.footer_refs.clone()));
         if delete_block_at_path(&mut self.blocks, &path).is_none() {
             return false;
         }
         self.remap_block_splice(container, i, 1, 0);
+        if let Some((headers, footers)) = dropped
+            && container.is_empty()
+        {
+            self.backfill_dropped_refs(i, &headers, &footers);
+        }
         true
     }
 
@@ -635,6 +652,13 @@ impl DocumentTree {
     /// inherited (absence = link-to-previous) keeps resolving to the part
     /// it inherited, now that the section it inherited from is gone.
     pub(crate) fn merge_paragraph_with_next(&mut self, container: &[PathStep], i: u32) -> bool {
+        self.merge_paragraph(container, i, false)
+    }
+
+    /// [`Self::merge_paragraph_with_next`]; `lost_text`: the paragraph had
+    /// text that goes with the mark. When that was all of it, a control that
+    /// held nothing else goes too, as in the untracked deletion.
+    fn merge_paragraph(&mut self, container: &[PathStep], i: u32, lost_text: bool) -> bool {
         let path = child(container, i);
         let next = child(container, i + 1);
         let (Some(Block::Paragraph(head)), Some(Block::Paragraph(tail))) =
@@ -645,6 +669,7 @@ impl DocumentTree {
         /* Issue #862 — nor when text would cross the edge of a control. */
         let cut = envelope::Cut {
             keeps_first: !head.text.is_empty(),
+            from_the_start: lost_text && head.text.is_empty(),
             ..Default::default()
         };
         let Some((siblings, k)) = self.blocks_around(&path) else {
@@ -725,20 +750,24 @@ fn blocks_have_revisions(blocks: &[&Block]) -> bool {
             || p.props_change().is_some()
             || p.section_change().is_some();
     });
-    any || blocks.iter().any(|b| block_has_row_revisions(b))
+    any || blocks.iter().any(|b| block_has_table_revisions(b))
 }
 
-/// Issue #365 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]
-/// levels — issue #440) a table row carrying a tracked change.
-fn block_has_row_revisions(block: &Block) -> bool {
+/// Issues #365 / #660 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]
+/// levels — issue #440) a table with a tracked change of its own, of a row
+/// or of a cell.
+fn block_has_table_revisions(block: &Block) -> bool {
     fn at(block: &Block, depth: u32) -> bool {
         match block {
-            Block::Table(t) if depth < MAX_TABLE_NESTING => t.rows.iter().any(|r| {
-                !r.props.revisions.is_empty()
-                    || r.cells
-                        .iter()
-                        .any(|c| c.blocks.iter().any(|b| at(b, depth + 1)))
-            }),
+            Block::Table(t) if depth < MAX_TABLE_NESTING => {
+                t.has_props_change()
+                    || t.rows.iter().any(|r| {
+                        !r.props.revisions.is_empty()
+                            || r.cells
+                                .iter()
+                                .any(|c| c.blocks.iter().any(|b| at(b, depth + 1)))
+                    })
+            }
             _ => false,
         }
     }
@@ -767,6 +796,7 @@ fn vanishes_whole(p: &Paragraph) -> bool {
     p.text.is_empty()
         && p.inline_objects.is_empty()
         && p.bookmarks.is_empty()
+        && p.fields.is_empty()
         && p.body_xml.is_none()
         && p.source_markup
             .as_deref()
@@ -847,8 +877,9 @@ pub(crate) fn remove_text(para: &mut Paragraph, s: u32, e: u32) -> TextEdit {
 /// of `removed_len` bytes at `from` (the text and the source markup were
 /// already spliced by [`Paragraph::splice_text`]): offsets at or past the
 /// gap's end move left; a range boundary inside the gap clamps to its
-/// start and a range left empty is dropped (spans, hyperlinks, fields,
-/// pending revisions); an inline object — a single U+FFFC sentinel byte,
+/// start and a range left empty is dropped (spans, hyperlinks, fields but
+/// the one that goes on in the next paragraph, pending revisions); an
+/// inline object — a single U+FFFC sentinel byte,
 /// nothing to clamp onto — whose sentinel lay inside the gap is dropped
 /// with it (issue #265, the `Paragraph::delete_text` rule), so no object
 /// is left pointing at removed text (issue #305).
@@ -889,7 +920,9 @@ pub(crate) fn shift_overlays_after_removal(para: &mut Paragraph, from: u32, remo
         shift(&mut f.start);
         shift(&mut f.end);
     }
-    para.fields.retain(|f| f.start < f.end);
+    /* The ends of a field over many paragraphs are points, as in
+    `Paragraph::delete_text`. */
+    para.fields.retain(|f| f.start < f.end || !f.is_local());
 }
 
 /// Issue #295 — an accepted formatting change keeps the new formatting

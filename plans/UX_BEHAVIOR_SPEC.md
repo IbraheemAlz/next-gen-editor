@@ -532,7 +532,7 @@ Every command of this section is one undo step (none when nothing changes), work
 | Page Number Settings | The caret's section: the format, and "Continue from previous section" or "Start at" (0 to 32767) |
 | Remove Page Numbers | Out of EVERY header and footer, with the words that only go with a number ("Page", "صفحة", "of N", dashes, brackets). Word takes the footer's only |
 | Keys | One undo step each; the next key goes on where the caret was, in a header being edited behind its new number |
-| Review mode | The places and "Remove" are closed: a header's change of this kind cannot be recorded. The settings are recorded with the section |
+| Review mode | A number put in is an insertion, one taken out a deletion with the words and the line that go with it; another place is the same change, and one's own number taken out again leaves none. A document without a header gets one, which a rejection leaves empty (issue #1054; not measured in Word). The settings are recorded with the section |
 
 A file's page number without a stored result (Word for the web, docx.js and
 python-docx write those) shows its number and is saved as it came. (issue #1051)

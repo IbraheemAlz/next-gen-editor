@@ -2180,13 +2180,16 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         a.start.cmp(&b.start).then(b.end.cmp(&a.end))
     });
 
-    /* Fields sorted the same way. Nesting model: revisions wrap fields
-    (i.e. `<w:ins><w:r><w:fldChar/></w:r></w:ins>`), so the field
-    open emits *after* the revision open at any shared boundary and
-    the field close emits *before* the revision close. The two stacks
-    are independent — interleaving by open / close order in the walk
-    naturally produces well-formed XML. */
-    let mut sorted_fields: Vec<&Field> = para.fields.iter().filter(|f| f.is_local()).collect();
+    /* Fields sorted the same way. Nesting model: of a revision and a field
+    that start together the longer one is outside, a revision over exactly
+    the field wraps it (`<w:ins><w:r><w:fldChar/></w:r></w:ins>`). So an
+    updated result (issue #1095: the old one deleted, the new one inserted)
+    stands between the field's own characters, which no decision about it
+    takes. What was opened last closes first: the number beside each entry
+    of the two stacks. Of two fields over the same text the reader names the
+    inner one first, the one that ended first. */
+    let local = para.fields.iter().filter(|f| f.is_local());
+    let mut sorted_fields: Vec<&Field> = local.rev().collect();
     engine::sort::by(&mut sorted_fields, |a, b| {
         a.start.cmp(&b.start).then(b.end.cmp(&a.end))
     });
@@ -2228,11 +2231,11 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         format_change::with_format_change(style, para, off)
     };
 
-    let mut rev_stack: Vec<&Revision> = Vec::new();
-    let mut field_stack: Vec<&Field> = Vec::new();
+    let mut rev_stack: Vec<(usize, &Revision)> = Vec::new();
     /* Issue #246 — per open field, the source closing bytes chosen when
     it opened (`None`: the standard end run). */
-    let mut field_close: Vec<Option<&[u8]>> = Vec::new();
+    let mut field_stack: Vec<(usize, &Field, Option<&[u8]>)> = Vec::new();
+    let mut opened = 0usize;
     let mut hyperlink_stack: Vec<&Hyperlink> = Vec::new();
     /* Issues #199 / #106 — the `<w:r>` still open in `sink`: consecutive
     text / tab / break segments of ONE source run (same style, same
@@ -2265,27 +2268,9 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         interleaved with them by slot ([`emit_boundaries`]). */
         let mut bounds = Boundaries::default();
 
-        /* Close any fields ending at or before `lo` first — field
-        wrappers nest *inside* revision wrappers, so the field's `end`
-        fldChar run emits before the surrounding `</w:ins>` close. */
-        while let Some(top) = field_stack.last() {
-            if (top.end as usize) <= lo {
-                close_field(field_close.pop().flatten(), bounds.close());
-                field_stack.pop();
-            } else {
-                break;
-            }
-        }
-        /* Close any revisions ending at or before `lo`. Stack LIFO order
-        emits inner closes first, preserving well-formed nesting. */
-        while let Some(top) = rev_stack.last() {
-            if (top.end as usize) <= lo {
-                emit_revision_close(top.kind, bounds.close());
-                rev_stack.pop();
-            } else {
-                break;
-            }
-        }
+        /* Close the fields and the revisions ending at or before `lo`, the
+        one opened last first. */
+        close_wrappers(&mut field_stack, &mut rev_stack, lo, &mut bounds);
         /* Close any hyperlinks ending at or before `lo` — hyperlinks are
         the outermost wrapper, so their close comes after every revision
         close above. */
@@ -2328,37 +2313,42 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                 }
             }
         }
-        /* Open any revisions that should be active at `lo` but are not
-        on the stack yet. `sorted_revs` is in outermost-first order. */
-        for r in &sorted_revs {
-            let rs = r.start as usize;
-            let re = r.end as usize;
-            if rs <= lo
-                && re > lo
-                && !rev_stack
-                    .iter()
-                    .any(|x| std::ptr::eq(*x as *const _, *r as *const _))
-            {
+        /* Open the revisions and the fields that should be active at `lo`
+        but are not on the stack yet, the longer first (`sorted_revs` and
+        `sorted_fields` are in outermost-first order). */
+        let mut due_revs = sorted_revs
+            .iter()
+            .copied()
+            .filter(|r| {
+                (r.start as usize) <= lo
+                    && (r.end as usize) > lo
+                    && !rev_stack.iter().any(|(_, x)| std::ptr::eq(*x, *r))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .peekable();
+        let due_fields = sorted_fields.iter().copied().filter(|f| {
+            (f.start as usize) <= lo
+                && (f.end as usize) > lo
+                && !field_stack.iter().any(|(_, x, _)| std::ptr::eq(*x, *f))
+        });
+        for f in due_fields.collect::<Vec<_>>() {
+            while let Some(r) = due_revs.next_if(|r| r.end >= f.end) {
                 emit_revision_open(r, bounds.open());
-                rev_stack.push(r);
+                rev_stack.push((opened, r));
+                opened += 1;
             }
+            let in_del = is_deleted(&rev_stack);
+            let close = open_field(f, para, in_del, bounds.open());
+            field_stack.push((opened, f, close));
+            opened += 1;
         }
-        /* Open fields *after* revisions so the field prologue lives
-        inside the enclosing `<w:ins>` / `<w:del>` wrapper. */
-        let in_del = rev_stack.iter().any(|r| r.kind == RevisionKind::Delete);
-        for f in &sorted_fields {
-            let fs = f.start as usize;
-            let fe = f.end as usize;
-            if fs <= lo
-                && fe > lo
-                && !field_stack
-                    .iter()
-                    .any(|x| std::ptr::eq(*x as *const _, *f as *const _))
-            {
-                field_close.push(open_field(f, para, in_del, bounds.open()));
-                field_stack.push(f);
-            }
+        for r in due_revs {
+            emit_revision_open(r, bounds.open());
+            rev_stack.push((opened, r));
+            opened += 1;
         }
+        let in_del = is_deleted(&rev_stack);
         /* Issues #199 / #106 / #384 — in-paragraph source markers due at
         `lo` (`<w:proofErr/>`, bookmarks, whitespace), each at its source
         slot among the boundaries above (default: between the ends and
@@ -2447,16 +2437,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     close_open_run(&mut open_run, open_run_pad, sink);
     let out = sink;
 
-    /* Drain whatever is still open. Field epilogues fire before
-    revision closes (field wrappers nest inside revision wrappers), and
-    hyperlinks — the outermost wrapper — drain last. */
+    /* Drain whatever is still open; hyperlinks, the outermost wrapper,
+    drain last. */
     let mut bounds = Boundaries::default();
-    while field_stack.pop().is_some() {
-        close_field(field_close.pop().flatten(), bounds.close());
-    }
-    while let Some(top) = rev_stack.pop() {
-        emit_revision_close(top.kind, bounds.close());
-    }
+    close_wrappers(&mut field_stack, &mut rev_stack, usize::MAX, &mut bounds);
     while hyperlink_stack.pop().is_some() {
         bounds.close().push_str("</w:hyperlink>");
     }
@@ -2472,6 +2456,39 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         &push_marker,
         out,
     );
+}
+
+fn is_deleted(open: &[(usize, &Revision)]) -> bool {
+    open.iter().any(|(_, r)| r.kind == RevisionKind::Delete)
+}
+
+/// Close the open fields and revisions that end at or before `at`, the one
+/// opened last first ([`emit_styled_runs_with_objects`]'s nesting model).
+fn close_wrappers(
+    fields: &mut Vec<(usize, &Field, Option<&[u8]>)>,
+    revisions: &mut Vec<(usize, &Revision)>,
+    at: usize,
+    bounds: &mut Boundaries,
+) {
+    loop {
+        let field = fields.last().filter(|(_, f, _)| f.end as usize <= at);
+        let revision = revisions.last().filter(|(_, r)| r.end as usize <= at);
+        match (field, revision) {
+            (Some((_, _, close)), None) => {
+                close_field(*close, bounds.close());
+                fields.pop();
+            }
+            (Some((opened, _, close)), Some((then, _))) if opened > then => {
+                close_field(*close, bounds.close());
+                fields.pop();
+            }
+            (_, Some((_, r))) => {
+                emit_revision_close(r.kind, bounds.close());
+                revisions.pop();
+            }
+            (None, None) => return,
+        }
+    }
 }
 
 /// Issue #384 — the wrapper boundaries the writer emits at one text
@@ -3040,30 +3057,26 @@ fn run_collecting_notes<T>(
 /// bytes still spell its instruction ([`engine::FieldSource`]): a
 /// `<w:fldSimple>` start tag (only when the element nests with every
 /// wrapper the writer emits around it, see [`simple_field_nests`]) or
-/// the complex field's source prologue. Otherwise, and inside a
-/// `<w:del>` (the prologue would need `w:delInstrText`), the standard
-/// complex prologue. Returns the closing bytes to pair with it.
+/// the complex field's source prologue. Otherwise the standard complex
+/// prologue. Returns the closing bytes to pair with it.
 fn open_field<'a>(
     f: &'a Field,
     para: &Paragraph,
     in_del: bool,
     out: &mut String,
 ) -> Option<&'a [u8]> {
-    /* Issue #384 — a prologue read inside a `<w:del>` spells its code
-    `<w:delInstrText>`: usable exactly where it was read. */
-    let src = f.source.as_deref().filter(|s| {
-        const DEL: &[u8] = b"<w:delInstrText";
-        let del_form = s.open.windows(DEL.len()).any(|w| w == DEL);
-        in_del == del_form && s.is_current(&f.instruction) && !s.open.is_empty()
-    });
+    let src = f
+        .source
+        .as_deref()
+        .filter(|s| s.is_current(&f.instruction) && !s.open.is_empty());
     let simple = |s: &engine::FieldSource| s.open.starts_with(b"<w:fldSimple");
     match src {
-        Some(s) if simple(s) && simple_field_nests(f, para) => {
+        Some(s) if simple(s) && !in_del && simple_field_nests(f, para) => {
             push_utf8(&s.open, out);
             Some(s.close.as_slice())
         }
         Some(s) if !simple(s) => {
-            push_utf8(&s.open, out);
+            out.push_str(&with_code_for_place(&s.open, in_del));
             (!s.close.is_empty()).then_some(s.close.as_slice())
         }
         /* No source form, a changed instruction, or a simple field that
@@ -3073,6 +3086,20 @@ fn open_field<'a>(
             None
         }
     }
+}
+
+/// The runs of a field as they came. Only the element of its code follows the
+/// place: `<w:delInstrText>` in a tracked deletion, `<w:instrText>` anywhere
+/// else (§17.16.13).
+fn with_code_for_place(runs: &[u8], in_del: bool) -> String {
+    let runs = String::from_utf8_lossy(runs);
+    let (from, to) = if in_del {
+        ("w:instrText", "w:delInstrText")
+    } else {
+        ("w:delInstrText", "w:instrText")
+    };
+    runs.replace(&format!("<{from}"), &format!("<{to}"))
+        .replace(&format!("</{from}>"), &format!("</{to}>"))
 }
 
 /// Issue #246 — close a field opened by [`open_field`].
@@ -3085,21 +3112,21 @@ fn close_field(close: Option<&[u8]>, out: &mut String) {
 
 /// Issue #246 — `true` when a `<w:fldSimple>` element around `f` stays
 /// well-formed among the wrappers the writer emits at shared offsets
-/// (hyperlinks and revisions open before fields and close after them;
-/// other fields nest by range): each is disjoint from `f`, contains it,
-/// strictly lies inside it, or is another field it nests with. A complex
-/// field has no element, so it never needs this.
+/// (hyperlinks open before fields and close after them; revisions and other
+/// fields nest by range): each is disjoint from `f`, contains it, lies
+/// inside it (a hyperlink strictly), or is another field it nests with. A
+/// complex field has no element, so it never needs this.
 fn simple_field_nests(f: &Field, para: &Paragraph) -> bool {
     let (fs, fe) = (f.start, f.end);
-    let outer_ok = |ws: u32, we: u32| {
-        ws >= we || we <= fs || ws >= fe || (ws <= fs && fe <= we) || (fs < ws && we < fe)
-    };
-    para.hyperlinks.iter().all(|h| outer_ok(h.start, h.end))
+    let apart = |ws: u32, we: u32| ws >= we || we <= fs || ws >= fe || (ws <= fs && fe <= we);
+    para.hyperlinks
+        .iter()
+        .all(|h| apart(h.start, h.end) || (fs < h.start && h.end < fe))
         && para
             .revisions
             .iter()
             .filter(|r| r.kind.wraps_text())
-            .all(|r| outer_ok(r.start, r.end))
+            .all(|r| apart(r.start, r.end) || (fs <= r.start && r.end <= fe))
         && para.fields.iter().filter(|g| g.is_local()).all(|g| {
             std::ptr::eq(g, f)
                 || g.end <= fs
@@ -3438,24 +3465,13 @@ pub(crate) fn object_runs(
     Some((out, addresses.collect()))
 }
 
-/// Issue #275 — the runs of a legacy form field, `begin` to `end`, as they
-/// came. Only the element of its code follows the place: `<w:delInstrText>`
-/// in a tracked deletion, `<w:instrText>` anywhere else (§17.16.13).
+/// Issue #275 — the runs of a legacy form field, `begin` to `end`.
 fn form_field_xml(obj: &InlineObject, in_del: bool) -> Option<String> {
     let (InlineKind::FormField { .. }, Some(source)) = (&obj.kind, obj.source_xml.as_deref())
     else {
         return None;
     };
-    let runs = String::from_utf8_lossy(source);
-    let (from, to) = if in_del {
-        ("w:instrText", "w:delInstrText")
-    } else {
-        ("w:delInstrText", "w:instrText")
-    };
-    Some(
-        runs.replace(&format!("<{from}"), &format!("<{to}"))
-            .replace(&format!("</{from}>"), &format!("</{to}>")),
-    )
+    Some(with_code_for_place(source, in_del))
 }
 
 /// Issue #357 — the run-content element an inline object that is a mere
@@ -4009,13 +4025,27 @@ fn regenerate_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     emit_source_element(source_pr, &t.props, out, |src, s| {
         emit_tbl_pr(&t.props, src, s)
     });
+    /* Issue #660 — the widths a tracked change recorded. */
+    let recorded = t.props.change.as_deref().map_or(&[][..], |c| &c.grid);
     let source_grid = markup.and_then(|m| m.grid.as_ref());
-    emit_source_element(source_grid, &t.grid, out, |_, s| {
+    let source_grid = source_grid.map(|el| match recorded.is_empty() || records_a_grid(&el.xml) {
+        true => std::borrow::Cow::Borrowed(el),
+        /* Its bytes say nothing about them: written anew, for all that the
+        columns are as it says. */
+        false => std::borrow::Cow::Owned(engine::SourceElement {
+            model: Vec::new(),
+            ..el.clone()
+        }),
+    });
+    emit_source_element(source_grid.as_deref(), &t.grid, out, |_, s| {
         /* `<w:tblGrid>` — one `<w:gridCol w:w="…"/>` per template column. */
         if !t.grid.is_empty() {
             s.push_str("<w:tblGrid>");
             for w in &t.grid {
                 s.push_str(&format!("<w:gridCol w:w=\"{w}\"/>"));
+            }
+            if !recorded.is_empty() {
+                s.push_str(&format_change::grid_change_xml(recorded));
             }
             s.push_str("</w:tblGrid>");
         }
@@ -4036,6 +4066,12 @@ fn regenerate_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     }
     envelopes.finish(out);
     out.push_str("</w:tbl>");
+}
+
+/// Issue #660 — the bytes of a `<w:tblGrid>` say how wide its columns were.
+fn records_a_grid(grid: &[u8]) -> bool {
+    let tag = b"<w:tblGridChange";
+    grid.windows(tag.len()).any(|bytes| bytes == tag)
 }
 
 /// Issue #248 — the source bytes of a table property element still
@@ -4091,7 +4127,8 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         || props.bidi_visual_off
         || has_margins
         || props.own_layout().is_some()
-        || props.cell_spacing.is_some();
+        || props.cell_spacing.is_some()
+        || props.change.is_some();
     if !has_content {
         return;
     }
@@ -4161,6 +4198,7 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
     }
     ch.push_bag(&props.grab_bag, tbl_pr_child_rank);
     ch.adopt(source, fold);
+    format_change::push_table_change(&mut ch, props, rank, source, emit_tbl_pr);
     ch.finish("w:tblPr", out);
 }
 
@@ -4222,7 +4260,8 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
         || props.grid_after > 0
         || props.width_before.is_some()
         || props.width_after.is_some()
-        || props.cell_spacing.is_some();
+        || props.cell_spacing.is_some()
+        || props.change.is_some();
     if !has {
         return;
     }
@@ -4288,6 +4327,7 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
     ch.adopt(source, |xml| {
         crate::parts::table::fold_property_child(b"w:trPr", xml)
     });
+    format_change::push_table_change(&mut ch, props, rank, source, emit_tr_pr);
     ch.finish("w:trPr", out);
 }
 
@@ -4347,7 +4387,8 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         || props.shading.is_some()
         || props.own_v_align().is_some()
         || props.cell_margins.is_some()
-        || props.grab_bag.is_some();
+        || props.grab_bag.is_some()
+        || props.change.is_some();
     if !has {
         return;
     }
@@ -4402,6 +4443,7 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
     ch.adopt(source, |xml| {
         crate::parts::table::fold_property_child(b"w:tcPr", xml)
     });
+    format_change::push_table_change(&mut ch, props, rank, source, emit_tc_pr);
     ch.finish("w:tcPr", out);
 }
 
@@ -12128,6 +12170,11 @@ mod gutter_tests;
 #[cfg(test)]
 #[path = "writer_row_revision_tests.rs"]
 mod row_revision_tests;
+
+/// Issue #660 — how a table, a row and a cell were set.
+#[cfg(test)]
+#[path = "writer_table_change_tests.rs"]
+mod table_change_tests;
 
 /// How a table looks (`.claude/rules/tables.md`).
 #[cfg(test)]

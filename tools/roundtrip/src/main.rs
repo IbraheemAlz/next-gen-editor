@@ -73,6 +73,7 @@ mod settings_toggles;
 mod shapes;
 mod style_tabs;
 mod styles_patch;
+mod table_changes;
 mod table_look;
 mod table_markup;
 mod table_merge;
@@ -590,6 +591,9 @@ fn run_default() -> Result<()> {
     style_tabs::run_style_tabs_roundtrip()?;
     /* Step 324 — issue #1080: a section's vertical alignment. */
     page_setup::run_vertical_alignment_roundtrip()?;
+    /* Steps 325 / 326 — issue #660: tracked changes of how a table is set. */
+    table_changes::run_table_change_roundtrip()?;
+    table_changes::run_foreign_table_change_roundtrip()?;
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;
 
@@ -5463,9 +5467,9 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             },
         },
         /* Issue #365 — a table under review: a tracked row deletion, a
-        tracked row insertion, `<w:tblPrChange>` / `<w:trPrChange>`
-        history. Zero-edit drift 0; the default harness's step 53 edits,
-        resolves and re-records it. */
+        tracked row insertion, a `<w:tblPrChange>` and a `<w:trPrChange>`.
+        Zero-edit drift 0; the default harness's step 53 edits, resolves
+        and re-records it. */
         PrebuiltFixture {
             name: "tracked_table_rows.docx",
             bytes: format_docx::test_fixtures::tracked_table_rows_docx(),

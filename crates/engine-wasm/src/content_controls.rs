@@ -600,7 +600,7 @@ impl Engine {
                 })
             }
             ProtectionClass::Text => self.control_text_gate(cmd),
-            ProtectionClass::Other => {
+            ProtectionClass::Recorded | ProtectionClass::Other => {
                 let (start, end) = self.insertion_range(cmd)?;
                 let why = self.with_selection_doc(|d| {
                     let at = |p| to_engine_pos(clamp_pos(d, p));

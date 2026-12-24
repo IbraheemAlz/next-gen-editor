@@ -458,6 +458,7 @@ fn cell(
             v_align_top: false,
             cell_margins: def.margins,
             grab_bag: None,
+            change: None,
         },
         blocks: cell_blocks(blocks),
         source_markup: None,
@@ -621,6 +622,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
                 TableLayout::Autofit
             },
             autofit_stated: false,
+            change: None,
             bidi_visual: tap.bidi(),
             /* Issue #786 — no table style to override. */
             bidi_visual_off: false,

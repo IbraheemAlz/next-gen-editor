@@ -100,8 +100,8 @@ pub(super) fn assert_same_package(a: &Parts, b: &Parts, what: &str) {
 }
 
 /// `xml` without what a save spells anew for an unchanged document: the cut an
-/// insertion left between two halves of a run, the root's bindings,
-/// `xml:space`, and which word names the start side of an indent.
+/// insertion left between two halves of a run, the root's bindings and
+/// `xml:space`.
 fn plain_spelling(xml: &str) -> String {
     const END: &str = "</w:r>";
     let body = xml
