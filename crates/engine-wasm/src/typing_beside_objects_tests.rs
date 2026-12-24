@@ -100,7 +100,7 @@ fn text_behind_an_object_looks_like_the_text_in_front_of_it() {
         assert!(end > LEN, "{what}");
         let ribbon = select(&mut e, end, end);
         assert_eq!((ribbon.bold, ribbon.font_size), (true, 14.0), "{what}");
-        assert_eq!(ribbon.script, VerticalScript::Normal, "{what}");
+        assert!(matches!(ribbon.script, VerticalScript::Normal), "{what}");
         type_text(&mut e, " grows");
         let run = saved_run(&mut e, "grows");
         assert!(run.contains("<w:b/>"), "{what}: {run}");
