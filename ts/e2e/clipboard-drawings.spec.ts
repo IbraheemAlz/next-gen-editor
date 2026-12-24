@@ -41,7 +41,7 @@ test('a shape and a group are pasted into another document', async ({ context })
         docxOfDocumentXml(readFileSync(fixture('shapes_document.xml'), 'utf8')),
     );
     const all = await waitForImages(a, 21);
-    const rectangle = all.find((i) => i.path.steps[0]!.idx === 0) ?? all[0]!;
+    const rectangle = all.find((i) => i.path.steps[0]!.idx === 1)!;
     await selectObject(a, rectangle);
     const copied = await copyKeys(a, 'data-nge-object');
     expect(copied['text/html']).not.toContain('\uFFFC');
