@@ -92,7 +92,7 @@ fn cap(kind: DropCapKind) -> BridgeDropCap {
 
 fn set(at: u32, drop_cap: BridgeDropCap) -> Command {
     Command::SetDropCap {
-        at: bpos_top(at, 0),
+        at: Some(bpos_top(at, 0)),
         drop_cap,
         measured: None,
     }

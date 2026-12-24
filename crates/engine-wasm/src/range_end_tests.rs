@@ -69,21 +69,21 @@ fn tools(range: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
         (
             "align",
             Command::SetParagraphAlign {
-                range: range.clone(),
+                range: Some(range.clone()),
                 align: BridgeAlignment::Center,
             },
         ),
         (
             "direction",
             Command::SetParagraphDirection {
-                range: range.clone(),
+                range: Some(range.clone()),
                 direction: Direction::Rtl,
             },
         ),
         (
             "indent",
             Command::SetParagraphIndent {
-                range: range.clone(),
+                range: Some(range.clone()),
                 start_pt: 36.0,
                 end_pt: 0.0,
                 first_line_pt: 0.0,
@@ -92,14 +92,14 @@ fn tools(range: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
         (
             "line spacing",
             Command::SetLineSpacing {
-                range: range.clone(),
+                range: Some(range.clone()),
                 multiplier: 2.0,
             },
         ),
         (
             "spacing",
             Command::SetParagraphSpacing {
-                range: range.clone(),
+                range: Some(range.clone()),
                 before_pt: Some(12.0),
                 after_pt: None,
             },
@@ -107,14 +107,14 @@ fn tools(range: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
         (
             "shading",
             Command::SetParagraphShading {
-                range: range.clone(),
+                range: Some(range.clone()),
                 color: Some(red),
             },
         ),
         (
             "borders",
             Command::SetParagraphBorders {
-                range: range.clone(),
+                range: Some(range.clone()),
                 borders: bridge::BridgeCellBorders {
                     top: Some(side.clone()),
                     left: None,
@@ -126,7 +126,7 @@ fn tools(range: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
         (
             "tab stops",
             Command::SetTabStops {
-                range: range.clone(),
+                range: Some(range.clone()),
                 stops: vec![bridge::BridgeTabStop {
                     position_pt: 100.0,
                     kind: bridge::BridgeTabKind::Left,
@@ -137,7 +137,7 @@ fn tools(range: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
         (
             "list",
             Command::ToggleList {
-                range: range.clone(),
+                range: Some(range.clone()),
                 kind: ListKind::Bullet,
             },
         ),
@@ -387,7 +387,7 @@ fn a_header_follows_the_same_rule() {
     apply(
         &mut e,
         Command::SetParagraphAlign {
-            range: range(),
+            range: Some(range()),
             align: BridgeAlignment::Center,
         },
     );
@@ -396,7 +396,7 @@ fn a_header_follows_the_same_rule() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: range(),
+            range: Some(range()),
             kind: ListKind::Number,
         },
     );
@@ -407,7 +407,7 @@ fn a_header_follows_the_same_rule() {
     apply(
         &mut e,
         Command::SetParagraphAlign {
-            range: range(),
+            range: Some(range()),
             align: BridgeAlignment::Center,
         },
     );

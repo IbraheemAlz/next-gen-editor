@@ -345,7 +345,7 @@ fn a_composition_in_a_header_or_a_footnote_has_the_document_defaults() {
     let mut e = document(vec![paragraph("Some text", None, None)]);
     park(&mut e, 0, 9);
     let at = bpos_top(0, 9);
-    let evt = apply(&mut e, Command::InsertFootnote { at });
+    let evt = apply(&mut e, Command::InsertFootnote { at: Some(at) });
     assert!(e.story_active(), "{evt:?}");
     commits_unchanged(&mut e, "note", "in a footnote");
     commits_unchanged(&mut e, " more", "at the end of a footnote");

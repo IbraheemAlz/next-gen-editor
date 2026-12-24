@@ -72,7 +72,7 @@ fn shift_tab_on_a_top_level_item_takes_no_undo_step() {
     let evt = apply(
         &mut e,
         Command::ChangeListLevel {
-            range: range(0),
+            range: Some(range(0)),
             delta: -1,
         },
     );
@@ -90,7 +90,7 @@ fn tab_at_the_deepest_level_takes_no_undo_step() {
         apply(
             &mut e,
             Command::ChangeListLevel {
-                range: range(0),
+                range: Some(range(0)),
                 delta: 1,
             },
         );
@@ -100,7 +100,7 @@ fn tab_at_the_deepest_level_takes_no_undo_step() {
     let evt = apply(
         &mut e,
         Command::ChangeListLevel {
-            range: range(0),
+            range: Some(range(0)),
             delta: 1,
         },
     );
@@ -114,7 +114,7 @@ fn a_level_change_on_plain_text_takes_no_undo_step() {
     let evt = apply(
         &mut e,
         Command::ChangeListLevel {
-            range: range(0),
+            range: Some(range(0)),
             delta: 1,
         },
     );
@@ -128,7 +128,7 @@ fn a_real_level_change_still_takes_one_step() {
     apply(
         &mut e,
         Command::ChangeListLevel {
-            range: range(0),
+            range: Some(range(0)),
             delta: 1,
         },
     );
@@ -147,7 +147,7 @@ fn toggle_list_off_on_plain_text_takes_no_undo_step() {
     let evt = apply(
         &mut e,
         Command::ToggleList {
-            range: range(0),
+            range: Some(range(0)),
             kind: ListKind::Off,
         },
     );
@@ -161,7 +161,7 @@ fn toggle_list_on_items_already_in_that_list_takes_no_undo_step() {
     let evt = apply(
         &mut e,
         Command::ToggleList {
-            range: range(0),
+            range: Some(range(0)),
             kind: ListKind::Bullet,
         },
     );
@@ -188,7 +188,7 @@ fn shift_tab_on_a_header_list_item_takes_no_undo_step() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: range(0),
+            range: Some(range(0)),
             kind: ListKind::Bullet,
         },
     );
@@ -196,7 +196,7 @@ fn shift_tab_on_a_header_list_item_takes_no_undo_step() {
     let evt = apply(
         &mut e,
         Command::ChangeListLevel {
-            range: range(0),
+            range: Some(range(0)),
             delta: -1,
         },
     );
@@ -208,10 +208,10 @@ fn commented() -> (Engine, u32) {
     apply(
         &mut e,
         Command::InsertComment {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
                 end: bpos_top(0, 5),
-            },
+            }),
             text: "note".into(),
             author: "A".into(),
         },
@@ -350,7 +350,7 @@ fn a_numbered_cell_rectangle_is_one_list() {
     apply(
         &mut e,
         Command::ToggleList {
-            range,
+            range: Some(range),
             kind: ListKind::Number,
         },
     );
@@ -381,10 +381,10 @@ fn numbering_after_a_plain_paragraph_starts_again_at_one() {
         let evt = apply(
             e,
             Command::ToggleList {
-                range: BridgeLogicalRange {
+                range: Some(BridgeLogicalRange {
                     start: caret.clone(),
                     end: caret,
-                },
+                }),
                 kind: ListKind::Number,
             },
         );

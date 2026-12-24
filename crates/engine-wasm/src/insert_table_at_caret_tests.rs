@@ -295,10 +295,10 @@ fn a_table_from_a_right_to_left_paragraph_is_right_to_left() {
     run(
         &mut e,
         Command::SetParagraphDirection {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: pos(vec![b(0)], 0),
                 end: pos(vec![b(0)], 0),
-            },
+            }),
             direction: Direction::Rtl,
         },
     );

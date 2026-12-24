@@ -41,7 +41,7 @@ fn list(e: &mut Engine, from: u32, to: u32, kind: ListKind) {
     apply(
         e,
         Command::ToggleList {
-            range: range(from, to),
+            range: Some(range(from, to)),
             kind,
         },
     );
@@ -94,7 +94,7 @@ fn c4_engine() -> Engine {
     apply(
         &mut e,
         Command::ChangeListLevel {
-            range: range(2, 2),
+            range: Some(range(2, 2)),
             delta: 1,
         },
     );
@@ -181,7 +181,7 @@ fn set_list_numbering_restarts_and_continues() {
         apply(
             e,
             Command::SetListNumbering {
-                at: bpos_top(at, 1),
+                at: Some(bpos_top(at, 1)),
                 mode,
             },
         )
@@ -237,7 +237,7 @@ fn an_rtl_list_item_is_indented_from_the_right_with_its_marker_clear_of_the_text
     apply(
         &mut e,
         Command::SetParagraphDirection {
-            range: range(0, 0),
+            range: Some(range(0, 0)),
             direction: Direction::Rtl,
         },
     );

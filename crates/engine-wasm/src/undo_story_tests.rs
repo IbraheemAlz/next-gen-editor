@@ -217,7 +217,9 @@ fn a_new_footnote_is_undone_and_redone_with_its_caret() {
     let doc = || DocumentTree::from_blocks(vec![p("one two"), p("three")]);
     let start = vec![
         put_caret(0, 3),
-        Command::InsertFootnote { at: bpos_top(0, 3) },
+        Command::InsertFootnote {
+            at: Some(bpos_top(0, 3)),
+        },
         type_text("note"),
         Command::Undo,
         Command::Undo,

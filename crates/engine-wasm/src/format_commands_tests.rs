@@ -182,10 +182,10 @@ fn an_alignment_key_pressed_again_takes_it_back() {
     apply(
         &mut e,
         Command::SetParagraphAlign {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(1, 0),
                 end: bpos_top(1, 0),
-            },
+            }),
             align: BridgeAlignment::Center,
         },
     );

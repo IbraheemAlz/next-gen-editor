@@ -850,10 +850,10 @@ impl Scenario {
                     // The reproducer's exact image: 640 730 085 × 261 489 430
                     // px, kept at its original size.
                     Command::InsertImage {
-                        at: LogicalPos {
+                        at: Some(LogicalPos {
                             path: BlockPath::top(0),
                             offset: 7,
-                        },
+                        }),
                         image: ImageBlob {
                             bytes: vec![148, 164, 30],
                             mime: "\thS".to_string(),
@@ -938,7 +938,7 @@ impl Scenario {
                     offset,
                 };
                 let field = |block, offset, kind| Command::InsertField {
-                    at: at(block, offset),
+                    at: Some(at(block, offset)),
                     kind,
                 };
                 vec![
@@ -954,7 +954,7 @@ impl Scenario {
                     // The audit's sibling: the caret after a section break
                     // bumped the raw block index.
                     Command::InsertSectionBreak {
-                        at: at(u32::MAX, u32::MAX),
+                        at: Some(at(u32::MAX, u32::MAX)),
                         kind: SectionBreakKind::NextPage,
                     },
                     // A REAL paragraph with a huge offset snaps to its end.
@@ -962,7 +962,7 @@ impl Scenario {
                     // And the note's `offset + 3` caret (this one enters the
                     // note's story, so it goes last).
                     Command::InsertFootnote {
-                        at: at(0, u32::MAX),
+                        at: Some(at(0, u32::MAX)),
                     },
                 ]
             }
@@ -1034,7 +1034,10 @@ impl Scenario {
                     Command::ExitHeaderFooter,
                     // #402 (timeout-4b0e507d): an empty start path.
                     Command::SetTabStops {
-                        range: range(at(vec![], 1_533_932_274), at(vec![65_535], 520_093_696)),
+                        range: Some(range(
+                            at(vec![], 1_533_932_274),
+                            at(vec![65_535], 520_093_696),
+                        )),
                         stops: vec![BridgeTabStop {
                             position_pt: 13.392_671,
                             kind: BridgeTabKind::Left,
@@ -1042,23 +1045,26 @@ impl Scenario {
                         }],
                     },
                     Command::SetLineSpacing {
-                        range: range(at(vec![1_667_591_269], 1_535_799_145), at(vec![0], 0)),
+                        range: Some(range(
+                            at(vec![1_667_591_269], 1_535_799_145),
+                            at(vec![0], 0),
+                        )),
                         multiplier: 0.0,
                     },
                     // #405 (timeout-9b150e6e).
                     Command::ChangeListLevel {
-                        range: range(
+                        range: Some(range(
                             at(vec![1_886_416_997], 3_621_246_935),
                             at(vec![1_702_063_730], 1_826_052_980),
-                        ),
+                        )),
                         delta: 111,
                     },
                     // #404 (timeout-8deb2ef9): an end at `u32::MAX`.
                     Command::SetTabStops {
-                        range: range(
+                        range: Some(range(
                             at(vec![2_122_219_108], 2_080_374_527),
                             at(vec![4_294_344_318], u32::MAX),
-                        ),
+                        )),
                         stops: Vec::new(),
                     },
                     // #411 (a004c4360de0).
@@ -1076,7 +1082,10 @@ impl Scenario {
                         slot: None,
                     },
                     Command::ChangeListLevel {
-                        range: range(at(vec![1_465_341_783], 1_465_341_783), at(vec![0], 0)),
+                        range: Some(range(
+                            at(vec![1_465_341_783], 1_465_341_783),
+                            at(vec![0], 0),
+                        )),
                         delta: 0,
                     },
                 ]
@@ -1190,7 +1199,7 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
             },
         },
         6 => Command::SetParagraphAlign {
-            range: range(u),
+            range: Some(range(u)),
             align: *u
                 .choose(&[
                     Alignment::Start,
@@ -1201,21 +1210,21 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                 .ok()?,
         },
         7 => Command::SetParagraphDirection {
-            range: range(u),
+            range: Some(range(u)),
             direction: *u.choose(&[Direction::Ltr, Direction::Rtl]).ok()?,
         },
         8 => Command::ToggleList {
-            range: range(u),
+            range: Some(range(u)),
             kind: *u
                 .choose(&[ListKind::Off, ListKind::Bullet, ListKind::Number])
                 .ok()?,
         },
         9 => Command::SetLineSpacing {
-            range: range(u),
+            range: Some(range(u)),
             multiplier: multiplier_or_hostile(u),
         },
         10 => Command::SetParagraphIndent {
-            range: range(u),
+            range: Some(range(u)),
             start_pt: points_or_hostile(u, 200),
             end_pt: points_or_hostile(u, 200),
             first_line_pt: points_or_hostile(u, 200),
@@ -1260,7 +1269,7 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
         },
         // ---- section ------------------------------------------------------------
         17 => Command::InsertSectionBreak {
-            at: pos(u),
+            at: Some(pos(u)),
             kind: *u
                 .choose(&[
                     SectionBreakKind::NextPage,
@@ -1365,7 +1374,7 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
             },
         },
         23 => Command::InsertTextBox {
-            at: pos(u),
+            at: Some(pos(u)),
             width_emu: small_i64(u, 5_000_000),
             height_emu: small_i64(u, 5_000_000),
         },
@@ -1409,7 +1418,7 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
     let at = pos(u);
     if u.ratio(1, 5).unwrap_or(false) {
         return Command::SetSectionDirection {
-            at,
+            at: Some(at),
             direction: if u.ratio(1, 2).unwrap_or(false) {
                 Direction::Rtl
             } else {
@@ -1429,7 +1438,7 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
         _ => 0,
     };
     Command::SetColumns {
-        at,
+        at: Some(at),
         count,
         gutter_pt: unsigned_points_or_hostile(u, 40),
         cols: (0..listed)
@@ -1454,7 +1463,7 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
         0 => {
             let line = border_stroke(u);
             Command::SetPageBorders {
-                at: pos(u),
+                at: Some(pos(u)),
                 borders: PageBordersPatch {
                     sides: u.arbitrary().unwrap_or_default(),
                     style: line.as_ref().map(|s| s.style),
@@ -1465,7 +1474,7 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
             }
         }
         1 => Command::SetLineNumbering {
-            at: pos(u),
+            at: Some(pos(u)),
             numbering: u.ratio(3, 4).unwrap_or(true).then(|| LineNumberingPatch {
                 restart: u.arbitrary().unwrap_or_default(),
                 count_by: count(u, [0, 1, 5, 100, 101]),
@@ -1477,11 +1486,11 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
             }),
         },
         2 => Command::SuppressLineNumbers {
-            range: range(u),
+            range: Some(range(u)),
             suppress: u.arbitrary().unwrap_or(true),
         },
         _ => Command::SetDropCap {
-            at: pos(u),
+            at: Some(pos(u)),
             drop_cap: BridgeDropCap {
                 kind: u.arbitrary().unwrap_or_default(),
                 lines: u.choose(&[0, 1, 3, 10, 11]).copied().unwrap_or(3),
@@ -1510,7 +1519,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
     let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
     Some(match small(u, 6) {
         4 => Command::SetParagraphSpacing {
-            range: range(u),
+            range: Some(range(u)),
             before_pt: maybe_gap(u),
             after_pt: maybe_gap(u),
         },
@@ -1521,11 +1530,11 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             borders: hostile_borders(u),
         },
         3 => Command::SetParagraphBorders {
-            range: range(u),
+            range: Some(range(u)),
             borders: hostile_borders(u),
         },
         5 => Command::SetPageSetup {
-            at: pos(u),
+            at: Some(pos(u)),
             orientation: some(u)
                 .then(|| PageOrientation::arbitrary(u).ok())
                 .flatten(),
@@ -1539,7 +1548,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             mirror_margins: some(u).then(|| some(u)),
         },
         0 => Command::SetPageMargins {
-            at: pos(u),
+            at: Some(pos(u)),
             top_pt: unsigned_points_or_hostile(u, 120),
             right_pt: unsigned_points_or_hostile(u, 120),
             bottom_pt: unsigned_points_or_hostile(u, 120),
@@ -1569,7 +1578,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                 });
             }
             Command::SetTabStops {
-                range: range(u),
+                range: Some(range(u)),
                 stops,
             }
         }
@@ -1790,7 +1799,7 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
         /* Issue #81 — TOC insertion + F9 regeneration (the page-number
         post-pass runs a bounded fixed point over full paginations). */
         0 => Command::InsertToc {
-            at: pos(u),
+            at: Some(pos(u)),
             switches: bridge::TocSwitches {
                 outline_min: u.int_in_range(0..=9).ok()?,
                 outline_max: u.int_in_range(0..=9).ok()?,
@@ -1802,7 +1811,7 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
         },
         1 => Command::UpdateFields,
         _ => Command::InsertField {
-            at: pos(u),
+            at: Some(pos(u)),
             kind: *u
                 .choose(&[FieldKind::Page, FieldKind::NumPages, FieldKind::Date])
                 .ok()?,
@@ -1872,8 +1881,8 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
 /// the blind half's rarely-well-formed positions.
 fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
     Some(match small(u, 2) {
-        0 => Command::InsertFootnote { at: pos(u) },
-        1 => Command::InsertEndnote { at: pos(u) },
+        0 => Command::InsertFootnote { at: Some(pos(u)) },
+        1 => Command::InsertEndnote { at: Some(pos(u)) },
         _ => Command::ExitHeaderFooter,
     })
 }
@@ -1887,7 +1896,7 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
     Some(match small(u, 3) {
         0 => Command::InsertImage {
-            at: pos(u),
+            at: Some(pos(u)),
             image: ImageBlob {
                 bytes: vec![0x89, b'P', b'N', b'G'],
                 mime: "image/png".to_string(),
@@ -2886,17 +2895,17 @@ mod tests {
             Command::SetZoom { scale: 1.0 },
             Command::Tick { now_ms: 5.0 },
             Command::SetPageMargins {
-                at: at.clone(),
+                at: Some(at.clone()),
                 top_pt: 72.0,
                 right_pt: 72.0,
                 bottom_pt: 72.0,
                 left_pt: 72.0,
             },
             Command::SetTabStops {
-                range: LogicalRange {
+                range: Some(LogicalRange {
                     start: at.clone(),
                     end: at.clone(),
-                },
+                }),
                 stops: vec![BridgeTabStop {
                     position_pt: 36.0,
                     kind: BridgeTabKind::Left,
@@ -3061,10 +3070,10 @@ mod tests {
         );
         assert!(
             classify_variant(&Command::InsertTextBox {
-                at: LogicalPos {
+                at: Some(LogicalPos {
                     path: BlockPath::top(0),
                     offset: 0,
-                },
+                }),
                 width_emu: 0,
                 height_emu: 0,
             })

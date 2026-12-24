@@ -413,7 +413,7 @@ fn a_field_put_beside_hidden_text_shows() {
     apply(
         &mut e,
         Command::InsertField {
-            at,
+            at: Some(at),
             kind: bridge::FieldKind::Page,
         },
     );
@@ -442,7 +442,7 @@ fn a_text_box_put_beside_hidden_text_shows() {
     apply(
         &mut e,
         Command::InsertTextBox {
-            at,
+            at: Some(at),
             width_emu: emu,
             height_emu: emu,
         },

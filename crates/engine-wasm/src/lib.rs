@@ -72,6 +72,8 @@ mod grapheme_slots;
 mod hidden_view;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
+/// Issue #964 — where a command that names no place acts.
+mod live_place;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
@@ -11372,12 +11374,12 @@ impl Engine {
                     });
                 return if first {
                     Command::ShiftListIndent {
-                        at: start,
+                        at: Some(start),
                         delta: 1,
                     }
                 } else {
                     Command::ChangeListLevel {
-                        range: level_range,
+                        range: Some(level_range),
                         delta: 1,
                     }
                 };
@@ -11386,7 +11388,7 @@ impl Engine {
             table takes the key. */
             if !(in_cell && collapsed && ilvl == Some(0)) {
                 return Command::ChangeListLevel {
-                    range: level_range,
+                    range: Some(level_range),
                     delta: -1,
                 };
             }
@@ -11397,7 +11399,7 @@ impl Engine {
         if shift {
             return if ilvl.is_some() {
                 Command::ChangeListLevel {
-                    range: level_range,
+                    range: Some(level_range),
                     delta: -1,
                 }
             } else {
@@ -11901,7 +11903,9 @@ impl Engine {
             // Sprint 3 (UI Edition) — wired now (was a Phase 3 stub
             // through Sprint 1, which silently broke the InsertImageButton
             // I shipped over it).
-            Command::InsertImage { at, image, fit } => self.do_insert_image(at, image, fit),
+            Command::InsertImage { at, image, fit } => {
+                self.at_caret(at, |e, at| e.do_insert_image(at, image, fit))
+            }
             Command::ResizeImage {
                 path,
                 at,
@@ -12049,12 +12053,12 @@ impl Engine {
 
             // Backlog sprint 1 — paragraph alignment (Backlog #9).
             Command::SetParagraphAlign { range, align } => {
-                self.do_set_paragraph_align(range, align)
+                self.over_selection(range, |e, r| e.do_set_paragraph_align(r, align))
             }
             // Phase 9c — paragraph base direction (`<w:bidi>`), distinct
             // from alignment (UX_BEHAVIOR_SPEC §III, ISO/IEC 29500).
             Command::SetParagraphDirection { range, direction } => {
-                self.do_set_paragraph_direction(range, direction)
+                self.over_selection(range, |e, r| e.do_set_paragraph_direction(r, direction))
             }
 
             // Phase 5 PR 3 — table mutation commands. `BlockPath` flows
@@ -12141,9 +12145,15 @@ impl Engine {
                 gutter_pt,
                 cols,
                 separator,
-            } => self.do_set_columns(at, count, gutter_pt, cols, separator),
-            Command::InsertPageBreak { at } => self.do_insert_page_break(at),
-            Command::InsertSectionBreak { at, kind } => self.do_insert_section_break(at, kind),
+            } => self.in_section(at, |e, at| {
+                e.do_set_columns(at, count, gutter_pt, cols, separator)
+            }),
+            Command::InsertPageBreak { at } => {
+                self.at_caret(at, |e, at| e.do_insert_page_break(at))
+            }
+            Command::InsertSectionBreak { at, kind } => {
+                self.before_selection(at, |e, at| e.do_insert_section_break(at, kind))
+            }
             Command::EnterHeaderFooter { page, area, slot } => {
                 self.do_enter_header_footer(page, area, slot)
             }
@@ -12154,15 +12164,23 @@ impl Engine {
             Command::SetPageColor { color } => self.do_set_page_color(color),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
-            Command::InsertField { at, kind } => self.do_insert_field(at, kind),
-            Command::InsertToc { at, switches } => self.do_insert_toc(at, switches),
-            Command::InsertFootnote { at } => self.do_insert_note(at, engine::NoteKind::Footnote),
-            Command::InsertEndnote { at } => self.do_insert_note(at, engine::NoteKind::Endnote),
+            Command::InsertField { at, kind } => {
+                self.at_caret(at, |e, at| e.do_insert_field(at, kind))
+            }
+            Command::InsertToc { at, switches } => {
+                self.at_caret(at, |e, at| e.do_insert_toc(at, switches))
+            }
+            Command::InsertFootnote { at } => {
+                self.at_caret(at, |e, at| e.do_insert_note(at, engine::NoteKind::Footnote))
+            }
+            Command::InsertEndnote { at } => {
+                self.at_caret(at, |e, at| e.do_insert_note(at, engine::NoteKind::Endnote))
+            }
             Command::InsertTextBox {
                 at,
                 width_emu,
                 height_emu,
-            } => self.do_insert_text_box(at, width_emu, height_emu),
+            } => self.at_caret(at, |e, at| e.do_insert_text_box(at, width_emu, height_emu)),
             Command::SetRenderDate {
                 year,
                 month,
@@ -12174,10 +12192,10 @@ impl Engine {
             Command::UpdateFields => self.do_update_fields(),
             Command::SetFieldCodeView { enabled } => self.do_set_field_code_view(enabled),
             Command::SetFieldInstruction { at, instruction } => {
-                self.do_set_field_instruction(at, instruction)
+                self.at_caret(at, |e, at| e.do_set_field_instruction(at, instruction))
             }
             Command::SetParagraphBorders { range, borders } => {
-                self.do_set_paragraph_borders(range, borders)
+                self.over_selection(range, |e, r| e.do_set_paragraph_borders(r, borders))
             }
 
             // Sprint 4 (UI Edition) — page setup commands.
@@ -12187,10 +12205,8 @@ impl Engine {
                 right_pt,
                 bottom_pt,
                 left_pt,
-            } => self.do_set_page_setup(
-                "SetPageMargins",
-                at,
-                engine::PageSetupChange {
+            } => {
+                let change = engine::PageSetupChange {
                     margins: Some(engine::PageMargins {
                         top: top_pt,
                         right: right_pt,
@@ -12198,34 +12214,37 @@ impl Engine {
                         left: left_pt,
                     }),
                     ..Default::default()
-                },
-            ),
-            Command::SetPageOrientation { at, orientation } => self.do_set_page_setup(
-                "SetPageOrientation",
-                at,
-                engine::PageSetupChange {
+                };
+                self.in_section(at, |e, at| {
+                    e.do_set_page_setup("SetPageMargins", at, change)
+                })
+            }
+            Command::SetPageOrientation { at, orientation } => {
+                let change = engine::PageSetupChange {
                     landscape: Some(orientation == BridgePageOrientation::Landscape),
                     ..Default::default()
-                },
-            ),
-            Command::SetSectionDirection { at, direction } => self.do_set_page_setup(
-                "SetSectionDirection",
-                at,
-                engine::PageSetupChange {
+                };
+                self.in_section(at, |e, at| {
+                    e.do_set_page_setup("SetPageOrientation", at, change)
+                })
+            }
+            Command::SetSectionDirection { at, direction } => {
+                let change = engine::PageSetupChange {
                     rtl: Some(direction == Direction::Rtl),
                     ..Default::default()
-                },
-            ),
+                };
+                self.in_section(at, |e, at| {
+                    e.do_set_page_setup("SetSectionDirection", at, change)
+                })
+            }
             Command::SetPageSetup {
                 at,
                 orientation,
                 direction,
                 margins,
                 mirror_margins,
-            } => self.do_set_page_setup(
-                "SetPageSetup",
-                at,
-                engine::PageSetupChange {
+            } => {
+                let change = engine::PageSetupChange {
                     landscape: orientation.map(|o| o == BridgePageOrientation::Landscape),
                     rtl: direction.map(|d| d == Direction::Rtl),
                     margins: margins.map(|m| engine::PageMargins {
@@ -12235,49 +12254,58 @@ impl Engine {
                         left: m.left_pt,
                     }),
                     mirror_margins,
-                },
-            ),
+                };
+                self.in_section(at, |e, at| e.do_set_page_setup("SetPageSetup", at, change))
+            }
             // Issue #865 — Layout > Page Borders and Line Numbers.
             Command::SetPageBorders { at, borders, pages } => {
-                self.do_set_page_borders(at, borders, pages)
+                self.in_section(at, |e, at| e.do_set_page_borders(at, borders, pages))
             }
             Command::SetLineNumbering { at, numbering } => {
-                self.do_set_line_numbering(at, numbering)
+                self.in_section(at, |e, at| e.do_set_line_numbering(at, numbering))
             }
             Command::SuppressLineNumbers { range, suppress } => {
-                self.do_suppress_line_numbers(range, suppress)
+                self.over_selection(range, |e, r| e.do_suppress_line_numbers(r, suppress))
             }
             Command::SetDropCap {
                 at,
                 drop_cap,
                 measured,
-            } => self.do_set_drop_cap(at, drop_cap, measured),
+            } => self.at_shown_paragraph(at, |e, at| e.do_set_drop_cap(at, drop_cap, measured)),
 
             // Sprint 5 (UI Edition) — list toggle. Off path mutates
             // the model; Bullet / Number return Error until the
             // numbering synthesizer ships.
-            Command::ToggleList { range, kind } => self.do_toggle_list(range, kind),
-            Command::ChangeListLevel { range, delta } => self.do_change_list_level(range, delta),
-            Command::ShiftListIndent { at, delta } => self.list_edit_at(
-                at,
-                move |d, p| d.shift_list_indent_at(p, delta),
-                if delta < 0 {
-                    "List indent decreased"
-                } else {
-                    "List indent increased"
-                },
-            ),
-            Command::SetListNumbering { at, mode } => self.list_edit_at(
-                at,
-                move |d, p| match mode {
-                    bridge::ListNumbering::Restart => d.restart_numbering_at(p),
-                    bridge::ListNumbering::Continue => d.continue_numbering_at(p),
-                },
-                match mode {
-                    bridge::ListNumbering::Restart => "Numbering restarted",
-                    bridge::ListNumbering::Continue => "Numbering continued",
-                },
-            ),
+            Command::ToggleList { range, kind } => {
+                self.over_selection(range, |e, r| e.do_toggle_list(r, kind))
+            }
+            Command::ChangeListLevel { range, delta } => {
+                self.over_selection(range, |e, r| e.do_change_list_level(r, delta))
+            }
+            Command::ShiftListIndent { at, delta } => self.at_shown_paragraph(at, |e, at| {
+                e.list_edit_at(
+                    at,
+                    move |d, p| d.shift_list_indent_at(p, delta),
+                    if delta < 0 {
+                        "List indent decreased"
+                    } else {
+                        "List indent increased"
+                    },
+                )
+            }),
+            Command::SetListNumbering { at, mode } => self.at_shown_paragraph(at, |e, at| {
+                e.list_edit_at(
+                    at,
+                    move |d, p| match mode {
+                        bridge::ListNumbering::Restart => d.restart_numbering_at(p),
+                        bridge::ListNumbering::Continue => d.continue_numbering_at(p),
+                    },
+                    match mode {
+                        bridge::ListNumbering::Restart => "Numbering restarted",
+                        bridge::ListNumbering::Continue => "Numbering continued",
+                    },
+                )
+            }),
 
             // Sprint 6 (UI Edition) — paragraph indent, line spacing,
             // shading.
@@ -12286,9 +12314,15 @@ impl Engine {
                 start_pt,
                 end_pt,
                 first_line_pt,
-            } => self.do_set_paragraph_indent(range, start_pt, end_pt, first_line_pt),
-            Command::SetTabStops { range, stops } => self.do_set_tab_stops(range, stops),
-            Command::ApplyStyle { range, style_id } => self.do_apply_style(range, style_id),
+            } => self.over_selection(range, |e, r| {
+                e.do_set_paragraph_indent(r, start_pt, end_pt, first_line_pt)
+            }),
+            Command::SetTabStops { range, stops } => {
+                self.over_selection(range, |e, r| e.do_set_tab_stops(r, stops))
+            }
+            Command::ApplyStyle { range, style_id } => {
+                self.over_selection(range, |e, r| e.do_apply_style(r, style_id))
+            }
             Command::ModifyStyle {
                 style_id,
                 properties,
@@ -12297,12 +12331,14 @@ impl Engine {
                 range,
                 before_pt,
                 after_pt,
-            } => self.do_set_paragraph_spacing(range, before_pt, after_pt),
+            } => self.over_selection(range, |e, r| {
+                e.do_set_paragraph_spacing(r, before_pt, after_pt)
+            }),
             Command::SetLineSpacing { range, multiplier } => {
-                self.do_set_line_spacing(range, multiplier)
+                self.over_selection(range, |e, r| e.do_set_line_spacing(r, multiplier))
             }
             Command::SetParagraphShading { range, color } => {
-                self.do_set_paragraph_shading(range, color)
+                self.over_selection(range, |e, r| e.do_set_paragraph_shading(r, color))
             }
 
             // Sprint 14 (#14) — review recording commands.
@@ -12328,7 +12364,7 @@ impl Engine {
                 range,
                 text,
                 author,
-            } => self.do_insert_comment(range, text, author),
+            } => self.over_selection(range, |e, r| e.do_insert_comment(r, text, author)),
             Command::DeleteComment { id } => self.do_delete_comment(id),
             Command::ResolveComment { id, resolved } => self.do_resolve_comment(id, resolved),
             Command::ReplyToComment {
@@ -23294,28 +23330,7 @@ impl Engine {
     /// every paragraph the range spans, then recomputes the resolved
     /// `props` view from `style_cascade(style_id) ∪ direct_overrides`.
     /// Pre-existing direct edits survive.
-    fn do_apply_style(
-        &mut self,
-        range: Option<BridgeLogicalRange>,
-        style_id: Option<String>,
-    ) -> Event {
-        /* Issue #748 — `None` binds to the engine-owned live selection
-        (the heading shortcuts), never the shell's mirror. */
-        let range = match range {
-            Some(r) => r,
-            None => match self.selection.as_ref() {
-                Some(sel) => {
-                    let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
-                    BridgeLogicalRange { start, end }
-                }
-                None => {
-                    return Event::error_kind(
-                        bridge::ErrorKind::NoSelection,
-                        "ApplyStyle: no range given and no active selection",
-                    );
-                }
-            },
-        };
+    fn do_apply_style(&mut self, range: BridgeLogicalRange, style_id: Option<String>) -> Event {
         let (start, end) = ordered(range.start, range.end);
         /* Issue #801 — part of a paragraph takes a linked style's half. */
         if let Some(reply) = self.apply_linked_half(&start, &end, style_id.as_deref()) {
@@ -28800,7 +28815,7 @@ mod tests {
         let evt = engine.do_insert_text_box(bpos_top(0, 5), 1_371_600, 685_800);
         assert!(matches!(evt, Event::SelectionChanged { .. }));
         let gated = engine.story_gate(&Command::InsertTextBox {
-            at: bpos_top(0, 0),
+            at: Some(bpos_top(0, 0)),
             width_emu: 10,
             height_emu: 10,
         });
@@ -28808,7 +28823,9 @@ mod tests {
             panic!("expected a gate rejection, got {gated:?}");
         };
         assert!(message.contains("text box"), "{message}");
-        let gated = engine.story_gate(&Command::InsertFootnote { at: bpos_top(0, 0) });
+        let gated = engine.story_gate(&Command::InsertFootnote {
+            at: Some(bpos_top(0, 0)),
+        });
         assert!(matches!(gated, Some(Event::Error { .. })));
         let enter = engine.do_enter_header_footer(0, bridge::HeaderFooterArea::TextBox, None);
         assert!(matches!(enter, Event::Error { .. }));
@@ -29307,7 +29324,9 @@ mod tests {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("Alpha body text"));
         let evt = engine.do_insert_note(bpos_top(0, 5), engine::NoteKind::Footnote);
         assert!(matches!(evt, Event::SelectionChanged { .. }));
-        let gated = engine.story_gate(&Command::InsertFootnote { at: bpos_top(0, 0) });
+        let gated = engine.story_gate(&Command::InsertFootnote {
+            at: Some(bpos_top(0, 0)),
+        });
         let Some(Event::Error { message, .. }) = gated else {
             panic!("expected a gate rejection, got {gated:?}");
         };
@@ -31567,7 +31586,9 @@ mod tests {
     fn story_firewall_rejects_non_story_commands() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("body"));
         engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Footer, None);
-        let rejected = engine.story_gate(&Command::InsertPageBreak { at: bpos_top(0, 0) });
+        let rejected = engine.story_gate(&Command::InsertPageBreak {
+            at: Some(bpos_top(0, 0)),
+        });
         assert!(matches!(rejected, Some(Event::Error { .. })));
         let allowed = engine.story_gate(&Command::InsertText {
             at: None,
@@ -31575,7 +31596,9 @@ mod tests {
         });
         assert!(allowed.is_none());
         engine.do_exit_header_footer();
-        let body_mode = engine.story_gate(&Command::InsertPageBreak { at: bpos_top(0, 0) });
+        let body_mode = engine.story_gate(&Command::InsertPageBreak {
+            at: Some(bpos_top(0, 0)),
+        });
         assert!(body_mode.is_none(), "firewall inert in body mode");
     }
 
@@ -34641,7 +34664,7 @@ mod tests {
                     html: format!("<p>{text}</p>"),
                 },
                 Command::InsertComment {
-                    range,
+                    range: Some(range),
                     text: text.to_string(),
                     author: text.to_string(),
                 },
@@ -36253,7 +36276,7 @@ mod snapshot_tests {
         let evt = apply(
             &mut e,
             Command::InsertImage {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 image: BridgeImageBlob {
                     bytes: b"GIF89a\x01\x00\x01\x00".to_vec(),
                     mime: "image/gif".into(),
@@ -37791,7 +37814,7 @@ mod wire_validation_tests {
                 attrs: bold_patch(),
             },
             Command::InsertComment {
-                range: bogus,
+                range: Some(bogus),
                 text: "c".into(),
                 author: "a".into(),
             },
@@ -37914,7 +37937,7 @@ mod wire_validation_tests {
         let evt = apply(
             &mut e,
             Command::InsertImage {
-                at: bpos_top(7, 3),
+                at: Some(bpos_top(7, 3)),
                 image: bridge::ImageBlob {
                     bytes: vec![0x89, b'P', b'N', b'G'],
                     mime: "image/png".into(),
@@ -38397,7 +38420,7 @@ mod wire_validation_tests {
         let evt = apply(
             &mut e,
             Command::InsertComment {
-                range: range(bpos_top(0, 0), bpos_top(0, 5)),
+                range: Some(range(bpos_top(0, 0), bpos_top(0, 5))),
                 text: "note".into(),
                 author: "me".into(),
             },
@@ -38422,7 +38445,7 @@ mod wire_validation_tests {
         apply(
             &mut e,
             Command::InsertComment {
-                range: range(bpos_top(0, 6), bpos_top(0, 11)),
+                range: Some(range(bpos_top(0, 6), bpos_top(0, 11))),
                 text: "n2".into(),
                 author: "me".into(),
             },
@@ -38609,3 +38632,7 @@ mod plain_typing_tests;
 /// selection behind it.
 #[cfg(test)]
 mod undo_story_tests;
+
+/// Issue #964 — commands that name no place, over a click and a selection.
+#[cfg(test)]
+mod live_place_tests;

@@ -105,7 +105,7 @@ fn typing_after_a_mid_span_endnote_reference_keeps_spans_on_char_boundaries() {
     let evt = apply(
         &mut e,
         Command::InsertEndnote {
-            at: bpos_top(1, 17),
+            at: Some(bpos_top(1, 17)),
         },
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -251,7 +251,7 @@ fn update_fields_in_a_story_clamps_the_stashed_body_selection() {
     let evt = apply(
         &mut e,
         Command::InsertFootnote {
-            at: bpos_top(0, 10),
+            at: Some(bpos_top(0, 10)),
         },
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");

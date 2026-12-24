@@ -52,10 +52,10 @@ fn commented_engine() -> Engine {
     let evt = apply(
         &mut e,
         Command::InsertComment {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(2, 0),
                 end: bpos_top(2, 6),
-            },
+            }),
             text: "note".into(),
             author: "me".into(),
         },
@@ -114,7 +114,7 @@ fn insert_toc_above_keeps_the_comment() {
     "no entries" result) lands in front of it. */
     check(
         Command::InsertToc {
-            at: bpos_top(1, 0),
+            at: Some(bpos_top(1, 0)),
             switches: bridge::TocSwitches::default(),
         },
         3,
@@ -123,14 +123,19 @@ fn insert_toc_above_keeps_the_comment() {
 
 #[test]
 fn insert_page_break_above_keeps_the_comment() {
-    check(Command::InsertPageBreak { at: bpos_top(1, 0) }, 2);
+    check(
+        Command::InsertPageBreak {
+            at: Some(bpos_top(1, 0)),
+        },
+        2,
+    );
 }
 
 #[test]
 fn insert_section_break_above_keeps_the_comment() {
     check(
         Command::InsertSectionBreak {
-            at: bpos_top(0, 2),
+            at: Some(bpos_top(0, 2)),
             kind: SectionBreakKind::NextPage,
         },
         3,
@@ -169,7 +174,7 @@ fn update_fields_regenerating_a_toc_keeps_the_comment() {
     apply(
         &mut e,
         Command::InsertToc {
-            at: bpos_top(0, 0),
+            at: Some(bpos_top(0, 0)),
             switches: bridge::TocSwitches::default(),
         },
     );
