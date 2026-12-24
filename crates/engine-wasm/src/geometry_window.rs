@@ -15,7 +15,7 @@
 
 use super::*;
 use lazy_nav::{depth_dist, reachable_line_at_depth};
-use line_columns::{BesideText, LineColumn};
+use line_columns::{BesideText, LineColumn, Standing};
 use std::ops::Range;
 
 /// Lines whose distances differ by less than this count as equally far
@@ -128,8 +128,7 @@ impl Engine {
         if cur.turn.is_some() {
             return Ok(around);
         }
-        let ideal =
-            ideal_x.unwrap_or_else(|| self.caret_x_on(cur, cut_lines::drawn_at(cur, caret)));
+        let stands = self.standing(cur, caret, ideal_x);
         let from = cur.y_top;
         self.geometry_around(
             /* The caret's own page is always among them. */
@@ -140,7 +139,7 @@ impl Engine {
             |lines| {
                 let cur = caret_line(lines, caret, hint)?;
                 /* Not the way out of a table: it looks at both sides. */
-                let to = next_line(lines, cur, ideal, going_up)?;
+                let to = next_line(lines, cur, &stands, going_up)?;
                 /* The columns of the caret's page come before any other
                 page, wherever on it they end. */
                 Some(match to.column.page() == cur.column.page() {
@@ -149,6 +148,21 @@ impl Engine {
                 })
             },
         )
+    }
+
+    /// Where `caret` stands on `line`, its own; `ideal_x` is the place it
+    /// remembers there.
+    pub(super) fn standing(
+        &self,
+        line: &LineGeom,
+        caret: &BridgeLogicalPos,
+        ideal_x: Option<f32>,
+    ) -> Standing {
+        Standing {
+            column: line.column,
+            remembered: ideal_x,
+            drawn: self.caret_x_on(line, cut_lines::drawn_at(line, caret)),
+        }
     }
 
     /// The lines a step to depth `y` can land on, below the depth `from` or

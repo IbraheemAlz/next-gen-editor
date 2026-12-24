@@ -19106,28 +19106,23 @@ impl Engine {
                 (`caret_line`): a caret at a wrap point walks from the line
                 it is drawn on. */
                 let cur = caret_line(&geom, &sel.caret, self.caret_line_hint);
-                /* Re-use the carried column if a vertical walk is in progress;
-                otherwise lock in the caret's current x. */
-                let ideal = sel.ideal_x.unwrap_or_else(|| match cur {
-                    Some(line) => self.caret_x_on(line, cut_lines::drawn_at(line, &sel.caret)),
-                    None => geom
-                        .first()
-                        .map_or(0.0, |line| self.caret_x_on(line, sel.caret.offset)),
-                });
-                let target: Option<&LineGeom> = match cur {
-                    Some(cur) => vertical_target(&geom, cur, ideal, going_up),
-                    /* Fallback to first line when current isn't found
-                    (defensive — caret should always sit on a geom line). */
-                    None if going_up => geom.last(),
-                    None => geom.first(),
-                };
-                /* Row 40 — the next page column: as far into it. A step out of
-                turned text (#1061) is one across the page. */
-                let ideal = match (cur, target) {
-                    (Some(from), Some(to)) if from.turn.is_none() => {
-                        to.column.carry(ideal, &from.column)
+                let (target, ideal) = match cur {
+                    Some(cur) => {
+                        let from = self.standing(cur, &sel.caret, sel.ideal_x);
+                        let target = vertical_target(&geom, cur, &from, going_up);
+                        /* Row 40 — the place in the column it goes to. A step
+                        out of turned text (#1061) is one across the page. */
+                        let to = target.filter(|_| cur.turn.is_none()).unwrap_or(cur);
+                        (target, from.x_in(&to.column))
                     }
-                    _ => ideal,
+                    /* The caret's line isn't found (defensive — it should
+                    always sit on one): the first or the last. */
+                    None => {
+                        let first = geom.first();
+                        let x = first.map(|line| self.caret_x_on(line, sel.caret.offset));
+                        let target = if going_up { geom.last() } else { first };
+                        (target, sel.ideal_x.or(x).unwrap_or(0.0))
+                    }
                 };
                 let mut keeps_column = true;
                 let new_caret = match target {
@@ -40027,6 +40022,8 @@ mod floating_delete_tests;
 mod paragraph_delete_tests;
 
 /* Epic #555 row 40 - the vertical keys through the columns of a page. */
+#[cfg(test)]
+mod column_place_tests;
 #[cfg(test)]
 mod line_columns_tests;
 

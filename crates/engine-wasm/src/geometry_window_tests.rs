@@ -69,9 +69,10 @@ fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
                 for up in [false, true] {
                     let near = e.geometry_beside_caret(&caret, None, up).expect("lines");
                     let from = caret_line(&near, &caret, hint).expect("the caret's line");
+                    let stands = e.standing(cur, &caret, None);
                     assert_eq!(
-                        all_of(vertical_target(&near, from, ideal, up)),
-                        all_of(vertical_target(&all, cur, ideal, up)),
+                        all_of(vertical_target(&near, from, &stands, up)),
+                        all_of(vertical_target(&all, cur, &stands, up)),
                         "seed {seed}: {caret:?} up {up}"
                     );
                     let step = 40.0 * (1 + rng.below(60)) as f32;

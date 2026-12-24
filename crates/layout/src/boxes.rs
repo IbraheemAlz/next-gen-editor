@@ -1888,9 +1888,19 @@ pub struct PageColumn {
     pub order: (usize, usize),
     /// Where it stands, content-relative.
     pub band: engine::ColumnBand,
-    /// How far its leading edge (the right one in a right-to-left section)
-    /// stands from that of the section's text area: 0 for the first column.
-    pub inset: f32,
+    /// The columns it is one of.
+    pub of: ColumnsBeside,
+}
+
+/// The columns that stand beside each other in one part of a page, wherever
+/// on it: those of a section are the same on all its pages.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ColumnsBeside {
+    pub count: usize,
+    /// How wide they are together, the gaps between them included.
+    pub width: f32,
+    /// There are several, and the text begins in the one on the right.
+    pub from_right: bool,
 }
 
 /// Issue #460 — stroke width of the `w:sep` line between columns (the
@@ -1931,23 +1941,25 @@ impl PageBox {
         let part = self.part_of(block_idx);
         let region = part.map(|i| (i, &self.decor.columns[i].layout));
         let (Some((part, layout)), Some(block)) = (region, self.blocks.get(block_idx)) else {
+            let width = self.size.width - self.margins.left - self.margins.right;
             return PageColumn {
                 order: (0, 0),
-                band: engine::ColumnBand {
-                    x: 0.0,
-                    width: self.size.width - self.margins.left - self.margins.right,
+                band: engine::ColumnBand { x: 0.0, width },
+                of: ColumnsBeside {
+                    count: 1,
+                    width,
+                    from_right: false,
                 },
-                inset: 0.0,
             };
         };
         let column = block.column_in(layout);
-        let (band, area) = (layout.column(column), layout.text_area());
         PageColumn {
             order: (part + 1, column),
-            band,
-            inset: match layout.is_rtl() {
-                true => band.right() - area.right(),
-                false => band.x - area.x,
+            band: layout.column(column),
+            of: ColumnsBeside {
+                count: layout.count(),
+                width: layout.text_area().width,
+                from_right: layout.is_multi() && layout.is_rtl(),
             },
         }
     }
