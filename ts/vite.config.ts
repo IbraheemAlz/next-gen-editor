@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import solid from 'vite-plugin-solid';
+import { slowEngineMs, slowPageScript } from '../tools/lib/slow-page.mjs';
 
 /**
  * Cross-origin isolation headers — required for SharedArrayBuffer + WASM
@@ -45,13 +46,27 @@ function printCheckoutBanner(): Plugin {
     };
 }
 
+/** `PW_SLOW_ENGINE=<ms>`: the editor waits that much longer for every answer,
+ *  to find the specs that depend on the machine's speed. Dev server only. */
+function slowEngineOnDemand(): Plugin {
+    const ms = slowEngineMs();
+    return {
+        name: 'slow-engine-on-demand',
+        apply: 'serve',
+        transformIndexHtml: () =>
+            ms > 0
+                ? [{ tag: 'script', injectTo: 'head-prepend', children: slowPageScript(ms) }]
+                : [],
+    };
+}
+
 export default defineConfig({
     root: '.',
     /* Relative base so the built site works both at the domain root (local
        `pnpm preview`) and under a GitHub Pages subpath
        (https://<user>.github.io/next-gen-editor/). */
     base: './',
-    plugins: [solid(), printCheckoutBanner()],
+    plugins: [solid(), printCheckoutBanner(), slowEngineOnDemand()],
     server: {
         headers: isolationHeaders,
         port: 5173,
