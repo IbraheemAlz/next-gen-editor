@@ -584,7 +584,10 @@ fn a_formula_can_be_made_wherever_text_can() {
     ] {
         let mut e = blank("");
         ok(&mut e, enter);
+        e.pending_announcements.clear();
         ok(&mut e, equation(""));
+        let said = e.pending_announcements.drain(..).map(|(_, words)| words);
+        assert_eq!(said.collect::<Vec<_>>(), ["Equation inserted"], "{story}");
         type_keys(&mut e, "x_1 ");
         caret_is_inside(&mut e);
         assert!(
@@ -647,6 +650,7 @@ fn an_equation_stands_where_it_is_put() {
     let mut e = blank("");
     ok(&mut e, equation("x"));
     let put = |display, align| Command::SetEquationLayout { display, align };
+    e.pending_announcements.clear();
     ok(&mut e, put(true, EquationAlign::Left));
     let now = state(&mut e).unwrap();
     assert_eq!((now.display, now.align), (true, EquationAlign::Left));
@@ -659,6 +663,12 @@ fn an_equation_stands_where_it_is_put() {
     ok(&mut e, put(true, EquationAlign::Left));
     assert_eq!(e.undo.depth(), depth, "it stands there already");
     ok(&mut e, put(false, EquationAlign::CenterGroup));
+    let said = e.pending_announcements.drain(..).map(|(_, words)| words);
+    let said: Vec<String> = said.collect();
+    assert_eq!(
+        said,
+        ["Equation on a line of its own", "Equation in the line"]
+    );
     assert!(!state(&mut e).unwrap().display);
     caret_is_inside(&mut e);
     let mut e = blank("x");

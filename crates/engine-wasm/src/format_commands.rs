@@ -75,7 +75,9 @@ impl Engine {
             let Some(caret) = self.selection.as_ref().map(|s| s.caret.clone()) else {
                 return no_selection("format");
             };
-            return self.story_mutate_changed(move |_| changed, caret, true);
+            let before = self.undo.revision();
+            let reply = self.story_mutate_changed(move |_| changed, caret, true);
+            return self.said_when_changed(before, announcement, reply);
         }
         if !self.push_edit_if_changed(changed) {
             return self.selection_changed();
@@ -86,6 +88,15 @@ impl Engine {
         }
         self.announce(AnnouncementPriority::Polite, announcement);
         self.selection_changed()
+    }
+
+    /// The `reply` of a command, and `what` it did said aloud: when the document
+    /// is another one than at the revision `before`, and nothing went wrong.
+    pub(crate) fn said_when_changed(&mut self, before: u64, what: &str, reply: Event) -> Event {
+        if self.undo.revision() != before && !matches!(reply, Event::Error { .. }) {
+            self.announce(AnnouncementPriority::Polite, what);
+        }
+        reply
     }
 
     /// Arm `patch` for the text typed next at the bare caret.

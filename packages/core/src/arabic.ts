@@ -3010,6 +3010,11 @@ export const ENGINE_ARABIC: Words = {
     'Picture inserted': 'تم إدراج الصورة',
     'Picture changed': 'تم تغيير الصورة',
     'Chart inserted': 'تم إدراج المخطط',
+    'Chart data changed': 'تم تغيير بيانات المخطط',
+    'Note numbering changed': 'تم تغيير ترقيم الحواشي',
+    'Equation inserted': 'تم إدراج المعادلة',
+    'Equation on a line of its own': 'المعادلة في سطر خاص بها',
+    'Equation in the line': 'المعادلة ضمن السطر',
     '{n} pictures inserted': {
         two: 'تم إدراج صورتين',
         few: 'تم إدراج {n} صور',

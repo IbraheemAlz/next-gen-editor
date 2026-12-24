@@ -101,13 +101,19 @@ fn a_number_is_changed_saved_and_taken_back() {
     assert_eq!(data.legend, Some(ChartLegendPlace::Bottom));
     assert_eq!(data.series[0].values[0], Some(4.3));
     let depth = undo_depth(&e);
+    e.pending_announcements.clear();
     apply(&mut e, set(&im, data.clone()));
     assert_eq!(undo_depth(&e), depth, "no step for what it says already");
+    assert!(e.pending_announcements.is_empty());
 
     data.series[0].values[0] = Some(8.5);
     data.title = Some("المبيعات".into());
     apply(&mut e, set(&im, data.clone()));
     assert_eq!(undo_depth(&e), depth + 1, "one step");
+    let said: Vec<&str> = (e.pending_announcements.iter())
+        .map(|(_, words)| words.as_str())
+        .collect();
+    assert_eq!(said, ["Chart data changed"]);
     assert_eq!(get(&mut e, &im).0.as_ref(), Some(&data));
     assert_eq!(first(&e, 0), 8.5);
     let node = format!("{:?}", e.build_a11y_nodes());

@@ -74,14 +74,19 @@ fn a_section_or_the_document_numbers_its_notes_as_chosen() {
     caret_at(&mut e, &bpos_top(1, 0));
     let depth = e.undo.depth();
     let letters = numbering("upperLetter", 3, Restart::EachSection);
+    e.pending_announcements.clear();
     ok(&mut e, number(Footnote, letters.clone(), false));
     assert_eq!(e.undo.depth(), depth + 1);
     assert_eq!(marks(&e), [["1", "2"], ["C", "D"]]);
     assert_eq!(shown(&mut e, 0), [None, None]);
     assert_eq!(shown(&mut e, 1), [Some(letters.clone()), None]);
-    /* The same again is no step. */
+    /* The same again is no step, and nothing is said of it. */
     ok(&mut e, number(Footnote, letters, false));
     assert_eq!(e.undo.depth(), depth + 1);
+    let said: Vec<&str> = (e.pending_announcements.iter())
+        .map(|(_, words)| words.as_str())
+        .collect();
+    assert_eq!(said, ["Note numbering changed"]);
     let digits = numbering("custom", 1, Restart::Continuous);
     ok(&mut e, number(Footnote, digits.clone(), true));
     assert_eq!(marks(&e), [["١", "٢"], ["٣", "٤"]]);

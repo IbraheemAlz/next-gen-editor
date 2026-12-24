@@ -1007,7 +1007,9 @@ impl Engine {
             at: behind.offset - FORMULA_LEN,
             selection,
         };
-        self.commit_selecting(doc, place.state())
+        let before = self.undo.revision();
+        let reply = self.commit_selecting(doc, place.state());
+        self.said_when_changed(before, "Equation inserted", reply)
     }
 
     /// `doc` with the size and colour typed text would have there (issue
@@ -1091,7 +1093,13 @@ impl Engine {
             selection: inside.map_or_else(|| at_edge(&tree, false), |p| p.selection),
         };
         let object = format_docx::formula_from(place.at, open.write(&formula));
-        self.store_equation(Some(object), place)
+        let before = self.undo.revision();
+        let reply = self.store_equation(Some(object), place);
+        let said = match display {
+            true => "Equation on a line of its own",
+            false => "Equation in the line",
+        };
+        self.said_when_changed(before, said, reply)
     }
 }
 

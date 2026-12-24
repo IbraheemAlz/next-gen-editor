@@ -11,7 +11,7 @@ use crate::cell_paste::adopt_fragment;
 use crate::picture_insert::landing_place;
 use crate::{BridgeBlockPath, Engine};
 use crate::{bridge_to_engine_path, full_page_rect, ordered, to_bridge_pos};
-use bridge::{ChartKind, ChartLegendPlace, ErrorKind, Event};
+use bridge::{AnnouncementPriority, ChartKind, ChartLegendPlace, ErrorKind, Event};
 use engine::chart::LegendPosition;
 use engine::html::HtmlAdoption;
 use format_docx::chart_edit::{
@@ -180,6 +180,7 @@ impl Engine {
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
+        self.announce(AnnouncementPriority::Polite, "Chart data changed");
         self.selection_changed()
     }
 

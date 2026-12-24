@@ -77,7 +77,9 @@ impl Engine {
         };
         let doc = self.undo.current();
         let doc = doc.try_set_note_numbering(&scope, kind, &numbering, self.tracking_changes);
-        self.commit_page_setup(doc)
+        let before = self.undo.revision();
+        let reply = self.commit_page_setup(doc);
+        self.said_when_changed(before, "Note numbering changed", reply)
     }
 
     /// How the notes of `section` are numbered, unless as Word does it by

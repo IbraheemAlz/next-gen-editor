@@ -269,8 +269,16 @@ fn a_style_updated_in_a_header_reaches_the_body() {
     ));
     select(&mut e, (0, 0), (0, 4));
     paint_red(&mut e);
+    e.pending_announcements.clear();
     done(apply(&mut e, new_style("Head", StyleKind::Paragraph)));
     done(apply(&mut e, update("S7")));
+    /* Said there as in the body; the same again changes and says nothing. */
+    done(apply(&mut e, update("S7")));
+    let said: Vec<&str> = (e.pending_announcements.iter())
+        .map(|(_, words)| words.as_str())
+        .collect();
+    let updated = "Style updated to match the selection";
+    assert_eq!(said, ["Style Head created", updated]);
     assert!(e.story_active());
     let leave = Command::ExitHeaderFooter;
     done(apply(&mut e, leave));
