@@ -517,8 +517,9 @@ export async function archiveLog(
         let over = rows.length - leaving - ARCHIVE_RING_SIZE;
         const order = (r: ArchiveRow): number =>
             !isReadable(r) ? -1 : r.replaced ? 0 : r.decision === 'seen' ? 1 : 2;
+        /* One that nobody here can read takes the place of no other (#446). */
         const victims = [...rows]
-            .filter((r) => r.id !== row.id && r.id !== opts.leaving)
+            .filter((r) => r.id !== opts.leaving && (r.id !== row.id || !isReadable(r)))
             .sort((x, y) => order(x) - order(y) || x.archivedAt - y.archivedAt);
         while (over-- > 0 && victims.length > 0) {
             const v = victims.shift()!;

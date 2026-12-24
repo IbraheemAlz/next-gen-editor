@@ -211,17 +211,32 @@ describe('the session set aside', () => {
         expect(await log.listArchive()).toEqual([]);
     });
 
-    it('makes room for one this tab can read', async () => {
-        await session(sealed);
-        await log.archiveLog();
-        await asTab();
+    /** Fills the ring with sessions everybody can read. */
+    async function threeOthers(): Promise<string[]> {
         const kept: string[] = [];
         for (const name of ['a', 'b', 'c']) {
             await log.openEventLog(name);
             await log.appendCommand(1, insert(name));
             kept.push(await log.archiveLog());
         }
-        const ids = (await log.listArchive()).map((a) => a.id);
-        expect(ids.toSorted()).toEqual(kept.toSorted());
+        return kept.toSorted();
+    }
+    const offered = async () => (await log.listArchive()).map((a) => a.id).toSorted();
+
+    it('makes room for one this tab can read', async () => {
+        await session(sealed);
+        await log.archiveLog();
+        await asTab();
+        expect(await threeOthers()).toEqual(await offered());
+    });
+
+    it('takes the place of none this tab can read', async () => {
+        const others = await threeOthers();
+        await log.openEventLog('doc-2');
+        await session(sealed);
+        /* Its tab is gone, and the next one finds the log. */
+        await asTab();
+        await log.archiveLog();
+        expect(await offered()).toEqual(others);
     });
 });
