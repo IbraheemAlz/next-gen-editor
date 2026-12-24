@@ -277,15 +277,23 @@ fn turned_lines_a_cell_has_no_room_for_are_passed_by() {
         for x in across {
             assert_eq!(click(&mut e, x, (cell.y0 + cell.y1) / 2.0), beside, "{way}");
         }
-        put(&mut e, &shown[0].path, shown[0].start_byte);
-        let mut lines = 1;
-        while press(&mut e, next).0 != beside {
-            let at = caret(&e).offset;
-            let on = |l: &LineGeom| (l.start_byte..=l.end_byte).contains(&at);
-            assert!(shown.iter().any(on), "{way}: on a line that shows");
-            lines += 1;
-            assert!(lines <= shown.len(), "{way}: out of the cell at its end");
+        /* From the start of a line, which is the very edge of the cell, and
+        from inside it. */
+        for into in [0, 3] {
+            put(&mut e, &shown[0].path, shown[0].start_byte + into);
+            for line in &shown[1..] {
+                let (text, _) = press(&mut e, next);
+                let at = caret(&e).offset;
+                assert!(
+                    text.starts_with("turned"),
+                    "{way}: still in the cell, not {text}"
+                );
+                assert!(
+                    (line.start_byte..=line.end_byte).contains(&at),
+                    "{way}: {at}"
+                );
+            }
+            assert_eq!(press(&mut e, next).0, beside, "{way} from {into}");
         }
-        assert_eq!(lines, shown.len(), "{way}: every line that shows");
     }
 }
