@@ -43,6 +43,14 @@ pub(crate) enum FragmentList {
 }
 
 /// What stands in front of the items, as the markup says it.
+#[derive(Debug, Default)]
+struct Markers {
+    /// CSS (the last declaration that names one), else the `type` attribute.
+    own: Option<Marker>,
+    /// What the page puts there itself, in place of a marker or beside it.
+    drawn: Option<NumFmt>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Marker {
     /// `list-style: none`.
@@ -94,7 +102,7 @@ pub(crate) struct ListTag {
     root: u32,
     /// How many lists it is in.
     depth: usize,
-    marker: Option<Marker>,
+    markers: Markers,
     /// The number of its next `<li>`, and whether a `start` says where the
     /// numbers begin.
     next: i32,
@@ -116,7 +124,7 @@ pub(crate) struct ItemTag {
     /// The number the page shows, and whether the markup itself says it.
     number: i32,
     said: bool,
-    marker: Option<Marker>,
+    markers: Markers,
     /// Word for the web: its list, and how many are around it there.
     web: Option<u32>,
     depth: usize,
@@ -150,7 +158,7 @@ impl ItemTag {
         ItemTag {
             number,
             said,
-            marker: declared_marker(body, css),
+            markers: declared_marker(body, css),
             web: attr(body, "data-listid").and_then(|id| id.trim().parse().ok()),
             depth: level.clamp(1, LEVELS as i32) as usize - 1,
             placed: None,
@@ -176,23 +184,23 @@ fn integer(body: &str, name: &str) -> Option<i32> {
     Some(n.clamp(0, MAX_START.into()) as i32)
 }
 
-/// What a `<ul>` / `<ol>` / `<li>` says of its marker: the one the page
-/// draws itself, else CSS (the last declaration that names one), else the
-/// `type` attribute.
-fn declared_marker(body: &str, css: &str) -> Option<Marker> {
-    let (mut drawn, mut styled) = (None, None);
+/// What a `<ul>` / `<ol>` / `<li>` that declares `css` says of its marker.
+fn declared_marker(body: &str, css: &str) -> Markers {
+    let mut markers = Markers::default();
     for (name, value) in declarations(css) {
-        match name.as_ref() {
-            DRAWN_MARKER => drawn = drawn_marker(value),
-            "list-style-type" => styled = counter_style(value).or(styled),
-            "list-style" => {
-                let mut words = value.split_ascii_whitespace();
-                styled = words.find_map(counter_style).or(styled);
+        let mut words = value.split_ascii_whitespace();
+        let named = match name.as_ref() {
+            DRAWN_MARKER => {
+                markers.drawn = drawn_marker(value);
+                continue;
             }
-            _ => {}
-        }
+            "list-style-type" => counter_style(value),
+            "list-style" => words.find_map(counter_style),
+            _ => continue,
+        };
+        markers.own = named.or(markers.own);
     }
-    drawn.or(styled).or_else(|| {
+    markers.own = markers.own.or_else(|| {
         let kind = attr(body, "type")?;
         let format = match kind.trim() {
             "1" => NumFmt::Decimal,
@@ -203,19 +211,24 @@ fn declared_marker(body: &str, css: &str) -> Option<Marker> {
             other => return counter_style(other),
         };
         Some(Marker::Format(format))
-    })
+    });
+    markers
 }
 
 /// The marker a page draws as `content`: a counter in its style, else text or
 /// a picture, which is a bullet. `None` when nothing shows.
-fn drawn_marker(content: &str) -> Option<Marker> {
+fn drawn_marker(content: &str) -> Option<NumFmt> {
     if let Some((_, counter)) = content.split_once("counter") {
         let arguments = counter.split(')').next().unwrap_or_default();
         let style = arguments.rsplit(',').next().unwrap_or_default().trim();
-        return counter_style(style).or(Some(Marker::Format(NumFmt::Decimal)));
+        return match counter_style(style) {
+            Some(Marker::Nothing) => None,
+            Some(Marker::Format(format)) => Some(format),
+            None => Some(NumFmt::Decimal),
+        };
     }
     let shown = content.replace(['"', '\''], "");
-    (!matches!(shown.trim(), "" | "none" | "normal")).then_some(Marker::Format(NumFmt::Bullet))
+    (!matches!(shown.trim(), "" | "none" | "normal")).then_some(NumFmt::Bullet)
 }
 
 /// A counter style of CSS ([Counter Styles Level 3](https://www.w3.org/TR/css-counter-styles-3/#predefined-counters))
@@ -259,8 +272,11 @@ impl Wanted {
     /// The item that `item` opens in `list`; `None` when nothing stands in
     /// front of it.
     pub(crate) fn of(list: &ListTag, item: &ItemTag) -> Option<Self> {
-        let format = match item.marker.as_ref().or(list.marker.as_ref()) {
-            Some(Marker::Nothing) => return None,
+        let format = match item.markers.own.as_ref().or(list.markers.own.as_ref()) {
+            Some(Marker::Nothing) => {
+                let drawn = item.markers.drawn.as_ref().or(list.markers.drawn.as_ref());
+                Some(drawn?.clone())
+            }
             Some(Marker::Format(format)) => Some(format.clone()),
             None => None,
         };
@@ -353,7 +369,7 @@ impl FragmentLists {
                 |outer| outer.root,
             ),
             depth: outer.map_or(0, |outer| outer.depth + 1),
-            marker: declared_marker(body, css),
+            markers: declared_marker(body, css),
             next: start.unwrap_or(1),
             starts: start.is_some(),
             joined: None,
