@@ -582,7 +582,6 @@ export const ARABIC: Words = {
     'Section {section} of {count}': 'المقطع {section} من {count}',
     'Words, without headers, footers, text boxes and tracked deletions':
         'عدد الكلمات، من دون رؤوس الصفحات وتذييلاتها ومربعات النص والمحذوفات المتعقبة',
-    'Working…': 'جارٍ العمل…',
     'Read-only': 'للقراءة فقط',
     'This document is protected: it can be read but not edited.':
         'هذا المستند محمي: يمكن قراءته ولا يمكن تحريره.',
