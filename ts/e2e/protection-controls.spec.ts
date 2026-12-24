@@ -61,7 +61,7 @@ async function openProtected(page: Page, name: string, badge: string): Promise<v
 /* The four controls the issue names. */
 const bold = (page: Page) => page.getByRole('button', { name: 'Bold', exact: true });
 const sizeBox = (page: Page) => page.getByLabel('Font size (pt)');
-const insertTable = (page: Page) => page.getByRole('button', { name: /^Insert \d+×\d+ table$/ });
+const insertTable = (page: Page) => page.getByRole('button', { name: 'Insert table', exact: true });
 const insertImage = (page: Page) => page.getByRole('button', { name: 'Insert image', exact: true });
 const newComment = (page: Page) => page.getByRole('button', { name: 'New comment', exact: true });
 

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { inflateRawSync } from 'node:zlib';
+import { copied } from './helpers/clipboard';
 import { settle } from './helpers/editor';
 import { expectNoMessage } from './helpers/messages';
 
@@ -84,16 +85,10 @@ test('copy places the selection on the system clipboard', async ({ page, context
     await seedAndSelectAll(page);
     await focusHiddenInput(page);
 
-    await page.keyboard.press('Control+C');
-
-    /* The write is async (worker round-trip → navigator.clipboard) — poll
-       until it lands. The clipboard carries the seeded payload plus the
-       boot seed text (SELECT_ALL covers the whole document). */
-    await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()), {
-            timeout: 10_000,
-        })
-        .toContain(SEED.trim());
+    /* The clipboard carries the seeded payload plus the boot seed text
+       (SELECT_ALL covers the whole document). */
+    const clip = await copied(page, () => page.keyboard.press('Control+C'));
+    expect(clip['text/plain']).toContain(SEED.trim());
 });
 
 /* The #48 async-path specs below pin the CACHE-MISS path, so they boot
@@ -286,13 +281,8 @@ test('a cold-cache copy still succeeds through the async path', async ({ page, c
     await page.evaluate(() => (window as any).__clipboardPrefetch.invalidate());
     await focusHiddenInput(page);
 
-    await page.keyboard.press('Control+C');
-
-    await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()), {
-            timeout: 10_000,
-        })
-        .toContain(SEED.trim());
+    const clip = await copied(page, () => page.keyboard.press('Control+C'));
+    expect(clip['text/plain']).toContain(SEED.trim());
     const stats = await prefetchStats(page);
     expect(stats.hits).toBe(0);
     expect(stats.misses).toBeGreaterThanOrEqual(1);

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { count, editorPage, flavours, pasteKeys, savedXml } from './helpers/clipboard';
+import { copyKeys, count, editorPage, flavours, pasteKeys, savedXml } from './helpers/clipboard';
 import { documentXml, storedDocx } from './helpers/docx';
 import { settle } from './helpers/editor';
 import { openDocx } from './helpers/tables';
@@ -22,10 +22,7 @@ async function cutAll(page: Page): Promise<void> {
     await page.locator('textarea').first().focus();
     await page.keyboard.press('Control+a');
     await settle(page);
-    await page.keyboard.press('Control+x');
-    await expect
-        .poll(async () => (await flavours(page))['text/html'] ?? '', { timeout: 10_000 })
-        .toContain('before');
+    await copyKeys(page, 'before', 'Control+x');
     await settle(page);
 }
 

@@ -1,6 +1,13 @@
 import { test, expect, type Page } from '@playwright/test';
 import { pageCard } from './helpers/bands';
-import { boot, documentText, openTab, settle, viewportScroll } from './helpers/editor';
+import {
+    boot,
+    documentText,
+    openTab,
+    scrollViewportTo,
+    settle,
+    viewportScroll,
+} from './helpers/editor';
 import { reviewRows, setTracking, showMarkup, step, viewButton } from './helpers/review';
 
 /* Issue #47 — going from change to change with the review group's buttons:
@@ -48,6 +55,8 @@ test('Next and Previous go through the body, a table, a note and the header, and
     await page.getByRole('button', { name: 'Insert footnote' }).click();
     await typing(page);
     await page.keyboard.type('note ');
+    /* The view has followed the caret down to the note. */
+    await scrollViewportTo(page, 0);
     const card = await pageCard(page, 0);
     await page.mouse.dblclick((card.left + card.right) / 2, card.top + 40);
     await expect(page.locator('.story-band')).toHaveCount(1);

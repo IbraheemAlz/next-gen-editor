@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { clipboardFlavours, clipboardText } from './helpers/clipboard';
+import { copied } from './helpers/clipboard';
 import { boot } from './helpers/editor';
 import {
     GREEN,
@@ -57,11 +57,8 @@ test('a picture copied in one tab pastes into another document with its own pixe
     const [source] = await waitForImages(a, 1);
     await expectPainted(a, source!.rect, RED);
     await expect(a.locator('.image-handles')).toHaveCount(1);
-    await a.keyboard.press('Control+c');
-    await expect
-        .poll(() => clipboardText(a, 'text/html'), { timeout: 10_000 })
-        .toContain('src="data:image/png;base64,');
-    const clip = await clipboardFlavours(a);
+    const clip = await copied(a, () => a.keyboard.press('Control+c'));
+    expect(clip['text/html']).toContain('src="data:image/png;base64,');
     /* A picture has no plain-text form; a lone PNG also travels as an
        image for applications that read no HTML. */
     expect(clip['text/plain'] ?? '').toBe('');

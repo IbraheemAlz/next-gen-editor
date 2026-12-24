@@ -13,6 +13,7 @@ import {
     written,
 } from './helpers/disk';
 import { documentXml, storedDocx } from './helpers/docx';
+import { replyTo } from './helpers/replies';
 
 /* Issue #895 - Save writes into the user's own file, and the document counts
  * as saved once that file is written: a cancelled box, a refused permission or
@@ -36,7 +37,8 @@ async function fileMenu(page: Page, item: RegExp): Promise<void> {
 
 async function open(page: Page, name: string): Promise<void> {
     await answerBoxes(page, name);
-    await fileMenu(page, /^Open/);
+    /* The page reads the file first: the engine hears of it in its own time. */
+    await replyTo(page, ['OPEN_DOCUMENT'], () => fileMenu(page, /^Open/));
     await settle(page);
 }
 

@@ -49,14 +49,14 @@ const menuItem = (n: number) => `.nge-layout-menu__list > li:nth-child(${n}) but
 
 /** Every insert: its tab, the clicks that make it, and the document after. */
 const INSERTS: ReadonlyArray<[string, RibbonTab, string[], string[]]> = [
-    ['a page break', 'Layout', [labelled('Insert break'), menuItem(1)], ['fixy[page break]rst']],
-    ['a section break', 'Layout', [labelled('Insert break'), menuItem(3)], ['[section]fixy', 'rst']],
+    ['a page break', 'Layout', [labelled('Insert break'), menuItem(1)], ['fixy', '[page break]', 'rst']],
+    ['a section break', 'Layout', [labelled('Insert break'), menuItem(4)], ['[section]fixy', 'rst']],
     ['a page number', 'Insert', [FIELD, fieldItem(1)], ['fixy[field]1rst']],
     ['a table of contents', 'References', [FIELD, fieldItem(8)], ['fixy', '[field]No table of contents entries found.', 'rst']],
     ['a footnote', 'References', [labelled('Insert footnote')], ['fixy[footnote]rst']],
     ['an endnote', 'References', [labelled('Insert endnote')], ['fixy[endnote]rst']],
     ['a text box', 'Insert', [labelled('Insert text box')], ['fixy[text box]rst']],
-    ['a table', 'Insert', [labelled('Insert 3×3 table')], ['fixy', '[table]', 'rst']],
+    ['a table', 'Insert', [labelled('Insert table'), labelled('3 × 3 table')], ['fixy', '[table]', 'rst']],
     ['a horizontal line', 'Insert', [labelled('Horizontal line')], ['fixy[line]rst']],
     ['a symbol', 'Insert', [labelled('Insert symbol'), '.nge-symbols [aria-label="Em dash"]'], ['fixy\u2014rst']],
 ];
