@@ -1364,8 +1364,7 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
             /* Issue #335 — a hyphen element is a leaf of its own; the
             `<w:dir>` / `<w:bdo>` controls become wrappers. */
             || engine::run_content::is_bidi_wrapper_control(c)
-            || c == engine::run_content::SOFT_HYPHEN
-            || c == engine::run_content::NON_BREAKING_HYPHEN
+            || run_leaf_element(c).is_some()
     });
     let has_source_runs = markup.is_some_and(|m| {
         if m.offsets_valid(para.text.len()) {
@@ -2328,7 +2327,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         if let Some(obj) = obj_at.get(&lo)
             && object_leaf.is_none()
         {
-            emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map);
+            match form_field_xml(obj, in_del) {
+                Some(runs) => out.push_str(&runs),
+                None => emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map),
+            }
             /* Skip to the byte after the anchor's UTF-8 length — the
             object consumes the full anchor character. The cut set
             already placed a boundary at `lo + OBJECT_REPLACE_UTF8.len()`,
@@ -3271,6 +3273,11 @@ fn emit_inline_object(
             out.push_str(elem);
             out.push_str("/></w:r>");
         }
+        /* Issue #275 — a legacy form field without its runs
+        (`form_field_xml`) is at least what it shows. */
+        InlineKind::FormField { field } => {
+            serialize_run_kind(&field.shown_text(), style, false, out)
+        }
         /* Issue #858 — a formula stands between the runs, and is always
         written from its own bytes. */
         InlineKind::Math { formula } => {
@@ -3304,6 +3311,26 @@ fn emit_inline_object(
             }
         }
     }
+}
+
+/// Issue #275 — the runs of a legacy form field, `begin` to `end`, as they
+/// came. Only the element of its code follows the place: `<w:delInstrText>`
+/// in a tracked deletion, `<w:instrText>` anywhere else (§17.16.13).
+fn form_field_xml(obj: &InlineObject, in_del: bool) -> Option<String> {
+    let (InlineKind::FormField { .. }, Some(source)) = (&obj.kind, obj.source_xml.as_deref())
+    else {
+        return None;
+    };
+    let runs = String::from_utf8_lossy(source);
+    let (from, to) = if in_del {
+        ("w:instrText", "w:delInstrText")
+    } else {
+        ("w:delInstrText", "w:instrText")
+    };
+    Some(
+        runs.replace(&format!("<{from}"), &format!("<{to}"))
+            .replace(&format!("</{from}>"), &format!("</{to}>")),
+    )
 }
 
 /// Issue #357 — the run-content element an inline object that is a mere
@@ -5302,7 +5329,10 @@ fn write_docx_raw(
                 .values()
                 .any(|s| s.note_type == engine::NoteType::Normal);
             let regen = dirty || stories.values().any(|s| s.dirty) || (!present && any_normal);
-            if !regen {
+            /* Nothing of it is left to write (a note put in and taken back):
+            a part there is keeps its bytes, and none is made. */
+            let written = written_notes(kind, doc);
+            if !regen || !notes_differ(kind, existing.map(|(_, bytes)| &bytes[..]), &written) {
                 return Ok((present, None));
             }
             /* Issue #100 — no source part in the archive (the UI save
@@ -5318,7 +5348,6 @@ fn write_docx_raw(
             };
             /* Issue #285 — a link of a regenerated note is a row of the
             note part's own rels. */
-            let written = written_notes(kind, doc);
             let regenerated = written
                 .iter()
                 .filter(|(_, s)| note_source(s).is_none())
@@ -5881,7 +5910,7 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
         other_entries,
         /* `write_docx` writes `doc`, never `archive.document`. */
         document: DocumentTree::default(),
-        document_root_attrs: doc.document_root_attrs.clone(),
+        document_root_attrs: doc.document_root_attrs.to_vec(),
         warnings: Vec::new(),
         part_names,
     };
@@ -5940,7 +5969,7 @@ pub(crate) fn build_fragment_docx(
         exactly as `write_docx` does for an archive, or passthrough
         `w14:paraId` paragraphs are written with an unbound prefix. Empty
         for an engine-authored document (minimal root unchanged). */
-        document_root_attrs: doc.document_root_attrs.clone(),
+        document_root_attrs: doc.document_root_attrs.to_vec(),
         warnings: Vec::new(),
         part_names: Default::default(),
     };
@@ -6374,6 +6403,35 @@ fn written_notes(kind: engine::NoteKind, doc: &DocumentTree) -> Vec<(i32, &engin
     notes
 }
 
+/// Whether a notes part holding `written` says anything else than `source`,
+/// the part the document came with: another note, or one that was edited.
+fn notes_differ(
+    kind: engine::NoteKind,
+    source: Option<&[u8]>,
+    written: &[(i32, &engine::NoteStory)],
+) -> bool {
+    let Some(source) = source else {
+        let normal = engine::NoteType::Normal;
+        return written.iter().any(|(_, s)| s.note_type == normal);
+    };
+    let root: &[u8] = match kind {
+        engine::NoteKind::Footnote => b"w:footnotes",
+        engine::NoteKind::Endnote => b"w:endnotes",
+    };
+    let Some(layout) = part_edit::scan(source, root) else {
+        return true;
+    };
+    let there: std::collections::HashSet<&[u8]> = layout
+        .children
+        .iter()
+        .map(|c| &source[c.start..c.end])
+        .collect();
+    layout.children.len() != written.len()
+        || !written
+            .iter()
+            .all(|(_, s)| note_source(s).is_some_and(|src| there.contains(src)))
+}
+
 /// `true` when a text box is not written with its source bytes: its story
 /// was edited, or they name a relationship this save does not have.
 pub(crate) fn text_box_rewritten(story: &engine::TextBoxStory) -> bool {
@@ -6457,6 +6515,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -6501,6 +6560,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -6549,6 +6609,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -6611,6 +6672,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -6662,6 +6724,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -6789,6 +6852,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -8667,6 +8731,7 @@ mod tests {
                 body_xml: None,
                 source_markup: None,
                 mark_revisions: Vec::new(),
+                changed: Vec::new(),
                 mark_style: None,
             };
             let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -8729,6 +8794,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -8866,6 +8932,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -8899,6 +8966,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -8960,6 +9028,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let xml = build_document_xml(&DocumentTree::from_rich_paragraphs([para]), &HashMap::new());
@@ -9644,6 +9713,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let mut blocks = doc.blocks.clone();
@@ -10187,6 +10257,7 @@ mod tests {
             body_xml: None,
             source_markup: None,
             mark_revisions: Vec::new(),
+            changed: Vec::new(),
             mark_style: None,
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
@@ -11925,7 +11996,7 @@ mod tests {
 
     /// Issues #243 × #244 / #245 — comment anchors and hyperlinks compose
     /// with the inline verbatim spans: a comment start captured inside a
-    /// legacy form field's `begin … end` content span rides the span's
+    /// legacy form field's `begin … end` runs rides the field's
     /// bytes (never duplicated by synthesis), and a hyperlink inside a
     /// run-level content control keeps its own `r:id` and attributes. The
     /// edited save is exactly source + the inserted bytes.
@@ -11961,11 +12032,13 @@ mod tests {
         assert_eq!(p.hyperlinks.len(), 1);
         let m = p.source_markup.as_deref().expect("markup");
         assert!(
-            m.markers
+            p.inline_objects
                 .iter()
-                .any(|mk| mk.role == engine::MarkerRole::Content
-                    && String::from_utf8_lossy(&mk.xml).contains("<w:commentRangeStart")),
-            "the comment start rides the form field's content span"
+                .any(|o| matches!(o.kind, InlineKind::FormField { .. })
+                    && o.source_xml.as_deref().is_some_and(
+                        |x| String::from_utf8_lossy(x).contains("<w:commentRangeStart")
+                    )),
+            "the comment start rides the form field's bytes"
         );
         assert!(
             m.markers

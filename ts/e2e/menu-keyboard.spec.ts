@@ -234,9 +234,11 @@ test('#682 Styles menu: a pointer drifting off the list does not close it; a pre
     await expect(page.getByRole('menuitemradio', { name: 'Normal' })).toBeFocused();
 
     const box = (await menu.boundingBox())!;
+    await page.clock.install();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.move(box.x + box.width + 120, box.y + box.height + 200, { steps: 6 });
-    await page.waitForTimeout(400);
+    /* Nor a moment later. */
+    await page.clock.runFor(1_000);
     await expect(menu).toBeVisible();
 
     /* An outside press closes it (and does not steal focus from where the

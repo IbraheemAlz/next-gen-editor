@@ -8,10 +8,11 @@
  * worse - a SIBLING checkout's server happened to hold 5173 and the harness
  * measured the wrong code. {@link ensureDevServer} resolves the origin the
  * same way Playwright does (`./port.mjs`: `URL` > `PW_PORT` > path hash),
- * reuses whatever already answers there, and otherwise boots
- * `pnpm exec vite --port <port> --strictPort` from `ts/` (the exact command
- * Playwright's `webServer` runs), kills it when the harness ends, and says
- * which of the two happened so the report header can name the measured URL.
+ * reuses a server that already answers there, and otherwise boots
+ * `pnpm exec vite --port <port> --strictPort` from `ts/`, kills it when the
+ * harness ends, and says which of the two happened so the report header can
+ * name the measured URL. A path-derived port that ANOTHER checkout's server
+ * holds is passed over (issue #621).
  *
  * Only for harnesses that need the dev server (the `?test=` goldens, the
  * `window.__dispatch` hooks). `pdf-validate --native` never calls it.
@@ -19,7 +20,7 @@
 import { spawn } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveOrigin } from './port.mjs';
+import { devServerPorts, resolveOrigin } from './port.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The checkout this file lives in - the same string `ts/playwright.config.ts`
@@ -32,9 +33,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Does anything answer HTTP at `origin`? Any status counts as "up": the
  * question is whether a server holds the port, not whether `/` is healthy.
  * `coop` is the `Cross-Origin-Opener-Policy` header, how the caller tells the
- * editor's own dev server (SAB needs it) from some other service.
+ * editor's own dev server (SAB needs it) from some other service; `root` is the
+ * checkout an editor's dev server says it serves (`ts/vite.config.ts`).
  *
- * @returns {Promise<{ up: false } | { up: true, status: number, coop: string | null }>}
+ * @returns {Promise<{ up: false } | { up: true, status: number, coop: string | null, root: string | null }>}
  */
 export async function probeServer(origin, { timeoutMs = 2000 } = {}) {
     try {
@@ -43,7 +45,13 @@ export async function probeServer(origin, { timeoutMs = 2000 } = {}) {
             redirect: 'manual',
         });
         await res.body?.cancel();
-        return { up: true, status: res.status, coop: res.headers.get('cross-origin-opener-policy') };
+        const root = res.headers.get('x-nge-root');
+        return {
+            up: true,
+            status: res.status,
+            coop: res.headers.get('cross-origin-opener-policy'),
+            root: root && decodeURIComponent(root),
+        };
     } catch {
         return { up: false };
     }
@@ -98,7 +106,8 @@ export async function ensureDevServer(opts = {}) {
     } = opts;
 
     const target = resolveOrigin({ repoRoot, env });
-    const { origin, port, source } = target;
+    const { source } = target;
+    let { origin, port } = target;
     const sourceNote =
         source === 'URL'
             ? 'from the URL env var'
@@ -106,7 +115,21 @@ export async function ensureDevServer(opts = {}) {
               ? 'from PW_PORT'
               : `derived from ${repoRoot}`;
 
-    const found = await probeServer(origin);
+    /* Who answers at a derived port may be another checkout (issue #621); a
+       port or URL somebody set is taken at its word. */
+    const isOurs = (answer) => source !== 'derived' || answer.root === repoRoot;
+    let found = await probeServer(origin);
+    if (source === 'derived') {
+        const others = devServerPorts(repoRoot, env).slice(1);
+        while (found.up && !isOurs(found)) {
+            log(`[${label}] dev server: ${origin} serves ${found.root ?? 'something else'}, not ${repoRoot}`);
+            const next = others.shift();
+            if (next === undefined) throw new Error(`no free port near ${target.port} (${sourceNote})`);
+            port = next;
+            origin = `http://localhost:${port}`;
+            found = await probeServer(origin);
+        }
+    }
     if (found.up) {
         log(`[${label}] dev server: reusing the server answering at ${origin} (${sourceNote})`);
         if (found.coop !== 'same-origin') {
@@ -211,12 +234,16 @@ export async function ensureDevServer(opts = {}) {
     for (;;) {
         if (spawnError) await fail(`cannot run '${command}': ${spawnError.message}`);
         if (exited) {
+            if (source === 'derived' && (await probeServer(origin)).up) {
+                await stop();
+                return ensureDevServer(opts); // another checkout was faster on this port
+            }
             await fail(
                 `the process exited (code ${exited.code}, signal ${exited.signal}) before answering`,
             );
         }
         const p = await probeServer(origin, { timeoutMs: 1000 });
-        if (p.up && !exited) {
+        if (p.up && isOurs(p) && !exited) {
             child.unref();
             child.stdout.unref();
             child.stderr.unref();

@@ -416,12 +416,17 @@ fn every_story_takes_the_documents_grid() {
         let mut e = engine_at(doc, scale);
         /* The note's and the box's text go in as typing into them. */
         let text_box = Command::InsertTextBox {
-            at: bpos_top(1, 0),
+            at: Some(bpos_top(1, 0)),
             width_emu: 1_371_600,
             height_emu: 685_800,
         };
         for (enter, text) in [
-            (Command::InsertFootnote { at: bpos_top(1, 1) }, "\tnote"),
+            (
+                Command::InsertFootnote {
+                    at: Some(bpos_top(1, 1)),
+                },
+                "\tnote",
+            ),
             (text_box, "\tbox"),
         ] {
             apply(&mut e, enter);

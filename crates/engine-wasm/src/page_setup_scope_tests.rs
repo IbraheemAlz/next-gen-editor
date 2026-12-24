@@ -90,7 +90,7 @@ fn saved(e: &mut Engine) -> String {
     }
 }
 
-fn geometry(e: &Engine) -> BridgeSectionGeometry {
+fn geometry(e: &mut Engine) -> BridgeSectionGeometry {
     match e.selection_changed() {
         Event::SelectionChanged {
             section_geometry: Some(g),
@@ -312,7 +312,7 @@ fn the_read_back_says_what_the_selected_sections_do_not_agree_on() {
     let all = [&[Part::PaperSize][..], &margins].concat();
     assert_eq!(read(&mut e, (0, 0), (5, 3)), (2, 3, all));
     run(&mut e, narrow());
-    assert_eq!(geometry(&e).mixed, [Part::PaperSize]);
+    assert_eq!(geometry(&mut e).mixed, [Part::PaperSize]);
     run(
         &mut e,
         setup(
@@ -323,7 +323,7 @@ fn the_read_back_says_what_the_selected_sections_do_not_agree_on() {
             None,
         ),
     );
-    assert_eq!(geometry(&e).mixed, []);
+    assert_eq!(geometry(&mut e).mixed, []);
 
     /* One of three turned, in two columns, right to left, numbered, framed. */
     let at = || Some(bpos_top(2, 0));
@@ -370,7 +370,7 @@ fn the_read_back_says_what_the_selected_sections_do_not_agree_on() {
         },
     );
     assert_eq!(
-        geometry(&e).mixed,
+        geometry(&mut e).mixed,
         [
             Part::Orientation,
             Part::Direction,
@@ -387,13 +387,13 @@ fn the_read_back_says_what_the_selected_sections_do_not_agree_on() {
 fn the_read_back_is_of_the_sections_a_change_is_for() {
     let mut e = open(&three());
     select(&mut e, (0, 0), (4, 0));
-    let g = geometry(&e);
+    let g = geometry(&mut e);
     assert_eq!((g.section_index, g.selected_sections), (2, 2));
     assert_eq!((g.margin_top_pt, g.margin_left_pt), (72.0, 72.0));
     assert!((g.width_pt - 595.3).abs() < 0.01, "section 2's page");
     /* The caret alone: its own. */
     select(&mut e, (4, 0), (4, 0));
-    let g = geometry(&e);
+    let g = geometry(&mut e);
     assert_eq!((g.section_index, g.selected_sections), (2, 1));
     assert_eq!((g.margin_top_pt, g.margin_left_pt), (50.0, 65.0));
 }

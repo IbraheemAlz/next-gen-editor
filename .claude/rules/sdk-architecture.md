@@ -32,9 +32,9 @@ discipline.
   - `src/EngineProvider.tsx` — Solid context + `useEngine()`.
   - `src/createEditorCommands.ts` — typed facade over `Engine.dispatch`.
     Every method maps 1:1 onto a `Command` variant in
-    `crates/bridge/src/command.rs`. Range-aware helpers
-    (`setBold`, `setUnderline`, …) auto-resolve from
-    `state.selection()` when `range` is omitted.
+    `crates/bridge/src/command.rs`. A place (`at`, `range`) goes on
+    the wire only when the caller names one: without it the engine acts
+    at its own live caret / selection (issue #964).
   - `src/createEditorState.ts` — Solid signals fed by a single
     `engine.subscribe(...)`. Exposes `selection`, `caret`, `rects`,
     `attrsAtCaret`, `attrsMixed`, `paragraphAlignment`,
@@ -138,9 +138,8 @@ discipline.
     objects (the escape hatch `cmd.raw(...)` exists for emergencies).
   - Add a new event field → extend `createEditorState` with a signal.
     UI never calls `engine.subscribe` directly.
-  - Selection-aware helpers (formatting, paragraph) read the current
-    selection internally — pass `range` explicitly only when
-    overriding.
+  - Never read `state.selection()` to say where a command goes: it is one
+    reply behind the engine.
 
 ## `@nge/ui` — default UI components
 

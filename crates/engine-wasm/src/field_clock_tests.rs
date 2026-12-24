@@ -95,7 +95,7 @@ fn a_replayed_insert_field_shows_the_time_the_live_one_did() {
     let tail = [
         clock(21, 5),
         Command::InsertField {
-            at: bpos_top(0, 3),
+            at: Some(bpos_top(0, 3)),
             kind: bridge::FieldKind::Time,
         },
     ];

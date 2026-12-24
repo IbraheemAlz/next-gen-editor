@@ -45,6 +45,8 @@ export type { CommentsRailProps } from './CommentsRail';
 
 export { CommentHighlights } from './CommentHighlights';
 export type { CommentHighlightsProps } from './CommentHighlights';
+export { ContentControls } from './ContentControls';
+export type { ContentControlsProps } from './ContentControls';
 export { CommentConnectors } from './CommentConnectors';
 export { NavigationPane, FindButton } from './NavigationPane';
 export type { NavigationPaneProps } from './NavigationPane';
@@ -59,6 +61,9 @@ export type { TableContextMenuProps } from './TableContextMenu';
 export { LayoutControls } from './LayoutControls';
 export { PageColorMenu } from './PageColorMenu';
 export { WatermarkMenu } from './WatermarkMenu';
+export { PageNumbersMenu } from './PageNumbersMenu';
+export { PageNumberingDialog } from './PageNumberingDialog';
+export type { PageNumberingDialogProps } from './PageNumberingDialog';
 export { HorizontalLineButton } from './HorizontalLineButton';
 export type { LayoutControlsProps } from './LayoutControls';
 
@@ -105,6 +110,8 @@ export { StylesDropdown } from './StylesDropdown';
 export { ListButtons } from './ListButtons';
 export { ParagraphControls } from './ParagraphControls';
 export { ReviewControls } from './ReviewControls';
+export { ChangeBars } from './ChangeBars';
+export type { ChangeBarsProps } from './ChangeBars';
 export type { ReviewControlsProps } from './ReviewControls';
 
 export { StatusBar } from './StatusBar';
@@ -138,7 +145,6 @@ export type { FontDialogProps } from './FontDialog';
 export { ColorPickers } from './ColorPickers';
 export { AlignmentButtons } from './AlignmentButtons';
 export { InsertTableButton } from './InsertTableButton';
-export type { InsertTableButtonProps } from './InsertTableButton';
 export { SymbolPicker } from './SymbolPicker';
 export type { SymbolPickerProps } from './SymbolPicker';
 export { TableDesignButton } from './TableDesignButton';

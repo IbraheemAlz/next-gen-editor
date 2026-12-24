@@ -117,9 +117,13 @@ pub enum ProtectionClass {
     /// on — only turning it ON passes.
     ReviewToggle,
     /// Every other document change (structure, paragraph formatting,
-    /// styles, sections, tables, pictures, fields, notes, accepting /
-    /// rejecting revisions): refused under every enforced mode.
+    /// styles, sections, tables, pictures, fields, notes): refused under
+    /// every enforced mode.
     Other,
+    /// Accepting or rejecting tracked changes: refused under every enforced
+    /// mode, but the one thing the Original view lets do
+    /// ([`ProtectionClass::admitted_in_original_view`]).
+    Resolve,
 }
 
 impl ProtectionClass {
@@ -131,6 +135,7 @@ impl ProtectionClass {
         ProtectionClass::Formatting,
         ProtectionClass::ReviewToggle,
         ProtectionClass::Other,
+        ProtectionClass::Resolve,
     ];
 
     /// Whether an enforced `mode` can admit this class at all (the engine
@@ -144,7 +149,7 @@ impl ProtectionClass {
             ProtectionClass::Formatting | ProtectionClass::ReviewToggle => {
                 matches!(mode, P::TrackedChanges)
             }
-            ProtectionClass::Other => false,
+            ProtectionClass::Other | ProtectionClass::Resolve => false,
         }
     }
 }
@@ -161,7 +166,21 @@ impl ProtectionClass {
             ProtectionClass::Text | ProtectionClass::Formatting | ProtectionClass::ReviewToggle => {
                 matches!(mode, crate::ProtectionMode::TrackedChanges)
             }
-            ProtectionClass::Comment | ProtectionClass::Other => false,
+            ProtectionClass::Comment | ProtectionClass::Other | ProtectionClass::Resolve => false,
+        }
+    }
+
+    /// Issue #47 — whether the class is admitted while the page shows the
+    /// Original ([`crate::MarkupView::Original`]). What an edit changes does
+    /// not show there, so nobody could see what they type: the text is read,
+    /// commented on, and its changes are decided on.
+    pub const fn admitted_in_original_view(self) -> bool {
+        match self {
+            ProtectionClass::Exempt
+            | ProtectionClass::Comment
+            | ProtectionClass::ReviewToggle
+            | ProtectionClass::Resolve => true,
+            ProtectionClass::Text | ProtectionClass::Formatting | ProtectionClass::Other => false,
         }
     }
 }
@@ -240,6 +259,12 @@ pub struct CommandMeta {
     /// side only — not mirrored into `commandMeta.generated.ts`
     /// (consumers read the event field).
     pub reveals_caret: bool,
+    /// Issue #47 — answered from the document the page SHOWS, which a review
+    /// view makes another one than the stored one: the engine takes the
+    /// positions of the command and of its reply across (`engine-wasm`
+    /// `review_view`). Everything that changes nothing in the document,
+    /// except what is about the stored one. Engine side only.
+    pub reads_page: bool,
     /// Issue #485 - the command's text-bearing fields and how the input
     /// boundary treats each one (`engine-wasm` `text_input_guard` walks
     /// exactly these, through the macro-generated `Command::
@@ -269,6 +294,7 @@ impl CommandMeta {
         status: CommandStatus::Implemented,
         protection: ProtectionClass::Exempt,
         reveals_caret: false,
+        reads_page: true,
         text: &[],
     };
 
@@ -291,6 +317,7 @@ impl CommandMeta {
     /// Refused under document protection unless reclassified.
     const FORMAT: CommandMeta = CommandMeta {
         mutates_doc: true,
+        reads_page: false,
         protection: ProtectionClass::Other,
         ..Self::VIEW
     };
@@ -300,6 +327,7 @@ impl CommandMeta {
     const EDIT: CommandMeta = CommandMeta {
         mutates_doc: true,
         moves_selection: true,
+        reads_page: false,
         protection: ProtectionClass::Other,
         reveals_caret: true,
         ..Self::VIEW
@@ -354,6 +382,15 @@ impl CommandMeta {
     const fn no_reveal(self) -> Self {
         CommandMeta {
             reveals_caret: false,
+            ..self
+        }
+    }
+
+    /// Issue #47 — about the stored document, whatever the page shows
+    /// (see [`CommandMeta::reads_page`]).
+    const fn stored(self) -> Self {
+        CommandMeta {
+            reads_page: false,
             ..self
         }
     }
@@ -481,7 +518,7 @@ command_meta! {
     Undo => M::EDIT.protection(P::Exempt) ; (),
     Redo => M::EDIT.protection(P::Exempt) ; (),
     LoadDocx { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (),
-    SaveDocx => M::QUERY.reads_clock() ; (),
+    SaveDocx => M::QUERY.reads_clock().stored() ; (),
     // ---- Phase 2 §4 ----------------------------------------------------------
     // Issue #397 — lifecycle slots the worker protocol owns (INIT message,
     // worker termination); no client dispatches them.
@@ -489,13 +526,13 @@ command_meta! {
     // Issue #85 — recovery primitives are never part of the history they
     // persist / restore.
     Recover { .. } => M::EDIT.unlogged().protection(P::Exempt) ; (log_tail: T::Exempt("replayed through apply: each tail command meets the guard itself"), renderer_downgrade: T::Exempt("backend names echoed on Event::Recovered, never stored")),
-    Snapshot { .. } => M::QUERY ; (known_package_hash: T::Exempt("content key looked up in the shell, never stored")),
+    Snapshot { .. } => M::QUERY.stored() ; (known_package_hash: T::Exempt("content key looked up in the shell, never stored")),
     Dispose => M::VIEW.body_only().stub(397) ; (),
     Tick { .. } => M::VIEW.body_only().stub(397) ; (),
     // Issue #339 — Docx, PlainText and Html; Pdf is an export-only format
     // (an honest, specific error).
     OpenDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (name: T::Line, password: T::Exempt("key-derivation input, never stored")),
-    SaveDocument { .. } => M::QUERY.reads_clock() ; (),
+    SaveDocument { .. } => M::QUERY.reads_clock().stored() ; (),
     ExportPdf { .. } => M::QUERY.reads_clock() ; (),
     // Issue #338 — back to the seeded empty document.
     CloseDocument { .. } => M::EDIT.new_document().exits_story() ; (),
@@ -526,8 +563,8 @@ command_meta! {
     // protection (`Engine::protection_class`) and its revision moves, which
     // is what the unsaved-changes fold reads.
     MoveCaret { .. } => M::SELECT.journal_resolved() ; (),
-    BeginComposition { .. } => M::SELECT ; (),
-    UpdateComposition { .. } => M::SELECT ; (text: T::Body),
+    BeginComposition { .. } => M::SELECT.stored() ; (),
+    UpdateComposition { .. } => M::SELECT.stored() ; (text: T::Body),
     EndComposition { .. } => M::EDIT.protection(P::Text) ; (),
     SetViewport { .. } => M::VIEW ; (),
     SetZoom { .. } => M::VIEW ; (),
@@ -603,6 +640,8 @@ command_meta! {
     UpdateFields => M::FORMAT.reads_clock() ; (),
     SetFieldCodeView { .. } => M::SELECT.no_reveal() ; (),
     SetFieldInstruction { .. } => M::EDIT ; (instruction: T::Line),
+    // Issues #862 / #448 - form content: `forms` protection admits it.
+    SetControlValue { .. } => M::EDIT.no_reveal().protection(P::Text) ; (),
     InsertToc { .. } => M::EDIT.body_only() ; (),
     SetParagraphBorders { .. } => M::FORMAT ; (),
     SetPageMargins { .. } => M::FORMAT.body_only() ; (),
@@ -629,10 +668,10 @@ command_meta! {
     // or text box records like the body, and a decision reaches any story
     // from any other.
     ToggleTrackChanges { .. } => M::FORMAT.protection(P::ReviewToggle) ; (),
-    AcceptRevision { .. } => M::EDIT ; (),
-    RejectRevision { .. } => M::EDIT ; (),
-    AcceptAllRevisions => M::EDIT ; (),
-    RejectAllRevisions => M::EDIT ; (),
+    AcceptRevision { .. } => M::EDIT.protection(P::Resolve) ; (),
+    RejectRevision { .. } => M::EDIT.protection(P::Resolve) ; (),
+    AcceptAllRevisions => M::EDIT.protection(P::Resolve) ; (),
+    RejectAllRevisions => M::EDIT.protection(P::Resolve) ; (),
     InsertComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (text: T::Body, author: T::Line),
     DeleteComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (),
     SetTabStops { .. } => M::FORMAT ; (),
@@ -649,7 +688,7 @@ command_meta! {
     // Issue #708 - the journal form of every resolved selection move: put
     // back the selection session the engine encoded. Layout-free (it IS
     // the resolved form), never on the facade.
-    RestoreSelection { .. } => M::SELECT.no_reveal() ; (),
+    RestoreSelection { .. } => M::SELECT.no_reveal().stored() ; (),
     // Issue #664 - resolved into MoveCaret / ChangeListLevel / InsertText
     // (issue #768: or ShiftListIndent)
     // before any gate (the resolved command meets the story / protection
@@ -717,8 +756,20 @@ command_meta! {
     SetPageColor { .. } => M::FORMAT ; (),
     SetWatermark { .. } => M::FORMAT ; (watermark: T::Nested),
     InsertHorizontalLine => M::EDIT ; (),
+    // Issue #1050 - which kind of page the caret is on needs the layout, so
+    // the journal keeps the answer.
+    InsertPageNumbers { .. } => M::FORMAT.journal_resolved() ; (),
+    RemovePageNumbers => M::FORMAT ; (),
+    SetPageNumbering { .. } => M::FORMAT ; (format: T::Exempt("a w:fmt value, looked up in the table of formats")),
     // Issue #871 - the body only, like the page break.
     InsertColumnBreak => M::EDIT.body_only() ; (),
+    // Issue #47 - a view: no undo step, nothing a save writes. The page
+    // changes under the reader, who looks at the page, not at the caret.
+    SetMarkupView { .. } => M::SELECT.stored().no_reveal() ; (),
+    // A header is entered on a page that shows it (as for `GoToMatch`), and
+    // the view may change: the journal keeps the session it left.
+    GoToChange { .. } => M::SELECT.stored().journal_resolved() ; (),
+    ResolveSelectedChanges { .. } => M::EDIT.protection(P::Resolve).journal_resolved() ; (),
 }
 
 impl CommandKind {
@@ -797,6 +848,7 @@ fn ts_protection(class: ProtectionClass) -> &'static str {
         ProtectionClass::Formatting => "formatting",
         ProtectionClass::ReviewToggle => "review_toggle",
         ProtectionClass::Other => "other",
+        ProtectionClass::Resolve => "resolve",
     }
 }
 
@@ -845,7 +897,8 @@ pub fn render_ts_module() -> String {
          \x20   | 'text'\n\
          \x20   | 'formatting'\n\
          \x20   | 'review_toggle'\n\
-         \x20   | 'other';\n\
+         \x20   | 'other'\n\
+         \x20   | 'resolve';\n\
          \n\
          /** One command's dispatch metadata (`bridge::CommandMeta`). */\n\
          export interface CommandMeta {\n\
@@ -944,6 +997,17 @@ pub fn render_ts_module() -> String {
          export const PROTECTION_ADMITS_IN_STORY: { readonly [mode: string]: readonly ProtectionClass[] } = {\n",
     );
     admits(&mut out, ProtectionClass::admitted_in_story_by);
+    let original: Vec<String> = ProtectionClass::ALL
+        .iter()
+        .filter(|c| c.admitted_in_original_view())
+        .map(|c| format!("'{}'", ts_protection(*c)))
+        .collect();
+    out.push_str(&format!(
+        "/** Issue #47 — the classes the Original view admits\n\
+         \x20*  (`bridge::ProtectionClass::admitted_in_original_view`). */\n\
+         export const ORIGINAL_VIEW_ADMITS: readonly ProtectionClass[] = [{}];\n\n",
+        original.join(", ")
+    ));
     out.push_str(
         "/** A conservative stand-in for a type the table does not know (a\n\
          \x20*  newer/older wire message): logged, counted as a write. */\n\
@@ -997,7 +1061,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 159;
+    const EXPECTED_VARIANT_COUNT: usize = 166;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1210,15 +1274,25 @@ mod tests {
                 K::GoToPage,
                 K::GoToMatch,
                 K::GoToPlace,
+                K::InsertPageNumbers,
+                K::GoToChange,
+                K::ResolveSelectedChanges,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"
         );
         for k in &resolved {
             let m = k.meta();
-            /* Issue #864 — the table commands carry what they measured. */
-            let measured = matches!(k, K::DistributeTable | K::AutoFitTable);
-            assert!(m.logged && (m.moves_selection || measured), "{k:?}");
+            /* Issues #864 / #1050 — these carry what they read off the
+            layout; issue #47 — a decision the change it was about. */
+            let carries = matches!(
+                k,
+                K::DistributeTable
+                    | K::AutoFitTable
+                    | K::InsertPageNumbers
+                    | K::ResolveSelectedChanges
+            );
+            assert!(m.logged && (m.moves_selection || carries), "{k:?}");
         }
         let restore = K::RestoreSelection.meta();
         assert_eq!(restore.journal, JournalForm::AsSent);
@@ -1255,6 +1329,7 @@ mod tests {
                 C::Text,
                 C::Formatting,
                 C::ReviewToggle,
+                C::Resolve,
                 C::Other,
             ]
             .into_iter()
@@ -1294,7 +1369,58 @@ mod tests {
             CommandKind::ToggleTrackChanges.meta().protection,
             C::ReviewToggle
         );
-        assert_eq!(CommandKind::AcceptAllRevisions.meta().protection, C::Other);
+        let resolves: Vec<_> = CommandKind::ALL
+            .iter()
+            .filter(|k| k.meta().protection == C::Resolve)
+            .map(|k| k.name())
+            .collect();
+        assert_eq!(
+            resolves,
+            [
+                "AcceptRevision",
+                "RejectRevision",
+                "AcceptAllRevisions",
+                "RejectAllRevisions",
+                "ResolveSelectedChanges"
+            ]
+        );
+    }
+
+    /// Issue #47 — the page of the Original view has no place to type to;
+    /// what does not put anything on it goes on.
+    #[test]
+    fn the_original_view_admits_what_edits_nothing_on_its_page() {
+        use CommandKind as K;
+        for k in [
+            K::InsertText,
+            K::DeleteAtCaret,
+            K::SplitParagraph,
+            K::ToggleFormatting,
+            K::InsertTableAtCaret,
+            K::SetPageSetup,
+            K::ReplaceMatch,
+            K::EndComposition,
+        ] {
+            let class = k.meta().protection;
+            assert!(!class.admitted_in_original_view(), "{k:?}");
+        }
+        for k in [
+            K::SetSelection,
+            K::Undo,
+            K::Redo,
+            K::SaveDocument,
+            K::ExportPdf,
+            K::InsertComment,
+            K::ToggleTrackChanges,
+            K::AcceptRevision,
+            K::ResolveSelectedChanges,
+            K::SetMarkupView,
+            K::GoToChange,
+            K::Find,
+        ] {
+            let class = k.meta().protection;
+            assert!(class.admitted_in_original_view(), "{k:?}");
+        }
     }
 
     /// Floor (issue #342): every gap names its tracking issue — the

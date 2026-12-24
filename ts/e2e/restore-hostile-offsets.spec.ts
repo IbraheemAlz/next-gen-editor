@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot } from './helpers/editor';
 
 /* Issue #686 - a restored snapshot's byte offsets are repaired, so the
@@ -107,10 +108,8 @@ test('a restored span inside a character is repaired: the document paints and co
     /* Real input: select everything and copy through the hidden textarea. */
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+A');
-    await page.keyboard.press('Control+C');
-    await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 10_000 })
-        .toBe('first\naéb\nlast');
+    const clip = await copied(page, () => page.keyboard.press('Control+C'));
+    expect(clip['text/plain']).toBe('first\naéb\nlast');
 
     /* The worker never trapped: no crash overlay, no recovery, and it still
        answers. The repaired span is the bold `a` (the half `é` is gone). */

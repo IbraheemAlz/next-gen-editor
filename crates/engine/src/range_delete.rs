@@ -67,10 +67,12 @@
 //! deletion has to create is minted through [`DocumentTree::new_paragraph`]
 //! (issue #560).
 
+use crate::Vector;
+
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, GridRect, LogicalPos, PathStep, RangeTarget,
-    ReviewStamp, RevisionKind, Table, VMergeRole, order_positions, replace_block_in_top,
-    row_extents, same_parent, visible_pieces,
+    Block, BlockPath, CellMove, DocumentTree, GridRect, InlineKind, LogicalPos, ObjectText,
+    PathStep, RangeTarget, ReviewStamp, RevisionKind, Table, VMergeRole, envelope, order_positions,
+    replace_block_in_top, row_extents, same_parent, text_input::PAGE_BREAK, visible_pieces,
 };
 
 /// Issue #615 — what a range deletion does with the rows of a table the
@@ -445,17 +447,22 @@ impl DocumentTree {
                 } else {
                     doc.end_position_of(&from.path)
                 };
+                let blocks = |doc: &Self| crate::parent_container_len(doc, &from.path);
+                let before = blocks(&doc)?;
                 doc = doc.delete_range(from.clone(), to_end);
+                /* One paragraph is left of them, or two with the edge of a
+                control between them (issue #862). */
+                let t = j - (before - blocks(&doc)?) as u32;
                 start_gone = self.snap_pos(from.clone()).offset == 0
                     && doc
                         .paragraph_at_path(&from.path)
                         .is_some_and(|p| p.section_end.is_none())
-                    && (!end_whole || doc.paragraph_at_path(&child(c, i + 2)).is_some());
+                    && (!end_whole || doc.paragraph_at_path(&child(c, t + 1)).is_some());
                 if start_gone {
                     doc = doc.splice_container(c, i, 1, Vec::new())?;
-                    i
+                    t - 1
                 } else {
-                    i + 1
+                    t
                 }
             }
             /* The end paragraph keeps its tail; whatever lies between the
@@ -722,17 +729,34 @@ impl DocumentTree {
         let (at, remove) = (at as usize, remove as usize);
         let inserted = insert.len() as u32;
         let mut out = self.clone();
+        /* Issue #862 — one block for another stays in the controls it was in,
+        one that goes hands its ends of them on. */
+        fn splice<R: envelope::Run<Item = Block>>(
+            run: &mut R,
+            at: usize,
+            remove: usize,
+            mut insert: Vec<Block>,
+            put: impl Fn(&mut R, usize, Block),
+        ) {
+            if remove == 1 && insert.len() == 1 {
+                if let (Some(old), Some(new)) = (run.take(at), insert.pop()) {
+                    put(run, at, envelope::in_place_of(&old, new));
+                }
+                return;
+            }
+            for _ in 0..remove {
+                envelope::remove_handing_over(run, at);
+            }
+            for (k, b) in insert.into_iter().enumerate() {
+                put(run, at + k, b);
+            }
+        }
         match c.split_last() {
             None => {
                 if at + remove > out.blocks.len() {
                     return None;
                 }
-                for _ in 0..remove {
-                    out.blocks.remove(at);
-                }
-                for (k, b) in insert.into_iter().enumerate() {
-                    out.blocks.insert(at + k, b);
-                }
+                splice(&mut out.blocks, at, remove, insert, Vector::insert);
             }
             Some((PathStep::Cell { row, col }, table_steps)) => {
                 let table_path = BlockPath {
@@ -747,7 +771,7 @@ impl DocumentTree {
                 if at + remove > cell.blocks.len() {
                     return None;
                 }
-                cell.blocks.splice(at..at + remove, insert);
+                splice(&mut cell.blocks, at, remove, insert, Vec::insert);
                 t.dirty = true;
                 t.source_xml = None;
                 let mut blocks = out.blocks.clone();
@@ -769,9 +793,7 @@ impl DocumentTree {
         let mut table = self.table_at_path(t)?.clone();
         let before = table.rows.len() as u32;
         for &r in rows.iter().rev() {
-            if (r as usize) < table.rows.len() {
-                table.rows.remove(r as usize);
-            }
+            envelope::remove_handing_over(&mut table.rows, r as usize);
         }
         table.heal_orphan_continuations();
         table.dirty = true;
@@ -914,11 +936,14 @@ impl DocumentTree {
     /// [`Self::to_plain_text`] applies to a whole table. `targets` is what
     /// [`Self::range_targets`] / [`Self::cell_rect_targets`] resolved.
     ///
-    /// Issue #579 — a picture has no plain-text form (Word writes no
-    /// character for one either): its U+FFFC sentinel is left out. A raw
-    /// object replacement character handed to another application — or
-    /// pasted back through a text door — is an object with no object
-    /// (#580); the picture itself travels in the HTML flavour.
+    /// Issues #579 / #835 — a picture or a text box has no plain-text form
+    /// (Word writes no character for one either): no U+FFFC leaves the
+    /// document. One handed to another application, or pasted back through a
+    /// text door, is an object with no object (#580); the object itself
+    /// travels in the other flavours. A note's reference is the number the
+    /// page shows ([`ObjectText::Notes`]).
+    ///
+    /// Issue #1038 — a line break is a new line.
     ///
     /// Issue #857 — hidden text is left out too, and a paragraph nothing
     /// of which shows gives no line of its own.
@@ -944,6 +969,28 @@ impl DocumentTree {
             return String::new();
         };
         let hidden = self.hidden_text().shown(stored);
+        let noted = |t: &RangeTarget| {
+            let paragraph = self.paragraph_at_path(&t.path);
+            paragraph.is_some_and(|p| {
+                p.inline_objects.iter().any(|o| {
+                    matches!(
+                        o.kind,
+                        InlineKind::FootnoteRef { .. } | InlineKind::EndnoteRef { .. }
+                    )
+                })
+            })
+        };
+        /* The numbers take a walk over the whole document. */
+        let markers = if !stored && targets.iter().any(noted) {
+            self.note_markers()
+        } else {
+            Default::default()
+        };
+        let objects = if stored {
+            ObjectText::Stored
+        } else {
+            ObjectText::Notes(&markers)
+        };
         let (fs, ls) = (&first.path.steps, &last.path.steps);
         /* A cell (a step prefix ending in its `Cell` step) the range
         crosses: not every target lies inside it. */
@@ -984,17 +1031,18 @@ impl DocumentTree {
             let seen = hidden.visible_at(self, &t.path, p);
             for (lo, hi) in visible_pieces(seen.hidden(), lo as u32, hi as u32) {
                 /* Issue #730 — a symbol-font run and a `<w:sym>` read as
-                the character they stand for; issue #579 — a picture's
-                sentinel is left out of the reader's text. */
-                let text = p.displayed_slice_with_symbols(lo as usize, hi as usize, stored);
-                if crossed(steps) {
-                    out.extend(text.chars().map(|ch| match ch {
-                        '\n' | '\r' | '\t' => ' ',
-                        other => other,
-                    }));
-                } else {
+                the character they stand for. */
+                let text = p.displayed_slice_with_symbols(lo as usize, hi as usize, objects);
+                let crossed = crossed(steps);
+                if stored && !crossed {
                     out.push_str(&text);
+                    continue;
                 }
+                let plain = text.chars().map(crate::html_text::plain_char);
+                out.extend(plain.map(|c| match c {
+                    '\n' | '\t' | PAGE_BREAK if crossed => ' ',
+                    other => other,
+                }));
             }
         }
         out

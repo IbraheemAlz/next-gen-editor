@@ -45,8 +45,8 @@ use crate::text_input::is_break;
 use crate::tracked::{mark_change, stamp_inserted};
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, HiddenText, Hyperlink, Indent, LogicalPos,
-    ParaProperties, Paragraph, PathStep, RevisionKind, Spacing, TabKind, TabLeader, TabStop,
-    TextDirection, TocSwitches, TypedField, VisibleText,
+    ObjectText, ParaProperties, Paragraph, PathStep, RevisionKind, Spacing, TabKind, TabLeader,
+    TabStop, TextDirection, TocSwitches, TypedField, VisibleText,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -225,11 +225,10 @@ pub(crate) fn entry_text_at(
 /// [`entry_text`] of `p` as `shown` shows it, from the visible byte `from`.
 fn entry_text_of(p: &Paragraph, shown: &VisibleText<'_>, from: u32) -> String {
     let p = shown.paragraph(p);
-    let text = p.displayed_slice_with_symbols(from as usize, p.text.len(), false);
+    let text = p.displayed_slice_with_symbols(from as usize, p.text.len(), ObjectText::Left);
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
-            '\u{FFFC}' => {}
             c if c == '\t' || is_break(c) => out.push(' '),
             c => out.push(c),
         }

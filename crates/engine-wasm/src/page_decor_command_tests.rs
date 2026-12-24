@@ -86,7 +86,7 @@ fn a_box() -> PageBordersPatch {
 
 /// The caret's section as the menus read it, and whether its paragraph is
 /// left out of the numbering.
-fn shown(e: &Engine) -> (BridgeSectionGeometry, bool) {
+fn shown(e: &mut Engine) -> (BridgeSectionGeometry, bool) {
     match e.selection_changed() {
         Event::SelectionChanged {
             section_geometry: Some(g),
@@ -128,7 +128,7 @@ fn each_choice_of_pages_frames_those_pages_and_reads_back() {
         starts from), except where the sections disagree. */
         for block in [0, 2] {
             caret(&mut e, block);
-            let (g, _) = shown(&e);
+            let (g, _) = shown(&mut e);
             assert_eq!(g.page_border_pages, pages);
             let here = pages != Pages::ThisSection || block == 2;
             assert_eq!(g.page_borders.is_some(), here, "{pages:?} in {block}");
@@ -181,7 +181,7 @@ fn a_line_is_chosen_piece_by_piece_and_removed() {
             whole,
         ),
     );
-    let b = shown(&e).0.page_borders.expect("borders");
+    let b = shown(&mut e).0.page_borders.expect("borders");
     assert!(b.left.is_none(), "the left line is off");
     let top = b.top.expect("a top line");
     assert!(matches!(top.style, BridgeBorderStyle::Double));
@@ -200,7 +200,7 @@ fn a_line_is_chosen_piece_by_piece_and_removed() {
             whole,
         ),
     );
-    let top = shown(&e).0.page_borders.and_then(|b| b.top);
+    let top = shown(&mut e).0.page_borders.and_then(|b| b.top);
     assert!(top.expect("a top line").color.is_none());
 
     /* Off: every side, or a line style that draws nothing. */
@@ -215,9 +215,9 @@ fn a_line_is_chosen_piece_by_piece_and_removed() {
         },
     ] {
         apply(&mut e, borders(0, off, whole));
-        assert!(shown(&e).0.page_borders.is_none());
+        assert!(shown(&mut e).0.page_borders.is_none());
         apply(&mut e, Command::Undo);
-        assert!(shown(&e).0.page_borders.is_some());
+        assert!(shown(&mut e).0.page_borders.is_some());
     }
 }
 
@@ -256,9 +256,12 @@ fn the_lines_of_the_carets_section_are_numbered_the_way_that_was_chosen() {
     /* One line to the page; the first section alone. */
     apply(&mut e, number(0, restart(Restart::Continuous)));
     assert_eq!(numbers(&e), [vec!["1"], vec!["2"], vec![], vec![]]);
-    assert!(shown(&e).0.line_numbering.is_some());
+    assert!(shown(&mut e).0.line_numbering.is_some());
     caret(&mut e, 2);
-    assert!(shown(&e).0.line_numbering.is_none(), "section 2 has none");
+    assert!(
+        shown(&mut e).0.line_numbering.is_none(),
+        "section 2 has none"
+    );
     apply(&mut e, number(2, restart(Restart::Continuous)));
     assert_eq!(numbers(&e), [["1"], ["2"], ["3"], ["4"]]);
     apply(&mut e, number(2, restart(Restart::EachSection)));
@@ -278,7 +281,7 @@ fn the_lines_of_the_carets_section_are_numbered_the_way_that_was_chosen() {
     let page = &pages_of(&e)[2];
     let n = &page.decor.line_numbers[0];
     assert!((n.origin.x + n.width - (page.margins.left - 36.0)).abs() < 0.01);
-    let read = shown(&e).0.line_numbering.expect("numbered");
+    let read = shown(&mut e).0.line_numbering.expect("numbered");
     assert_eq!(
         (read.restart, read.count_by, read.start_at, read.distance_pt),
         (Restart::EachSection, 1, 5, Some(36.0))
@@ -318,10 +321,10 @@ fn the_numbers_of_a_right_to_left_section_stand_on_the_right() {
 
 fn suppress(from: u32, to: u32, suppress: bool) -> Command {
     Command::SuppressLineNumbers {
-        range: BridgeLogicalRange {
+        range: Some(BridgeLogicalRange {
             start: bpos_top(from, 0),
             end: bpos_top(to, 1),
-        },
+        }),
         suppress,
     }
 }
@@ -335,12 +338,12 @@ fn a_suppressed_paragraph_is_not_counted_and_the_menu_shows_it() {
     apply(&mut e, suppress(1, 2, true));
     assert_eq!(e.undo.depth(), depth + 1);
     assert_eq!(numbers(&e), [vec!["1"], vec![], vec![], vec!["2"]]);
-    assert!(!shown(&e).1, "the caret is in paragraph 1");
+    assert!(!shown(&mut e).1, "the caret is in paragraph 1");
     caret(&mut e, 1);
-    assert!(shown(&e).1);
+    assert!(shown(&mut e).1);
     apply(&mut e, suppress(1, 1, false));
     assert_eq!(numbers(&e), [vec!["1"], vec!["2"], vec![], vec!["3"]]);
-    assert!(!shown(&e).1);
+    assert!(!shown(&mut e).1);
 }
 
 /// A new document has a stock section, which is written in its shortest form

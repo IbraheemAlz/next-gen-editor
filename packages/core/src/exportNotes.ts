@@ -81,7 +81,10 @@ const COPY: Record<ExportNoteKind, NoteCopy> = {
     },
     TextNotDrawable: {
         about: 'text',
-        line: (n) => `${characters(n.count, 'is', 'are')} in none of the editor\u2019s fonts.`,
+        line: (n) => {
+            const which = n.characters?.length ? `: ${n.characters.join(' ')}` : '.';
+            return `${characters(n.count, 'is', 'are')} in none of the fonts that are loaded${which}`;
+        },
     },
     TextNotPlaceable: {
         about: 'text',

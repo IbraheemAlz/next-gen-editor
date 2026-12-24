@@ -220,7 +220,7 @@ fn a_typed_document_keeps_its_separator_through_a_save() {
             path: BridgeBlockPath::top(0),
             offset: 4,
         };
-        apply(&mut e, Command::InsertFootnote { at });
+        apply(&mut e, Command::InsertFootnote { at: Some(at) });
         let text = "a note".into();
         apply(&mut e, Command::InsertText { at: None, text });
         let (before, ..) = e.build_pages(1.0, false, None).expect("layout");

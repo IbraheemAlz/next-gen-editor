@@ -400,6 +400,11 @@ pub(super) fn splice_ppr(
         &src_rank,
         &changed_child,
     );
+    /* The change took its last child: an element made for what is gone
+    (the tracked change of a paragraph mark, once it is decided) goes too. */
+    if children.trim().is_empty() && !el.children.is_empty() {
+        return Some(String::new());
+    }
     let mut out = String::new();
     rewrap(&el, &children, &mut out);
     Some(out)

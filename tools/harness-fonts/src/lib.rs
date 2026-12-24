@@ -139,10 +139,11 @@ pub const MATH_FACE: (&str, &[u8]) = (
 mod tests {
     use super::*;
 
-    /// Issue #858 — the math face is the manifest's, and text never takes a
-    /// glyph from it: ordinary text resolves as it does without it.
+    /// Issues #858 / #1029 — the math face is the manifest's, and ordinary
+    /// text takes from it only what no other face has: everything the boot
+    /// faces draw resolves as it does without it.
     #[test]
-    fn the_math_face_is_the_shells_and_serves_no_text() {
+    fn the_math_face_is_the_shells_and_comes_last() {
         let manifest: serde_json::Value =
             serde_json::from_str(include_str!("../../../ts/public/fonts.json")).expect("json");
         assert_eq!(manifest["math"]["id"], MATH_FACE.0);
@@ -167,8 +168,20 @@ mod tests {
             }
         }
         let covering = |s: &FontStack, c| s.resolve_covering(c).map(|(id, _)| id.clone());
-        for c in "aé٣•■".chars() {
-            assert_eq!(covering(&with, c), covering(&without, c), "{c}");
+        let cluster = |s: &FontStack, c: char| {
+            s.resolve_cluster(c.encode_utf8(&mut [0; 4]), true, false)
+                .map(|r| r.id.clone())
+        };
+        for c in ('\u{21}'..'\u{3000}').filter(|&c| text_pipeline::needs_glyph(c)) {
+            if let Some(id) = covering(&without, c) {
+                assert_eq!(covering(&with, c), Some(id), "{c} changed its face");
+                assert_eq!(cluster(&with, c), cluster(&without, c), "{c}");
+            }
+        }
+        for c in "∈∀∃⇒∇ℝℕ⋯∧∨⊂∪∥⊥∝∼≅".chars() {
+            assert_eq!(covering(&without, c), None, "{c} already drawn at boot");
+            assert_eq!(covering(&with, c).as_deref(), Some(MATH_FACE.0), "{c}");
+            assert_eq!(cluster(&with, c).as_deref(), Some(MATH_FACE.0), "{c}");
         }
     }
 
@@ -399,7 +412,12 @@ mod tests {
             let actual = css_ranges(&loaded);
             if declared != actual {
                 stale.push(id.to_string());
-                let row = text.find(&format!("\"id\": \"{id}\"")).expect("row");
+                /* The face for formulas has a row of its own above (#858). */
+                let list = text.find("\"on_demand\": [").expect("list");
+                let row = list
+                    + text[list..]
+                        .find(&format!("\"id\": \"{id}\""))
+                        .expect("row");
                 let at = row + text[row..].find("\"ranges\": \"").expect("ranges") + 11;
                 text.replace_range(at..at + declared.len(), &actual);
             }
@@ -426,6 +444,7 @@ mod tests {
             ("noto-symbols2", "fonts/NotoSansSymbols2-Regular.ttf"),
             ("noto-symbols", "fonts/NotoSansSymbols-Regular.ttf"),
             ("noto-emoji", "fonts/NotoColorEmoji.ttf"),
+            (MATH_FACE.0, "fonts/DejaVuMathTeXGyre.ttf"),
         ] {
             let face = LoadedFont::parse(id.to_string(), shipped_file(file)).expect("parse");
             faces.insert(id.to_string(), Arc::new(face));
@@ -449,6 +468,11 @@ mod tests {
             }
             if let Some(id) = drawn_by(&boot, c) {
                 assert_eq!(drawn_by(&full, c), Some(id), "{c} changed its face");
+            }
+            /* The face for formulas comes after the symbols (#1029). */
+            let symbols = ["noto-symbols2", "noto-symbols"];
+            if symbols.iter().any(|id| full.face(id).unwrap().covers(c)) {
+                assert_ne!(drawn_by(&full, c).as_deref(), Some(MATH_FACE.0), "{c}");
             }
         }
     }

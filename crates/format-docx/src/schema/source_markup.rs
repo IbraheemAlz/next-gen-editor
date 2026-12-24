@@ -1056,6 +1056,20 @@ impl MarkupCapture {
         }
     }
 
+    /// Issue #275 — the run that just closed completed a legacy check box or
+    /// drop-down list: its content marker is taken back, the field becomes an
+    /// object of the text at `at`. The bytes stay the field's.
+    pub fn take_form_field(&mut self, at: u32) -> Option<(engine::form_field::FormField, Vec<u8>)> {
+        let last = self.markers.last()?;
+        if last.at != at || last.role != MarkerRole::Content {
+            return None;
+        }
+        let field = engine::form_field::FormField::parse(&last.xml)?;
+        let xml = self.markers.pop()?.xml;
+        self.boundary_barrier();
+        Some((field, xml))
+    }
+
     /// Issue #244 — a `<w:fldChar w:fldCharType="begin">` inside the open
     /// run, at text offset `at`; `depth` is the field nesting depth it
     /// opened (1 = outermost). `eligible` is false when the run already

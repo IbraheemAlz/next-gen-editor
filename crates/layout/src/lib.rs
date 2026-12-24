@@ -8,10 +8,14 @@ mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
 mod break_rules;
+pub mod change_bars;
 mod char_fx;
+pub mod check_box;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
+#[cfg(test)]
+mod cuts_meet_tests;
 pub mod decor;
 pub mod drawing;
 pub mod floats;
@@ -25,6 +29,7 @@ mod justify_space_tests;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
+mod line_runs;
 #[cfg(test)]
 mod line_width_tests;
 pub mod mark;
@@ -61,27 +66,29 @@ pub use border_paint::{
 pub use boxes::{
     COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
     FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
-    HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox,
-    NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point,
-    PositionedGlyph, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
-    TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
-    stacked_height,
+    HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, LiveText,
+    MarkerBox, NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame,
+    Point, PositionedGlyph, ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan,
+    TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
+    VisualRun, WrapSide, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
+pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
     DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture,
 };
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
+pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use missing_text::{MissingText, note_unseen_text, take_missing_text};
 pub use note_separator::{NOTE_RULE_RISE_PT, NoteSeparator, NoteSeparators};
 pub use page::{A4Page, Margins};
 pub use paginate::{
-    FOOTNOTE_SEPARATOR_HEIGHT_PT, HeaderBands, HeaderRole, NoteBody,
+    FOOTNOTE_SEPARATOR_HEIGHT_PT, FlowPoint, HeaderBands, HeaderRole, NoteBody,
     PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_ordinals,
-    split_paragraph_at_line, stamp_page_count,
+    renumber_paragraphs, split_paragraph_at_line, stamp_page_count,
 };
 pub use para_border::{
     BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, ParagraphFill, join_stacked,
@@ -106,6 +113,6 @@ pub use watchdog::{
     verify_prefix, verify_prefix_open,
 };
 pub use wrap::{
-    FloatKey, WrapConvergence, WrapCutout, WrapPlan, WrapVerdict, cutouts_for_float, derive_plan,
-    float_key, next_band_edge, plans_equal, segments_for_band,
+    FloatKey, WrapConvergence, WrapCutout, WrapPlan, WrapVerdict, cutouts_for_float, cuts_meet,
+    derive_plan, float_key, next_band_edge, plans_equal, segments_for_band,
 };

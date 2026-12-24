@@ -1,7 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot, burst, documentText, openTab, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 import { clickRect, insertPng, RED, textWithPictures, waitForImages } from './helpers/images';
+import { expectNoMessage, toast } from './helpers/messages';
 import { block, caretRectAt, client, inCell, openDocx, p, tbl } from './helpers/tables';
 
 /* Issues #1041 / #871 - page and column breaks through the real keys and the
@@ -11,7 +13,6 @@ import { block, caretRectAt, client, inCell, openDocx, p, tbl } from './helpers/
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 const PAGE = '\f';
-const COLUMN = '\u000e';
 
 async function saved(page: Page): Promise<string[]> {
     await settle(page);
@@ -23,6 +24,8 @@ async function saved(page: Page): Promise<string[]> {
     return xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? [];
 }
 
+/** The document's plain text. A column break is a new line there, as a line
+ *  break is (issue #1038); {@link separator} tells which it is. */
 const lines = async (page: Page): Promise<string[]> => (await documentText(page)).split('\n');
 
 const pages = (page: Page) => page.locator('.editor-page[data-page-index]');
@@ -107,7 +110,7 @@ test('a column break goes on in the next column, from the key and from the menu'
     /* A column of (21 - 2 x 2.54 - 1.27) / 2 cm and the space behind it. */
     expect(second.x - start.x).toBeCloseTo((((11906 - 2880 - 720) / 2 + 720) / 1440) * 96, 0);
     await page.keyboard.type('X');
-    expect(await lines(page)).toEqual([`first ${COLUMN}Xsecond third`]);
+    expect(await lines(page)).toEqual(['first ', 'Xsecond third']);
     await expect(separator(page, 'Column break')).toHaveCount(1);
 
     await page.keyboard.press('Control+End');
@@ -116,7 +119,7 @@ test('a column break goes on in the next column, from the key and from the menu'
     await page.keyboard.press('Control+KeyZ');
     await fromMenu(page, /^Page Break/);
     expect((await caret(page)).page).toBe(1);
-    expect(await lines(page)).toEqual([`first ${COLUMN}Xsecond third`, PAGE, '']);
+    expect(await lines(page)).toEqual(['first ', 'Xsecond third', PAGE, '']);
 });
 
 /* The commands carry no position: pressed before the engine answered the click,
@@ -142,7 +145,7 @@ test('in a table cell the keys do nothing and say nothing', async ({ page }) => 
     await page.keyboard.press('Control+Enter');
     await page.keyboard.press('Control+Shift+Enter');
     expect(await saved(page)).toEqual(before);
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(toast(page));
     await openTab(page, 'Layout');
     await page.getByRole('button', { name: 'Insert break' }).click();
     for (const name of [/^Page Break/, /^Column Break/]) {
@@ -175,7 +178,8 @@ test('with a picture selected a break goes behind it', async ({ page }) => {
     }
 });
 
-test('copied breaks are pasted as breaks', async ({ page }) => {
+test('copied breaks are pasted as breaks', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await open(page, p('one two') + TWO_COLUMNS, 'one two');
     await page.keyboard.press('Control+Home');
     for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
@@ -184,13 +188,13 @@ test('copied breaks are pasted as breaks', async ({ page }) => {
     await page.keyboard.press('Control+Enter');
     await page.keyboard.type('three');
     await page.keyboard.press('Control+KeyA');
-    await page.keyboard.press('Control+KeyC');
-    await settle(page);
+    await copied(page, () => page.keyboard.press('Control+KeyC'));
     await page.keyboard.press('Control+End');
     await page.keyboard.press('Enter');
     await page.keyboard.press('Control+KeyV');
-    const copied = [`one ${COLUMN}two`, PAGE, 'three'];
-    await expect.poll(() => lines(page)).toEqual([...copied, ...copied]);
+    const text = ['one ', 'two', PAGE, 'three'];
+    await expect.poll(() => lines(page)).toEqual([...text, ...text]);
+    await expect(separator(page, 'Column break')).toHaveCount(2);
 });
 
 test('a click on the text behind a break finds it', async ({ page }) => {
@@ -203,5 +207,6 @@ test('a click on the text behind a break finds it', async ({ page }) => {
     const at = await client(page, behind.x + 2, behind.y + behind.h / 2);
     await page.mouse.click(at.x, at.y);
     await page.keyboard.type('X');
-    expect(await lines(page)).toEqual([`one ${COLUMN}Xtwo`]);
+    expect(await lines(page)).toEqual(['one ', 'Xtwo']);
+    await expect(separator(page, 'Column break')).toHaveCount(1);
 });

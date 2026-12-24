@@ -171,7 +171,11 @@ impl Engine {
 
     /// A change of nothing is nothing to track; any other is refused in
     /// review mode.
-    fn commit_section_decor(&mut self, new_doc: Option<engine::DocumentTree>, what: &str) -> Event {
+    pub(crate) fn commit_section_decor(
+        &mut self,
+        new_doc: Option<engine::DocumentTree>,
+        what: &str,
+    ) -> Event {
         if new_doc.is_some()
             && let Some(refused) = self.refuse_untracked(what)
         {

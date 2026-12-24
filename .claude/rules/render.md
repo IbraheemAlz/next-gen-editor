@@ -296,7 +296,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `DropCapCarry::cap_x` is its one place: `drop` at the paragraph's indent
   from the column's leading edge (the right one for right-to-left text) with
   the text's cutout beside it, `margin` outside that edge. An alignment moves
-  only the text. The letter STANDS on the baseline of line `w:lines`: Word
+  only the text. The letter's line IS its frame, as wide as
+  `DropCapCarry::reach` and as high as the lines it stands beside: clicks,
+  arrow keys and the selection read that box, never the line box of so
+  large a letter (#1047). The letter STANDS on the baseline of line `w:lines`: Word
   lowers it there with `w:position`, so that shift is part of the way, never on
   top of it (`into_frame`). A page break before either paragraph is before both
   (#992), and the paragraph's automatic gap is the frame's. Beside a text of
@@ -964,6 +967,24 @@ hard failure so CI catches a new loop instead of a silent recovery.
   by the back end (`canvas2d_path::Painted`). A new coloured background either
   makes a `Ground` or registers itself there.
 
+## Drawn check boxes (issues #862 / #275)
+
+- `layout::check_box` is the ONE description of a drawn box (side, place
+  under the baseline, stroke, mark): a legacy form field's
+  (`InlineObjectInfoKind::FormBox`: 0.8 of the text's size or of its own
+  `w:size`, at the pen) and a box character (U+2610 to U+2612 and their
+  like) the run's OWN face lacks, in a full-width cell. Such a run holds one
+  glyph of id 0 with an advance and says the character in `reads_as`;
+  `VisualRun::check_box_at` gives the lines to the scene
+  (`push_check_box`) and to the PDF (`emit_check_box`, no missing glyph).
+  Another loaded face never draws it and none is fetched for it
+  (`without_drawn_boxes`): one `✔` elsewhere must not restyle every check
+  box. U+25A1 (the stand-in) and a box with U+FE0F (an emoji) are no drawn
+  boxes.
+- A legacy list is its chosen entry shaped as ONE caret object
+  (`InlineObjectInfoKind::FormText`). `build_line` and `measure_text` size
+  both through the same helpers.
+
 ## Picture frames (issue #191)
 
 - **The model, `ImageRect.rect` and every painter speak of the UNROTATED
@@ -1017,9 +1038,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - Inline, a sum and an integral keep their limits beside them whatever
   `m:limLoc` says, and a fraction is script size; `m:limLow` stays below. That
   is Word's picture (reading view, 2026-12-24).
-- **The face for formulas is no text face.** A face with a `MATH` table is out
-  of the per-script tables and of every fallback walk
-  (`FontStack::math_face`); `fonts.json` names it under `math`. It loads for
+- **The face for formulas serves ordinary text last (issue #1029).** A face
+  with a `MATH` table (`FontStack::math_face`; `fonts.json` names it under
+  `math`) is no script's default and ends the fallback chain: text gets from
+  it what no text face has (a plain `∈`, `⇒` or `ℝ`), so nothing another
+  face draws changes when a formula brings it. It and the colour faces are
+  faces of LAST RESORT (`LoadedFont::is_last_resort`): what only they draw is
+  still named to the shell, which fetches a text face that has it, or a page
+  would depend on which face was loaded first. It loads for such a
+  character (its `on_demand` row) or for
   the first formula of a document, on whatever page it stands: opening the
   document notes it (`formula::want_face`, `Engine::take_math_font_wanted`),
   and so does laying one out in the text faces. The worker posts
@@ -1198,10 +1225,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
   (letter + harakah, a glyph shared by different text, Kashida tatweels)
   is wrapped in `/Span << /ActualText >>` — after `SemCtx::glyph`, so it
   nests inside a tagged export's sequence. A U+FFFC segment keeps its
-  glyph decodes (a note reference uses its marker text), and nothing past
-  a paragraph's first field gets an `/ActualText` until the export knows
-  a reshaped paragraph's spliced text (#784). Never add a second glyph →
-  text path.
+  glyph decodes (a note reference uses its marker text). What a run shows
+  instead of its source bytes is `VisualRun::reads_as`: a symbol's
+  character, or the text with a field's value of this page (#784,
+  `field_layout::to_source_offsets`; a band's box addresses the part's own
+  text too). Never add a second glyph → text path.
 - **Pictures are prepared, compressed and dropped one at a time (issue
   #710).** `encode_image` deflates a decoded image as soon as it is
   prepared (a JPEG is BORROWED from the media blob), and the export's

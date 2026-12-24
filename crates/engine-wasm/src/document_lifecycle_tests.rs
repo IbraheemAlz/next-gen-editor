@@ -68,7 +68,7 @@ fn close_document_resets_to_the_seeded_empty_document() {
     let commented = apply(
         &mut e,
         Command::InsertComment {
-            range: range(0, 0, 3),
+            range: Some(range(0, 0, 3)),
             text: "note".into(),
             author: "Tester".into(),
         },

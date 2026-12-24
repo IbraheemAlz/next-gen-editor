@@ -1,0 +1,18 @@
+/* Issue #47 — where the bars beside changed lines take a click. The bars
+ * themselves are painted with the page. */
+.nge-change-bars {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.nge-change-bar {
+    position: absolute;
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.nge-change-bar:hover {
+    background: var(--nge-color-warning-tint);
+    mix-blend-mode: multiply;
+}

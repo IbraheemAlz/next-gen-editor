@@ -239,8 +239,10 @@ impl Engine {
             return None;
         };
         let doc = self.undo.current();
-        let size = doc
-            .drop_cap_site(&bridge_path_to_engine(&at.path))
+        let size = at
+            .clone()
+            .or_else(|| self.shown_paragraph_start())
+            .and_then(|at| doc.drop_cap_site(&bridge_path_to_engine(&at.path)))
             .and_then(|site| doc.drop_cap_size(&site));
         Some(Command::SetDropCap {
             at: at.clone(),

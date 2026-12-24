@@ -21,15 +21,13 @@ impl Engine {
         command: &str,
         at: Option<BridgeLogicalPos>,
     ) -> Result<(BridgeLogicalPos, BridgeLogicalPos), Box<Event>> {
-        match (&self.selection, at) {
-            (Some(sel), _) if sel.anchor != sel.caret => {
-                Ok(ordered(sel.anchor.clone(), sel.caret.clone()))
-            }
+        match (self.settled_selection(), at) {
+            (Some(sel), _) if sel.anchor != sel.caret => Ok(ordered(sel.anchor, sel.caret)),
             (_, Some(at)) => {
                 let at = self.with_selection_doc(|d| clamp_pos(d, at));
                 Ok((at.clone(), at))
             }
-            (Some(sel), None) => Ok((sel.caret.clone(), sel.caret.clone())),
+            (Some(sel), None) => Ok((sel.anchor, sel.caret)),
             (None, None) => Err(Box::new(Event::error_kind(
                 ErrorKind::NoSelection,
                 format!("{command}: no caret (pass `at` or set a selection first)"),
@@ -120,8 +118,8 @@ impl Engine {
         at: Option<BridgeLogicalPos>,
         kind: SectionBreakKind,
     ) -> Event {
-        let live = self.selection.as_ref();
-        let live = live.map(|s| ordered(s.anchor.clone(), s.caret.clone()).0);
+        let live = self.settled_selection();
+        let live = live.map(|s| ordered(s.anchor, s.caret).0);
         let Some(at) = at.or(live) else {
             return Event::error_kind(
                 ErrorKind::NoSelection,

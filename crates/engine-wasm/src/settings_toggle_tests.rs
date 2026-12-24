@@ -65,7 +65,7 @@ fn open(e: &mut Engine, bytes: Vec<u8>, format: DocFormat) {
     assert!(matches!(evt, Event::DocumentLoaded { .. }), "{evt:?}");
 }
 
-fn tracking(e: &Engine) -> bool {
+fn tracking(e: &mut Engine) -> bool {
     let Event::SelectionChanged {
         is_tracking_changes,
         ..
@@ -137,10 +137,10 @@ fn settings_of(zip: &[u8]) -> String {
 #[test]
 fn track_revisions_opens_in_review_mode_and_records_insertions() {
     let mut e = engine();
-    assert!(!tracking(&e));
+    assert!(!tracking(&mut e));
     open(&mut e, track_revisions_docx(), DocFormat::Docx);
     assert!(e.undo.current().settings.track_revisions, "read");
-    assert!(tracking(&e), "review mode is on from the open");
+    assert!(tracking(&mut e), "review mode is on from the open");
 
     let end = TRACK_REVISIONS_TEXTS[1].len() as u32;
     caret_at(&mut e, 1, end);
@@ -228,7 +228,10 @@ fn toggling_review_mode_is_written_back_to_settings() {
     apply(&mut reopened, Command::ToggleTrackChanges { enabled: true });
     open(&mut reopened, off.clone(), DocFormat::Docx);
     assert!(!reopened.undo.current().settings.track_revisions);
-    assert!(!tracking(&reopened), "the open replaces the previous mode");
+    assert!(
+        !tracking(&mut reopened),
+        "the open replaces the previous mode"
+    );
 
     /* On again: the element is re-inserted at its schema rank — the
     source part exactly. */
@@ -243,7 +246,7 @@ fn toggling_review_mode_is_written_back_to_settings() {
 fn review_mode_on_a_new_document_is_in_its_settings_part() {
     let mut e = engine();
     open(&mut e, b"plain text".to_vec(), DocFormat::PlainText);
-    assert!(!tracking(&e));
+    assert!(!tracking(&mut e));
     let plain = settings_of(&save(&mut e));
     assert!(plain.contains("w:name=\"compatibilityMode\""), "{plain}");
     assert!(!plain.contains("trackRevisions"), "{plain}");
@@ -260,7 +263,7 @@ fn review_mode_on_a_new_document_is_in_its_settings_part() {
 
     let mut reopened = engine();
     open(&mut reopened, bytes, DocFormat::Docx);
-    assert!(tracking(&reopened));
+    assert!(tracking(&mut reopened));
 }
 
 /// `trackedChanges` protection forces review mode on, but that is the
@@ -275,7 +278,7 @@ fn forced_review_mode_does_not_write_track_revisions() {
     let source = entries(&bytes)["word/settings.xml"].clone();
     let mut e = engine();
     open(&mut e, bytes, DocFormat::Docx);
-    assert!(tracking(&e), "forced on by the protection");
+    assert!(tracking(&mut e), "forced on by the protection");
     assert!(!e.undo.current().settings.track_revisions);
     assert_eq!(entries(&save(&mut e))["word/settings.xml"], source);
 }

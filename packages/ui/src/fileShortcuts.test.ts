@@ -33,6 +33,16 @@ describe('fileShortcut', () => {
         expect(fileShortcut(press('s', 'Semicolon'))).toBe('save');
     });
 
+    it('knows both keys of Save as, and nothing else on them', () => {
+        expect(fileShortcut(press('S', 'KeyS', { shiftKey: true }))).toBe('save-as');
+        expect(fileShortcut(press('س', 'KeyS', { shiftKey: true }))).toBe('save-as');
+        expect(fileShortcut(press('F12', 'F12', { ctrlKey: false }))).toBe('save-as');
+        for (const held of ['ctrlKey', 'shiftKey', 'altKey', 'metaKey']) {
+            const other = press('F12', 'F12', { ctrlKey: false, [held]: true });
+            expect(fileShortcut(other), held).toBeUndefined();
+        }
+    });
+
     it('leaves every other press alone', () => {
         expect(fileShortcut(press('p', 'KeyP', { ctrlKey: false }))).toBeUndefined();
         expect(fileShortcut(press('P', 'KeyP', { shiftKey: true }))).toBeUndefined();

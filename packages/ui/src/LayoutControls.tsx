@@ -98,9 +98,8 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
         );
     });
 
-    /* Caret-availability gate: every layout command needs a caret. The
-     * SDK helpers throw when state.selection() is undefined, so disable
-     * the controls until the first SELECTION_CHANGED arrives. Phase 3
+    /* Caret-availability gate: every layout command acts at the engine's
+     * caret, so the controls wait for the first SELECTION_CHANGED. Phase 3
      * (#39): every command this ribbon dispatches (columns, breaks,
      * borders, page setup) is engine-gated during header/footer story
      * editing — grey the whole ribbon rather than let clicks die in an

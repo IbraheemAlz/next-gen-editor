@@ -48,6 +48,12 @@ export type {
     HeaderFooterArea,
     BridgeStoryRef,
     BridgeFieldRef,
+    ControlState,
+    ControlKind,
+    ControlItem,
+    ControlDay,
+    ControlValue,
+    ControlAppearance,
     BridgeHfRole,
     FieldKind,
     TocSwitches,
@@ -103,6 +109,7 @@ export type {
     DropCapKind,
     DropCapMeasure,
     BridgeWatermark,
+    PageNumberPlace,
     BridgePageMargins,
     BridgeCellProperties,
     TableCellAddress,
@@ -117,6 +124,9 @@ export type {
     RendererDowngrade,
     RendererDowngradeReason,
     CommentHighlight,
+    MarkupView,
+    ChangeTarget,
+    ChangeBar,
     OutlineHeading,
     DocumentPlace,
     LinkAddress,
@@ -259,6 +269,26 @@ export interface EngineClientLike {
      * (`@nge/ui` `mustAskBeforeLeaving`).
      */
     readonly writesInFlight?: number;
+    /**
+     * Issue #895 - a save into a FILE. Any other `.docx` save counts as done
+     * when the engine has answered (`hasUnsavedChanges` is `false` then);
+     * this one only when the file is on the disk: write `evt.bytes`, then
+     * call `written()`. A document that changed meanwhile stays unsaved.
+     * `isForFile` tells such a reply from a save somebody may download.
+     */
+    saveForFile?(): Promise<FileSave>;
+    isForFile?(evt: Event): boolean;
+    /**
+     * Issue #1022 - the page never learns how a DOWNLOAD ended (the browser's
+     * own box may have been cancelled). Whoever downloads the bytes of a save
+     * says so with `savedAsDownload`, and asks `setSessionAside` before
+     * another document takes this one's place: when a download is all that
+     * was saved of it, a copy of the session is kept. `offer()` once it is
+     * replaced (`previousSessions` holds it then), `drop()` when it was not.
+     * `undefined`: there is nothing to keep, or no copy could be made.
+     */
+    savedAsDownload?(): void;
+    setSessionAside?(): Promise<SessionAside | undefined>;
     restartInPlace?(): Promise<void>;
     prepareCarryOver?(): Promise<void>;
     /**
@@ -283,6 +313,20 @@ export interface EngineClientLike {
     readonly lastSelectionMoveSentAt?: number | undefined;
 }
 
+/** Issue #895 - see `EngineClientLike.saveForFile`. */
+export interface FileSave {
+    /** The engine's answer: `DOCUMENT_SAVED` with the bytes, or `ERROR`. */
+    readonly evt: Event;
+    /** The file is on the disk. */
+    written(): void;
+}
+
+/** Issue #1022 - see `EngineClientLike.setSessionAside`. */
+export interface SessionAside {
+    offer(): Promise<void>;
+    drop(): Promise<void>;
+}
+
 /** Issue #388 - see `EngineClientLike.previousSession`. */
 export interface PreviousSessionInfo {
     /** Issue #426 - the ring entry's id (`recoverPreviousSession(id)`). */
@@ -295,6 +339,9 @@ export interface PreviousSessionInfo {
     lastEditAt: number | undefined;
     /** Journaled commands it holds. */
     commandCount: number;
+    /** Issue #1022 - no unsaved edits: a document that another one replaced
+     *  after it was saved as a download. Offered once. */
+    replaced?: boolean;
 }
 
 /** Issue #333 - see `EngineClientLike.checkpointStatus`. */
