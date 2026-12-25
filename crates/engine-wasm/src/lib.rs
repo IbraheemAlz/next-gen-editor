@@ -40404,6 +40404,8 @@ mod pointed_side_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod text_arrows_tests;
 /// Issue #1227 — Left and Right along lines read both ways.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod typing_model_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod visual_walk_tests;
 
