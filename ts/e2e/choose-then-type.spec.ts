@@ -3,6 +3,7 @@
  *
  * The lists are the browser's own, opened and used as one does. */
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { cairoComesLater } from './helpers/cairo';
 import { boot, documentText, openTab, ribbonTool, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { partXml, saveThroughFileMenu } from './helpers/review';
@@ -188,7 +189,7 @@ test('what ends its own tab, done with the keys, leaves one in the document', as
 test('a font whose file is on its way: the text is in it, and only that text', async ({ page }) => {
     let send = (): void => undefined;
     const held = new Promise<void>((resolve) => (send = resolve));
-    await page.route('**/fonts/Cairo-Regular.ttf', async (route) => {
+    await cairoComesLater(page, async (route) => {
         await held;
         await route.continue();
     });
@@ -213,9 +214,7 @@ test('a font whose file is on its way: the text is in it, and only that text', a
 
 test('a chosen font that does not come is named, and comes when it can', async ({ page }) => {
     let there = false;
-    await page.route('**/fonts/Cairo-Regular.ttf', (route) =>
-        there ? route.continue() : route.abort(),
-    );
+    await cairoComesLater(page, (route) => (there ? route.continue() : route.abort()));
     await open(page);
     await list(page, 'Font family').selectOption('cairo');
     await page.keyboard.type(' typed');
@@ -229,7 +228,7 @@ test('a chosen font that does not come is named, and comes when it can', async (
 
 /* Its button is gone with it, and nobody has the keys. */
 test('a notice dismissed with the keys leaves the next letter to the document', async ({ page }) => {
-    await page.route('**/fonts/Cairo-Regular.ttf', (route) => route.abort());
+    await cairoComesLater(page, (route) => route.abort());
     await open(page);
     await list(page, 'Font family').selectOption('cairo');
     const notice = page.getByRole('alert').filter({ hasText: 'Cairo' });
