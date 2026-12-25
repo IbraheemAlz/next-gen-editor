@@ -183,7 +183,10 @@ test('#855: spacing, scale and position from the Font dialog reach the page', as
     });
     const raised = await lineBox(page);
     expect(raised.w).toBeCloseTo(plain.w * 1.5, 0);
-    expect(raised.h - plain.h).toBeCloseTo(6 * pxPerPt, 0);
+    /* 6 pt more above the baseline; nothing stands below it any more (#1288, the
+     * numbers are pinned natively: `moved_text_takes_its_room_along`). */
+    expect(raised.h - plain.h).toBeGreaterThan(2 * pxPerPt);
+    expect(raised.h - plain.h).toBeLessThan(5 * pxPerPt);
     expect(await savedXml(page)).toContain('<w:w w:val="150"/><w:position w:val="12"/>');
 
     /* Arabic: one gap per letter and still one word of joined letters (the
