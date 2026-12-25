@@ -80,10 +80,13 @@ impl Model {
                 match line[..at].graphemes(true).next_back() {
                     Some(letter) => {
                         let last = letter.chars().next_back().expect("a letter");
-                        /* A picture of several goes with what stands on it. */
-                        let picture = letter.contains('\u{200d}');
-                        let alone = letter.chars().count() > 1 && is_mark(last) && !picture;
-                        (n, at - if alone { last.len_utf8() } else { letter.len() })
+                        /* A picture of several, or an object, goes with the signs
+                        on it. */
+                        let one = letter.contains('\u{200d}') || letter.starts_with('\u{fffc}');
+                        let alone = is_mark(last) && (!one || last == '\u{200c}');
+                        let alone = alone && letter.chars().count() > 1;
+                        let gone = if alone { last.len_utf8() } else { letter.len() };
+                        (n, (at - gone).max(number_of_a_note(line)))
                     }
                     None if n > 0 => (n - 1, self.lines[n - 1].len()),
                     None => return,
