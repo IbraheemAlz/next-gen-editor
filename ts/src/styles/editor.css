@@ -505,7 +505,8 @@
     pointer-events: none;
     width: 1px;
     height: 1em;
-    font-size: 16px;
+    padding: 0;
+    font: 16px/normal sans-serif;
     border: 0;
     outline: 0;
     resize: none;
