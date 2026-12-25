@@ -77,6 +77,14 @@ describe('the Font dialog effects', () => {
         expect(effectsProblem({ ...NO_EFFECTS, kerning: 0 })).toBeNull();
     });
 
+    /* `<w:kern w:val="1"/>`, as LibreOffice wrote it: Apply refused everything. */
+    it('asks nobody about the size a file begins at', () => {
+        const seed = effectsSeed(attrs({ kerning_from_pt: 0.5 }), undefined);
+        expect(effectsProblem({ ...seed, double_strike: true }, seed)).toBeNull();
+        expect(effectsPatch(seed, { ...seed, double_strike: true })).toEqual({ double_strike: true });
+        expect(effectsProblem({ ...seed, kerning: 0.75 }, seed)).toContain('Kerning');
+    });
+
     it('sends only what changed', () => {
         const seed = effectsSeed(
             attrs({ hidden: false, scale_pct: 100, spacing_pt: 2, position_pt: 0 }),

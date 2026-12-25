@@ -2,7 +2,7 @@
 //! drawn at letters folds.
 
 use super::*;
-use crate::GrabBag;
+use crate::{BlockPath, DocumentTree, GrabBag, LogicalPos, ParagraphStyle};
 
 #[test]
 fn every_kind_of_line_has_its_names_and_is_drawn() {
@@ -63,6 +63,41 @@ fn a_colour_of_the_line_goes_with_its_theme() {
     let out = below.clone().merged_with(mark);
     assert_eq!(out.line_color_theme, below.line_color_theme);
     assert_eq!(out.beyond(&below).line_color, None);
+}
+
+/// Issue #1208 — a run whose style has the line and which has the colour: the
+/// kind set back to the style's left a colour no `<w:u>` said, and a save lost it.
+#[test]
+fn a_colour_never_stands_without_its_line() {
+    let line = |kind: UnderlineStyle| SpanStyle {
+        underline: Some(kind),
+        ..SpanStyle::default()
+    };
+    let mut doc = DocumentTree::from_text("linked words");
+    doc.styles.insert(
+        "Lined".into(),
+        ParagraphStyle {
+            id: "Lined".into(),
+            run: line(UnderlineStyle::Single),
+            ..ParagraphStyle::default()
+        },
+    );
+    let at = |offset| LogicalPos::new(BlockPath::top(0), offset);
+    let doc = doc.set_paragraph_style(at(0), at(0), Some("Lined".into()));
+    let mut red = SpanStyle::default();
+    red.letters.line_color = Some([255, 0, 0, 255]);
+    let mut doc = doc.apply_style(at(0), at(6), red.clone());
+    for kind in [UnderlineStyle::Double, UnderlineStyle::Single] {
+        doc = doc.apply_style(at(0), at(6), line(kind));
+        let look = doc.nth_paragraph(0).unwrap().style_at(1);
+        assert_eq!(look.underline, Some(kind));
+        assert_eq!(look.letters.line_color, red.letters.line_color);
+    }
+    /* Text that takes a style gives both away, or none. */
+    let p = doc.nth_paragraph(0).unwrap();
+    let mostly = p.apply_style(6, 12, line(UnderlineStyle::Wavy));
+    let look = mostly.reset_direct_formatting_for_style().style_at(1);
+    assert_eq!((look.underline, look.letters.line_color), (None, None));
 }
 
 #[test]

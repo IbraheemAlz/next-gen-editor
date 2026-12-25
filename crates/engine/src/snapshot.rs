@@ -88,6 +88,12 @@
 //!   kerning). Older builds left what they had no field for in the bytes of the
 //!   mark alone, and never changed it there: the same function takes it from
 //!   them.
+//! * **v11** (issues #1208 / #912 / #1271) — what is drawn at letters
+//!   (`SpanStyle::letters`, every kind of line under text, the kinds of
+//!   ligatures) and every way to fill a line (`Alignment`). Older builds read
+//!   the nearest of the few they knew and kept the file's own in the bytes of
+//!   the run, the mark and the style; this one writes what its model says: the
+//!   same function takes them from there, where nobody changed them since.
 //!
 //! ## Untrusted input — declared lengths are checked first (issue #422)
 //!
@@ -131,7 +137,7 @@ use serde::{Serialize, Serializer};
 /// MessagePack decoder as if it were a document.
 pub const MAGIC: [u8; 4] = *b"NGES";
 /// Format version this build writes.
-pub const FORMAT_VERSION: u8 = 10;
+pub const FORMAT_VERSION: u8 = 11;
 /// Oldest format version this build can still read.
 pub const MIN_SUPPORTED_VERSION: u8 = 1;
 /// Bytes preceding the payload: `MAGIC` + the version byte.

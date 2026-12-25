@@ -18,8 +18,8 @@
 //!   cleared stays clear. Whoever shows the stops leaves them out ([`shown`]).
 
 use crate::{
-    DocumentTree, LogicalPos, MAX_TAB_STOPS, ParaProperties, Paragraph, StyleCascade, TabKind,
-    TabLeader, TabStop, TabStopPatch,
+    Alignment, DocumentTree, LogicalPos, MAX_TAB_STOPS, ParaProperties, Paragraph, StyleCascade,
+    TabKind, TabLeader, TabStop, TabStopPatch,
 };
 
 /// Where a stop is, in twips, which is what a file holds.
@@ -204,6 +204,23 @@ impl DocumentTree {
         complete(&mut self.style_defaults.tab_stops, None);
         for (id, style) in &mut self.styles {
             complete(&mut style.para.tab_stops, Some(id));
+        }
+        if completed {
+            *self = std::mem::take(self).with_styles_applied();
+        }
+    }
+
+    /// The same for how the styles align their paragraphs: `file` gets what a
+    /// style has and answers what to put there.
+    pub fn complete_style_alignments(
+        &mut self,
+        file: impl Fn(&str, Option<Alignment>) -> Option<Alignment>,
+    ) {
+        let mut completed = false;
+        for (id, style) in &mut self.styles {
+            let own = style.para.alignment;
+            style.para.alignment = file(id, own).or(own);
+            completed |= style.para.alignment != own;
         }
         if completed {
             *self = std::mem::take(self).with_styles_applied();

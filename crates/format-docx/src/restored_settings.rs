@@ -29,7 +29,8 @@
 //! of one style compares them all with the file's.
 //!
 //! The look of a paragraph's mark is whole since version 10 (issue #372). What
-//! an older build had no field for it left in the bytes of the mark.
+//! an older build had no field for it left in the bytes of the mark. The same
+//! goes for what is drawn at letters ([`restored_looks`]).
 //!
 //! What a COMMAND can take away is asked of the version: a snapshot of a build
 //! that knew the value says it, and one without it says that it is gone. Read
@@ -45,6 +46,7 @@ use crate::parts::document::{parse_recorded_sect_pr, parse_sect_pr_fragment};
 use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
 use crate::parts::styles::{StyleDef, StyleKind, StyleTable, parse_styles_xml};
+use crate::restored_looks;
 use crate::schema::ct_rpr::mark_rpr_style;
 use crate::writer::mark_rpr_fragment;
 use engine::builtin_table_styles::{builtin_table_style, builtin_table_style_named};
@@ -75,6 +77,10 @@ const RECORDS_PAGE_FILL: u8 = 9;
 
 /// The first one that records the whole look of the paragraph marks.
 const RECORDS_MARK_LOOKS: u8 = 10;
+
+/// The first one that records what is drawn at letters, and every way to fill a
+/// line.
+const RECORDS_LETTER_LOOKS: u8 = 11;
 
 /// The first one all of whose builds recorded the document's protection.
 const RECORDS_PROTECTION: u8 = 3;
@@ -155,8 +161,16 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         if format < RECORDS_NOTE_MARKS {
             doc.complete_note_marks();
         }
-        if format < RECORDS_MARK_LOOKS {
-            *doc = doc.map_paragraphs(&complete_mark);
+        if format < RECORDS_LETTER_LOOKS {
+            restored_looks::complete_styles(doc, &styles);
+            *doc = doc.map_paragraphs(&|p| {
+                let whole = if format < RECORDS_MARK_LOOKS {
+                    complete_mark(p)
+                } else {
+                    p.clone()
+                };
+                restored_looks::complete_paragraph(whole)
+            });
         }
         doc.note_bound_controls();
     }
