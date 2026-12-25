@@ -948,9 +948,8 @@ impl ThemeFontCensus {
                 c.runs += 1;
                 let latin = text
                     .chars()
-                    .any(|ch| ch.is_alphanumeric() && !arabic(ch))
-                    .then(|| style.resolve_font(theme, engine::FontClass::leading(text), None))
-                    .flatten();
+                    .find(|&ch| ch.is_alphanumeric() && !arabic(ch))
+                    .and_then(|ch| style.resolve_font(theme, engine::FontClass::of(ch), None));
                 let cs = text
                     .chars()
                     .any(arabic)
