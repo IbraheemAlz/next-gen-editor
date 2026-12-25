@@ -92,6 +92,8 @@ test('#423 / #329: the picker shows the theme-resolved family, marked with its s
         complex_script: 'Substituted',
         latin_from_theme: true,
         complex_script_from_theme: true,
+        latin_stand_in: 'Carlito',
+        complex_script_stand_in: 'Noto Naskh Arabic',
     });
     expect(body.caret_font_slot).toBe('Latin');
     expect(body.slot_formats.latin.font_family).toBe('calibri');
