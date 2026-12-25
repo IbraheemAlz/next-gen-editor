@@ -54,8 +54,7 @@ async function clickOn(page: Page, idx: number, at: number, dx = 4): Promise<voi
     await settle(page);
 }
 
-/** After this a click has ticked the box, or it never will: the shell sends the
- *  tick when it has the answer to the press. */
+/** After this a click has ticked the box, or it never will. */
 async function ticked(page: Page): Promise<void> {
     await settle(page);
     await settle(page);
