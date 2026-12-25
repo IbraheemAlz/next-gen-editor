@@ -261,7 +261,7 @@ fn formatting(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
 /// What the caches of `e` hand out is what cold ones make. Behind that the
 /// screen is laid out, which fills them for the next command. (That it shows
 /// what a layout in full makes is the proof of `incremental_layout_tests`.)
-fn as_with_cold_caches(e: &mut Engine, what: &str) {
+pub(super) fn as_with_cold_caches(e: &mut Engine, what: &str) {
     let lay = |e: &Engine| e.build_pages(2.0, false, None).expect("a layout");
     let (warm, _, _, warm_info) = lay(e);
     let kept = std::mem::replace(&mut e.layout_cache, new_layout_cache());
