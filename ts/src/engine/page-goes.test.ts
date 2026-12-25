@@ -363,10 +363,12 @@ describe('a page that goes while the engine is behind', () => {
 
 /* Issue #1386 - only pages say where a click goes, and the replay of a log has none. */
 describe('what was typed behind a click', () => {
-    /** The page that brings "Min" back, and with it a click and "there" behind it. */
-    async function broughtBack(how?: object) {
+    /** The page that brings "Min" back, and with it a click and "there" behind it.
+     *  `letGo`: the button had come up, too. */
+    async function broughtBack(how?: object, letGo = false) {
         const gone = await busyPage();
         gone.clicks();
+        if (letGo) gone.client.clicked(click);
         gone.type('there');
         gone.goes();
         const page = await openPage();
@@ -434,6 +436,115 @@ describe('what was typed behind a click', () => {
         await third.recovered(await third.recovers());
         third.client.pagesStand(1);
         expect(told()).toEqual([click, insert('there'), insert('!')]);
+    });
+
+    describe('on a check box (#1465)', () => {
+        const place = { path: { steps: [] }, offset: 7 };
+        const hit = {
+            type: 'SELECTION_CHANGED',
+            control: { clicked: true, kind: { type: 'CHECK_BOX' }, range: { start: place } },
+        } as unknown as Told;
+        const tick = { type: 'SET_CONTROL_VALUE', at: place, value: { type: 'CHECK' } };
+        const asked = (): Sent =>
+            FakeWorker.last.sent.findLast(({ cmd }) => cmd?.type === 'PLACE_CARET_AT_POINT')!;
+
+        it('is typed once the box is ticked', async () => {
+            const { client } = await broughtBack(undefined, true);
+            const stand = client.pagesStand(2);
+            expect(told()).toEqual([scaled(1), click]);
+            FakeWorker.last.answer(asked(), {}, hit);
+            await stand;
+            expect(told()).toEqual([scaled(1), click, tick, insert('there'), scaled(2)]);
+        });
+
+        it('is still there, and the box to be ticked, when that engine dies as well', async () => {
+            const { client, recovered } = await broughtBack(undefined, true);
+            const stand = client.pagesStand(1);
+            const dead = FakeWorker.last;
+            dead.onmessage?.({ data: { trap: true } });
+            await stand;
+            await soon(() => expect(FakeWorker.last).not.toBe(dead));
+            await recovered(await FakeWorker.last.asked('RECOVER'));
+            const again = client.pagesStand(1);
+            expect(told()).toEqual([click]);
+            FakeWorker.last.answer(asked(), {}, hit);
+            await again;
+            expect(told()).toEqual([click, tick, insert('there')]);
+        });
+
+        it('is not ticked in the document that is opened meanwhile', async () => {
+            const { client } = await broughtBack(undefined, true);
+            const stand = client.pagesStand(1);
+            client.dispatch({ type: 'CLOSE_DOCUMENT' } as Command).catch(() => undefined);
+            FakeWorker.last.answer(asked(), {}, hit);
+            await stand;
+            expect(told()).toEqual([click, { type: 'CLOSE_DOCUMENT' }]);
+        });
+    });
+});
+
+/* Issue #1464 - nobody runs the click again that an engine died in. */
+describe('what was typed while the next engine started, behind a click that is lost', () => {
+    const at = (offset: number) => ({ path: { steps: [] }, offset });
+    const selected = (from: number, to: number) => ({
+        type: 'SELECTION_CHANGED',
+        range: { start: at(from), end: at(to) },
+        selection_kind: { kind: 'LINEAR' },
+    });
+    const beside = {
+        type: 'SET_SELECTION',
+        range: { start: at(5), end: at(5) },
+        caret: at(5),
+    };
+
+    /** The engine dies in a click, and the next one is not up yet. */
+    async function diedInAClick() {
+        const page = await openPage();
+        await page.start();
+        page.clicks();
+        const dead = FakeWorker.last;
+        dead.tell(selected(2, 5));
+        const { id } = dead.sent.find(({ cmd }) => cmd !== undefined)!;
+        dead.onmessage?.({ data: { id, trap: true } });
+        await soon(() => expect(FakeWorker.last).not.toBe(dead));
+        const recover = await FakeWorker.last.asked('RECOVER');
+        const reports: object[] = [];
+        page.client.onMoreLost((report) => reports.push(report));
+        return { ...page, recover, reports };
+    }
+
+    it('is said to stand where the cursor was, and takes the place of nothing', async () => {
+        const { client, reports, recovered, recover } = await diedInAClick();
+        await recovered(recover);
+        client.typedAhead = () => [insert('x')];
+        client.keysGo();
+        expect(told()).toEqual([beside]);
+        expect(reports).toMatchObject([{ typedElsewhere: 'click', lostCommands: 0 }]);
+        client.keysGo();
+        expect(reports, 'once').toHaveLength(1);
+    });
+
+    it('nothing was typed: nothing is said, and what was selected stays so', async () => {
+        const { client, reports, recovered, recover } = await diedInAClick();
+        await recovered(recover);
+        client.keysGo();
+        expect([told(), reports]).toEqual([[], []]);
+    });
+
+    it('is typed there by the next page, too, and that one says it', async () => {
+        const gone = await diedInAClick();
+        gone.client.typedAhead = () => [insert('x')];
+        gone.goes();
+        const next = await openPage();
+        await next.start();
+        const recover = await next.recovers();
+        expect((recover['commands'] as Sent[]).map(({ cmd }) => cmd)).toEqual([beside, insert('x')]);
+        await next.recovered(recover);
+        next.client.keysGo();
+        expect(next.client.lastRecovery).toMatchObject({
+            typedElsewhere: 'click',
+            lostCommands: 0,
+        });
     });
 });
 

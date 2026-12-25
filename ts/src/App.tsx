@@ -499,8 +499,10 @@ export function App() {
                 new Promise<false>((tooLate) => setTimeout(tooLate, FONTS_MS, false)),
             ]);
             if (generation !== canvasGen()) return false;
-            client.pagesStand(there ? window.devicePixelRatio * SCREEN_DPI_SCALE : undefined);
+            await client.pagesStand(there ? window.devicePixelRatio * SCREEN_DPI_SCALE : undefined);
+            if (generation !== canvasGen()) return false;
         }
+        client.keysGo();
         setBooting(false);
         /* The hidden input could not take the focus while the shell was
            inert behind the loading screen. */

@@ -2493,6 +2493,13 @@ export const ARABIC: Words = {
         'أُغلقت الصفحة أو أُعيد تحميلها قبل أن ينفّذها المحرر، لذلك لا يحتويها المستند المسترد.',
     'Look at the place where you were working and repeat what is missing.':
         'راجع الموضع الذي كنت تعمل فيه وأعد ما ينقصه.',
+    'What you typed may be in the wrong place': 'قد يكون ما كتبته في غير موضعه',
+    'Your last click was lost when the editor restarted. What you typed meanwhile stands where the cursor was before that click.':
+        'فُقدت نقرتك الأخيرة عند إعادة تشغيل المحرر، فجاء ما كتبته أثناء ذلك حيث كان المؤشر قبل تلك النقرة.',
+    'The last move of the cursor was lost when the editor restarted. What you typed meanwhile stands where the cursor was before that.':
+        'فُقد آخر تحريك للمؤشر عند إعادة تشغيل المحرر، فجاء ما كتبته أثناء ذلك حيث كان المؤشر قبل ذلك.',
+    'Read it over, and move it if it belongs somewhere else.':
+        'راجعه، وانقله إن كان موضعه في مكان آخر.',
 
     /* Typing and pasting */
     'Only the text was pasted — the copy is too large to keep its formatting.':

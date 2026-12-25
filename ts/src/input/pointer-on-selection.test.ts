@@ -40,6 +40,8 @@ const QUESTIONS = ['GET_TABLE_FRAMES', 'HIT_TEST_IN_PAGE'];
 
 let page: Page;
 let sent: Command[];
+/** The presses the client was told were clicks. */
+let clicks: Command[];
 
 const systemIs = (platform: string): void => {
     vi.stubGlobal('navigator', { platform });
@@ -49,12 +51,14 @@ const systemIs = (platform: string): void => {
     vi.stubGlobal('HTMLElement', Page);
     page = new Page();
     sent = [];
+    clicks = [];
     control = undefined;
     const client = {
         dispatch: (cmd: Command) => {
             if (!QUESTIONS.includes(cmd.type)) sent.push(cmd);
             return Promise.resolve({ type: 'PONG' });
         },
+        clicked: (cmd: Command) => clicks.push(cmd),
         subscribe: () => () => undefined,
     };
     attachPointer(page as never, client as unknown as EngineClient);
@@ -88,6 +92,20 @@ describe('a press on the selected text (issue #1239)', () => {
         release(BESIDE);
         expect(sent[1]).toEqual({ type: 'PLACE_CARET_AT_POINT', page: 0, at: BESIDE });
         expect(sent).toHaveLength(2);
+    });
+
+    it('is a click only where it comes up again, and not for the menu (#1465)', () => {
+        for (const at of [ON_IT, BESIDE]) {
+            press(at);
+            release(at);
+        }
+        expect(clicks).toEqual(sent);
+        press(BESIDE);
+        mouse('pointermove', ON_IT, { button: -1 });
+        release(ON_IT);
+        press(BESIDE, { button: 2, buttons: 2 });
+        releaseMenu(BESIDE, { button: 2 });
+        expect(clicks).toHaveLength(2);
     });
 
     it('takes the text along when it moves', () => {

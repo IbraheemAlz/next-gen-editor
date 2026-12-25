@@ -127,6 +127,9 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
         /* A discarded offer is gone at once; the others can be decided while
            the browser still deletes it. */
         setBusy(action === 'recover');
+        /* Issue #1464 - the button is out of use from here on, and would keep the keys:
+           what is typed next is for the document that comes back. */
+        if (action === 'recover') focusEditorInput();
         setDecisionError(undefined);
         try {
             if (action === 'recover') await engine.recoverPreviousSession?.(id);

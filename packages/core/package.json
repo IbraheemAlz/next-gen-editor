@@ -15,6 +15,10 @@
       "types": "./src/commandMeta.generated.ts",
       "import": "./src/commandMeta.generated.ts"
     },
+    "./next-document": {
+      "types": "./src/nextDocument.ts",
+      "import": "./src/nextDocument.ts"
+    },
     "./paste-notes": {
       "types": "./src/pasteNotes.ts",
       "import": "./src/pasteNotes.ts"

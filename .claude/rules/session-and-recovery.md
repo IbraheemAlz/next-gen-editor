@@ -91,7 +91,8 @@ paths:
   beforehand, no byte of it used twice. Where none is ready only the number is noted.
 - `changesUnderWay` makes the browser ask, too. The offer says that the last words may be missing (`lastWordsMissing`),
   the bar how many changes are (`change-lost`). Unit tests: `page-note`, `page-goes`, `page-tail-row`; e2e:
-  `typed-while-busy.spec.ts` (`Atomics.wait` in the worker is an engine that is busy).
+  `typed-while-busy.spec.ts` (`engineIsBusy`: `Atomics.wait` in the worker), `keys-while-restarting.spec.ts`,
+  `box-ticked-while-busy.spec.ts`.
 
 ## What was typed behind a click (issue #1386)
 
@@ -102,8 +103,20 @@ paths:
 - **Text in a wrong place is worse than a sentence that it is lost.** So it is given up and counted where the pages are
   not those one clicked on (a font is missing, the tail or a picture is lost), where another document comes first, and
   where the engine died in the click itself: up to the next click then (`without`).
-- What turns out to be lost only after the report is told through `onMoreLost`. Never call the `onRecovery` listeners a
-  second time: some of them empty what they show.
+- **The keys that waited in the page are never given up (#1464):** "You can go on typing" is a promise, and they are most
+  of what is typed then. Behind a click that is lost they are typed where the cursor stood before it, behind what was
+  selected there and never in its place, and the bar says so (`typed-elsewhere`; it is no loss: `recoveredWhole`).
+  `LogTail.missed` knows that the last move is lost, `typedAstray` which keys find a place of their own (Ctrl+Home,
+  Undo). The shell calls `EngineClient.keysGo` right before the keys go. A page that goes takes both along
+  (`LeftTail.missed`, `SentCommand.held`). From the press on Recover in the bar the keys are for the document that comes
+  back: `recoverPreviousSession` announces it (`nextDocumentFor`, as File > Open does) until the shell holds them itself.
+- **A click is more than a place (#1465): one on a check box ticks it, once the page has the answer** (`tickOf`). So
+  `pointer.ts` tells the client which press was a click and no drag (`EngineClient.clicked`), the mark goes with the
+  command through a crash and a reload, and `pagesStand` waits for the answer to each marked one before it posts what
+  came behind it. Whatever else a page does with the answer to a press belongs there, too. Not ticked: a box whose
+  click the engine died in, or did after the page had gone with something typed right behind it.
+- What turns out to be lost only after the report is told through `onMoreLost`, and so is `typedElsewhere`. Never call the
+  `onRecovery` listeners a second time: some of them empty what they show.
 
 ## The renderer somebody chose (issues #444, #331, #271)
 
