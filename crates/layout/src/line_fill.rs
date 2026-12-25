@@ -47,6 +47,8 @@ use crate::paragraph::{
     InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, build_line, char_break_fit_width,
     ink_end, segment_fits,
 };
+#[cfg(test)]
+use crate::probe::before;
 use crate::probe::{LONG_PIECE, Probe};
 use crate::tabs::{
     LineFrame, PlacedTab, Reach, TabAt, TabRules, apply_placed_tabs, pen_at, tabs_of,
@@ -360,11 +362,25 @@ impl<'c, 'a> LineFiller<'c, 'a> {
     /// letters goes over a thousand lines, and none of them has to shape all
     /// that is left of it to learn that it does not fit. `false`: measure it.
     fn overflows(&self, line: usize, from: usize, to: usize, room: f32) -> bool {
-        if to - from <= LONG_PIECE {
+        #[cfg(test)]
+        if before::AS_BEFORE.get() {
+            return self.probe.overflows_before(line, from, to, room);
+        }
+        /* Where spaces may give way (#1241), those in front of a word or in
+        it, a shorter one is measured whole. */
+        let long = |to: usize| {
+            to - from > LONG_PIECE || line == from && self.probe.is_long(from, to - from, room)
+        };
+        if !long(to) {
             return false;
         }
         let ink = self.probe.ink_end(from, to);
-        ink - from > LONG_PIECE && self.probe.opening(line, from..ink, room).overflows(room)
+        let longer = ink - from > LONG_PIECE;
+        if !long(ink) || !longer && self.cfg.text[from..ink].contains(' ') {
+            return false;
+        }
+        let opening = self.probe.opening(line, from..ink, room);
+        opening.overflows(room) && (longer || self.probe.is_settled(&opening, ink))
     }
 
     /// `f` is full: the text `[f.placed..to)` overflows it. Where does the

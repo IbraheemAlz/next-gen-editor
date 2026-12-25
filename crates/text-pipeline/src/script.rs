@@ -26,6 +26,19 @@ pub enum Script {
     Other,
 }
 
+/// Issue #1293 — whether `c` says which script a text is in, as the shaper
+/// asks it.
+pub fn has_script(c: char) -> bool {
+    let s = CodePointMapData::<UnicodeScript>::new().get(c);
+    s != UnicodeScript::Common && s != UnicodeScript::Inherited && s != UnicodeScript::Unknown
+}
+
+/// Whether two characters are of one Unicode script.
+pub(crate) fn same_script(a: char, b: char) -> bool {
+    let scripts = CodePointMapData::<UnicodeScript>::new();
+    scripts.get(a) == scripts.get(b)
+}
+
 /// Classify a character's script via its Unicode `Script` property.
 pub fn script_of(c: char) -> Script {
     let s = CodePointMapData::<UnicodeScript>::new().get(c);
