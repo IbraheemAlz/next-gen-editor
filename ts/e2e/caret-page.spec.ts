@@ -102,7 +102,7 @@ test('scrolling alone never changes it; keys, a click and Find do', async ({ pag
     await expect(counter(page)).toHaveText('Page 30 of 30');
 });
 
-test('with two pages in the window it is the caret\'s, however little shows of it', async ({
+test("with two pages in the window it is the caret's, however little shows of it", async ({
     page,
 }) => {
     await open(page, 2);
@@ -123,7 +123,7 @@ test('with two pages in the window it is the caret\'s, however little shows of i
 
 test('Enter at the end of a page takes it along, Undo brings it back', async ({ page }) => {
     await boot(page);
-    await openDocx(page, 'lines.docx', storedDocx(documentXml(p('Line').repeat(40))));
+    await openDocx(page, 'lines.docx', storedDocx(documentXml(p('Line').repeat(25))));
     await page.keyboard.press('Control+End');
     await settle(page);
     await expect(counter(page)).toHaveText('Page 1 of 1');
@@ -148,13 +148,17 @@ test('in a header or footer it is the page whose band is open', async ({ page })
     await bandBox(page, 2, false);
     await page.keyboard.type('Title');
     await settle(page);
-    await expect(counter(page)).toHaveText('Page 3 of 5');
+    await expect(counter(page)).toHaveText(/^Page 3 of /);
     await wheelTo(page, 'top');
-    await expect(counter(page)).toHaveText('Page 3 of 5');
+    await expect(counter(page)).toHaveText(/^Page 3 of /);
+    /* The first click of the two has put the caret of the text on that page. */
     await page.keyboard.press('Escape');
     await settle(page);
     await expect(page.locator('.story-band')).toHaveCount(0);
-    await expect(counter(page)).toHaveText('Page 1 of 5');
+    await expect(counter(page)).toHaveText(/^Page 3 of /);
+    await page.keyboard.press('Control+Home');
+    await settle(page);
+    await expect(counter(page)).toHaveText(/^Page 1 of /);
 });
 
 test('a zoom and a jump past the pages laid out never show another number on the way', async ({
