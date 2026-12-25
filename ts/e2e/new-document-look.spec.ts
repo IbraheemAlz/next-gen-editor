@@ -65,6 +65,11 @@ test('a font can be taken back to the one the document came with', async ({ page
     await newDocument(page);
     await page.locator(INPUT).focus();
     await page.keyboard.type('text');
+    const fonts = async () => {
+        const { document } = await styles(page);
+        expect(document).toContain('text</w:t>');
+        return document.match(/<w:rFonts[^>]*>/g) ?? [];
+    };
     await page.keyboard.press('Control+a');
     await openTab(page, 'Home');
     await family(page).selectOption({ label: 'Arial' });
@@ -74,10 +79,13 @@ test('a font can be taken back to the one the document came with', async ({ page
     await family(page).selectOption('arial');
     await settle(page);
     await expect(family(page).locator('option:checked')).toHaveText('Arial');
-    /* The text follows the document again: it names no font of its own. */
-    const { document } = await styles(page);
-    expect(document).toContain('text</w:t>');
-    expect(document).not.toContain('<w:rFonts');
+    /* The letters follow the document again. A font of the list is chosen for
+       Arabic, too, as in Word, and there the document has another one. */
+    expect(new Set(await fonts())).toEqual(new Set(['<w:rFonts w:cs="Arial"/>']));
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+Space');
+    await settle(page);
+    expect(await fonts()).toEqual([]);
 });
 
 test('a list uses Word’s list style and gives it back', async ({ page }) => {

@@ -253,7 +253,8 @@ impl SpanStyle {
         if self.rtl == Some(true) && text.contains(|c: char| c.is_ascii_digit()) {
             let latin = self.resolve_font(theme, FontClass::Latin, None);
             let latin = latin.map(|f| f.family);
-            if latin != marked {
+            /* Without a font in either the two show different defaults. */
+            if latin != marked || marked.is_none() {
                 numbers(text, |number| {
                     if number.start > done {
                         each(done..number.start, marked.as_ref());

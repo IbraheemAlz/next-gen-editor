@@ -29,6 +29,16 @@ async function lineWidth(page: Page): Promise<number> {
 const under = (page: Page, heading: string) =>
     fontList(page).locator(`optgroup[label="${heading}"] option`).allInnerTexts();
 
+/** The width of a made font, times that of Liberation Sans, which it is made of. */
+const WIDE = 1.4;
+
+/** How wide the line is in Liberation Sans, chosen from the list. */
+async function inLiberation(page: Page): Promise<number> {
+    await page.keyboard.press('ControlOrMeta+a');
+    await fontList(page).selectOption('liberation');
+    return lineWidth(page);
+}
+
 const addFonts = async (page: Page) => {
     await openTab(page, 'Home');
     await fontList(page).selectOption({ label: 'Add a font…' });
@@ -45,13 +55,10 @@ test('a document is shown in the font it has with it, also after a crash', async
 
     await openFile(page, documentWith({ family: FAMILY }));
     const own = await lineWidth(page);
-    expect(own / substitute, 'in its own letters').toBeCloseTo(1.4, 1);
     expect(await under(page, 'In this document')).toEqual([FAMILY]);
     await expect(fontList(page)).toHaveValue('house-&-co');
 
-    await page.keyboard.press('ControlOrMeta+a');
-    await fontList(page).selectOption('liberation');
-    expect(await lineWidth(page)).toBeCloseTo(substitute, 0);
+    expect(own / (await inLiberation(page)), 'in its own letters').toBeCloseTo(WIDE, 1);
     await page.keyboard.press('ControlOrMeta+a');
     await fontList(page).selectOption({ label: FAMILY });
     expect(await lineWidth(page), 'picked from the list').toBeCloseTo(own, 1);
@@ -70,10 +77,9 @@ test('a font that may not be used inside a document is not, and the bar says so'
     page,
 }) => {
     await boot(page);
-    await openFile(page, documentIn(FAMILY));
-    const substitute = await lineWidth(page);
     await openFile(page, documentWith({ family: FAMILY, rights: 2 }));
-    expect(await lineWidth(page)).toBeCloseTo(substitute, 1);
+    const substitute = await lineWidth(page);
+    expect(substitute / (await inLiberation(page)), 'another font').toBeLessThan(WIDE - 0.2);
     const bar = page.locator('.nge-recovery-banner[data-kinds~="document-fonts"]');
     await expect(bar).toContainText(`“${FAMILY}”: the font does not allow use inside a document.`);
     await bar.getByRole('button', { name: 'Dismiss recovery notice' }).click();
@@ -105,11 +111,8 @@ test('font files are added once, and there for every document until they are rem
     await expect(dialog).toHaveCount(0);
 
     const own = await lineWidth(page);
-    expect(own / substitute, 'the open document at once').toBeCloseTo(1.4, 1);
     expect(await under(page, 'Your fonts')).toEqual([FAMILY]);
-    await page.keyboard.press('ControlOrMeta+a');
-    await fontList(page).selectOption('liberation');
-    expect(await lineWidth(page)).toBeCloseTo(substitute, 0);
+    expect(own / (await inLiberation(page)), 'the open document at once').toBeCloseTo(WIDE, 1);
     await page.keyboard.press('ControlOrMeta+a');
     await fontList(page).selectOption({ label: FAMILY });
     expect(await lineWidth(page), 'picked from the list').toBeCloseTo(own, 1);

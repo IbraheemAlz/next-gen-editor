@@ -74,8 +74,8 @@ async function intoTheFooter(page: Page): Promise<void> {
     await keys(page, 'Home');
 }
 
-/** Where the caret stands as Right is pressed, from the line's left end to its
- *  right one. */
+/** Where the caret stands as Right is pressed, from the start of the line to
+ *  its end. */
 async function stops(page: Page): Promise<number[]> {
     const xs = [(await caret(page))!.x];
     for (;;) {
@@ -112,6 +112,7 @@ test('the number of the footer stands on the left of its Arabic word, that of th
 
     /* The two numbers of the footer are painted, the same digit twice: between
     the caret's places around them, `Page |1| / |1| `. */
+    const [here, there] = [FOOTER.indexOf('1'), FOOTER.lastIndexOf('1')];
     await intoTheFooter(page);
     const { y, h } = (await caret(page))!;
     const xs = await stops(page);
@@ -120,7 +121,7 @@ test('the number of the footer stands on the left of its Arabic word, that of th
         const box = { left: xs[n]!, right: xs[n + 1]!, top: y, bottom: y + h };
         return (await ink(page, box)).map((shape) => shape.black);
     };
-    const [first, second] = [await painted(5), await painted(9)];
+    const [first, second] = [await painted(here), await painted(there)];
     expect(first).toHaveLength(1);
     expect(second).toHaveLength(1);
     expect(Math.abs(first[0]! - second[0]!)).toBeLessThan(first[0]! / 3);
@@ -143,10 +144,12 @@ test('the arrows, the clipboard and a screen reader read the word, then its numb
     await intoTheFooter(page);
     expect(await spoken(page)).toContain(`ltr: ${FOOTER}`);
 
-    /* Every press of Right moves the caret to the right, over every letter. */
+    /* Every press of Right leads one letter on: to the left through the Arabic
+    word, to the right through its number. */
     const xs = await stops(page);
-    expect(xs).toEqual([...new Set(xs)].sort((a, b) => a - b));
     expect(xs.length).toBe(FOOTER.length + 1);
+    const ways = xs.slice(1).map((x, i) => (x > xs[i]! ? '>' : '<'));
+    expect(ways.join('')).toBe('>>>>>>>>><<<<<>');
 
     await keys(page, 'Home');
     await keys(page, 'Shift+End');

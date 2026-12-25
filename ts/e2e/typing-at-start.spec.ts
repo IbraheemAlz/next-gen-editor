@@ -99,7 +99,8 @@ test('so it is in a document that was opened while the editor was loading', asyn
     });
     await slowEngine(page, 250);
     await typeWhenThePageAppears(page);
-    await page.goto('/');
+    /* The page asks for the font of its menus itself, and that is held too. */
+    await page.goto('/', { waitUntil: 'commit' });
     await page.waitForFunction(() => (window as any).__engineReady === true);
     await page.evaluate(
         async (bytes) =>

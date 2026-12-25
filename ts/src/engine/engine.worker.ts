@@ -138,6 +138,8 @@ type InitMsg = {
        against. Never auto-detected here — auto-detection produced
        non-deterministic CI failures in PR #19. */
     renderer?: 'canvas2d' | 'vello';
+    /** The address of the folder `fonts.json` lies in. */
+    base: string;
 };
 type CommandMsg = { type: 'COMMAND'; id: number; cmd: Command };
 
@@ -698,8 +700,7 @@ async function handleInit(msg: InitMsg): Promise<void> {
     const pong = await dispatch({ type: 'PING' } as Command);
     self.postMessage({ type: 'PING_RESULT', event: pong });
 
-    const { testCase } = msg;
-    const base = import.meta.env.BASE_URL;
+    const { testCase, base } = msg;
     const manifest = JSON.parse(
         new TextDecoder().decode(await fetchBytes(`${base}fonts.json`)),
     ) as FaceManifest;

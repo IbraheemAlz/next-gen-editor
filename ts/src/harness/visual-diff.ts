@@ -167,8 +167,11 @@ export function runVisualDiffHarness(testCase: string): void {
         console.error('[harness] worker fatal:', e.message);
     };
 
+    /* The built page's address is `./`, and to the worker that is the folder
+       its script lies in. */
+    const base = new URL(import.meta.env.BASE_URL, document.baseURI).href;
     worker.postMessage(
-        { type: 'INIT', canvas: offscreen, testCase, renderer },
+        { type: 'INIT', canvas: offscreen, testCase, renderer, base },
         [offscreen],
     );
 }

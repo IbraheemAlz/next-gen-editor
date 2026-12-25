@@ -153,7 +153,8 @@ test('a style can be made automatic', async ({ page }) => {
     await selectParagraph(page, HEADLINE);
     await (await styleTool(page, 'Red', 'Edit style…')).click();
     const dialog = page.getByRole('dialog', { name: /Edit style/ });
-    const automatic = dialog.getByRole('button', { name: 'Automatic' });
+    const colours = dialog.getByRole('group', { name: 'Text colour' });
+    const automatic = colours.getByRole('button', { name: 'Automatic' });
     await automatic.click();
     await expect(automatic).toHaveAttribute('aria-pressed', 'true');
     await dialog.getByRole('button', { name: 'Apply' }).click();

@@ -333,7 +333,9 @@ test('the words of the Arabic interface', async ({ page }) => {
 });
 
 test('a long name loses its middle, and nothing beside it its place', async ({ page }) => {
-    const long = 'Annual report of the northern region for the board, final version 2026.docx';
+    const long =
+        'Annual report of the northern region for the board and its three committees, ' +
+        'final version 2026.docx';
     const overlaps = () =>
         page.evaluate(() => {
             const all = [

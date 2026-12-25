@@ -155,7 +155,8 @@ test('one font and one size for a line in two scripts reach both; a word can hav
     await blank(page);
     await type(page, text);
     await keys(page, 'Control+a');
-    await oneStep(page, () => font('Cairo'));
+    /* Not the font a new document has anyway: nothing would be said of it. */
+    await oneStep(page, () => font('Amiri'));
     await oneStep(page, () => size('20'));
     await place(page, 0, text, 'Word');
     await oneStep(page, () => font('Gelasio'));
@@ -170,7 +171,7 @@ test('one font and one size for a line in two scripts reach both; a word can hav
     }));
     expect(runs.map((r) => r.text).join('')).toBe(text);
     for (const run of runs) {
-        const family = run.text === 'Word' ? 'Gelasio' : 'Cairo';
+        const family = run.text === 'Word' ? 'Gelasio' : 'Amiri';
         expect([run.latin, run.arabic], `the font of «${run.text}»`).toEqual([family, family]);
         const half = run.text === 'جديد' ? '56' : '40';
         expect(run.sizes, `the size of «${run.text}»`).toEqual([half, half]);

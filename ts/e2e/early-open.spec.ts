@@ -42,7 +42,8 @@ async function loadWithHeldFonts(page: Page): Promise<() => void> {
         await held;
         await route.continue();
     });
-    await page.goto('/');
+    /* The page counts as loaded once the font of its own words is there. */
+    await page.goto('/', { waitUntil: 'commit' });
     await page.waitForFunction(() => (window as any).__engineReady === true);
     await expect(page.locator('.boot-overlay')).toBeVisible();
     return release;

@@ -34,6 +34,9 @@ const PLACES: Record<string, (page: Page) => Promise<void>> = {
  *  paragraph around: it comes behind the mixed one. */
 const TEXTS = ['nu. iu .n. u', 'nu. دا. iu. ا', 'دا. ادا .د. ا'];
 
+/** No letter of {@link TEXTS} takes more room, in px at 110 %. */
+const WIDEST = 11;
+
 interface Line {
     x: number;
     y: number;
@@ -54,9 +57,11 @@ async function begin(page: Page): Promise<Line> {
 async function lengthOf(page: Page, line: Line, typed: string, number: number): Promise<number> {
     const { y, h } = (await caret(page))!;
     expect(Math.abs(y - line.y), `«${typed}» is one line`).toBeLessThan(h / 2);
-    const reach = typed.length * h * 0.55 + 4;
+    /* Behind a letter in Cairo the caret is as tall as the row of the table: the
+    frame around the text is no letter. */
+    const reach = typed.length * WIDEST + 4;
     const [left, right] = line.rtl ? [line.x - reach, line.x + 1] : [line.x - 1, line.x + reach];
-    const box = { left, right, top: y, bottom: y + h };
+    const box = { left, right, top: y + 2, bottom: y + h - 2 };
     const all = await ink(page, box);
     const shapes = line.rtl ? all.slice(0, all.length - number) : all.slice(number);
     const feet = shapes.map((shape) => shape.bottom);

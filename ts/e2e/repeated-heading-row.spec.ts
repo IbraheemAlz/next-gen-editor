@@ -29,6 +29,8 @@ async function openTable(page: Page): Promise<void> {
     await expect(page.locator('.a11y-mirror')).toContainText(`r${ROWS - 1}c0`);
     await settle(page);
     await page.keyboard.press('Control+Home');
+    /* The window goes along to the top, once the caret is there. */
+    await settle(page);
 }
 
 /** The text of the first column, row by row. */

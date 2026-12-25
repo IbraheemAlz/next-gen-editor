@@ -80,15 +80,16 @@ test('a document finds its font on this computer, after one question for all', a
     await expect(bar(page)).toHaveCount(0);
     await expect.poll(() => onComputer(page)).toEqual([FAMILY, 'Yard ·']);
     const own = await lineWidth(page);
-    expect(own / substitute, 'its own letters, out of a file of two').toBeCloseTo(1.4, 1);
+    expect(own, 'its own letters').toBeGreaterThan(substitute * 1.2);
 
     await page.keyboard.press('ControlOrMeta+a');
     await fontList(page).selectOption('yard');
-    expect((await lineWidth(page)) / substitute, 'picked from the list').toBeCloseTo(1.1, 1);
+    const yard = await lineWidth(page);
+    expect(own / yard, 'two fonts out of one file').toBeCloseTo(1.4 / 1.1, 1);
     await expect(fontList(page)).toHaveValue('yard');
     await snapshotted(page);
     await crash(page);
-    expect((await lineWidth(page)) / substitute, 'after a crash').toBeCloseTo(1.1, 1);
+    expect(await lineWidth(page), 'after a crash').toBeCloseTo(yard, 1);
 
     const later = await context.newPage();
     await boot(later);

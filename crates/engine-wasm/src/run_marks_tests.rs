@@ -164,10 +164,9 @@ fn faces(e: &Engine) -> Vec<(String, String, Vec<f32>)> {
 
 /// What is typed looks the same in the saved file: every character keeps its
 /// face and its room, the digits between two Arabic words too, which stand on
-/// the line as a run of their own. On a new document, and on the page a host
-/// starts with `RenderPage`, which names no font: there the digits are Arabic
-/// text until the file, which names both fonts, has them in the Latin one
-/// (issue #1288).
+/// the line as a run of their own and are in the Latin one (issue #1288). On a
+/// new document, and on the page a host starts with `RenderPage`, which names no
+/// font.
 #[test]
 fn typed_text_keeps_its_faces_in_the_saved_file() {
     let editor = |doc: DocumentTree| {
@@ -184,7 +183,7 @@ fn typed_text_keeps_its_faces_in_the_saved_file() {
         ok(&mut e, Command::SetFontPriority { priorities });
         e
     };
-    for (new, digits) in [(true, "liberation"), (false, "amiri")] {
+    for new in [true, false] {
         let mut e = editor(DocumentTree::from_text(""));
         if new {
             ok(&mut e, Command::CloseDocument { defaults: None });
@@ -193,7 +192,7 @@ fn typed_text_keeps_its_faces_in_the_saved_file() {
         keys(&mut e, "@ word (@) 12 @ x 3 (4)");
         let typed = faces(&e);
         let of = |text: &str| typed.iter().find(|run| run.0 == text).map(|run| &*run.1);
-        assert_eq!(of("12"), Some(digits), "{typed:?}");
+        assert_eq!(of("12"), Some("liberation"), "{typed:?}");
 
         let mut back = editor(DocumentTree::new());
         let open = Command::OpenDocument {
@@ -205,17 +204,7 @@ fn typed_text_keeps_its_faces_in_the_saved_file() {
             password: None,
         };
         ok(&mut back, open);
-        let back = faces(&back);
-        if new {
-            assert_eq!(back, typed);
-        } else {
-            let texts = |runs: &[(String, String, Vec<f32>)]| {
-                runs.iter().map(|run| run.0.clone()).collect::<Vec<_>>()
-            };
-            assert_eq!(texts(&back), texts(&typed));
-            let digits = back.iter().find(|run| run.0 == "12");
-            assert_eq!(digits.map(|run| &*run.1), Some("liberation"));
-        }
+        assert_eq!(faces(&back), typed, "new: {new}");
     }
 }
 

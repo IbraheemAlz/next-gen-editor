@@ -1752,15 +1752,18 @@ struct Piece<'o> {
     symbol: Option<char>,
 }
 
-/// Issue #852 — the script `span`'s text is set in where its characters say
-/// `script`. A stretch without a letter (the digits between two Arabic words)
-/// says none: in a run marked right-to-left it is Arabic text, so a run that
-/// names no font sets it in the default face for Arabic, as a file does that
-/// names this face.
-fn script_in_run(span: &StyleSpan, script: Script, complex: bool) -> Script {
+/// Issue #852 — the script `text`, of `span`, is set in where its characters say
+/// `script`. A stretch without a letter (the brackets around an Arabic word) says
+/// none: in a run marked right-to-left it is Arabic text, so a run that names no
+/// font sets it in the default face for Arabic, as a file does that names this
+/// face. A number there is Latin text (issue #1288), a span of its own
+/// (`engine::SpanStyle::font_stretches`).
+fn script_in_run(span: &StyleSpan, script: Script, complex: bool, text: &str) -> Script {
     let marked = span.fx.order.is_some_and(RunOrder::is_rtl);
+    let named = || span.face_for(complex).font_family.is_some();
+    let number = || text.bytes().any(|b| b.is_ascii_digit());
     match script {
-        Script::Common if marked && span.face_for(complex).font_family.is_none() => Script::Arabic,
+        Script::Common if marked && !named() && !number() => Script::Arabic,
         script => script,
     }
 }
@@ -1786,8 +1789,9 @@ fn plan_pieces<'o>(
             let Some(span) = style_at(spans, cursor).cloned() else {
                 break;
             };
-            let script = script_in_run(&span, script, complex);
             let mut piece_end = span.end.min(seg_end);
+            let text = &stretch[(cursor - abs) as usize..(piece_end - abs) as usize];
+            let script = script_in_run(&span, script, complex, text);
             /* Issue #1454 — a word is set in the language it begins in: a
             change inside it never parts letters that join or ligate. */
             let mut language = char_fx::language(&span.fx, complex);
