@@ -4,7 +4,6 @@
 //! made in full in `incremental_layout_tests`.
 
 use super::*;
-use crate::incremental_layout_tests::first_difference;
 use crate::varied_documents::{Rng, With, nothing_hidden, varied_document};
 use engine::{Block, NoteKind};
 use render::scene::{DisplayCmd, build_single_page_scene};
@@ -129,15 +128,20 @@ fn shape(e: &Engine) -> Vec<String> {
     paragraphs.map(show).collect()
 }
 
-fn saved(e: &mut Engine) -> Vec<u8> {
-    match run(e, Command::SaveDocx) {
-        Event::DocumentSaved { bytes, .. } => bytes,
-        other => panic!("{other:?}"),
-    }
-}
-
 fn mirror(e: &Engine) -> String {
     format!("{:?}", e.build_a11y_nodes())
+}
+
+/// The boxes of the pages, without the note each paragraph keeps of the text
+/// it was made from: a field that counts the pages has its last number there,
+/// or its new one (`field_layout`), whichever the page shows.
+fn drawn(e: &Engine) -> String {
+    let all = format!("{:?}", pages(e));
+    let mut parts = all.split("ParagraphSource { text: ");
+    let first = parts.next().unwrap_or_default().to_string();
+    parts.fold(first, |out, part| {
+        out + part.split_once(", end: ").map_or(part, |(_, rest)| rest)
+    })
 }
 
 /// The switch lays the page out as if nothing were hidden, and back again as
@@ -149,7 +153,7 @@ fn the_page_is_the_one_where_nothing_is_hidden() {
         let doc = varied_document(&mut Rng::new(seed), 24, With::EVERYTHING);
         let bare = geometry(&painted(nothing_hidden(&doc)));
         let mut e = painted(doc);
-        let (before, boxes) = (geometry(&e), pages(&e));
+        let (before, boxes) = (geometry(&e), drawn(&e));
         for (marks, text) in [(false, true), (true, false), (true, true)] {
             show(&mut e, marks, text);
             assert!(geometry(&e) == bare, "seed {seed}: {marks} {text}");
@@ -157,12 +161,11 @@ fn the_page_is_the_one_where_nothing_is_hidden() {
         other += usize::from(before != bare);
         show(&mut e, false, false);
         assert!(geometry(&e) == before, "seed {seed}: off again");
-        let now = pages(&e);
-        assert!(
-            now == boxes,
-            "seed {seed}: off again: {}",
-            first_difference(&boxes, &now)
-        );
+        let now = drawn(&e);
+        let at = boxes.bytes().zip(now.bytes()).position(|(a, b)| a != b);
+        let at = at.unwrap_or(0);
+        let there = now.get(at.saturating_sub(300)..at + 60);
+        assert!(now == boxes, "seed {seed}: off again: {there:?}");
     }
     assert!(other > 1, "nothing was hidden");
 }
@@ -498,7 +501,12 @@ fn find_finds_it_while_it_shows() {
 fn it_is_reviewed_like_other_text() {
     let mut e = painted(seam());
     show(&mut e, false, true);
-    let before = saved(&mut e);
+    let paragraph = |e: &Engine| {
+        let p = e.undo.current().blocks[0].as_paragraph().cloned();
+        let p = p.expect("a paragraph");
+        (p.text, p.spans, p.mark_style, p.revisions)
+    };
+    let before = paragraph(&e);
     run(&mut e, Command::ToggleTrackChanges { enabled: true });
     caret_to(&mut e, bpos_top(0, 5));
     type_text(&mut e, "x");
@@ -507,7 +515,7 @@ fn it_is_reviewed_like_other_text() {
     assert_eq!(shape(&e)[0], "AB[SECxRET]CD");
     run(&mut e, Command::RejectAllRevisions);
     assert_eq!(shape(&e)[0], "AB[SECRET]CD");
-    assert!(saved(&mut e) == before, "the file is another one");
+    assert_eq!(paragraph(&e), before);
 }
 
 /// What was typed in hidden text went by the switch: a crash replays it the

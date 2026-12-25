@@ -1,9 +1,9 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, ribbonTool, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { copyKeys, count, flavours, pasteKeys, savedXml } from './helpers/clipboard';
 import { crash } from './helpers/event-log';
 import { documentXml, protectionSettingsXml, storedDocx } from './helpers/docx';
-import { exportAs, saveFile } from './helpers/files';
+import { exportAs, newDocument, saveFile } from './helpers/files';
 import { pixels } from './helpers/images';
 import { toast } from './helpers/messages';
 import { pdfPagePieces } from './helpers/pdf-text';
@@ -56,10 +56,11 @@ async function press(page: Page, key: string, times = 1): Promise<void> {
     for (let i = 0; i < times; i++) await page.keyboard.press(key);
 }
 
-/** The dark pixels below the letters between two carets of one line. */
+/** The dark pixels below the letters between two carets of one line; a dot at
+ *  either end may lie half under the caret. */
 async function dotted(page: Page, from: Rect, to: Rect): Promise<number> {
     const points: Array<{ x: number; y: number }> = [];
-    const [left, right] = [Math.min(from.x, to.x), Math.max(from.x, to.x)];
+    const [left, right] = [Math.min(from.x, to.x) + 2, Math.max(from.x, to.x) - 2];
     for (let y = Math.ceil(from.y + from.h * 0.84); y < from.y + from.h; y++) {
         for (let x = Math.ceil(left); x < right; x++) points.push({ x, y });
     }
@@ -210,11 +211,10 @@ const PLACES: Array<{
 
 for (const { name, enter, part, word = 'SECRET' } of PLACES) {
     test(`what is typed among it is hidden with it: ${name}`, async ({ page }) => {
-        const [before, after] = word === 'SECRET' ? ['aa', 'bb'] : ['مرحبا', 'سلام'];
+        const [before, after, letter] =
+            word === 'SECRET' ? ['aa', 'bb', 'x'] : ['مرحبا', 'بيت', 'م'];
         await boot(page);
-        await page.locator(INPUT).focus();
-        await press(page, 'Control+a');
-        await press(page, 'Delete');
+        await newDocument(page);
         await enter(page);
         await settle(page);
         await page.locator(INPUT).focus();
@@ -234,8 +234,8 @@ for (const { name, enter, part, word = 'SECRET' } of PLACES) {
         /* From the end of the line back into the word. */
         await press(page, 'End');
         await press(page, back, after.length + 2);
-        await page.keyboard.type('x');
-        const typed = `${word.slice(0, -2)}x${word.slice(-2)}`;
+        await page.keyboard.type(letter);
+        const typed = `${word.slice(0, -2)}${letter}${word.slice(-2)}`;
         await expect(line).toContainText(before + typed + after);
         expect(await savedXml(page, part)).toMatch(
             new RegExp(`<w:vanish/>(?:(?!<w:r>)[^])*${typed}`),
@@ -271,7 +271,7 @@ test('a print, an export and a copy are without it while it shows', async ({ con
 
     await page.locator(INPUT).focus();
     await press(page, 'Control+a');
-    await copyKeys(page, 'before');
+    await copyKeys(page, 'one two');
     const all = Object.values(await flavours(page)).join('\n');
     expect(all).toContain('two');
     expect(all).not.toContain('SECRET');
@@ -280,7 +280,7 @@ test('a print, an export and a copy are without it while it shows', async ({ con
     await press(page, 'Control+Home');
     await press(page, 'ArrowRight', 4);
     await press(page, 'Shift+ArrowRight', 7);
-    await copyKeys(page, 'before', 'Control+x');
+    await copyKeys(page, 'data-nge-copy', 'Control+x');
     await expect(lines(page).first()).toHaveText('one two');
     expect(Object.values(await flavours(page)).join('\n')).not.toContain('SECRET');
     await press(page, 'End');
@@ -302,8 +302,7 @@ test('review mode records what is typed in it; rejecting brings the file back', 
     await press(page, 'ArrowRight', 6);
     await page.keyboard.type('new');
     await press(page, 'Delete');
-    await settle(page);
-    expect(await documentText(page)).toContain('SEnewCRET');
+    await expect(lines(page).first()).toHaveText('one SEnewCRET two');
     const recorded = await savedXml(page);
     expect(recorded).toContain('<w:ins ');
     expect(recorded).toContain('<w:del ');
