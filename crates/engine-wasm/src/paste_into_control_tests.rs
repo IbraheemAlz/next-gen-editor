@@ -349,6 +349,7 @@ fn several_lines_stay_in_a_plain_text_control() {
         let mut e = opened(false);
         let blocks = e.undo.current().blocks.len();
         select(&mut e, line, at);
+        e.note_words();
         /* As a spreadsheet writes it: a line end behind the last line. */
         done(put(&mut e, Way::Plain, "One\r\nTwo\r\n"));
         assert_eq!(shown(&mut e, line), plain);

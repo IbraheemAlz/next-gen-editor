@@ -387,6 +387,7 @@ fn a_word_typed_over_stops_in_front_of_the_word_that_shows() {
             e.tracking_changes = tracking;
             view(&mut e, V::NoMarkup);
             select(&mut e, bpos_top(0, 4), bpos_top(0, 8));
+            e.note_words();
             type_text(&mut e, "x");
             assert_eq!(copied(&mut e), left, "{text}, tracking {tracking}");
         }

@@ -608,6 +608,9 @@ struct EngineSnapshotV1 {
     /// Issue #1195 — [`MarkSelection::by_paragraphs`] of it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     marked_paragraphs: bool,
+    /// [`Engine::word_selection`]; absent when there was none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    word_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     /// Issue #774 — the selection around each `doc_history` entry's undo
     /// step (`Engine::undo_carets`, index-aligned; `None` where none was
     /// recorded), with the typing burst the CURRENT step still collects:
@@ -2049,6 +2052,12 @@ pub struct Engine {
     /// `caret_affinity`, so the many `SelectionState` literals stay
     /// untouched.
     mark_selection: Option<MarkSelection>,
+    /// The range a double click, or a drag by words, selected last. It takes
+    /// the space behind a word along, and what is typed over it leaves that
+    /// space ([`Engine::typing_replace_end`]); whoever selected the space with
+    /// the keys types over it too. Compared with a range, never cleared by a
+    /// move; persisted like [`Self::mark_selection`].
+    word_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     /// Issue #708 — counts the layout requests that could not be served
     /// (no layout config / font: a crash-recovery replay), split into a
     /// command's EFFECT and its display (paint, reply geometry), so
@@ -2166,6 +2175,7 @@ fn assemble_engine(
         paint_geometry_seq: 0,
         style_tables: Default::default(),
         mark_selection: None,
+        word_selection: None,
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
         in_result: Default::default(),
@@ -10613,14 +10623,15 @@ struct ReplacedStyle {
 
 impl Engine {
     /// Issues #598 / #605 — where text typed or pasted over the selection
-    /// `[start, end)` of `doc` stops replacing: a selection that ends in the
-    /// separators after a word, right before the next word (a double-clicked
-    /// word), keeps them, so the inserted text does not glue onto the next word
-    /// (`engine::words::typing_replace_end`). `typed` is the inserted text, or
-    /// the LAST paragraph of a multi-paragraph paste. Only inside one paragraph
-    /// of the page; any other range is replaced whole. Every replace of the
-    /// selection goes through it: typing, an IME commit, a single- or
-    /// multi-line plain paste and an HTML paste, body and stories.
+    /// `[start, end)` of `doc` stops replacing: one made by words with the
+    /// mouse ([`Self::word_selection`]) that ends in the separators after a
+    /// word, right before the next word, keeps them, so the inserted text does
+    /// not glue onto the next word (`engine::words::typing_replace_end`).
+    /// `typed` is the inserted text, or the LAST paragraph of a multi-paragraph
+    /// paste. Only inside one paragraph of the page; any other range is
+    /// replaced whole. Every replace of the selection goes through it: typing,
+    /// an IME commit, a single- or multi-line plain paste and an HTML paste,
+    /// body and stories.
     fn typing_replace_end(
         &self,
         doc: &DocumentTree,
@@ -10628,6 +10639,10 @@ impl Engine {
         end: BridgeLogicalPos,
         typed: &str,
     ) -> BridgeLogicalPos {
+        let by_words = self.word_selection.as_ref();
+        if by_words.is_none_or(|(first, last)| first != start || *last != end) {
+            return end;
+        }
         let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         if from == to || doc.placeholder_at(&from, &to).is_some() {
             return end;
@@ -14185,6 +14200,7 @@ impl Engine {
         snapshot sets it again). */
         self.caret_line_hint = LineHint::default();
         self.mark_selection = None;
+        self.word_selection = None;
         self.pending_announcements.clear();
         self.caret_reading = None;
         self.forget_reported_glyphs();
@@ -14490,6 +14506,7 @@ impl Engine {
             theme,
             mark_selection: self.live_mark_selection().cloned(),
             marked_paragraphs: self.live_mark().is_some_and(|m| m.by_paragraphs),
+            word_selection: self.word_selection.clone(),
             undo_carets,
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
@@ -14700,6 +14717,7 @@ impl Engine {
             ends,
             by_paragraphs: s.marked_paragraphs,
         });
+        self.word_selection = s.word_selection;
         /* Issue #615 — never persisted: a restored session extends from
         its (snapped) selection ends. */
         self.placed_ends = None;
@@ -18808,6 +18826,13 @@ impl Engine {
         )
     }
 
+    /// What is selected was selected by words with the mouse
+    /// ([`Self::word_selection`]).
+    fn note_words(&mut self) {
+        let sel = self.selection.clone();
+        self.word_selection = sel.map(|s| ordered(s.anchor, s.caret));
+    }
+
     /// Select from `anchor` to `caret` for a gesture of `unit`s — the live
     /// selection the `SetSelection` way (clamped into the selection's
     /// document, widened over fields, sticky style and caret affinity
@@ -18824,9 +18849,11 @@ impl Engine {
     ) -> Event {
         let (start, end) = ordered(anchor, caret.clone());
         let evt = self.do_set_selection(BridgeLogicalRange { start, end }, caret);
-        if matches!(unit, SelectionUnit::Paragraph) && matches!(evt, Event::SelectionChanged { .. })
-        {
-            self.note_mark(true);
+        if matches!(evt, Event::SelectionChanged { .. }) {
+            match unit {
+                SelectionUnit::Paragraph => self.note_mark(true),
+                SelectionUnit::Word => self.note_words(),
+            }
         }
         evt
     }
@@ -26767,6 +26794,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -27644,6 +27672,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -27732,6 +27761,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -27811,6 +27841,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -27978,6 +28009,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -28726,6 +28758,7 @@ mod tests {
                 paint_geometry_seq: 0,
                 style_tables: Default::default(),
                 mark_selection: None,
+                word_selection: None,
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
                 in_result: Default::default(),
@@ -32577,6 +32610,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
