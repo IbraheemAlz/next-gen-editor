@@ -15,7 +15,7 @@ use crate::html_control::CopiedControl;
 use crate::html_tags::attr;
 use crate::html_text::push_text;
 use crate::{Block, DocumentTree, Field, FieldSource, ImageBlob};
-use crate::{InlineKind, InlineObject, NoteKind, Paragraph};
+use crate::{InlineKind, InlineObject, NoteKind, Paragraph, SectionProps};
 use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 
@@ -65,8 +65,19 @@ pub trait ObjectWriter {
         None
     }
 
+    /// What a file says of `section`, but for its headers and footers and for
+    /// how it begins ([`crate::section_copy`]).
+    fn section(&self, _section: &SectionProps) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Writes what stands in the notes of `kind`, a part of their own.
     fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_>;
+
+    /// Writes what stands in the header (or footer) `rid`, a part of its own.
+    fn in_band(&self, _header: bool, _rid: &str) -> Option<Box<dyn ObjectWriter + '_>> {
+        None
+    }
 }
 
 /// Reads what an [`ObjectWriter`] wrote. Its input is as untrusted as all
@@ -90,6 +101,10 @@ pub trait ObjectReader {
 
     /// The markup the phonetic guide in `bytes` begins with.
     fn guide(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn section(&self, _bytes: &[u8]) -> Option<SectionProps> {
         None
     }
 }

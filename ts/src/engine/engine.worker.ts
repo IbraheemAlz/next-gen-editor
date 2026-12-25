@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import init, { Engine, detect_backend } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
+import init, { Engine, RtfPictureReader, detect_backend } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type {
     A11yPatch,
     BandDrawing,
@@ -68,6 +68,7 @@ import {
 } from './copy-store';
 import { namesPictures, type NamedPicture } from './large-copy';
 import { pasteNamedPictures, picturesOf, type LargePasteIo } from './large-paste';
+import { readPictures } from './rtf-pictures';
 import { latestMark, openedOnce } from './session-log';
 import { ANSWER_MS, SESSION_MS, within } from './time-limit';
 import type {
@@ -237,6 +238,9 @@ type KeepPicturesMsg = {
     at: number;
     pictures: NamedPicture[];
 };
+/* Issue #806 - read the pictures out of the RTF of a paste, for the files its
+   HTML names. */
+type RtfPicturesMsg = { id: number; type: 'RTF_PICTURES'; rtf: string; html: string };
 /* Phase 8a — side-channel snapshot request. The reply carries the array
    the engine's `comments_snapshot()` wasm method returns; the TS shell
    feeds it into the comments sidebar signal. */
@@ -317,6 +321,7 @@ type Msg =
     | DocumentNamedMsg
     | SetAsideMsg
     | KeepPicturesMsg
+    | RtfPicturesMsg
     | RetireMsg;
 
 /* The ids of `fonts.json`: a case's bold text asks for its family's files by
@@ -2090,23 +2095,11 @@ function dieInCommand(): Promise<never> {
 }
 
 /** Issue #837 - what a paste with pictures the clipboard only names asks of this
- *  worker. `log` gets the commands it runs, for the event log. */
-function largePasteIo(running: Engine, log: Command[]): LargePasteIo {
-    const resolve = (cmd: Command, ok: boolean) => running.journal_entry(cmd, ok) as Command;
+ *  worker. */
+function largePasteIo(running: Engine): LargePasteIo {
     return {
-        run: async (cmd) => {
-            const evt = await dispatch(cmd);
-            const row = journalEntry(cmd, evt.type !== 'ERROR', resolve);
-            log.push(recordedAt(row, running.review_clock()));
-            /* Only the paste is news. */
-            if (cmd.type !== 'PASTE_HTML') running.drain_announcements();
-            return evt;
-        },
+        run: dispatch,
         media: () => running.media_entries() as MediaEntry[],
-        selection: () => running.selection_event() as Event,
-        /* What the log keeps of a command that depends on the layout: the
-           selection it left. */
-        selectionAgain: () => resolve({ type: 'GO_TO_PAGE', page: 0 }, false),
         kept: async (copy) => {
             await writtenCopy(copy);
             /* Everything typed behind the paste waits for it. */
@@ -2151,10 +2144,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         if (trapInside && isJournalled(msg.cmd) && --trapAfterCommands! <= 0) {
             await dieInCommand();
         }
-        const pasted: Command[] = [];
         const large =
             refusedText === undefined && namesPictures(msg.cmd)
-                ? await pasteNamedPictures(msg.cmd.html, largePasteIo(ran, pasted))
+                ? await pasteNamedPictures(msg.cmd, largePasteIo(ran))
                 : undefined;
         const evt = refusedText ?? large?.evt ?? (await dispatch(msg.cmd));
         const documentChanged = ran.document_mutation_seq() !== revisionBefore;
@@ -2187,9 +2179,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         }
         const logged = refusedText === undefined && isJournalled(msg.cmd, evt.type !== 'ERROR');
         /* Issue #831 - when it recorded its changes, for the row on both sides. */
-        const recorded = large ? undefined : ran.review_clock();
+        const recorded = ran.review_clock();
         /* Issue #1350 - the clock an edit of a date read, for its row. */
-        const read = !large && ran.read_clock() ? clockInForce : undefined;
+        const read = ran.read_clock() ? clockInForce : undefined;
         self.postMessage({
             id: msg.id,
             ok: true,
@@ -2199,7 +2191,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             ...(msg.forFile ? { forFile: true } : {}),
             ...(large && large.leftOut.length > 0 ? { leftOut: large.leftOut } : {}),
             /* Issue #98 - the number of the last row written below. */
-            ...(logged ? { row: logSequence + (clock ? 1 : 0) + (large ? pasted.length : 1) } : {}),
+            ...(logged ? { row: logSequence + (clock ? 1 : 0) + 1 } : {}),
             ...(recorded !== undefined ? { recorded } : {}),
             ...ledger.news(),
         });
@@ -2221,7 +2213,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 readAt(
                     recordedAt(
                         journalEntry(
-                            msg.cmd,
+                            large?.cmd ?? msg.cmd,
                             evt.type !== 'ERROR',
                             (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
                         ),
@@ -2236,7 +2228,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             const keeping: RowKeeping =
                 brought !== undefined && brought === passwordId ? { passwordId: brought } : {};
             let seq = logSequence;
-            for (const row of journalRows(large ? pasted : [entry()], clock)) {
+            for (const row of journalRows([entry()], clock)) {
                 seq = logCommand(row, resolved, row === clock ? {} : keeping);
             }
             /* Issue #268 — a new document: its first snapshot is pinned. */
@@ -3088,6 +3080,20 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                         console.warn('[clipboard] the pictures of the copy are not kept', e);
                     })
                     .then(() => self.postMessage({ id: msg.id, ok: true }));
+            } catch (e: unknown) {
+                replyError(msg.id, e);
+            }
+        });
+        return;
+    }
+
+    /* Issue #806 - it needs the engine's files, not its document. */
+    if (msg.type === 'RTF_PICTURES') {
+        void enqueue(async () => {
+            try {
+                const pictures = readPictures(new RtfPictureReader(), msg.rtf, msg.html);
+                const bytes = pictures.map((p) => p.bytes.buffer as ArrayBuffer);
+                self.postMessage({ id: msg.id, ok: true, pictures }, bytes);
             } catch (e: unknown) {
                 replyError(msg.id, e);
             }

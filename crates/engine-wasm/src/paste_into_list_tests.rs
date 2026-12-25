@@ -116,7 +116,13 @@ fn copied(e: &mut Engine) -> String {
 fn paste(e: &mut Engine, at: (usize, usize), html: &str) {
     select(e, at, at);
     let html = html.to_string();
-    ok(e, Command::PasteHtml { html });
+    ok(
+        e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
 }
 
 fn track(e: &mut Engine, on: bool) {
@@ -186,7 +192,13 @@ fn the_text_of_an_item_makes_the_empty_item_it_goes_into() {
         let html = copied(&mut e);
         select(&mut e, (B_ONE, 5), (B_ONE, 5));
         ok(&mut e, Command::SplitParagraph { at: None });
-        ok(&mut e, Command::PasteHtml { html });
+        ok(
+            &mut e,
+            Command::PasteHtml {
+                html,
+                media: Vec::new(),
+            },
+        );
         let want = "1. a one, 2. a two, 3. a three, 1. b one, 2. a two, 3. b two";
         assert_eq!(items(&e), want, "{place}");
     }

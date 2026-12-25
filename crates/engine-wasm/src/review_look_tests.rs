@@ -317,7 +317,13 @@ fn pasted(e: &mut Engine, text: &str) {
 
 fn pasted_html(e: &mut Engine, html: &str) {
     let html = html.to_owned();
-    done(apply(e, Command::PasteHtml { html }));
+    done(apply(
+        e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    ));
 }
 
 #[test]

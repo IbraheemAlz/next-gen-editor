@@ -307,7 +307,7 @@ impl Engine {
             Command::PastePlain { text } => {
                 self.edit_equation("PastePlain", place, |e| e.insert_linear(text))
             }
-            Command::PasteHtml { html } => self.paste_html_in_equation(place, html),
+            Command::PasteHtml { html, .. } => self.paste_html_in_equation(place, html),
             Command::GetSelectionAsClipboard { include_docx } => {
                 self.copy_from_equation(&place, include_docx.unwrap_or(true))
             }

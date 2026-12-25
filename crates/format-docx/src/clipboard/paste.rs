@@ -28,7 +28,9 @@ use crate::schema::ruby;
 use crate::writer::doc_family;
 use engine::html_object::{ObjectReader, PastedObject, travels_whole};
 use engine::media::{MAX_CLIPBOARD_MEDIA_BYTES, sniff_image_type};
-use engine::{Block, DocumentTree, FieldSource, ImageBlob, InlineKind, InlineObject, Paragraph};
+use engine::{
+    Block, DocumentTree, FieldSource, ImageBlob, InlineKind, InlineObject, Paragraph, SectionProps,
+};
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -213,6 +215,10 @@ impl ObjectReader for ObjectPaster<'_> {
         };
         let source = field.source.as_deref().filter(|_| field.is_local())?;
         (field.keyword() == "FORMTEXT").then(|| source.clone())
+    }
+
+    fn section(&self, bytes: &[u8]) -> Option<SectionProps> {
+        super::section::arriving(bytes)
     }
 
     fn control(&self, bytes: &[u8]) -> Option<Vec<u8>> {

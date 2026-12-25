@@ -120,7 +120,13 @@ fn a_cut_and_its_paste_keep_the_hidden_text() {
     };
     ok(&mut e, backspace);
     assert_eq!(shape(&e), ["", "end"]);
-    ok(&mut e, Command::PasteHtml { html: own });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html: own,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(shape(&e), before);
     ok(&mut e, Command::Undo);
     assert_eq!(shape(&e), ["", "end"], "one step");
@@ -162,7 +168,13 @@ fn text_a_style_hides_comes_back_hidden() {
     assert_eq!(before, ["one", "[SECRET]~", "two"]);
     select(&mut e, (0, 0), (2, 3));
     let own = copied(&mut e).2.expect("something is hidden");
-    ok(&mut e, Command::PasteHtml { html: own });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html: own,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(shape(&e), before);
 }
 
@@ -191,7 +203,13 @@ fn spacing_scale_and_position_cross() {
                 top:-6.0pt;mso-text-raise:6.0pt;mso-font-width:150%'>wide</span></p>";
     for html in [html.as_str(), word] {
         let mut e = engine(vec![paragraph("", 0, 0)]);
-        ok(&mut e, Command::PasteHtml { html: html.into() });
+        ok(
+            &mut e,
+            Command::PasteHtml {
+                html: html.into(),
+                media: Vec::new(),
+            },
+        );
         let doc = e.undo.current();
         let p = doc.blocks[0].as_paragraph().expect("a paragraph");
         assert_eq!(p.spans[0].style.advanced, look.advanced, "{html}");
@@ -200,7 +218,13 @@ fn spacing_scale_and_position_cross() {
     for odd in ["0%", "601%", "NaN%"] {
         let mut e = engine(vec![paragraph("", 0, 0)]);
         let html = word.replace("150%", odd);
-        ok(&mut e, Command::PasteHtml { html });
+        ok(
+            &mut e,
+            Command::PasteHtml {
+                html,
+                media: Vec::new(),
+            },
+        );
         let doc = e.undo.current();
         let p = doc.blocks[0].as_paragraph().expect("a paragraph");
         assert_eq!(p.spans[0].style.advanced.scale_pct, None, "{odd}");
@@ -224,7 +248,13 @@ fn half_a_point_crosses() {
     select(&mut e, (0, 0), (0, 4));
     let html = copied(&mut e).1;
     let mut e = engine(vec![paragraph("", 0, 0)]);
-    ok(&mut e, Command::PasteHtml { html: html.clone() });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html: html.clone(),
+            media: Vec::new(),
+        },
+    );
     let doc = e.undo.current();
     let p = doc.blocks[0].as_paragraph().expect("a paragraph");
     assert_eq!(p.style_at(0).font_size, Some(0.5), "{html}");

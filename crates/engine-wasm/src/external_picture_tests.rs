@@ -220,7 +220,13 @@ fn a_copy_says_what_stayed_behind() {
     let Event::SelectionChanged {
         pictures_not_pasted,
         ..
-    } = ok(&mut other, Command::PasteHtml { html })
+    } = ok(
+        &mut other,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    )
     else {
         panic!("a paste");
     };

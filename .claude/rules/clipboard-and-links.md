@@ -3,6 +3,7 @@ description: What crosses the clipboard and the HTML door, and links.
 paths:
   - "crates/engine/src/html*.rs"
   - "crates/engine/src/link*.rs"
+  - "crates/engine/src/{section_copy,rtf_pictures}*.rs"
   - "crates/format-docx/src/clipboard/**"
   - "crates/format-html/**"
   - "crates/engine-wasm/src/clipboard_*.rs"
@@ -119,6 +120,14 @@ paths:
 - **A picture the clipboard has no room for stays in this browser (#837).** Its `<img>` names the copy; `copy-store.ts`
   (IndexedDB `nge-clipboard`) keeps one copy, 112 MiB and a day at most. The paste brings the bytes in the worker, in
   its own turn (`large-paste.ts`), so what is typed next stays behind it and the event log has the bytes, not a name.
+- **A picture beside the HTML is `PASTE_HTML.media` (#1125, `html_brought.rs`),** found by its key and fingerprint (a copy
+  of ours) or by the `src` of its `<img>`. The document's own picture goes first, under that key or byte for byte under
+  another one. 64 MiB one, 112 MiB the document, `data:` pictures counted too; what is over that stays out (`NoRoom`).
+- **Word's pictures come out of the RTF of the same copy (#806, `rtf_pictures.rs`),** and nothing else of it. Its HTML names
+  files no page can read; the shell has the worker read them (`RTF_PICTURES`, in pieces) before it sends the paste, so the
+  event log has pictures, not RTF, and keys typed meanwhile wait (`post-order.ts`). As many as there are places: one by one;
+  else the sizes decide, and only where there is one way to see it. Not there: a turned picture's turn, a drawing. Only a
+  `paste` event has the RTF: the Paste button says which keys to press (`BY_KEY`).
 - **An opened page says what it lacks:** `HtmlDocument::skipped` -> `DocumentLoaded.warnings`.
 - **A typed address** becomes a link when a sign that cannot go on with it follows (`link_typed.rs` is the rule,
   `typed_links.rs` the step): one typed character or Enter asks, a paste never does. The keystroke and the link are

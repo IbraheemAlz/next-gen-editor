@@ -260,6 +260,7 @@ fn paste(e: &mut Engine, copied: &Copied) {
         e,
         Command::PasteHtml {
             html: copied.html.clone(),
+            media: Vec::new(),
         },
     );
 }

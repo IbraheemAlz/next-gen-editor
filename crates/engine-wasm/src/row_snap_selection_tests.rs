@@ -309,6 +309,7 @@ fn replace_with_x(e: &mut Engine, how: &str) {
         "paste" => vec![Command::PastePlain { text: "X".into() }],
         "HTML paste" => vec![Command::PasteHtml {
             html: "<p>X</p>".into(),
+            media: Vec::new(),
         }],
         _ => {
             let (start, end) = ends(e);

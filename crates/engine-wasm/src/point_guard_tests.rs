@@ -710,6 +710,7 @@ fn html_paste_cannot_carry_a_point_field_into_the_model() {
             r#"<table><tr><td style="width:1e33px;padding:1e33pt">cell</td></tr></table>"#
         )
         .into(),
+        media: Vec::new(),
     });
     assert_accepted(&e, &evt, "hostile CSS");
 }

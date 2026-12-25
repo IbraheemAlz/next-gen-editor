@@ -351,7 +351,13 @@ fn a_new_chart_is_copied_with_its_numbers() {
     };
     let html = own_html.unwrap_or(html);
     let mut other = engine_with(DocumentTree::from_text("elsewhere"));
-    ok(&mut other, Command::PasteHtml { html });
+    ok(
+        &mut other,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let im = chart(&mut other);
     assert_eq!(told(&mut other, &im), placed(data(ChartKind::Pie)));
     let mut again = opened(saved(&mut other));

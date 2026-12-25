@@ -17,7 +17,7 @@ use crate::html_text::{Ending, LINE_BREAK, LineText};
 use crate::text_input::OBJECT_SENTINEL;
 use crate::{
     Alignment, CommentAnchor, Field, FieldSource, FieldSpan, Hyperlink, InlineObject,
-    ParaProperties, Paragraph, SpanStyle, StyleRun, TextDirection,
+    ParaProperties, Paragraph, SectionProps, SpanStyle, StyleRun, TextDirection,
 };
 use std::rc::Rc;
 use text_pipeline::{ShapingDirection, first_strong_direction};
@@ -342,6 +342,8 @@ pub(crate) struct Para {
     clears: Vec<(usize, BreakClear)>,
     /// Issue #1277 — the ends of comments' texts.
     comments: Vec<(usize, CommentAnchor)>,
+    /// Issue #1207 — the section that ends with it.
+    pub section_end: Option<Box<SectionProps>>,
     /// White space in its `<o:p>`: the line of an empty paragraph, unless
     /// something follows in the paragraph.
     held: Option<(String, Rc<Look>)>,
@@ -533,7 +535,7 @@ impl Para {
             fields,
             style_id: None,
             direct_overrides: ParaProperties::default(),
-            section_end: None,
+            section_end: self.section_end,
             bookmarks: Vec::new(),
             body_xml: None,
             source_markup,

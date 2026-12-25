@@ -63,6 +63,9 @@ test('a 20 MiB picture goes to another tab, and a crash there does not lose it',
     await b.keyboard.press('Control+z');
     await expect.poll(async () => (await images(b)).length).toBe(1);
     expect((await documentText(b)).trim()).toBe('to');
+    /* It was one step (issue #1125): the next one is the picture of this tab. */
+    await b.keyboard.press('Control+z');
+    await expect.poll(async () => (await images(b)).length).toBe(0);
 });
 
 test('text with many pictures arrives whole, in one step, in front of what is typed next', async ({

@@ -160,7 +160,7 @@ impl Engine {
             let (from, _) = ordered(s.anchor.clone(), s.caret.clone());
             from
         });
-        let reply = self.do_paste_html(html);
+        let reply = self.do_paste_html(html, Vec::new());
         if self.undo.revision() == taken_at {
             /* Nothing came in: nothing has gone. */
             let (undo, selection) = before;

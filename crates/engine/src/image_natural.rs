@@ -139,6 +139,14 @@ pub struct TextArea {
 }
 
 impl TextArea {
+    /// A column of `section`, on one of its pages.
+    pub(crate) fn of_section(section: &crate::Section) -> Self {
+        TextArea {
+            width_emu: emu_from_pt(section.column_width_pt()),
+            page_height_emu: emu_from_pt(section.page_geometry().content_height()),
+        }
+    }
+
     /// Issue #754 - [`Self::width_emu`] in twips (the unit of a table's
     /// `<w:tblGrid>`): the width a table inserted here spans.
     pub fn width_twips(&self) -> Option<i32> {
@@ -181,11 +189,12 @@ impl DocumentTree {
             .rev()
             .filter(|&i| matches!(path.steps[i], PathStep::Cell { .. }))
             .find_map(|i| self.cell_content_twips(&path.steps[..=i]));
+        let of_section = TextArea::of_section(&section);
         TextArea {
             width_emu: cell_width
                 .map(|twips| i64::from(twips) * EMU_PER_TWIP)
-                .or_else(|| emu_from_pt(section.column_width_pt())),
-            page_height_emu: emu_from_pt(section.page_geometry().content_height()),
+                .or(of_section.width_emu),
+            ..of_section
         }
     }
 }

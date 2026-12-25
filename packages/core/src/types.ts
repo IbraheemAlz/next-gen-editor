@@ -83,6 +83,7 @@ export type {
     LogicalPos,
     LogicalRange,
     BlockPath,
+    PastedPicture,
     PathStep,
     SelectionKind,
     Rect,

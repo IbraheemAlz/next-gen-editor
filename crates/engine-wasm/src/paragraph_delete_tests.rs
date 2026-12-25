@@ -138,6 +138,7 @@ fn what_replaces_the_text_keeps_the_mark() {
         Command::PastePlain { text: text() },
         Command::PasteHtml {
             html: "<p>New</p>".into(),
+            media: Vec::new(),
         },
     ];
     for edit in edits {
@@ -361,7 +362,10 @@ fn a_cut_paragraph_is_pasted_as_a_paragraph() {
     delete(&mut e, false);
     /* Back where it was: the document it was. */
     let html = cut;
-    let paste = || Command::PasteHtml { html: html.clone() };
+    let paste = || Command::PasteHtml {
+        html: html.clone(),
+        media: Vec::new(),
+    };
     ok(&mut e, paste());
     assert_eq!(lines(&e), ["First", "Second", "Third", "Fourth"]);
     assert_eq!(stands(&e), bpos_top(2, 0));

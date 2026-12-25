@@ -702,7 +702,7 @@ command_meta! {
     SetParagraphAlign { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     SetParagraphDirection { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     // ---- Backlog sprint 7 ------------------------------------------------------
-    PasteHtml { .. } => M::EDIT.protection(P::Text).reach(R::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
+    PasteHtml { .. } => M::EDIT.protection(P::Text).reach(R::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here"), media: T::Exempt("names compared with the HTML, never stored")),
     // ---- Phase 5 PR 3 — tables ------------------------------------------------
     InsertTable { .. } => M::EDIT.protection(P::Recorded).reach(R::Insertion) ; (),
     DeleteTable { .. } => M::EDIT.protection(P::Recorded).reach(R::Table) ; (),

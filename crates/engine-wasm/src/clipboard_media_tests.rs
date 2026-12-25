@@ -105,6 +105,7 @@ fn paste(e: &mut Engine, html: &str) {
         e,
         Command::PasteHtml {
             html: html.to_string(),
+            media: Vec::new(),
         },
     );
 }

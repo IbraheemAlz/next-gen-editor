@@ -17,6 +17,7 @@ import type {
     DocumentDefaults,
     Event,
     FilePasswordState,
+    PastedPicture,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type {
@@ -87,8 +88,10 @@ type WorkerReply = LogNote & {
      *  (`nextCleanState`); absent from a worker that does not report it. */
     documentChanged?: boolean;
     /** Issue #837 - a paste's reply: the pictures its HTML only named and
-     *  nobody has any more, or that this document has no room for. */
+     *  nobody has any more. */
     leftOut?: PictureLeftOut[];
+    /** Issue #806 - RTF_PICTURES reply. */
+    pictures?: PastedPicture[];
     /** Issue #1022 - SET_ASIDE reply: the archive entry just made. */
     aside?: string;
     /** Issue #1128 - INIT / RECOVER reply: the event log takes what this
@@ -2432,6 +2435,14 @@ export class EngineClient {
         const r = await this.send({ type: 'GET_REVISIONS' });
         if (!r.ok) throw new Error(r.error);
         return (r.revisions ?? []) as RevisionSnapshot[];
+    }
+
+    /** Issue #806 - the pictures of `rtf`, a text copied in Word, for the files
+     *  its `html` names. */
+    async rtfPictures(rtf: string, html: string): Promise<PastedPicture[]> {
+        const r = await this.send({ type: 'RTF_PICTURES', rtf, html });
+        if (!r.ok) throw new Error(r.error);
+        return r.pictures ?? [];
     }
 
     subscribe(fn: (e: Event) => void): () => void {

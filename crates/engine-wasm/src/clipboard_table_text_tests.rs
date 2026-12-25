@@ -138,7 +138,13 @@ fn a_document_without_the_style_keeps_the_look_of_the_text() {
     );
 
     let mut target = engine_with(empty());
-    ok(&mut target, Command::PasteHtml { html });
+    ok(
+        &mut target,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(shown(target.undo.current()), was);
 }
 
@@ -151,7 +157,13 @@ fn a_document_with_the_style_gets_the_look_from_there() {
     let mut target = banded();
     target.blocks = empty().blocks;
     let mut target = engine_with(target);
-    ok(&mut target, Command::PasteHtml { html });
+    ok(
+        &mut target,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let doc = target.undo.current();
     for (now, was) in cells(doc).iter().zip(&was) {
         assert_eq!(now.text, was.text);
@@ -197,7 +209,13 @@ fn a_stronger_look_is_not_overwritten() {
     let mut target = empty();
     target.styles = styles;
     let mut target = engine_with(target);
-    ok(&mut target, Command::PasteHtml { html });
+    ok(
+        &mut target,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(shown(target.undo.current()), was);
 }
 

@@ -108,7 +108,13 @@ fn opened(name: &str) -> Engine {
 
 fn paste(e: &mut Engine, html: &str) {
     let html = html.to_string();
-    ok(e, Command::PasteHtml { html });
+    ok(
+        e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
 }
 
 /// The paragraphs of the story `name` of `doc`.

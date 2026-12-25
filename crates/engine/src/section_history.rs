@@ -18,8 +18,8 @@ use crate::{Section, SectionProps};
 /// section list:
 ///
 /// - the same section count → the same index: the step kept every break
-///   (the block indices may have moved, the sections did not — a history
-///   step never moves a break, clipboard fragments carry none);
+///   (the block indices may have moved, the sections did not), or put as
+///   many in their place;
 /// - otherwise the longest common prefix and suffix of the two lists,
 ///   compared by their properties, bracket the spliced run: a section in
 ///   front of it keeps its index, one behind it keeps its distance from

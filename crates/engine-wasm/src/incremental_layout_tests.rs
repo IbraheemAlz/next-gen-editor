@@ -290,6 +290,7 @@ pub(crate) fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
             caret,
             Command::PasteHtml {
                 html: PASTED_NOTE.to_string(),
+                media: Vec::new(),
             },
         ],
         21 => vec![
@@ -462,6 +463,7 @@ fn a_pasted_note_renumbers_the_pages_behind_it() {
         steps.push(select(bpos_top(idx, 4), bpos_top(idx, 4)));
         steps.push(Command::PasteHtml {
             html: PASTED_NOTE.to_string(),
+            media: Vec::new(),
         });
     }
     steps.push(Command::Undo);

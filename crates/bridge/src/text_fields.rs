@@ -519,6 +519,28 @@ impl TextSlots for Vec<crate::ImageBlob> {
     }
 }
 
+/// `PasteHtml.media`: what the HTML calls them.
+impl TextSlots for Vec<crate::PastedPicture> {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        for picture in self {
+            let crate::PastedPicture {
+                name,
+                fingerprint,
+                framing: _,
+                bytes: _,
+            } = picture;
+            name.visit_text("media.name", class, f)?;
+            fingerprint.visit_text("media.fingerprint", class, f)?;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 /// `GoToPlace.place` and, inside a [`LinkAddress`], what becomes the link's
 /// `w:anchor`: the declaration's class applies.
 impl TextSlots for DocumentPlace {

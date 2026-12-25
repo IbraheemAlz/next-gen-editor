@@ -5286,6 +5286,13 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
     out.push_str("</w:sectPr>");
 }
 
+/// [`emit_sect_pr`] on its own.
+pub(crate) fn section_markup(props: &engine::SectionProps) -> String {
+    let mut out = String::new();
+    emit_sect_pr(props, &mut out);
+    out
+}
+
 /// The children a `<w:sectPr>` with these properties has, each with its
 /// place in the TRUE CT_SectPr sequence (ECMA-376 §17.6.17,
 /// [`crate::schema::ct_sectpr::sect_pr_child_rank`]). `pgSz`/`pgMar` always

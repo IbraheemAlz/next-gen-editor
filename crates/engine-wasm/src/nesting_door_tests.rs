@@ -747,6 +747,7 @@ fn a_hostile_paste_lands_inside_the_bound_at_any_caret_depth() {
                 &mut e,
                 Command::PasteHtml {
                     html: hostile_html(5_000, "pasted deep"),
+                    media: Vec::new(),
                 },
             );
             assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -817,6 +818,7 @@ fn depth_sweep() {
         let mut e = Engine::new_headless(DocumentTree::from_text("seed"));
         let evt = e.apply_sync(Command::PasteHtml {
             html: hostile_html(levels as usize, "x"),
+            media: Vec::new(),
         });
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
         check(&e, &format!("PasteHtml {levels}"));

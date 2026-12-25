@@ -636,6 +636,7 @@ export function HiddenInput(props: {
                 return reply;
             },
             reportPasteNotes: (notes) => props.client.reportPasteNotes(notes),
+            rtfPictures: (rtf, html) => props.client.rtfPictures(rtf, html),
         };
         await paste(client, {
             ...opts,

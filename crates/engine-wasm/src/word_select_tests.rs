@@ -1034,6 +1034,7 @@ fn pasting_over_a_double_clicked_word_keeps_its_trailing_space() {
         (
             Command::PasteHtml {
                 html: "<p>h1</p><p>h2</p>".into(),
+                media: Vec::new(),
             },
             &["one h1", "h2 three"],
         ),
