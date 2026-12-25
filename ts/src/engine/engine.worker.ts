@@ -10,7 +10,6 @@ import type {
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
-import type { OnDemandFont } from '@nge/core';
 import { CanvasRepaint } from './canvas-repaint';
 import {
     PictureLoader,
@@ -78,12 +77,9 @@ import type {
     RowKeeping,
     SnapshotPackage,
 } from './event-log';
-/* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
-   `/fonts/...` paths. Absolute paths break under a deploy subpath (e.g.
+/* The fixtures of the `?test=` cases are imported as Vite `?url` assets, NOT
+   fetched from absolute paths, which break under a deploy subpath (e.g.
    GitHub Pages /next-gen-editor/); `?url` imports are hashed + base-aware. */
-import LATIN_URL from '../../fonts/LiberationSans-Regular.ttf?url';
-import ARABIC_URL from '../../fonts/NotoNaskhArabic-Regular.ttf?url';
-import DUAL_URL from '../../fonts/Amiri-Regular.ttf?url';
 /* Issue #355 — the `theme-fonts` golden opens a committed fixture generated
    by `tools/roundtrip --gen-seed` (our own builder, no foreign bytes). */
 import THEME_DOCX_URL from '../../../crates/format-docx/tests/fixtures/theme_loaded_faces.docx?url';
@@ -120,6 +116,7 @@ import REPORT_CHARTS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/r
  * committed as text, packed here. */
 import FORMULAS_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?url';
 import SHAPES_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/shapes_document.xml?url';
+import { caseFaces, type FaceManifest } from '../harness/case-faces';
 import { loadCaseStyles } from '../harness/case-styles';
 import { docxOfDocumentXml, PICTURE_LOOK } from '../harness/stored-zip';
 /* Issue #860 — the `page-marks` golden. */
@@ -328,11 +325,6 @@ type Msg =
    them (issue #474). */
 const LATIN_ID = 'liberation';
 const ARABIC_ID = 'noto-naskh';
-/* Amiri is a book-quality Naskh face that ALSO ships Latin glyphs, so the
-   interactive editor renders mixed Arabic/English from a single face.
-   `a4-justified-mixed` instead exercises the engine's §13.A FontStack with
-   two single-script faces; the other test cases stay single-script. */
-const DUAL_ID = 'amiri';
 
 const A4_TEXT =
     'هذا نص تجريبي مكتوب باللغة العربية لاختبار خوارزمية تخطيط الصفحة. ' +
@@ -691,11 +683,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
     /* PR #19 cherry-pick: harness path stays Canvas2D-locked by default
        so the root `golden/` corpus is reproducible across machines.
        Opt-in to Vello via the `renderer` field on the INIT envelope
-       (visual-diff.ts sets it from `?renderer=vello`); falls back to
-       Canvas2D when Vello requested but no WebGPU adapter — that way
-       the harness fails closed (mismatch shows up clearly in
-       `golden/vello/`) instead of silently emitting Canvas2D pixels
-       against Vello goldens. */
+       (visual-diff.ts sets it from `?renderer=vello`). Without a WebGPU
+       adapter Canvas2D paints, and says so: the two pictures differ by
+       less than any tolerance, so `run.mjs` refuses it by name (#606). */
     const wantVello = msg.renderer === 'vello';
     if (wantVello && (await detect_backend()) === 'vello') {
         engine = await Engine.with_vello(msg.canvas);
@@ -708,127 +698,15 @@ async function handleInit(msg: InitMsg): Promise<void> {
     const pong = await dispatch({ type: 'PING' } as Command);
     self.postMessage({ type: 'PING_RESULT', event: pong });
 
-    /* Default (no ?test= param) is the interactive A4 editor. */
-    const testCase = msg.testCase || 'interactive';
-
-    /* Per-case font loading. Interactive uses the dual-script Amiri so mixed
-       Arabic/English renders. `a4-justified-mixed` loads both single-script
-       faces so the engine's FontStack falls back per script (§13.A); the
-       remaining test cases are single-script. */
-    if (testCase === 'interactive') {
-        const e = await dispatch({
-            type: 'LOAD_FONT',
-            id: DUAL_ID,
-            bytes: await fetchBytes(DUAL_URL),
-        } as Command);
-        self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-    } else if (
-        testCase === 'a4-justified-mixed' ||
-        testCase === 'rich-text' ||
-        testCase === 'rich-text-cs-size' ||
-        testCase === 'shading' ||
-        testCase === 'cell-text' ||
-        testCase === 'row-exceptions' ||
-        testCase === 'hyphenation' ||
-        testCase === 'hyphenation-off'
-    ) {
-        const arabic = await dispatch({
-            type: 'LOAD_FONT',
-            id: ARABIC_ID,
-            bytes: await fetchBytes(ARABIC_URL),
-        } as Command);
-        self.postMessage({ type: 'FONT_LOADED_RESULT', event: arabic });
-        const latin = await dispatch({
-            type: 'LOAD_FONT',
-            id: LATIN_ID,
-            bytes: await fetchBytes(LATIN_URL),
-        } as Command);
-        self.postMessage({ type: 'FONT_LOADED_RESULT', event: latin });
-    } else if (testCase === 'theme-fonts') {
-        /* Issue #355 — the three shipped faces under their `FontFamily` ids
-           (what a theme typeface resolves to: "Liberation Sans" →
-           `liberation`, "Noto Naskh Arabic" → `noto-naskh`). */
-        for (const [id, url] of [
-            ['liberation', LATIN_URL],
-            ['amiri', DUAL_URL],
-            ['noto-naskh', ARABIC_URL],
-        ] as const) {
-            const e = await dispatch({
-                type: 'LOAD_FONT',
-                id,
-                bytes: await fetchBytes(url),
-            } as Command);
-            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-        }
-    } else if (testCase === 'font-substitution' || testCase?.startsWith('charts')) {
-        /* Issue #329 — the faces the fixture's families substitute to
-           (Carlito for Calibri, Noto Naskh Arabic for Simplified Arabic),
-           under their `fonts.json` ids; Carlito is a `public/` asset, so
-           it is fetched by its base-relative URL, not imported. The labels
-           of the `charts*` goldens are Calibri too. */
-        for (const [id, url] of [
-            ['liberation', LATIN_URL],
-            ['noto-naskh', ARABIC_URL],
-            ['carlito', `${import.meta.env.BASE_URL}fonts/Carlito-Regular.ttf`],
-        ] as const) {
-            const e = await dispatch({
-                type: 'LOAD_FONT',
-                id,
-                bytes: await fetchBytes(url),
-            } as Command);
-            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-        }
-    } else if (testCase === 'visible-text') {
-        /* Issues #861 / #763 — the on-demand faces, as the shell loads them:
-           every part of the emoji face (#908) and the first symbols face. */
-        const base = import.meta.env.BASE_URL;
-        const manifest = await (await fetch(`${base}fonts.json`)).json();
-        const onDemand = (manifest.on_demand as OnDemandFont[]).filter(
-            ({ id, color }) => color || id === 'noto-symbols2',
-        );
-        for (const [id, url] of [
-            ['liberation', LATIN_URL],
-            ['noto-naskh', ARABIC_URL],
-            ...onDemand.map((face) => [face.id, `${base}${face.url}`] as const),
-        ] as const) {
-            const e = await dispatch({
-                type: 'LOAD_FONT',
-                id,
-                bytes: await fetchBytes(url),
-            } as Command);
-            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-        }
-    } else if (testCase === 'formulas') {
-        for (const [id, url] of [
-            ['liberation', LATIN_URL],
-            ['noto-naskh', ARABIC_URL],
-            ['dejavu-math', `${import.meta.env.BASE_URL}fonts/DejaVuMathTeXGyre.ttf`],
-        ] as const) {
-            const e = await dispatch({
-                type: 'LOAD_FONT',
-                id,
-                bytes: await fetchBytes(url),
-            } as Command);
-            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-        }
-    } else if (
-        testCase === 'hello-arabic' ||
-        testCase === 'editing-arabic' ||
-        testCase === 'docx-round-trip'
-    ) {
-        const e = await dispatch({
-            type: 'LOAD_FONT',
-            id: ARABIC_ID,
-            bytes: await fetchBytes(ARABIC_URL),
-        } as Command);
-        self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-    } else {
-        const e = await dispatch({
-            type: 'LOAD_FONT',
-            id: LATIN_ID,
-            bytes: await fetchBytes(LATIN_URL),
-        } as Command);
-        self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
+    const { testCase } = msg;
+    const base = import.meta.env.BASE_URL;
+    const manifest = JSON.parse(
+        new TextDecoder().decode(await fetchBytes(`${base}fonts.json`)),
+    ) as FaceManifest;
+    for (const { id, url } of caseFaces(testCase, manifest)) {
+        const bytes = await fetchBytes(`${base}${url}`);
+        const event = await dispatch({ type: 'LOAD_FONT', id, bytes });
+        self.postMessage({ type: 'FONT_LOADED_RESULT', event });
     }
 
     let paintEvt: Event;
@@ -1699,22 +1577,6 @@ async function handleInit(msg: InitMsg): Promise<void> {
             break;
         }
 
-        case 'interactive':
-            /* Blank A4 page seeded with one empty paragraph. RenderPage
-               caches the layout config so subsequent InsertText / Undo /
-               Redo commands from the textarea auto-repaint. LTR like the
-               editor's own boot document (issue #552). */
-            paintEvt = await dispatch({
-                type: 'RENDER_PAGE',
-                text: '',
-                font_id: DUAL_ID,
-                base_direction: 'LTR',
-                px_size: 24,
-                line_height: 36,
-                align: 'START',
-            } as Command);
-            break;
-
         case 'glyph-a':
         default:
             paintEvt = await dispatch({
@@ -1731,7 +1593,7 @@ async function handleInit(msg: InitMsg): Promise<void> {
             dispatch,
             fetchBytes,
         },
-        import.meta.env.BASE_URL,
+        base,
     );
     self.postMessage({ type: 'PAINT_RESULT', event: paintEvt });
     /* Issue #958 — the picture leaves the worker at the end of its next

@@ -80,7 +80,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   stretches advances, offsets and the glyph itself (`GlyphRun::x_scale`:
   Canvas2D fills the outline, Vello a glyph transform, the PDF the text
   matrix), never the height. A raised / lowered run adds what it reaches
-  past the line AFTER the line-spacing multiple (`char_fx::growth`) and
+  past the line AFTER the line-spacing multiple (`line_pitch::from_faces`) and
   shifts through `baseline_shift_px`. The paragraph cache key hashes all of
   it (`hash_span_style`, exhaustive). `<w:em>` is transported, not laid out
   (#912).
@@ -599,14 +599,24 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   of it is `line_pitch::LineRoom::of` alone (#1231 / #1232, measured): an
   `auto` multiple puts its extra space BELOW the text (`LineBox::spare`: a
   page may end in it, never the notes begin in it), one below 1 cuts both
-  sides, `atLeast` adds above, `exact` has its baseline at four fifths. The
-  paragraph mark and white space count only on a line without text, a list
-  number with its ascent alone; a picture alone takes a line of its run at
-  least. A run is as high as in the font the document names
+  sides, `atLeast` adds above, `exact` has its baseline at four fifths. White
+  space (but a hard blank) counts nowhere: a line without text is as high as
+  the sign that ends it, its break or the paragraph mark, which count nowhere
+  else. A list number counts with its ascent alone, a picture alone takes a
+  line of its run at least. A run is as high as in the font the document names
   (`VisualRun::metrics_font`): that font's clone (`metrics_from`), or its own
   numbers where no shipped face measures like it (`substitution::PUBLISHED`,
   #474 / #1288, read off Word's lines), which count without any stand-in too
-  (`published_family`: text in Aptos, Word's bullet in Symbol). Ask
+  (`published_family`: text in Aptos, Word's bullet in Symbol). A cut has its
+  family's (`table_name`: the longest known name its own begins with), bold
+  Traditional Arabic its bold file's (`BOLD_FILES`; other bold files agree with
+  the regular ones), an East
+  Asian font 1.3 times what it asks for, as Word has it. A `<w:sym>` is as high
+  as the font IT names, a sign, a check box typed as a character or an emoji
+  its text's font does not have as Segoe UI Symbol (`glyph_fallback::SIGNS`),
+  loaded or not. Only a font of the document has such numbers: one of the
+  editor's own that is not loaded (`substitution::is_own`) is the default's
+  text with the default's lines. Ask
   `FontStack::line_metrics(id)`, never the face behind the id. Only `exact`
   is absolute. The configured
   `RenderConfig::line_height` sets no line's pitch any more (it is the
@@ -614,6 +624,24 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   here lays out identically after `SaveDocx` + reopen (pinned by the
   fuzz-native `a_typed_document_reopens_from_its_docx_with_identical_geometry`).
   Never re-introduce a per-document pitch switch.
+- **What stands in for a font nobody has is Word's choice (#1288, measured:
+  forty names).** `text_pipeline::stand_in` goes by what the document's font
+  table (`word/fontTable.xml`) says: its one `altName`, the charset, serifs or
+  not; a font it does not list is Cambria, its Arabic letters Times New Roman.
+  The table comes with the document (`DocumentFonts::table`) into the ONE stack
+  (`Engine::font_stack`) and is part of its fingerprint. The font is still told
+  of as missing (`Resolved::matched` stays `None`).
+- **Raised and lowered letters (`<w:vertAlign>`, #1288, measured: fifteen fonts,
+  8 to 48 pt) never make a line higher, and alone on it they do not make it
+  lower: they count with the size they are made from** (`SpanFx::line_px`; the
+  small ones of small capitals too, 0.8 of the size). `layout::char_fx` alone
+  knows how they look: as large as the font asks (`text_pipeline::script_scale`,
+  0.65 of the text beside or 0.6), to the half point, and as far off the
+  baseline (OS/2, `FontStack::script_offsets`), but no higher than the line of
+  the text beside and no lower (`script_shift`); raised small capitals stand
+  where the large ones do (`SpanFx::capital_px`). A
+  `StyleSpan::baseline_shift_px` is therefore only the size of that text (raised
+  positive, lowered negative); `TextAttrs::baseline_shift_px` is the distance.
 - The rule is the Windows one on purpose (Arabic documents are authored
   there); Mac Word uses `hhea`. Word honours `USE_TYPO_METRICS` (measured on
   Aptos); `text_pipeline::fonts::word_line_metrics` is the one place.

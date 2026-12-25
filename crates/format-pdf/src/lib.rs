@@ -5894,8 +5894,9 @@ mod tests {
         );
     }
 
-    /// `<w:vertAlign>` — a positive `baseline_shift_px` lifts the glyphs,
-    /// i.e. a *larger* y in PDF's bottom-up space.
+    /// A positive `TextAttrs::baseline_shift_px` (`<w:vertAlign>`,
+    /// `<w:position>`) lifts the glyphs, i.e. a *larger* y in PDF's bottom-up
+    /// space.
     #[test]
     fn baseline_shift_lifts_superscript_glyphs() {
         fn first_tm_y(content: &[u8]) -> f32 {
@@ -5906,7 +5907,7 @@ mod tests {
         }
         let stack = liberation_stack();
         let mut shifted_span = plain_span(11);
-        shifted_span.baseline_shift_px = 5.0;
+        shifted_span.fx.raise_px = 5.0;
         let base = page_with(&stack, "Hello world", &[plain_span(11)], None);
         let shifted = page_with(&stack, "Hello world", &[shifted_span], None);
         let fo = test_font_objs(&["liberation"]);

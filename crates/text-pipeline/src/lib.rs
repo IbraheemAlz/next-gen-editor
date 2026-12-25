@@ -34,6 +34,7 @@ pub mod normalize;
 mod owned_face;
 pub mod script;
 pub mod shape;
+pub mod stand_in;
 mod still_file;
 #[cfg(test)]
 mod style_file_tests;
@@ -54,7 +55,7 @@ pub use emoji::{emoji_presentation, may_hold_emoji};
 pub use fonts::{
     FamilyMatch, FamilyResolution, FontError, FontId, FontMetrics, FontStack, GlyphMetrics,
     LineMetrics, LoadedFont, MAX_OUTLINE_PX, MAX_RASTER_PX, OutlineCmd, RasterizedGlyph, Resolved,
-    Synthesis, line_metrics_of,
+    ScriptOffsets, Synthesis, line_metrics_of,
 };
 pub use hyphenate::Hyphenator;
 pub use instance::style_id;
@@ -71,8 +72,9 @@ pub use shape::{
     ShapeContext, ShapedGlyph, ShapedRun, ShapingDirection, continues_cluster, shape_text,
     shape_text_in_context,
 };
+pub use stand_in::{FontFacts, FontTable, stand_in};
 pub use substitution::{
     SUBSTITUTIONS, ScriptClass, Substitution, family_key, known_spelling, published_family,
-    published_line_metrics, same_family, substitution_for,
+    published_line_metrics, same_family, script_scale, substitution_for,
 };
 pub use symbol_fonts::{SymbolFont, WINGDINGS_BULLETS, map_symbol_text};

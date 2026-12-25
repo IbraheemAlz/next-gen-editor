@@ -138,7 +138,8 @@ fn a_boxed_sequence_is_one_caret_stop_and_one_backspace() {
 }
 
 /// A box never changes the line it stands in: the paragraph is as tall as
-/// the same text without it.
+/// the same text without it. A check mark or a picture has the line of the font
+/// Word draws it in, box or not (issue #1288).
 #[test]
 fn a_box_does_not_change_the_line_height() {
     let height = |text: &str| {
@@ -146,8 +147,9 @@ fn a_box_does_not_change_the_line_height() {
         let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
         pages[0].blocks[0].size().height
     };
-    assert_eq!(height("ok \u{2714} end"), height("ok end"));
-    assert_eq!(height(FAMILY), height("x"));
+    assert_eq!(height("ok \u{2388} end"), height("ok end"));
+    assert!(height("ok \u{2714} end") > height("ok end"));
+    assert_eq!(height(FAMILY), height("x \u{2714}"));
 }
 
 /// The nominal path: a document whose text the loaded faces cover is laid
@@ -375,7 +377,6 @@ fn an_emoji_sequence_is_one_picture_one_stop_and_one_backspace() {
         let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
         pages[0].blocks[0].size().height
     };
-    let line = height(&engine_typed("ab"));
     for emoji in [
         "\u{1F600}",
         "\u{2705}",
@@ -387,6 +388,7 @@ fn an_emoji_sequence_is_one_picture_one_stop_and_one_backspace() {
         "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
     ] {
         let mut e = engine_typed(&format!("a{emoji}b"));
+        let line = height(&e);
         let (text, named) = reported(&mut e).expect("a report");
         assert_eq!(text, "", "{emoji}: not asked for as text");
         assert!(!named.is_empty(), "{emoji}");

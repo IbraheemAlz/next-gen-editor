@@ -40,9 +40,10 @@ fn a_line_in_a_font_nobody_replaces_is_as_high_as_in_word() {
         assert!((text - word).abs() <= 0.25, "{family}: {text}");
         assert!(near(text, mark), "{family}: {text}, empty {mark}");
     }
+    /* One nobody has either is Cambria there. */
     let unknown = r#"w:ascii="No Such Font" w:hAnsi="No Such Font""#;
     let (text, _) = steps(&open(&in_font(unknown, "one", "")));
-    assert!(near(text, 24.0 * LINE), "{text}");
+    assert!((text - 28.14).abs() <= 0.05, "{text}");
 }
 
 /// Arabic letters in a font that has none are another font's, in Word too:

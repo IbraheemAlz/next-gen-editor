@@ -342,3 +342,67 @@ fn a_symbol_font_in_one_slot_is_read_in_that_slot_alone() {
     let read = |text| crate::run_content::displayed_run_text(&whole, None, text).into_owned();
     assert_eq!(read("a\u{F0B7}"), "α•");
 }
+
+/// Issue #1288 — which signs of a run marked right-to-left Word shows in the
+/// font of Latin text (`kinds-more` of `tools/layout-compare/make_probes.py`).
+#[test]
+fn the_numbers_of_marked_text_are_found_as_word_finds_them() {
+    let found = |text: &str| {
+        let mut out = Vec::new();
+        numbers(text, |at| out.push(text[at].to_string()));
+        out
+    };
+    assert_eq!(
+        found("3,500.75 12/25 50% 1-2 +5 $7 12:30 (9) #1"),
+        [
+            "3,500.75", "12", "25", "50", "1", "2", "5", "7", "12:30", "9", "1"
+        ]
+    );
+    assert_eq!(found("نص 2026 نص"), ["2026"]);
+    assert_eq!(found("ب2026"), ["2026"]);
+    assert_eq!(found("2026 نص"), ["2026"]);
+    /* A sign at the edge of a number is none of it. */
+    assert_eq!(found("3. .5 :7 1,, 2"), ["3", "5", "7", "1", "2"]);
+    /* Arabic digits are Arabic text, and those behind Latin letters Latin. */
+    assert_eq!(found("٢٠٢٦ ٣٫٥"), [""; 0]);
+    assert_eq!(found("Hxg 2026"), [""; 0]);
+    assert_eq!(found("Hxg 20 نص 26"), ["26"]);
+}
+
+/// The stretches of such a run cover it, each once.
+#[test]
+fn a_marked_run_changes_its_font_at_its_numbers() {
+    let style = SpanStyle {
+        font_family: Some(family("Arial")),
+        font_family_cs: Some(family("Traditional Arabic")),
+        rtl: Some(true),
+        ..SpanStyle::default()
+    };
+    let stretches = |style: &SpanStyle, text: &str| {
+        let mut out = Vec::new();
+        style.font_stretches(None, text, &mut |at, font| {
+            let font = font.map(|f| f.display_name().to_string());
+            out.push((text[at].to_string(), font.unwrap_or_default()));
+        });
+        out
+    };
+    let (latin, arabic) = ("Arial".to_string(), "Traditional Arabic".to_string());
+    assert_eq!(
+        stretches(&style, "نص 2026."),
+        [
+            ("نص ".to_string(), arabic.clone()),
+            ("2026".to_string(), latin.clone()),
+            (".".to_string(), arabic.clone()),
+        ]
+    );
+    assert_eq!(stretches(&style, "12"), [("12".to_string(), latin.clone())]);
+    assert_eq!(
+        stretches(&style, "نص"),
+        [("نص".to_string(), arabic.clone())]
+    );
+    let one_font = SpanStyle {
+        font_family_cs: Some(family("Arial")),
+        ..style
+    };
+    assert_eq!(stretches(&one_font, "نص 2026").len(), 1);
+}

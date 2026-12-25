@@ -5,9 +5,12 @@ lines     how high a line is and where its text stands in it (every paragraph is
 page-end  what must fit above the bottom margin
 justify   how far a justified line may squeeze its spaces (`justify-14`: the same text in compatibility mode 14)
 kern      when letters are kerned and joined
-fonts     the line of each common font
+fonts     the line of each common font (`fonts-more`: of the rarer ones)
+kinds     the line of a check box, a symbol, a bullet, an empty paragraph, Arabic beside Latin, a formula, a raised letter alone
+unknown   which font Word takes for one it does not have, from what `fontTable.xml` says of it
 justify-more, justify-arabic, page-end-more    the same questions beside tabs, in cells, in Arabic, under borders and notes
 raised    how large superscripts, subscripts and note marks are, how far they stand from the baseline, and whether they make a line higher
+          (`raised-more`: in fonts whose own superscripts are smaller, and in Arabic)
 """
 import random
 import sys
@@ -141,12 +144,27 @@ FONTS = ['Calibri', 'Calibri Light', 'Cambria', 'Arial', 'Times New Roman', 'Cou
          'Simplified Arabic', 'Arabic Typesetting', 'Dubai', 'Amiri', 'Cairo']
 
 
-def fonts(path):
+# Families Word has, or a document from Windows names, whose lines nobody has read yet. Arabic text only in the last part.
+FONTS_MORE = ['Wingdings 2', 'Wingdings 3', 'Webdings', 'MS Gothic', 'MS Mincho', 'Segoe UI Symbol', 'Segoe UI Emoji', 'Cambria Math',
+              'Aptos Narrow', 'Aptos Light', 'Aptos SemiBold', 'Aptos ExtraBold', 'Aptos Black', 'Aptos Mono', 'Aptos Serif',
+              'Arial Narrow', 'Arial Black', 'Comic Sans MS', 'Impact', 'Lucida Console', 'Lucida Sans Unicode', 'Lucida Sans', 'Lucida Bright',
+              'Century', 'Century Schoolbook', 'Bookman Old Style', 'Rockwell', 'Tw Cen MT', 'Franklin Gothic Medium', 'Microsoft Sans Serif',
+              'Segoe UI Light', 'Segoe UI Semibold', 'Segoe UI Semilight', 'Calisto MT', 'Goudy Old Style', 'Perpetua', 'Baskerville Old Face',
+              'Bell MT', 'Bodoni MT', 'Californian FB', 'High Tower Text', 'Monotype Corsiva', 'Brush Script MT', 'Papyrus', 'Bahnschrift',
+              'Sylfaen', 'Ebrima', 'Nirmala UI', 'Leelawadee UI', 'Sitka Text', 'Tenorite', 'Grandview', 'Seaford', 'Skeena', 'Bierstadt',
+              'Avenir Next LT Pro', 'Amasis MT Pro', 'Walbaum Text', 'Posterama', 'Gill Sans Nova', 'Georgia Pro', 'Rockwell Nova', 'Verdana Pro',
+              'Helvetica', 'Times', 'Courier', 'Open Sans', 'Roboto', 'Montserrat', 'SimSun', 'Microsoft YaHei', 'Malgun Gothic', 'Yu Gothic', 'Yu Mincho']
+FONTS_ARABIC = ['Andalus', 'Aldhabi', 'Arabic Transparent', 'Simplified Arabic Fixed', 'Urdu Typesetting', 'Microsoft Uighur', 'Arial Unicode MS',
+                'Microsoft Sans Serif', 'AL-Mohanad', 'AL-Mohanad Bold', 'DecoType Naskh', 'Diwani Letter', 'PT Bold Heading', 'Akhbar MT', 'Lotus Linotype',
+                'Droid Arabic Naskh', 'Noto Naskh Arabic', 'Noto Kufi Arabic', 'Jameel Noori Nastaleeq', 'B Nazanin', 'Tajawal', 'Almarai']
+
+
+def fonts(path, names=FONTS, latin_only=('Symbol', 'Wingdings')):
     k = Package(size=11, after=0, line=240, fonts='Arial')
     out, tint = [], iter(TINTS * 60)
-    for font in FONTS:
+    for font in names:
         for text, rtl in (('Hxg one', False), ('نص عربي', True)):
-            if rtl and font in ('Symbol', 'Wingdings'):
+            if rtl and font in latin_only:
                 continue
             face = f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/><w:sz w:val="48"/><w:szCs w:val="48"/>'
             run = f'<w:r><w:rPr>{face}{"<w:rtl/>" if rtl else ""}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
@@ -262,8 +280,193 @@ def raised(path):
     k.save(path, ''.join(out), section(), fonts=dict(minor='Arial', major='Arial'))
 
 
+def raised_more(path):
+    """The fonts whose own superscripts are not 0.65 of the size (Aptos, Palatino, Dubai: 0.6; MS Gothic: 0.5) and the Arabic ones."""
+    k = Package(size=11, after=0, line=240, fonts='Arial')
+    out = []
+
+    def run(text, font, size, where='', rtl=False):
+        raise_ = f'<w:vertAlign w:val="{where}"/>' if where else ''
+        return (f'<w:r><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:eastAsia="{font}" w:cs="{font}"/><w:sz w:val="{size * 2}"/><w:szCs w:val="{size * 2}"/>{raise_}'
+                f'{"<w:rtl/>" if rtl else ""}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>')
+
+    for font in ('Aptos', 'Palatino Linotype', 'Dubai', 'MS Gothic', 'Garamond', 'Gill Sans MT', 'Century Gothic', 'Courier New', 'Segoe UI'):
+        for size in (11, 12, 24, 48):
+            h = run('H', font, size)
+            out.append(p(h, run('2', font, size, 'superscript'), h, run('2', font, size, 'subscript'), h, mark=run_look(size=size, font=font), **FLAT))
+    for font in ('Traditional Arabic', 'Sakkal Majalla', 'Simplified Arabic', 'Times New Roman', 'Arial', 'Dubai'):
+        for size in (16, 48):
+            a = run('نص', font, size, rtl=True)
+            out.append(p(a, run('2', font, size, 'superscript', rtl=True), a, run('ب', font, size, 'superscript', rtl=True), a, run('2', font, size, 'subscript', rtl=True), a,
+                         bidi=True, mark=run_look(size=size, font=font) + '<w:rtl/>', **FLAT))
+    k.save(path, ''.join(out), section(), fonts=dict(minor='Arial', major='Arial'))
+
+
+class Cases:
+    """One line of 24 pt per question under its name; every paragraph is shaded, so the PDF shows its box."""
+
+    def __init__(self):
+        self.package = Package(size=11, after=0, line=240, fonts='Arial')
+        self.out, self.tint = [], iter(TINTS * 90)
+
+    @staticmethod
+    def face(ascii, cs=None, size=24, early='', cs_size=None):
+        """`early`: what the schema has in front of the size; what comes behind it goes behind this."""
+        return (f'<w:rFonts w:ascii="{ascii}" w:hAnsi="{ascii}" w:cs="{cs or ascii}"/>{early}'
+                f'<w:sz w:val="{round(size * 2)}"/><w:szCs w:val="{round((cs_size or size) * 2)}"/>')
+
+    def run(self, text, ascii='Arial', cs=None, size=24, early='', late='', rtl=False, cs_size=None):
+        body = text if text.startswith('<') else f'<w:t xml:space="preserve">{text}</w:t>'
+        return f'<w:r><w:rPr>{self.face(ascii, cs, size, early, cs_size)}{late}{"<w:rtl/>" if rtl else ""}</w:rPr>{body}</w:r>'
+
+    def case(self, name, *runs, twice=False, mark=None, **look):
+        self.out.append(p(r(name, size=7, font='Courier New'), mark=run_look(size=7, font='Courier New'), line=240, **FLAT))
+        for _ in range(1 + twice):
+            self.out.append(p(*runs, shade=next(self.tint), mark=mark or self.face('Arial'), **{**FLAT, 'line': 240, **look}))
+
+    def save(self, path, **parts):
+        self.package.save(path, ''.join(self.out), section(), fonts=dict(minor='Arial', major='Arial'), **parts)
+
+
+def kinds(path):
+    c = Cases()
+    k, face, run, case = c.package, c.face, c.run, c.case
+
+    def box(checked=False, size=24, font='MS Gothic', hint=' w:hint="eastAsia"'):
+        look = f'<w:sz w:val="{size * 2}"/><w:szCs w:val="{size * 2}"/>'
+        return check_box(checked).replace('</w:rPr><w:t>', f'{look}</w:rPr><w:t>').replace('MS Gothic', font).replace(' w:hint="eastAsia"', hint)
+
+    symbol = lambda font, code: f'<w:sym w:font="{font}" w:char="{code}"/>'
+    math = lambda inner, size=24: (f'<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">{inner}</m:oMath>').replace(
+        '<m:r>', f'<m:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:sz w:val="{size * 2}"/><w:szCs w:val="{size * 2}"/></w:rPr>')
+    x, x2 = '<m:r><m:t>x</m:t></m:r>', '<m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>'
+    half = '<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>'
+    raised = '<w:vertAlign w:val="superscript"/>'
+
+    case('check box, Calibri', box(), run(' Hxg', 'Calibri'), twice=True, mark=face('Calibri'))
+    case('check box, Arial', box(), run(' Hxg'), twice=True)
+    case('ticked box alone', box(True), twice=True)
+    case('check box, Calibri x1.5', box(), run(' Hxg', 'Calibri'), twice=True, mark=face('Calibri'), line=360)
+    case('check box, right to left', box(), run(' نص عربي', rtl=True), twice=True, bidi=True, mark=face('Arial') + '<w:rtl/>')
+    case('check box of Segoe UI Symbol', box(font='Segoe UI Symbol', hint=''), run(' Hxg'), twice=True)
+    case('the sign typed in Calibri', run('☐ Hxg', 'Calibri'), twice=True, mark=face('Calibri'))
+    case('Latin in MS Gothic', run('Hxg', 'MS Gothic'), twice=True, mark=face('MS Gothic'))
+    for font, code in (('Symbol', 'F0B7'), ('Wingdings', 'F0FC'), ('Wingdings 2', 'F052'), ('Wingdings 3', 'F07D'), ('Webdings', 'F061')):
+        case(f'sym {font} beside Courier New', run('Hxg ', 'Courier New'), run(symbol(font, code), 'Courier New'), twice=True, mark=face('Courier New'))
+        case(f'sym {font} alone', run(symbol(font, code), 'Courier New'), twice=True, mark=face('Courier New'))
+    names = ('Symbol', 'Wingdings', 'Courier New', 'Wingdings 2', 'Wingdings 3', 'Webdings', 'MS Gothic', 'Arial', 'number')
+    for n, name in enumerate(names):
+        case(f'bullet {name} beside Courier New', run('Hxg', 'Courier New'), twice=True, mark=face('Courier New'), num=(n + 1, 0))
+    case('bullet Symbol, right to left', run('نص عربي', rtl=True), twice=True, bidi=True, mark=face('Arial') + '<w:rtl/>', num=(1, 0))
+    case('number, right to left, Traditional Arabic', run('نص عربي', 'Arial', 'Traditional Arabic', rtl=True), twice=True, bidi=True, mark=face('Arial', 'Traditional Arabic') + '<w:rtl/>', num=(9, 0))
+    case('number, right to left, text Arial, mark Traditional Arabic', run('نص عربي', rtl=True), twice=True, bidi=True, mark=face('Arial', 'Traditional Arabic') + '<w:rtl/>', num=(9, 0))
+    case('empty item, bullet Symbol, Courier New', twice=True, mark=face('Courier New'), num=(1, 0))
+    two = face('Verdana', 'Traditional Arabic')
+    case('empty, Verdana / Traditional Arabic', twice=True, mark=two)
+    case('empty, right to left, mark says nothing', twice=True, mark=two, bidi=True)
+    case('empty, right to left, mark w:rtl', twice=True, mark=two + '<w:rtl/>', bidi=True)
+    case('empty, left to right, mark w:rtl', twice=True, mark=two + '<w:rtl/>')
+    case('nothing between two breaks of 8', run('Hxg'), run('<w:br/>', size=8), run('<w:br/>', size=8), run('Hxg'))
+    case('blanks of 24, mark of 8', run('   ', 'Verdana'), twice=True, mark=face('Arial', size=8))
+    mixed = [run('Hxg ', 'Calibri', 'Traditional Arabic'), run('نص عربي', 'Calibri', 'Traditional Arabic', rtl=True), run(' Hxg', 'Calibri', 'Traditional Arabic')]
+    case('Calibri and Traditional Arabic', *mixed, twice=True, mark=face('Calibri', 'Traditional Arabic'))
+    case('the same, right to left', *mixed, twice=True, bidi=True, mark=face('Calibri', 'Traditional Arabic') + '<w:rtl/>')
+    case('Arabic in Traditional Arabic, a blank of Calibri', mixed[1], run(' ', 'Calibri'), twice=True)
+    case('digits marked w:rtl', run('2026', 'Arial', 'Traditional Arabic', rtl=True), twice=True)
+    case('signs marked w:rtl', run('( : )', 'Arial', 'Traditional Arabic', rtl=True), twice=True)
+    case('Latin marked w:rtl', run('Hxg', 'Arial', 'Traditional Arabic', rtl=True), twice=True)
+    case('Arabic not marked', run('نص عربي', 'Arial', 'Traditional Arabic'), twice=True)
+    for name, inner in (('x', x), ('x squared', x2), ('a over b', half)):
+        case(f'formula {name} alone in the line', math(inner), twice=True)
+        case(f'formula {name} beside Arial', run('Hxg '), math(inner), run(' Hxg'), twice=True)
+        case(f'formula {name} on a line of its own', f'<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">{math(inner)}</m:oMathPara>', twice=True)
+    case('superscript alone', run('2', late=raised), twice=True)
+    case('superscript of Verdana beside Arial', run('Hxg'), run('Hxg', 'Verdana', late=raised), twice=True)
+    case('raised by 6, alone', run('Hxg', early='<w:position w:val="12"/>'), twice=True)
+    case('lowered by 6, beside', run('Hxg'), run('Hxg', early='<w:position w:val="-12"/>'), twice=True)
+    case('small capitals, small letters only', run('hxg', early='<w:smallCaps/>'), twice=True)
+    pic = k.add_picture(40, 40, (91, 155, 213))
+    drawing = picture(pic, 1, 5, 5).removeprefix('<w:r>').removesuffix('</w:r>')
+    case('picture of 5 in Verdana 24', run(drawing, 'Verdana'), twice=True)
+    one = lambda text, **look: [level(0, 'bullet', text, 720, 360, **look)]
+    lists = [one('\uf0b7', font='Symbol'), one('\uf0a7', font='Wingdings'), one('o', font='Courier New'), one('\uf052', font='Wingdings 2'), one('\uf07d', font='Wingdings 3'),
+             one('\uf061', font='Webdings'), one('☐', font='MS Gothic'), one('\u2022', font='Arial'), [level(0, 'decimal', '%1.', 720, 360)]]
+    c.save(path, lists=lists)
+
+
+def kinds_more(path):
+    """What `kinds` left open: blanks beside smaller text, small capitals, digits in marked text, signs a font does not have."""
+    c = Cases()
+    face, run, case = c.face, c.run, c.case
+    small, word, blanks, stop = face('Arial', size=8), run('Hxg', size=8), run('   '), lambda size: run('<w:br/>', size=size)
+    case('text of 8, blanks of 24 behind it', word, blanks, twice=True, mark=small)
+    case('blanks of 24 between words of 8', word, blanks, word, twice=True, mark=small)
+    case('tab of 24 between words of 8', word, run('<w:tab/>'), word, twice=True, mark=small)
+    case('tab of 24 alone, mark of 8', run('<w:tab/>'), twice=True, mark=small)
+    case('hard blank of 24 alone, mark of 8', run('\u00a0'), twice=True, mark=small)
+    case('hard blank of 24 between words of 8', word, run('\u00a0'), word, twice=True, mark=small)
+    case('blanks of 8, mark of 24', run('   ', size=8), twice=True)
+    case('blanks of 24 and a break of 8, then a word of 8', blanks, stop(8), word, twice=True, mark=small)
+    case('word of 8 and a break of 24, then a word of 8', word, stop(24), word, twice=True, mark=small)
+    case('word of 8 and a break of 24, mark of 8', word, stop(24), twice=True, mark=small)
+    up, down = '<w:position w:val="12"/>', '<w:position w:val="-12"/>'
+    case('raised by 6, alone, x1.5', run('Hxg', early=up), twice=True, line=360)
+    case('lowered by 6, alone', run('Hxg', early=down), twice=True)
+    case('raised by 6 and lowered by 6', run('Hxg', early=up), run('Hxg', early=down), twice=True)
+    raised, caps = '<w:vertAlign w:val="superscript"/>', '<w:smallCaps/>'
+    case('superscript alone, x1.5', run('2', late=raised), twice=True, line=360)
+    case('small capitals of 8 9 10 10.5 11 12 13 14 15 16 18 20 22 28',
+         *(run('hxg ', size=size, early=caps) for size in (8, 9, 10, 10.5, 11, 12, 13, 14, 15, 16, 18, 20, 22, 28)), twice=True)
+    case('small capitals, superscript', run('Hxg', early=caps), run('hxg', early=caps, late=raised), twice=True)
+    arabic = lambda text, rtl=True, late='': run(text, 'Arial', 'Traditional Arabic', early='<w:bCs/>', cs_size=32, rtl=rtl, late=late)
+    for name, text in (('digits between Arabic words', 'نص 2026 نص'), ('digits behind an Arabic letter', 'ب2026'), ('digits in front of Arabic', '2026 نص'),
+                       ('signs of numbers', '3,500.75 12/25 50% 1-2 +5 $7 12:30 (9) #1'), ('Arabic digits', '٢٠٢٦ ٣٫٥'), ('Latin letters and digits', 'Hxg 2026')):
+        case(f'{name}, marked', arabic(text), twice=True)
+        case(f'{name}, marked, right to left', arabic(text), bidi=True, mark=face('Arial', 'Traditional Arabic') + '<w:rtl/>')
+        case(f'{name}, not marked', arabic(text, rtl=False))
+    case('digits and Latin letters marked w:cs', arabic('2026 Hxg', rtl=False, late='<w:cs/>'), twice=True)
+    c.out.append(p(r('signs a font does not have, one a line, in Calibri', size=7, font='Courier New'), mark=run_look(size=7, font='Courier New'), page_break_before=True))
+    for sign in '☐☑☒✓✔✗●○■□▪◆➢→⇒☎✉★♥中あ한😀אअ':
+        c.out.append(p(run(f'Hxg {sign}', 'Calibri'), shade=next(c.tint), mark=face('Calibri'), line=240, **FLAT))
+    for sign in '☐✓●ﷺ﷽':
+        c.out.append(p(run(f'نص {sign}', 'Calibri', 'Traditional Arabic', rtl=True), shade=next(c.tint), bidi=True, mark=face('Calibri', 'Traditional Arabic') + '<w:rtl/>', line=240, **FLAT))
+    c.save(path)
+
+
+def unknown(path):
+    """The names exist nowhere; what the font table says of each is all Word can go by."""
+    k = Package(size=11, after=0, line=240, fonts='Arial')
+    table = [
+        # name, panose1, charset, family, pitch, altName
+        ('Nosuch Swiss', '020B0604020202020204', '00', 'swiss', 'variable', None), ('Nosuch Roman', '02020603050405020304', '00', 'roman', 'variable', None),
+        ('Nosuch Modern', '02070309020205020404', '00', 'modern', 'fixed', None), ('Nosuch Script', '03010101010201010101', '00', 'script', 'variable', None),
+        ('Nosuch Decorative', '04020705040A02060702', '00', 'decorative', 'variable', None), ('Nosuch Auto', None, '00', 'auto', 'variable', None),
+        ('Nosuch Swiss Only', None, '00', 'swiss', None, None), ('Nosuch Roman Only', None, '00', 'roman', None, None), ('Nosuch Panose Sans', '020B0604020202020204', None, None, None, None),
+        ('Nosuch Like Verdana', '020B0604030504040204', '00', 'swiss', 'variable', 'Verdana'), ('Nosuch Alt Only', None, None, None, None, 'Georgia'),
+        ('Nosuch Alt List', None, None, None, None, 'Nowhere, Georgia'), ('Nosuch Signs', '05050102010706020507', '02', 'roman', 'variable', None),
+        ('Nosuch Arabic Swiss', '020B0604020202020204', 'B2', 'swiss', 'variable', None), ('Nosuch Arabic Roman', '02020603050405020304', 'B2', 'roman', 'variable', None),
+        ('Nosuch Arabic Auto', '00000000000000000000', 'B2', 'auto', 'variable', None), ('Nosuch Arabic Alt', None, 'B2', 'auto', 'variable', 'Traditional Arabic'),
+    ]
+    entry = lambda name, panose, charset, family, pitch, alt: (
+        f'<w:font w:name="{name}">' + (f'<w:altName w:val="{alt}"/>' if alt else '') + (f'<w:panose1 w:val="{panose}"/>' if panose else '')
+        + (f'<w:charset w:val="{charset}"/>' if charset else '') + (f'<w:family w:val="{family}"/>' if family else '') + (f'<w:pitch w:val="{pitch}"/>' if pitch else '') + '</w:font>')
+    k.parts['word/fontTable.xml'] = f'{HEAD}<w:fonts {NS}>{"".join(entry(*row) for row in table)}</w:fonts>'
+    k.types.append(('/word/fontTable.xml', 'fontTable+xml'))
+    k._relate('fontTable', 'fontTable.xml')
+    out, tint = [], iter(TINTS * 60)
+    for font in [row[0] for row in table] + ['Nosuch Not Listed']:
+        for text, rtl in (('Hxg one', False), ('نص عربي', True), ('bold', None)):
+            face = f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/>{"<w:b/><w:bCs/>" if rtl is None else ""}<w:sz w:val="48"/><w:szCs w:val="48"/>'
+            run = f'<w:r><w:rPr>{face}{"<w:rtl/>" if rtl else ""}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
+            out.append(p(r(font + {True: ' ar', None: ' b'}.get(rtl, ''), size=6, font='Courier New'), mark=run_look(size=6, font='Courier New'), keep_next=True))
+            out.append(p(run, shade=next(tint), mark=face, keep_lines=True))
+    k.save(path, ''.join(out), section(), fonts=dict(minor='Arial', major='Arial'))
+
+
 PROBES = {'lines': lines, 'page-end': page_end, 'justify': justify, 'justify-14': lambda path: justify(path, 14, 0.4), 'kern': kern, 'fonts': fonts,
-          'justify-more': justify_more, 'justify-arabic': justify_arabic, 'page-end-more': page_end_more, 'raised': raised}
+          'justify-more': justify_more, 'justify-arabic': justify_arabic, 'page-end-more': page_end_more, 'raised': raised, 'raised-more': raised_more,
+          'kinds': kinds, 'kinds-more': kinds_more, 'unknown': unknown,
+          'fonts-more': lambda path: fonts(path, FONTS_MORE + FONTS_ARABIC, FONTS_MORE)}
 
 if __name__ == '__main__':
     folder = Path(sys.argv[1])

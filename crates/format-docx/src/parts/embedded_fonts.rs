@@ -47,8 +47,20 @@ pub struct EmbeddedFonts {
     /// The families with a file that is not there or past the bounds, each
     /// once.
     pub left_out: Vec<String>,
-    /// The names of all fonts in the table, as the document spells them.
-    pub listed: Vec<String>,
+    /// All fonts of the table, as the document spells them.
+    pub listed: Vec<ListedFont>,
+}
+
+/// What the table says of a font, embedded or not (issue #1288).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListedFont {
+    pub name: String,
+    /// `<w:altName>`. A list of names is none to Word.
+    pub other_name: Option<String>,
+    /// `<w:charset>`, 0 when it is not said.
+    pub charset: u8,
+    /// `<w:family w:val="roman"/>`.
+    pub roman: bool,
 }
 
 /// One `<w:font>`: its names and the relationship and key of each file.
@@ -56,6 +68,8 @@ pub struct EmbeddedFonts {
 struct Row {
     name: String,
     others: Vec<String>,
+    charset: u8,
+    roman: bool,
     files: Vec<File>,
 }
 
@@ -72,7 +86,16 @@ pub fn embedded_fonts(package: &SourcePackage) -> EmbeddedFonts {
     let table = PartNames::font_table_name(&get);
     let mut out = EmbeddedFonts::default();
     let rows = get(&table).map(font_rows).unwrap_or_default();
-    out.listed = rows.iter().map(|row| row.name.clone()).collect();
+    let listed = rows.iter().map(|row| ListedFont {
+        name: row.name.clone(),
+        other_name: match &*row.others {
+            [one] => Some(one.clone()),
+            _ => None,
+        },
+        charset: row.charset,
+        roman: row.roman,
+    });
+    out.listed = listed.collect();
     if rows.iter().all(|row| row.files.is_empty()) {
         return out;
     }
@@ -149,6 +172,11 @@ fn font_rows(xml: &[u8]) -> Vec<Row> {
                     .filter(|n| !n.is_empty() && n.chars().nth(MAX_NAME_CHARS).is_none());
                 let room = MAX_OTHER_NAMES.saturating_sub(row.others.len());
                 row.others.extend(names.take(room).map(String::from));
+            } else if local.as_ref() == b"charset" {
+                let code = attr(&e, b"val").and_then(|v| u8::from_str_radix(&v, 16).ok());
+                row.charset = code.unwrap_or_default();
+            } else if local.as_ref() == b"family" {
+                row.roman = attr(&e, b"val").as_deref() == Some("roman");
             } else if let Some((bold, italic)) = place(local.as_ref())
                 && !row
                     .files

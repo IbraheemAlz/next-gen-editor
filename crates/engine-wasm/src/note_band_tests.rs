@@ -250,8 +250,9 @@ fn a_band_culled_mid_footnote_continuation_expands_without_demotion() {
 }
 
 /// Issue #1079 — moved with the pages between, which are the note's alone (and
-/// it is twice as long); was `0x49dbcf3bcb3f21f4`.
-const PINNED_LONG_FOOTNOTE: u64 = 0xac33d1aa73b34463;
+/// it is twice as long); was `0x49dbcf3bcb3f21f4`. Issue #1288 — the numbers
+/// of notes stand where Word puts them; was `0xac33d1aa73b34463`.
+const PINNED_LONG_FOOTNOTE: u64 = 0x94b37f1e5feb6e72;
 
 /// Issue #181 (a) — document-end endnotes alone never make a band
 /// provisional: the band simply ends before them, verifies as a prefix
@@ -400,5 +401,6 @@ fn a_float_at_the_page_bottom_clears_the_footnote_band() {
     assert_eq!(fp, PINNED_FLOAT_OVER_BAND, "float-over-band fixture moved");
 }
 
-/// Issue #928 — moved with the separator; was `0x8b179608009b85b1`.
-const PINNED_FLOAT_OVER_BAND: u64 = 0x94a10cf9bc609487;
+/// Issue #928 — moved with the separator; was `0x8b179608009b85b1`. Issue
+/// #1288 — and with the number of the note; was `0x94a10cf9bc609487`.
+const PINNED_FLOAT_OVER_BAND: u64 = 0x3bc438c98111c992;

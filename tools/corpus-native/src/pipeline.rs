@@ -1,8 +1,8 @@
-//! Per-document pipeline (issue #88 Scope §2): `read_docx` -> full layout
-//! (`crates/layout`, via [`crate::nativelayout`]) -> PDF export of every
-//! page (`crates/format-pdf`, the native "render" — Canvas2D is
-//! browser-only) -> `write_docx` -> `read_docx` again, asserting no panic,
-//! sibling byte-identity, `document.xml` stability with no edits, plain-text
+//! Per-document pipeline (issue #88 Scope §2): `read_docx` -> `write_docx` ->
+//! `read_docx` again -> the editor's own layout of the document, its PDF
+//! export of every page (the native "render" — Canvas2D is browser-only)
+//! and the layout of what was written, asserting no panic, sibling
+//! byte-identity, `document.xml` stability with no edits, plain-text
 //! equality, and stable page count. Optionally (`--with-edit`, on by
 //! default) applies one scripted edit and re-checks the round-trip
 //! harness's edit-drift bound (`.claude/rules/docx.md`, issue #251):
@@ -18,14 +18,12 @@
 //! looking for.
 
 use crate::drift;
-use crate::nativelayout;
 use crate::panics::{self, CaughtPanic};
 use format_docx::DocxArchive;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use text_pipeline::FontStack;
 
 /// Text inserted by the optional scripted-edit check. Plain ASCII so its
 /// UTF-8 byte length is trivially its `.len()`.
@@ -668,8 +666,6 @@ pub struct DocResult {
     pub panic_signature: Option<String>,
     pub elapsed_ms: u128,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub layout_ms: Option<u128>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub paragraph_count: Option<u32>,
     /// Issue #556 — the top-level paragraphs (the [`Self::paragraph_count`]
     /// population) that name no style the document defines: the ones
@@ -698,8 +694,8 @@ pub struct DocResult {
     /// formatting (`DocumentTree::default_char_style` is set).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_char_style_formats: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub page_count_before: Option<usize>,
+    /// Pages of the document as it was written and read again;
+    /// [`Self::engine_page_count`] are those before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_count_after: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -760,9 +756,8 @@ pub struct DocResult {
     /// Issue #318 — wall-clock ms of the PRODUCTION layout
     /// (`engine-wasm`'s `Engine::build_pages`: the real table grid +
     /// autofit, header/footer bands, notes, wrap convergence), driven
-    /// through the canvas-less `fuzz-native` surface. Unlike
-    /// [`Self::layout_ms`] (this harness's reduced, table-flattening
-    /// layout) this is what a worker spends before its first paint.
+    /// through the canvas-less `fuzz-native` surface: what a worker spends
+    /// before its first paint.
     /// Absent when the stage was skipped (`--no-engine-layout`) or did
     /// not finish inside `--layout-budget-ms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1044,14 +1039,12 @@ impl DocResult {
             message: None,
             panic_signature: None,
             elapsed_ms: 0,
-            layout_ms: None,
             paragraph_count: None,
             unstyled_paragraphs: None,
             default_paragraph_style: None,
             default_style_formats: None,
             unstyled_runs: None,
             default_char_style_formats: None,
-            page_count_before: None,
             page_count_after: None,
             page_count_stable: None,
             plain_text_equal: None,
@@ -1236,7 +1229,6 @@ fn compare_siblings(a: &DocxArchive, b: &DocxArchive) -> (bool, u64) {
 pub fn run_one(
     path_label: &str,
     bytes: &[u8],
-    fonts: &FontStack,
     with_edit: bool,
     dump_drift: Option<&std::path::Path>,
     engine_opts: EngineLayoutOpts,
@@ -1268,7 +1260,7 @@ pub fn run_one(
             if engine_opts.enabled
                 && let Some(doc) = read_doc.as_ref()
             {
-                engine_layout(&mut rec, doc, engine_opts.budget);
+                engine_layout(&mut rec, doc, None, engine_opts.budget);
             }
             rec.elapsed_ms = overall_start.elapsed().as_millis();
             return rec;
@@ -1370,34 +1362,7 @@ pub fn run_one(
         .filter(|w| matches!(w, format_docx::DocxWarning::MeasureClamped { attr, .. } if attr == "w:tabs"))
         .count();
 
-    /* 2. Full layout (native — `crates/layout`, no browser). */
-    let layout_t0 = Instant::now();
-    let (pages_a, para_texts_a) = stage_infallible!(
-        "layout_1",
-        nativelayout::layout_document(&archive_a.document, fonts)
-    );
-    rec.layout_ms = Some(layout_t0.elapsed().as_millis());
-    rec.page_count_before = Some(pages_a.len());
-
-    /* 3. PDF export of every page (native "render" — `crates/format-pdf`). */
-    let para_texts_refs: Vec<&str> = para_texts_a.iter().map(String::as_str).collect();
-    let mut pdf_bytes: Vec<u8> = Vec::new();
-    /* Issue #121 — images embed from the document's media parts. */
-    stage!(
-        "pdf_export",
-        format_pdf::export_pdf_with_media(
-            &pages_a,
-            fonts,
-            &para_texts_refs,
-            &archive_a.document.media,
-            format_pdf::PdfProfile::Plain,
-            &mut pdf_bytes,
-        )
-    );
-    rec.pdf_bytes_len = Some(pdf_bytes.len());
-    rec.pdf_pages = Some(pages_a.len());
-
-    /* 4. write_docx with NO edits — the "unchanged" resave. */
+    /* 2. write_docx with NO edits — the "unchanged" resave. */
     let resaved_bytes: Vec<u8> = stage!(
         "write_docx_noedit",
         format_docx::write_docx(&archive_a, &archive_a.document)
@@ -1412,7 +1377,7 @@ pub fn run_one(
         dump("resaved", &resaved);
     }
 
-    /* 4b. Issue #110 — strict well-formedness of the saved part, BEFORE
+    /* 2b. Issue #110 — strict well-formedness of the saved part, BEFORE
     our own reader gets a say. A misaligned passthrough splice is
     unparseable XML; it must surface as its own stage, never as a
     downstream "read_docx_2" error or a byte-delta number. */
@@ -1421,15 +1386,15 @@ pub fn run_one(
         format_docx::check_document_xml_well_formed(&resaved_bytes)
     );
 
-    /* 5. read_docx again. */
+    /* 3. read_docx again. */
     let archive_b: DocxArchive = stage!("read_docx_2", format_docx::read_docx(&resaved_bytes));
 
-    /* 6a. Sibling parts byte-identical. */
+    /* 4a. Sibling parts byte-identical. */
     let (sibling_identical, sibling_drift) = compare_siblings(&archive_a, &archive_b);
     rec.sibling_bytes_identical = Some(sibling_identical);
     rec.sibling_drift_bytes = Some(sibling_drift);
 
-    /* 6b. `document.xml` unchanged when nothing was edited. */
+    /* 4b. `document.xml` unchanged when nothing was edited. */
     if let (Ok(doc_xml_orig), Ok(doc_xml_resaved)) =
         (extract_doc_xml(bytes), extract_doc_xml(&resaved_bytes))
     {
@@ -1450,20 +1415,12 @@ pub fn run_one(
         }
     }
 
-    /* 6c. No text loss. */
+    /* 4c. No text loss. */
     let plain_a = archive_a.document.to_plain_text();
     let plain_b = archive_b.document.to_plain_text();
     rec.plain_text_equal = Some(plain_a == plain_b);
 
-    /* 6d. Stable page count across the reopen. */
-    let (pages_b, _para_texts_b) = stage_infallible!(
-        "layout_2",
-        nativelayout::layout_document(&archive_b.document, fonts)
-    );
-    rec.page_count_after = Some(pages_b.len());
-    rec.page_count_stable = Some(pages_b.len() == pages_a.len());
-
-    /* 6e. Issue #134 — the UI save path. The live editor holds only the
+    /* 4d. Issue #134 — the UI save path. The live editor holds only the
     tree; `save_docx` must find the retained source package on it and
     write through `write_docx`, not synthesize a minimal package. */
     let ui_bytes: Vec<u8> = stage!(
@@ -1478,7 +1435,7 @@ pub fn run_one(
     let archive_ui: DocxArchive = stage!("ui_save_reread", format_docx::read_docx(&ui_bytes));
     rec.ui_save_siblings_identical = Some(compare_siblings(&archive_a, &archive_ui).0);
 
-    /* 7. Optional scripted edit + the issue #251 fidelity bound
+    /* 5. Optional scripted edit + the issue #251 fidelity bound
     (`.claude/rules/docx.md`). Mirrors `tools/roundtrip`'s default-mode
     check: edit the FIRST parse, save, compare `document.xml` against the
     ORIGINAL file's bytes. */
@@ -1563,7 +1520,7 @@ pub fn run_one(
         }
     }
 
-    /* 7b. Issue #384 — `--regen-check`: regenerate every clean paragraph
+    /* 5b. Issue #384 — `--regen-check`: regenerate every clean paragraph
     with no edit; `--dump-drift DIR` also writes each mismatching pair. */
     if regen_check {
         let report = stage!(
@@ -1581,11 +1538,12 @@ pub fn run_one(
         rec.regen_check = Some(crate::regen::RegenCheck::of(&report));
     }
 
-    /* 8. Issue #318 — the production layout, timed under the budget.
-    Last, so a document that blows the budget still reports every
-    round-trip column above. */
+    /* 6. Issue #318 — the layout, the PDF and the layout of the resaved
+    document, timed under the budget. Last, so a document that blows the
+    budget still reports every round-trip column above. */
     if engine_opts.enabled {
-        engine_layout(&mut rec, &archive_a.document, engine_opts.budget);
+        let resaved = Some(&archive_b.document);
+        engine_layout(&mut rec, &archive_a.document, resaved, engine_opts.budget);
     }
     rec.elapsed_ms = overall_start.elapsed().as_millis();
     rec
@@ -1597,13 +1555,12 @@ pub fn run_one(
 /// below what the worker's main thread gets, so ask for plenty.
 const ENGINE_LAYOUT_STACK_BYTES: usize = 256 << 20;
 
-/// What the production-layout thread reports back: the cold layout's
-/// probe and, issue #379, the warm repaint's probe + duration.
-type EngineLayoutReport =
-    Result<Result<(engine_wasm::LayoutProbe, WarmRepaint), String>, CaughtPanic>;
+/// What one step of the layout thread left.
+type Step<T> = Result<Result<T, String>, CaughtPanic>;
 
-/// Issue #379 — the warm repaint's probe and how long it took (`Err`
-/// when it failed outright).
+/// The cold layout's probe, how long it took and, issue #379, the warm
+/// repaint's probe and duration (`Err` when it failed outright).
+type FirstLayout = (engine_wasm::LayoutProbe, Duration, WarmRepaint);
 type WarmRepaint = Result<(engine_wasm::LayoutProbe, Duration), String>;
 
 /// Issue #418 — the wall-clock backstop is this many times the (CPU)
@@ -1616,118 +1573,186 @@ const WALL_BUDGET_FACTOR: u32 = 8;
 /// How often the waiter re-reads the CPU clock while the layout runs.
 const CPU_POLL: Duration = Duration::from_millis(25);
 
-/// Issue #318 / #418 - run `engine-wasm`'s production layout over `doc` on
-/// a helper thread and wait for it, bounded by `budget` of CPU time (and
-/// the wall-clock backstop, see [`WALL_BUDGET_FACTOR`]). A layout cannot
-/// be cancelled from outside, so a blown budget marks the record
-/// [`Outcome::Timeout`] (stage `engine_layout`) and leaves the thread
-/// behind - the worker process exits right after printing the record.
-fn engine_layout(rec: &mut DocResult, doc: &engine::DocumentTree, budget: Duration) {
-    let doc = doc.clone();
-    let (tx, rx) = mpsc::channel::<(EngineLayoutReport, Duration)>();
-    /* The worker process runs nothing else concurrently with the layout
-    thread, so the process CPU clock's delta from here is the layout's. */
-    let cpu_base = cputime::process_cpu();
-    let wall_start = Instant::now();
+/// The time one step may take: CPU time (issue #418) with the wall-clock
+/// backstop of [`WALL_BUDGET_FACTOR`]. The worker process runs nothing else
+/// beside the layout thread, so the process CPU clock's delta is the step's.
+struct Budget {
+    limit: Duration,
+    cpu_base: Option<Duration>,
+    wall_start: Instant,
+}
+
+impl Budget {
+    fn start(limit: Duration) -> Self {
+        Self {
+            limit,
+            cpu_base: cputime::process_cpu(),
+            wall_start: Instant::now(),
+        }
+    }
+
+    fn cpu(&self) -> Option<Duration> {
+        Some(cputime::process_cpu()?.saturating_sub(self.cpu_base?))
+    }
+
+    /// Without a CPU clock the budget degrades to the old wall-clock rule.
+    fn is_spent(&self) -> bool {
+        let wall_limit = match self.cpu_base {
+            Some(_) => self.limit.saturating_mul(WALL_BUDGET_FACTOR),
+            None => self.limit,
+        };
+        self.cpu().is_some_and(|c| c > self.limit) || self.wall_start.elapsed() > wall_limit
+    }
+
+    /// What the step `stage` left, else `None` with its failure in `rec`,
+    /// where a failure of an earlier stage outranks it.
+    fn wait<T>(&self, rec: &mut DocResult, stage: &str, rx: &mpsc::Receiver<Step<T>>) -> Option<T> {
+        let received = loop {
+            match rx.recv_timeout(CPU_POLL) {
+                Ok(step) => break Some(step),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                Err(mpsc::RecvTimeoutError::Timeout) if self.is_spent() => break None,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        let first_failure = rec.outcome == Outcome::Ok;
+        match received {
+            Some(Ok(Ok(value))) => return Some(value),
+            _ if !first_failure => {}
+            Some(Ok(Err(e))) => rec.mark_error(stage, &e),
+            Some(Err(p)) => rec.mark_panic(stage, &p),
+            None => {
+                rec.outcome = Outcome::Timeout;
+                rec.stage = Some(stage.into());
+                rec.message = Some(format!(
+                    "{stage} exceeded the {} ms per-document budget (cpu {} ms, wall {} ms)",
+                    self.limit.as_millis(),
+                    self.cpu()
+                        .map_or_else(|| "n/a".to_string(), |v| v.as_millis().to_string()),
+                    self.wall_start.elapsed().as_millis(),
+                ));
+            }
+        }
+        None
+    }
+}
+
+/// `doc` laid out as the editor lays it out: `new_headless` has the shell's
+/// boot config (issue #498, `RenderConfig::shell_default`), and it gets the
+/// editor's boot fonts (issue #476), so its pages ARE the editor's
+/// (`tests/perf/50p.docx` -> 50).
+fn laid_out(doc: engine::DocumentTree) -> Result<engine_wasm::Engine, String> {
+    let mut engine = engine_wasm::Engine::new_headless(doc);
+    crate::fonts::register_editor_fonts(&mut engine)?;
+    engine
+        .ensure_layout_for_fuzzing()
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(engine)
+}
+
+fn first_layout(doc: engine::DocumentTree) -> Result<(engine_wasm::Engine, FirstLayout), String> {
+    let probe = |engine: &engine_wasm::Engine| {
+        engine
+            .layout_probe_for_fuzzing()
+            .ok_or_else(|| "no layout snapshot after layout".to_string())
+    };
+    let t0 = Instant::now();
+    let mut engine = laid_out(doc)?;
+    let took = t0.elapsed();
+    let cold = probe(&engine)?;
+    /* Issue #379 — the same layout again, caches warm. */
+    let t1 = Instant::now();
+    let warm = engine
+        .relayout_warm_for_fuzzing()
+        .map_err(|e| format!("{e:?}"))
+        .and_then(|()| probe(&engine))
+        .map(|p| (p, t1.elapsed()));
+    Ok((engine, (cold, took, warm)))
+}
+
+/// The bytes and the pages of the document's plain PDF.
+fn export_pdf(engine: &mut engine_wasm::Engine) -> Result<(usize, usize), String> {
+    match engine.apply_sync(bridge::Command::ExportPdf {
+        conformance: bridge::PdfConformance::Plain,
+        page_background: None,
+    }) {
+        bridge::Event::PdfExported { bytes, pages, .. } => Ok((bytes.len(), pages as usize)),
+        other => Err(format!("ExportPdf answered {other:?}")),
+    }
+}
+
+/// Issues #318 / #418 / #606 - `engine-wasm`'s production layout over `doc`,
+/// its PDF, and the layout of `resaved` (the same document, written and read
+/// again), on a helper thread. Each step has `budget`. A layout cannot be
+/// cancelled from outside, so a blown budget marks the record
+/// [`Outcome::Timeout`] and leaves the thread behind - the worker process
+/// exits right after printing the record.
+fn engine_layout(
+    rec: &mut DocResult,
+    doc: &engine::DocumentTree,
+    resaved: Option<&engine::DocumentTree>,
+    budget: Duration,
+) {
+    let (doc, resaved) = (doc.clone(), resaved.cloned());
+    let again = resaved.is_some();
+    let (layout_tx, layout_rx) = mpsc::channel::<Step<FirstLayout>>();
+    let (pdf_tx, pdf_rx) = mpsc::channel::<Step<(usize, usize)>>();
+    let (resaved_tx, resaved_rx) = mpsc::channel::<Step<usize>>();
+    let clock = Budget::start(budget);
     let spawned = std::thread::Builder::new()
         .name("engine-layout".into())
         .stack_size(ENGINE_LAYOUT_STACK_BYTES)
         .spawn(move || {
-            let t0 = Instant::now();
-            let cold_took = std::cell::Cell::new(Duration::ZERO);
-            let report = panics::catch(
-                || -> Result<(engine_wasm::LayoutProbe, WarmRepaint), String> {
-                    /* Issue #498 - `new_headless` lays out with the shell's
-                    boot config (`RenderConfig::shell_default`, 24 px / 36 px,
-                    scale 4 / 3), so `engine_page_count` IS the page count the
-                    editor shows (`tests/perf/50p.docx` -> 50). */
-                    let mut engine = engine_wasm::Engine::new_headless(doc);
-                    /* Issue #476 - the editor's boot fonts, not the lone
-                    Liberation Sans `new_headless` holds. */
-                    crate::fonts::register_editor_fonts(&mut engine)?;
-                    let probe = |engine: &engine_wasm::Engine| {
-                        engine
-                            .layout_probe_for_fuzzing()
-                            .ok_or_else(|| "no layout snapshot after layout".to_string())
-                    };
+            let mut engine = match panics::catch(|| first_layout(doc)) {
+                Ok(Ok((engine, report))) => {
+                    let _ = layout_tx.send(Ok(Ok(report)));
                     engine
-                        .ensure_layout_for_fuzzing()
-                        .map_err(|e| format!("{e:?}"))?;
-                    cold_took.set(t0.elapsed());
-                    let cold = probe(&engine)?;
-                    /* Issue #379 — the same layout again, caches warm. */
-                    let t1 = Instant::now();
-                    let warm = engine
-                        .relayout_warm_for_fuzzing()
-                        .map_err(|e| format!("{e:?}"))
-                        .and_then(|()| probe(&engine))
-                        .map(|p| (p, t1.elapsed()));
-                    Ok((cold, warm))
-                },
-            );
-            let _ = tx.send((report, cold_took.get()));
+                }
+                Ok(Err(e)) => return drop(layout_tx.send(Ok(Err(e)))),
+                Err(p) => return drop(layout_tx.send(Err(p))),
+            };
+            let _ = pdf_tx.send(panics::catch(|| export_pdf(&mut engine)));
+            if let Some(doc) = resaved {
+                let _ = resaved_tx.send(panics::catch(|| {
+                    laid_out(doc).map(|engine| engine.layout_page_count_for_fuzzing())
+                }));
+            }
         });
     if let Err(e) = spawned {
         rec.mark_error("engine_layout", &format!("spawn failed: {e}"));
         return;
     }
-    let cpu_used = || match (cpu_base, cputime::process_cpu()) {
-        (Some(base), Some(now)) => Some(now.saturating_sub(base)),
-        _ => None,
+    let first = clock.wait(rec, "engine_layout", &layout_rx);
+    rec.engine_layout_cpu_ms = clock.cpu().map(|c| c.as_millis());
+    rec.engine_layout_wall_ms = Some(clock.wall_start.elapsed().as_millis());
+    let Some((probe, took, warm)) = first else {
+        return;
     };
-    /* Without a CPU clock the budget degrades to the old wall-clock rule. */
-    let wall_cap = if cpu_base.is_some() {
-        budget.saturating_mul(WALL_BUDGET_FACTOR)
-    } else {
-        budget
-    };
-    /* A failure an earlier stage recorded outranks anything found here. */
-    let first_failure = rec.outcome == Outcome::Ok;
-    let received = loop {
-        match rx.recv_timeout(CPU_POLL) {
-            Ok(msg) => break Some(msg),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let over_cpu = cpu_used().is_some_and(|c| c > budget);
-                if over_cpu || wall_start.elapsed() > wall_cap {
-                    break None;
-                }
-            }
+    rec.engine_layout_ms = Some(took.as_millis());
+    match warm {
+        Ok((warm, warm_took)) => {
+            rec.engine_repaint_ms = Some(warm_took.as_millis());
+            rec.engine_repaint_consistent = Some(warm == probe);
         }
-    };
-    let cpu_ms = cpu_used().map(|c| c.as_millis());
-    let wall_ms = wall_start.elapsed().as_millis();
-    rec.engine_layout_cpu_ms = cpu_ms;
-    rec.engine_layout_wall_ms = Some(wall_ms);
-    match received {
-        Some((Ok(Ok((probe, warm))), took)) => {
-            rec.engine_layout_ms = Some(took.as_millis());
-            match warm {
-                Ok((warm, warm_took)) => {
-                    rec.engine_repaint_ms = Some(warm_took.as_millis());
-                    rec.engine_repaint_consistent = Some(warm == probe);
-                }
-                Err(_) => rec.engine_repaint_consistent = Some(false),
-            }
-            rec.engine_page_count = Some(probe.page_count);
-            rec.engine_fingerprint = Some(format!("{:#018x}", probe.fingerprint));
-            rec.engine_degradations = probe.degradations;
-        }
-        Some((Ok(Err(e)), _)) if first_failure => rec.mark_error("engine_layout", &e),
-        Some((Err(p), _)) if first_failure => rec.mark_panic("engine_layout", &p),
-        Some(_) => {}
-        None if first_failure => {
-            rec.outcome = Outcome::Timeout;
-            rec.stage = Some("engine_layout".into());
-            rec.message = Some(format!(
-                "production layout exceeded the {} ms per-document budget \
-                 (cpu {} ms, wall {wall_ms} ms)",
-                budget.as_millis(),
-                cpu_ms.map_or_else(|| "n/a".to_string(), |v| v.to_string()),
-            ));
-        }
-        None => {}
+        Err(_) => rec.engine_repaint_consistent = Some(false),
     }
+    rec.engine_page_count = Some(probe.page_count);
+    rec.engine_fingerprint = Some(format!("{:#018x}", probe.fingerprint));
+    rec.engine_degradations = probe.degradations;
+
+    let clock = Budget::start(budget);
+    let Some((bytes, pages)) = clock.wait(rec, "pdf_export", &pdf_rx) else {
+        return;
+    };
+    rec.pdf_bytes_len = Some(bytes);
+    rec.pdf_pages = Some(pages);
+    if !again {
+        return;
+    }
+    let clock = Budget::start(budget);
+    let after = clock.wait(rec, "engine_layout_resaved", &resaved_rx);
+    rec.page_count_after = after;
+    rec.page_count_stable = after.map(|pages| pages == probe.page_count);
 }
 
 /// Issue #418 - process CPU time, the load-independent half of the layout
@@ -1796,6 +1821,10 @@ pub(crate) fn drift_dump_stem(path_label: &str) -> String {
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
+
+#[cfg(test)]
+#[path = "layout_tests.rs"]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {

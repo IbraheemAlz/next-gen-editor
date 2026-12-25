@@ -124,13 +124,14 @@ fn a_table_without_end_is_read_so_far() {
         .collect();
     let read = embedded_fonts(&package(&rows, "", &[]));
     assert_eq!(read.listed.len(), MAX_LISTED_FONTS);
-    assert_eq!(read.left_out, read.listed, "each is told of, once");
+    let names: Vec<_> = read.listed.into_iter().map(|font| font.name).collect();
+    assert_eq!(read.left_out, names, "each is told of, once");
 }
 
 #[test]
 fn a_document_without_fonts_and_a_damaged_table_bring_none() {
     let none = |listed: &[&str]| EmbeddedFonts {
-        listed: listed.iter().map(|name| name.to_string()).collect(),
+        listed: listed.iter().map(|name| listed_font(name)).collect(),
         ..EmbeddedFonts::default()
     };
     assert_eq!(embedded_fonts(&SourcePackage::default()), none(&[]));
@@ -141,6 +142,31 @@ fn a_document_without_fonts_and_a_damaged_table_bring_none() {
         .to_vec()
         .into();
     assert_eq!(embedded_fonts(&broken), none(&["A"]));
+}
+
+fn listed_font(name: &str) -> ListedFont {
+    ListedFont {
+        name: name.to_string(),
+        ..ListedFont::default()
+    }
+}
+
+/// Issue #1288 — what a row says of its font decides what stands in for it: a
+/// list of other names is none to Word, and a value nobody can read is not
+/// said.
+#[test]
+fn a_row_says_what_may_stand_in_for_its_font() {
+    let rows = r#"<w:font w:name="A"><w:altName w:val=" Arial "/><w:charset w:val="B2"/><w:family w:val="roman"/></w:font>
+        <w:font w:name="B"><w:altName w:val="Arial, Georgia"/><w:charset w:val="nonsense"/><w:family w:val="swiss"/></w:font>
+        <w:font w:name="C"/>"#;
+    let read = embedded_fonts(&package(rows, "", &[]));
+    let a = ListedFont {
+        other_name: Some("Arial".into()),
+        charset: 0xB2,
+        roman: true,
+        ..listed_font("A")
+    };
+    assert_eq!(read.listed, [a, listed_font("B"), listed_font("C")]);
 }
 
 #[test]
