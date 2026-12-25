@@ -649,6 +649,12 @@ export const ARABIC: Words = {
         few: '{selected} من {n} كلمات',
         other: '{selected} من {n} كلمة',
     },
+    '{n} words selected': {
+        one: 'كلمة واحدة محددة',
+        two: 'كلمتان محددتان',
+        few: '{n} كلمات محددة',
+        other: '{n} كلمة محددة',
+    },
     '{n} words': {
         one: 'كلمة واحدة',
         two: 'كلمتان',

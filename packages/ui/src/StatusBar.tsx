@@ -9,8 +9,9 @@
  *   - "Section 2 of 3", in a document that has more than one.
  *   - Issue #788 — the words: `104 words`, and while text is selected
  *     `3 of 104 words` (Word for the web), the first number from
- *     `state.selectionWords()`. Characters and paragraphs: Review > Word
- *     Count.
+ *     `state.selectionWords()`. In a header, a footer or a text box, whose
+ *     words the total leaves out, `3 words selected` (issue #1487).
+ *     Characters and paragraphs: Review > Word Count.
  *   - "Working…" while somebody has waited more than a second for the engine:
  *     the margins of a long book, Replace All, a PDF.
  *   - Issue #345 — the document's enforced editing restriction
@@ -71,17 +72,25 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
     onCleanup(() => counts.stop());
 
     /* Issue #788 — a selection made right after typing must not be compared
-       with the total from before it ("5 of 3 words"). */
+       with the total from before it ("5 of 3 words"): it is counted at once,
+       and until the answer is there the bar names no total. */
     const selecting = createMemo(() => state.selectionWords() !== undefined);
     createEffect(on(selecting, (yes) => void (yes && counts.now()), { defer: true }));
-    /** `104 words`, or `3 of 104 words` while words are selected. */
+    /** Whether the total has the words of the text being edited: the body and
+     *  its notes. */
+    const inTotal = (): boolean => {
+        const area = state.editingStory()?.area;
+        return area === undefined || area === 'Footnote' || area === 'Endnote';
+    };
+    /** `104 words`; `3 of 104 words` while words are selected, `3 words
+     *  selected` where the total does not contain them. */
     const words = (): string => {
         const total = state.stats()?.word_count;
         const selected = state.selectionWords();
-        const said = { n: total ?? '–', selected: selected ?? 0 };
-        return selected
-            ? tn(total ?? 0, '{selected} of 1 word', '{selected} of {n} words', said)
-            : tn(total ?? 0, '1 word', '{n} words', said);
+        if (!selected) return tn(total ?? 0, '1 word', '{n} words', { n: total ?? '–' });
+        return inTotal() && total !== undefined && selected <= total
+            ? tn(total, '{selected} of 1 word', '{selected} of {n} words', { selected })
+            : tn(selected, '1 word selected', '{n} words selected');
     };
 
     return (
