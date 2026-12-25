@@ -47,6 +47,13 @@ paths:
   another list (Word for the web writes ONE list; measured with a bare caret, a selection is the menu's rule). It still
   makes or joins a list (#689) on the first level, with text among the paragraphs, on the levels of styles, and behind an
   item of another list of that kind. The key and `ToggleList` both ask `Engine::list_button_below`.
+- **In an Arabic line the Numbering button begins with `١.`, with `أ.` below it (the owner's choice, 2026-12-25; Word for
+  the web writes `1.` there).** `DocumentTree::button_marker` is what the button puts in front of its paragraphs, and the
+  first with text decides: it runs from the right, and neither its letters nor its language are another's (Hebrew,
+  Persian: `counts_in_arabic`). A list just made goes with its line: the first Arabic letter on an empty page turns the
+  line (#731) and in the same step its number (`with_button_lists_turned`, behind `try_change_settings`, the one place
+  where a line turns), as long as all its items turned and its levels are still the button's. A format somebody chose
+  stays, and so does the list an item joins.
 - **The number of a heading is its style's (#1224, `engine/src/heading_numbers.rs`):** the level names the style
   (`LvlDef::style`, `<w:pStyle>`), the style the level (`<w:numPr>`), the heading nothing, so the next one has its number.
   A level key on such an item changes its STYLE (`style_of_level`, never `bind_list`), a format for the whole list goes

@@ -391,6 +391,8 @@ mod list_format;
 pub use list_format::{
     ARABIC_DIGITS, ListFormat, ListMarker, ListMarkerInUse, ListReach, ListScheme,
 };
+#[cfg(test)]
+mod arabic_list_tests;
 /// Issue #1224 — headings that number themselves.
 mod heading_numbers;
 /// Issue #1478 — a list button below the first level of a list.
@@ -11771,7 +11773,8 @@ impl DocumentTree {
     /// with none of those the range starts a NEW list
     /// ([`numbering::NumberingDefinitions::start_new_list`]: a fresh
     /// `<w:num>` over the stock abstract definition), so it counts from 1
-    /// instead of continuing whichever numbered list the document had.
+    /// instead of continuing whichever numbered list the document had. In
+    /// Arabic text it counts in its digits ([`Self::button_marker`]).
     pub fn toggle_list_on_range(
         &self,
         start: LogicalPos,
@@ -11814,7 +11817,10 @@ impl DocumentTree {
         let num_id = join
             .filter(|n| is_kind(*n))
             .or_else(|| self.list_to_join(&paths, is_kind))
-            .unwrap_or_else(|| Arc::make_mut(&mut next_numbering).start_new_list(kind));
+            .unwrap_or_else(|| {
+                let levels = self.button_marker(&paths, kind).levels();
+                Arc::make_mut(&mut next_numbering).start_list_of(levels)
+            });
         (
             self.bound_to_list(&paths, num_id, next_numbering),
             Some(num_id),

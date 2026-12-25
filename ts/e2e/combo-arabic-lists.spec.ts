@@ -48,11 +48,11 @@ async function typeList(page: Page): Promise<void> {
     await type(page, 'خارجها');
 }
 const LIST = [
-    ['1.', 'الأول'],
-    ['a.', 'فرع'],
-    ['i.', 'أعمق'],
-    ['b.', 'فرع ثان'],
-    ['2.', 'الثاني 2026'],
+    ['١.', 'الأول'],
+    ['أ.', 'فرع'],
+    ['١)', 'أعمق'],
+    ['ب.', 'فرع ثان'],
+    ['٢.', 'الثاني 2026'],
     [null, 'خارجها'],
 ];
 
@@ -82,6 +82,41 @@ test('a numbered list of three levels, on the page and in a cell: from the right
     await sameAfterReopening(page);
 });
 
+/* The owner's choice (2026-12-25); Word for the web begins with `1.` there too. */
+test('the numbering button on an empty page: the first Arabic letter turns the number with the line', async ({
+    page,
+}) => {
+    const shown = async (): Promise<unknown[]> =>
+        (await shownMarkers(page)).map(({ marker, text }) => [marker, text]);
+    await blank(page);
+    await press(page, 'Home', 'Numbered list');
+    expect(await shown()).toEqual([['1.', '']]);
+    await oneStep(page, () => type(page, 'أ'));
+    expect(await shown()).toEqual([['١.', 'أ']]);
+    await type(page, 'ولا\nثانيا\n');
+    await keys(page, 'Tab');
+    await type(page, 'فرع');
+    const list = [
+        ['١.', 'أولا'],
+        ['٢.', 'ثانيا'],
+        ['أ.', 'فرع'],
+    ];
+    expect(await shown()).toEqual(list);
+    await sameAfterReopening(page);
+    expect(await shown()).toEqual(list);
+    /* The other numbers stay in the menu beside the button. */
+    await keys(page, 'Control+Home');
+    await press(page, 'Home', 'Numbering options');
+    await oneStep(page, async () => {
+        await page.getByRole('menuitemradio', { name: '1. 2. 3.', exact: true }).first().click();
+        await settle(page);
+    });
+    expect((await shown()).slice(0, 2)).toEqual([
+        ['1.', 'أولا'],
+        ['2.', 'ثانيا'],
+    ]);
+});
+
 test('restart, continue, and an item cut and pasted elsewhere: the numbers follow', async ({
     page,
     context,
@@ -100,19 +135,19 @@ test('restart, continue, and an item cut and pasted elsewhere: the numbers follo
     };
     await keys(page, 'ArrowUp');
     await oneStep(page, () => entry('Restart at 1'));
-    expect(await markers()).toEqual(['1.', '2.', '1.', '2.']);
+    expect(await markers()).toEqual(['١.', '٢.', '١.', '٢.']);
     await oneStep(page, () => entry('Continue numbering'));
-    expect(await markers()).toEqual(['1.', '2.', '3.', '4.']);
-    expect((await savedMarkers(page)).map((l) => l.marker)).toEqual(['1.', '2.', '3.', '4.']);
+    expect(await markers()).toEqual(['١.', '٢.', '٣.', '٤.']);
+    expect((await savedMarkers(page)).map((l) => l.marker)).toEqual(['١.', '٢.', '٣.', '٤.']);
 
     /* The second item with its mark, to the end of the list. */
     await keys(page, 'Control+Home', 'ArrowDown', 'Shift+ArrowDown', 'Control+x');
     expect(await spoken(page)).toEqual(['rtl: أ', 'rtl: ج', 'rtl: د']);
-    expect(await markers()).toEqual(['1.', '2.', '3.']);
+    expect(await markers()).toEqual(['١.', '٢.', '٣.']);
     await keys(page, 'Control+End', 'Enter', 'Control+v');
     await expect.poll(() => spoken(page)).toContain('rtl: ب');
     expect((await shownMarkers(page)).slice(0, 4)).toEqual(
-        ['أ', 'ج', 'د', 'ب'].map((text, i) => ({ text, marker: `${i + 1}.` })),
+        ['أ', 'ج', 'د', 'ب'].map((text, i) => ({ text, marker: `${'١٢٣٤'[i]}.` })),
     );
 });
 

@@ -29,7 +29,8 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use crate::{
-    Field, Lang, Paragraph, SpanStyle, StyleCascade, TextDirection, ThemeFontLang, TypedField,
+    BlockPath, Field, Lang, Paragraph, SpanStyle, StyleCascade, TextDirection, ThemeFontLang,
+    TypedField, visit_rendered_paragraphs,
 };
 
 /// The language of a DATE / TIME field's names (see the module docs).
@@ -493,12 +494,13 @@ impl StyleCascade<'_> {
 
     /// Issue #889 — the language of a number written in words in front of
     /// the list item `p`: its paragraph mark's, read as
-    /// [`Self::field_language`] reads a result without letters.
-    pub fn marker_language(
+    /// [`Self::field_language`] reads a result with these `letters`.
+    fn marker_language(
         &self,
         run_defaults: &SpanStyle,
         theme_lang: Option<&ThemeFontLang>,
         p: &Paragraph,
+        letters: Option<Script>,
     ) -> DateLanguage {
         let cascade = self.in_table_cell(None);
         let style_id = p.style_id.as_deref();
@@ -507,7 +509,7 @@ impl StyleCascade<'_> {
         let direction = p.props.direction.or_else(|| cascade.direction(style_id));
         let complex = mark.forces_complex_script() || direction == Some(TextDirection::Rtl);
         let lang = mark.lang.unwrap_or_default();
-        spoken(*lang, theme_lang, complex, None)
+        spoken(*lang, theme_lang, complex, letters)
     }
 }
 
@@ -556,9 +558,42 @@ impl crate::DocumentTree {
     /// Issue #889 — [`StyleCascade::marker_language`] of an item of this
     /// document.
     pub fn marker_language(&self, p: &Paragraph) -> DateLanguage {
+        self.marker_language_with(p, None)
+    }
+
+    fn marker_language_with(&self, p: &Paragraph, letters: Option<Script>) -> DateLanguage {
         let theme = self.theme.as_deref().map(|t| &t.font_lang);
         self.style_cascade()
-            .marker_language(&self.style_run_defaults, theme, p)
+            .marker_language(&self.style_run_defaults, theme, p, letters)
+    }
+
+    /// Do the numbers of a list that begins with the paragraph at `path` belong
+    /// to Arabic text? It runs from the right, and neither its letters nor its
+    /// language are another's: Hebrew counts `1.`, Persian has digits of its
+    /// own. Without a letter it goes on as the text in front of it.
+    pub(crate) fn counts_in_arabic(&self, path: &BlockPath) -> bool {
+        let Some(p) = self.paragraph_at_path(path) else {
+            return false;
+        };
+        let of_its_style = || self.style_cascade().direction(p.style_id.as_deref());
+        if p.props.direction.or_else(of_its_style) != Some(TextDirection::Rtl) {
+            return false;
+        }
+        let from_the_right = |p: &Paragraph| {
+            let mut letters = p.text.chars().filter_map(letter_script);
+            letters.find(|s| matches!(s, Script::Arabic | Script::Hebrew))
+        };
+        let letters = from_the_right(p).or_else(|| {
+            let (mut last, mut there) = (None, false);
+            visit_rendered_paragraphs(self.blocks.iter(), &mut Vec::new(), 0, &mut |at, p| {
+                there |= at == path.steps.as_slice();
+                if !there {
+                    last = from_the_right(p).or(last);
+                }
+            });
+            last
+        });
+        self.marker_language_with(p, letters).tag() == "ar"
     }
 
     /// Issue #889 — the language of the document's text: what a paragraph

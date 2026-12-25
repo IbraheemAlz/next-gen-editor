@@ -266,11 +266,11 @@ test('the list in Arabic (#1271)', async ({ page }) => {
         .toEqual([
             'ضبط',
             'توزيع',
-            'ضبط بكشيدة قصيرة',
-            'ضبط بكشيدة متوسطة',
-            'ضبط بكشيدة طويلة',
+            'ضبط منخفض',
+            'ضبط متوسط',
+            'ضبط مرتفع',
         ]);
-    await list.selectOption('ضبط بكشيدة طويلة');
+    await list.selectOption('ضبط مرتفع');
     await dialog.getByRole('button', { name: ar('OK'), exact: true }).click();
     await expect(dialog).toHaveCount(0);
     expect(saved(await xmlOf(page))).toEqual(['highKashida']);

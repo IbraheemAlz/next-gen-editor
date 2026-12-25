@@ -29,6 +29,7 @@ use crate::numbering::{
     ListSynthesisKind, LvlAlign, LvlDef, MAX_LEVEL, NumFmt, NumberingDefinitions, marker_in_font,
     stock_levels_for,
 };
+use crate::text_input::holds_no_text;
 use crate::{
     BlockPath, DateLanguage, DocumentTree, Indent, ListItem, Paragraph, PathStep, SpanStyle,
 };
@@ -211,10 +212,14 @@ impl ListMarker {
         }
     }
 
-    /// What the list button of `kind` puts in front of an item: `•`, `1.`
-    pub fn of_button(kind: ListSynthesisKind) -> Self {
+    /// What the list button of `kind` puts in front of an item: `•`, `1.`, and
+    /// in front of `arabic` text `١.`
+    pub fn of_button(kind: ListSynthesisKind, arabic: bool) -> Self {
         match kind {
             ListSynthesisKind::Bullet => Self::Bullet { text: "•".into() },
+            ListSynthesisKind::Number if arabic => {
+                Self::number(NumFmt::Custom(ARABIC_DIGITS.to_owned()), ".")
+            }
             ListSynthesisKind::Number => Self::number(NumFmt::Decimal, "."),
         }
     }
@@ -236,11 +241,16 @@ impl ListMarker {
 
     /// The levels of a new list whose items show this marker, in the places
     /// the list button gives them, with its markers on the deeper ones or
-    /// those of Arabic text.
-    fn levels(&self) -> Vec<LvlDef> {
+    /// those of Arabic text: the button's list goes `١.` `أ.` `١)` `أ)`.
+    pub(crate) fn levels(&self) -> Vec<LvlDef> {
         let mut levels = stock_levels_for(self.kind());
         if self.is_arabic() {
-            for (level, own) in levels.iter_mut().zip(ListScheme::Arabic.levels()) {
+            let mut scheme = ListScheme::Arabic.levels();
+            if *self == Self::of_button(ListSynthesisKind::Number, true) {
+                /* Its fifth and sixth, `١.` and `أ.`, in front. */
+                scheme[..6].rotate_right(2);
+            }
+            for (level, own) in levels.iter_mut().zip(scheme) {
                 if let Some(marker) = Self::of(&own) {
                     *level = marker.on(level);
                 }
@@ -388,7 +398,8 @@ impl ListFormat {
     /// What changes in a list that shows `level` and has items on the levels
     /// `used` chosen: a marker is the one of the outermost of them, and a
     /// deeper one that is of the other kind gets the list button's of this
-    /// kind. A level that shows it already is left alone.
+    /// kind, or that of Arabic text. A level that shows it already is left
+    /// alone.
     fn changes<'a>(
         &self,
         used: &BTreeSet<u8>,
@@ -396,7 +407,7 @@ impl ListFormat {
     ) -> Vec<LvlDef> {
         match self {
             Self::Marker(marker) => {
-                let stock = stock_levels_for(marker.kind());
+                let stock = marker.levels();
                 let changed = used.iter().filter_map(|&ilvl| {
                     let shown = level(ilvl)?;
                     if Some(&ilvl) == used.first() {
@@ -484,6 +495,42 @@ impl NumberingDefinitions {
         }
         Some(self.add_num(num.abstract_num_id, num.overrides))
     }
+
+    /// A fresh list like `num_id`, with the levels the Numbering button makes for
+    /// `arabic` text, or for any other: what its numbers begin with and where
+    /// they stand is the same. `None` where the levels are not still those it
+    /// made for the other of the two.
+    fn button_list_for(&mut self, num_id: u32, arabic: bool) -> Option<u32> {
+        let num = self.num_instances.get(&num_id)?;
+        let had = &self.abstract_nums.get(&num.abstract_num_id)?.levels;
+        let of_button = |arabic| ListMarker::of_button(ListSynthesisKind::Number, arabic).levels();
+        let (was, now) = (of_button(!arabic), of_button(arabic));
+        let untouched = |(had, was): (&LvlDef, &LvlDef)| {
+            let (start, indent) = (was.start, was.indent);
+            *was == LvlDef {
+                start,
+                indent,
+                ..had.clone()
+            }
+        };
+        if num.overrides.iter().any(|own| own.lvl.is_some())
+            || had.len() != was.len()
+            || !had.iter().zip(&was).all(untouched)
+        {
+            return None;
+        }
+        let moved = |((had, was), mut now): ((&LvlDef, &LvlDef), LvlDef)| {
+            let by = had.indent.start_twips - was.indent.start_twips;
+            now.indent.set_start(now.indent.start_twips + by);
+            now.start = had.start;
+            now
+        };
+        let levels = had.iter().zip(&was).zip(now).map(moved).collect();
+        let starts = num.overrides.clone();
+        let fresh = self.start_own_list(levels);
+        self.num_instances.get_mut(&fresh)?.overrides = starts;
+        Some(fresh)
+    }
 }
 
 impl DocumentTree {
@@ -570,8 +617,53 @@ impl DocumentTree {
         changed.map(Self::with_list_markers_refreshed)
     }
 
+    /// What the list button of `kind` puts in front of the paragraphs `paths`.
+    /// The first of them with text says whether it is Arabic. The owner's choice
+    /// (2026-12-25): Word for the web begins every list with `1.`
+    pub fn button_marker(&self, paths: &[BlockPath], kind: ListSynthesisKind) -> ListMarker {
+        let has_text = |path: &&BlockPath| {
+            let p = self.paragraph_at_path(path);
+            p.is_some_and(|p| !holds_no_text(&p.text))
+        };
+        let first = paths.iter().find(has_text).or(paths.first());
+        let arabic = first.is_some_and(|path| self.counts_in_arabic(path));
+        ListMarker::of_button(kind, arabic)
+    }
+
+    /// The paragraphs `turned` read the other way now: a list all of whose items
+    /// are among them, still as the Numbering button made it, gets the numbers
+    /// the button gives it now. So a list begun on an empty line is Arabic with
+    /// the first letter typed (issue #731), not only from the next line on.
+    pub(crate) fn with_button_lists_turned(self, turned: &[BlockPath]) -> Self {
+        let mut lists: BTreeMap<u32, Vec<BlockPath>> = BTreeMap::new();
+        for path in turned {
+            if let Some(item) = self.shown_item(path) {
+                lists.entry(item.num_id).or_default().push(path.clone());
+            }
+        }
+        let mut beside = None;
+        lists.into_iter().fold(self, |doc, (num_id, items)| {
+            let arabic = doc
+                .button_marker(&items, ListSynthesisKind::Number)
+                .is_arabic();
+            let mut numbering = doc.numbering.clone();
+            let Some(fresh) = Arc::make_mut(&mut numbering).button_list_for(num_id, arabic) else {
+                return doc;
+            };
+            let beside = beside.get_or_insert_with(|| doc.lists_with_items_beside(turned));
+            let mut beside = beside.iter();
+            if beside.any(|other| doc.numbering.count_together(*other, num_id)) {
+                return doc;
+            }
+            match doc.with_list_rebound(num_id, fresh) {
+                Some(next) => Self { numbering, ..next },
+                None => doc,
+            }
+        })
+    }
+
     /// Issue #1478 — whether the list button of `kind` changes the list the
-    /// paragraphs `paths` are in ([`ListMarker::of_button`], chosen as from the
+    /// paragraphs `paths` are in ([`Self::button_marker`], chosen as from the
     /// menu beside the button) instead of making one of them: where all of them
     /// stand below the first level. One level out is then the item in front of
     /// them again. Not where the levels are those of styles: one heading that

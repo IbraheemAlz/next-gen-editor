@@ -168,7 +168,7 @@ impl Engine {
                 ListSynthesisKind::Number => bridge::ListKind::Number,
             },
         };
-        let format = ListFormat::Marker(ListMarker::of_button(kind));
+        let format = ListFormat::Marker(doc.button_marker(&paths, kind));
         Some(self.give_list_format(&cmd, &doc, span, &format))
     }
 

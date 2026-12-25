@@ -39135,6 +39135,8 @@ mod list_edit_tests;
 #[cfg(test)]
 mod list_format_tests;
 
+#[cfg(test)]
+mod arabic_list_tests;
 /// Issue #1452 — a file that ends with a table.
 #[cfg(test)]
 mod behind_table_tests;

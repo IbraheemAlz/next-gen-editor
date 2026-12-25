@@ -35,7 +35,7 @@ fn pressed(
         false => ListReach::Items,
     };
     let paths: Vec<BlockPath> = range.map(BlockPath::top).collect();
-    let format = ListFormat::Marker(ListMarker::of_button(kind));
+    let format = ListFormat::Marker(d.button_marker(&paths, kind));
     let changes = d.list_button_changes_list(&paths, kind);
     changes.then(|| {
         d.try_set_list_format(&paths, &format, reach)

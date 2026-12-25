@@ -20,7 +20,7 @@ const press = async (page: Page, name: string): Promise<void> => {
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
-test('steps under a point: Shift+Tab gives the bullet of the point above, and the next steps begin at 1', async ({
+test('steps under a point: Shift+Tab gives the bullet of the point above, and the next steps begin at ١', async ({
     page,
 }) => {
     const shown = async (): Promise<unknown[]> =>
@@ -40,19 +40,19 @@ test('steps under a point: Shift+Tab gives the bullet of the point above, and th
     await type(page, 'ثانيا');
     const point = [
         ['•', 'أولا'],
-        ['1.', 'أ'],
-        ['2.', 'ب'],
+        ['١.', 'أ'],
+        ['٢.', 'ب'],
         ['•', 'ثانيا'],
     ];
     expect(await shown()).toEqual(point);
     await keys(page, 'Enter', 'Tab');
     await type(page, 'ج');
-    expect(await shown()).toEqual([...point, ['1.', 'ج']]);
+    expect(await shown()).toEqual([...point, ['١.', 'ج']]);
     /* What another program reads in the file. */
     expect((await savedMarkers(page)).map(({ marker, text }) => [marker, text])).toEqual([
         ...point,
-        ['1.', 'ج'],
+        ['١.', 'ج'],
     ]);
     await sameAfterReopening(page);
-    expect(await shown()).toEqual([...point, ['1.', 'ج']]);
+    expect(await shown()).toEqual([...point, ['١.', 'ج']]);
 });

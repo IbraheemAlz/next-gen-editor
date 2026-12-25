@@ -323,7 +323,7 @@ impl DocumentTree {
         let mut places = CellCascades::of(self);
         let mut blocks = self.blocks.clone();
         let assumed = self.look_is_assumed();
-        let mut turned = false;
+        let mut turned = Vec::new();
         let changed = mutate_format_in_top(&mut blocks, &paths, |i, para| {
             let here = places.at(&paths[i]);
             let shown = self.settings_of(here, para);
@@ -342,18 +342,23 @@ impl DocumentTree {
                 own.direction = Some(direction);
             }
             if own != para.direct_overrides {
-                turned |= own.direction != para.direct_overrides.direction;
+                if own.direction != para.direct_overrides.direction {
+                    turned.push(paths[i].clone());
+                }
                 para.direct_overrides = own;
                 cascade.recompute(para, &self.style_defaults);
             }
         });
         let doc = changed.then(|| self.with_blocks(blocks))?;
-        /* A list's number in words is in the paragraph's language, which the
-        direction decides (issue #889). */
-        Some(match turned {
-            true => doc.with_list_markers_refreshed(),
-            false => doc,
-        })
+        if turned.is_empty() {
+            return Some(doc);
+        }
+        /* The digits of a list are those of its text, and a number in words is
+        in the paragraph's language, which the direction decides (issue #889). */
+        Some(
+            doc.with_button_lists_turned(&turned)
+                .with_list_markers_refreshed(),
+        )
     }
 
     /// Set the space before / after (points; `None` leaves that gap as it is)

@@ -73,18 +73,18 @@ fn numbered_steps_under_a_point_and_the_next_point() {
     assert_eq!(markers(&e), "• ◦");
     let depth = e.undo.depth();
     press(&mut e, SelectionFormat::NumberedList);
-    assert_eq!(markers(&e), "• 1.");
+    assert_eq!(markers(&e), "• ١.");
     assert_eq!(e.undo.depth(), depth + 1);
     done(apply(&mut e, Command::Undo));
     assert_eq!(markers(&e), "• ◦");
     done(apply(&mut e, Command::Redo));
     keys(&mut e, "a\nb\n");
-    assert_eq!(markers(&e), "• 1. 2. 3.");
+    assert_eq!(markers(&e), "• ١. ٢. ٣.");
     out(&mut e);
     keys(&mut e, SECOND);
-    assert_eq!(markers(&e), "• 1. 2. •");
+    assert_eq!(markers(&e), "• ١. ٢. •");
     keys(&mut e, "\n\tc");
-    assert_eq!(markers(&e), "• 1. 2. • 1.");
+    assert_eq!(markers(&e), "• ١. ٢. • ١.");
 
     let document = part(&mut e, "word/document.xml");
     assert_eq!(lists(&document).len(), 1, "one list: {document}");
@@ -92,11 +92,11 @@ fn numbered_steps_under_a_point_and_the_next_point() {
     let mut second = numbering
         .split("<w:lvl ")
         .filter(|l| l.starts_with("w:ilvl=\"1\""));
-    let decimal = |l: &str| l.contains("<w:numFmt w:val=\"decimal\"/>");
-    let level = second.find(|l| decimal(l)).expect("numbers there");
+    let digits = |l: &str| l.contains("w:format=\"\u{0661}, ");
+    let level = second.find(|l| digits(l)).expect("numbers there");
     assert!(level.contains("<w:lvlText w:val=\"%2.\"/>"), "{level}");
     let again = open(&save(&mut e));
-    assert_eq!(markers(&again), "• 1. 2. • 1.");
+    assert_eq!(markers(&again), "• ١. ٢. • ١.");
 }
 
 #[test]
@@ -123,10 +123,10 @@ fn both_commands_say_what_the_list_shows() {
         kind(toggle(&mut e, ListKind::Number)),
         Some(ListKind::Number)
     );
-    assert_eq!(markers(&e), "• 1. 2.");
+    assert_eq!(markers(&e), "• ١. ٢.");
     /* The key of a button that is lit takes the list away. */
     press(&mut e, SelectionFormat::NumberedList);
-    assert_eq!(markers(&e), "• 1. |");
+    assert_eq!(markers(&e), "• ١. |");
 }
 
 #[test]
