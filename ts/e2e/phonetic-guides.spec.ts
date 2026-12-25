@@ -44,6 +44,9 @@ const BODY =
     `<w:p><w:pPr><w:bidi/></w:pPr>${run('هذا ', true)}${guided('كتاب', 'book', 'center', true)}${run(' جديد', true)}</w:p>` +
     `<w:p>${run('plain')}</w:p>`;
 
+/** How wide the two small texts are in Arial of 12 pt, in pixels. */
+const [XYZ, BOOK] = [24, 36];
+
 const file = (body = BODY): Uint8Array => storedDocx(documentXml(body), STYLES);
 
 async function start(page: Page, body = BODY): Promise<void> {
@@ -53,31 +56,29 @@ async function start(page: Page, body = BODY): Promise<void> {
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('plain');
 }
 
-/** What is painted right above `word` of paragraph `block`: the shapes of the
- *  small letters, from left to right, and the word's own place. */
+/** The small text painted over `word` of paragraph `block`: how wide it is and
+ *  where its middle is, and that of the word. */
 async function above(page: Page, block: number, text: string, word: string) {
     const on = await place(page, block, text, word);
     await keys(page, 'Control+End');
-    /* The small letters are as high as half the word, a point under its height
-       above its line. */
-    const high = on.bottom - on.top;
-    const box = { ...on, top: on.bottom - high * 1.45, bottom: on.bottom - high * 0.93 };
-    return { on, letters: await ink(page, box) };
+    /* The line is as high as the small text reaches: its letters (12 pt, 16
+       pixels) are the first thing in it, the capitals begin 22 below its top. */
+    const letters = await ink(page, { ...on, bottom: on.top + 19 });
+    const [left, right] = [letters[0]?.left ?? 0, letters.at(-1)?.right ?? 0];
+    return { width: right - left, middle: (left + right) / 2, word: (on.left + on.right) / 2 };
 }
 
 test('the small text stands over its word, over an Arabic one too', async ({ page }) => {
     await start(page);
-    for (const [block, text, word, letters] of [
-        [0, LATIN, 'WORD', 3],
-        [1, ARABIC, 'كتاب', 4],
+    for (const [block, text, word, width] of [
+        [0, LATIN, 'WORD', XYZ],
+        [1, ARABIC, 'كتاب', BOOK],
     ] as const) {
-        const { on, letters: small } = await above(page, block, text, word);
-        expect(small.length, `${word}: ${JSON.stringify(small)}`).toBe(letters);
-        const middle = (small[0]!.left + small.at(-1)!.right) / 2;
-        expect(Math.abs(middle - (on.left + on.right) / 2), word).toBeLessThan(2);
+        const small = await above(page, block, text, word);
+        expect(Math.abs(small.width - width), `${word}: ${small.width}`).toBeLessThan(3);
+        expect(Math.abs(small.middle - small.word), word).toBeLessThan(2);
     }
-    const beside = await above(page, 0, LATIN, 'here');
-    expect(beside.letters, 'nothing over the word beside it').toEqual([]);
+    expect((await above(page, 0, LATIN, 'here')).width, 'nothing over the word beside it').toBe(0);
     await sameAfterReopening(page);
     expect(await savedXml(page)).toContain(BODY);
 });
@@ -92,7 +93,18 @@ test('every key takes the word for text, and the small text goes with it', async
     await settle(page);
     await type(page, 's');
     await expect.poll(() => documentText(page)).toContain('see WORDs here');
-    expect((await above(page, 0, 'see WORDs here', 'WORDs')).letters.length).toBe(3);
+    const beside = await above(page, 0, 'see WORDs here', 'WORD');
+    expect(Math.abs(beside.width - XYZ)).toBeLessThan(3);
+    expect(Math.abs(beside.middle - beside.word), 'what follows is beside it').toBeLessThan(2);
+    await keys(page, 'Control+z');
+    expect((await picture(page))!.equals(looked!), 'undone, the page is what it was').toBe(true);
+
+    /* A letter in the word makes the word longer. */
+    await keys(page, 'Control+Home');
+    await times(page, 'ArrowRight', 6);
+    await type(page, 'M');
+    const longer = await above(page, 0, 'see WOMRD here', 'WOMRD');
+    expect(Math.abs(longer.middle - longer.word), 'over the longer word').toBeLessThan(2);
     await keys(page, 'Control+z');
     expect((await picture(page))!.equals(looked!), 'undone, the page is what it was').toBe(true);
 
@@ -101,7 +113,7 @@ test('every key takes the word for text, and the small text goes with it', async
     await times(page, 'ArrowRight', 8);
     await times(page, 'Backspace', 3);
     await expect.poll(() => documentText(page)).toContain('see W here');
-    expect((await above(page, 0, 'see W here', 'W')).letters.length).toBeGreaterThan(0);
+    expect(Math.abs((await above(page, 0, 'see W here', 'W')).width - XYZ)).toBeLessThan(3);
     await keys(page, 'Control+Home');
     await times(page, 'ArrowRight', 5);
     await keys(page, 'Backspace');
@@ -122,35 +134,38 @@ test('a recorded change strikes the small text out with its word', async ({ page
     const struck = await savedXml(page);
     expect(struck).toContain('<w:delText xml:space="preserve">كتاب</w:delText>');
     expect(struck).toContain('>book<');
-    expect((await above(page, 1, ARABIC, 'كتاب')).letters.length, 'still over it').toBeGreaterThan(0);
+    const still = await above(page, 1, ARABIC, 'كتاب');
+    expect(still.width, 'still over it').toBeGreaterThan(BOOK - 3);
     await decideAll(page, 'Reject');
     expect(await savedXml(page)).toContain(BODY);
     await setTracking(page, false);
 });
 
-test('a copy takes it to another document, as text only the word', async ({ context }) => {
-    const from = await editorPage(context);
-    await open(from, file());
-    await expect.poll(() => documentText(from), { timeout: 15_000 }).toContain('plain');
-    await keys(from, 'Control+Home', 'Control+Shift+ArrowDown');
-    const clip = await copyKeys(from, '<ruby');
+test('a copy takes it along, as text only the word', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await start(page);
+    await keys(page, 'Control+Home', 'Control+Shift+ArrowDown');
+    const clip = await copyKeys(page, '<ruby');
     expect(clip['text/plain']!.trim()).toBe(LATIN);
     expect(clip['text/html']).toMatch(/<ruby [^>]*>.*WORD.*<rt [^>]*>xyz<\/rt><\/ruby>/s);
 
-    const to = await editorPage(context, 'one');
-    await pasteKeys(to);
-    expect(await documentText(to)).toContain(LATIN);
+    const words = page.locator('.a11y-mirror ruby');
+    await keys(page, 'Control+End');
+    await pasteKeys(page);
+    await expect(words).toHaveCount(3);
     const opener = guided('WORD', 'xyz').split('<w:rubyBase>')[0]!;
-    expect(await savedXml(to)).toContain(opener);
-    await expect(to.locator('.a11y-mirror ruby')).toHaveCount(1);
-    await keys(to, 'Control+z');
-    await expect(to.locator('.a11y-mirror ruby')).toHaveCount(0);
+    expect(count(await savedXml(page), opener)).toBe(2);
+    await keys(page, 'Control+z');
+    await expect(words).toHaveCount(2);
+    expect(await savedXml(page)).toContain(BODY);
+});
 
-    /* A page of another program. */
-    await putOnClipboard(to, '<p><ruby>كتاب<rt>kitāb</rt></ruby></p>', 'كتاب');
-    await pasteKeys(to);
-    await expect(to.locator('.a11y-mirror ruby rt')).toHaveText('kitāb');
-    const xml = await savedXml(to);
+test('a page of another program brings its small texts', async ({ context }) => {
+    const page = await editorPage(context);
+    await putOnClipboard(page, '<p><ruby>كتاب<rt>kitāb</rt></ruby></p>', 'كتاب');
+    await pasteKeys(page);
+    await expect(page.locator('.a11y-mirror ruby rt')).toHaveText('kitāb');
+    const xml = await savedXml(page);
     expect(count(xml, '<w:ruby>')).toBe(1);
     expect(xml).toMatch(/<w:rt><w:r>.*kitāb<\/w:t><\/w:r><\/w:rt>/);
 });

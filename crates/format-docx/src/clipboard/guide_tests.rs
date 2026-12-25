@@ -96,7 +96,7 @@ fn a_payload_is_one_guide_without_a_word_or_none() {
 fn what_is_no_guide_stays_out() {
     let evil = "<w:rt><w:ins w:id=\"1\"><w:r><w:t>evil</w:t></w:r></w:ins>\
         <w:hyperlink r:id=\"rId9\"><w:r><w:t>evil</w:t></w:r></w:hyperlink>\
-        <w:r onclick=\"evil\"><w:rPr><w:b/><w:t>evil</w:t><a:blip r:embed=\"rId9\"/></w:rPr>\
+        <w:r onclick=\"evil\" r:id=\"rId9\"><w:rPr><w:b/><w:t>evil</w:t><a:blip r:embed=\"rId9\"/></w:rPr>\
         <w:t>up</w:t><w:drawing><a:blip r:embed=\"rId9\"/></w:drawing><w:object/>\
         <w:instrText>evil</w:instrText><w:commentReference w:id=\"4\"/>\
         <w:footnoteReference w:id=\"4\"/><w:br w:type=\"page\"/></w:r></w:rt>";

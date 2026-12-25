@@ -648,6 +648,8 @@ impl<'p> Filter<'p> {
         reader: &NsReader<&[u8]>,
         e: &BytesStart<'_>,
     ) -> Option<()> {
+        /* What is around text has no attributes but those of the text's markup. */
+        let around_text = matches!(self.markup, Markup::Control | Markup::Guide);
         for a in e.attributes() {
             let a = a.ok()?;
             let key = a.key.as_ref();
@@ -670,7 +672,7 @@ impl<'p> Filter<'p> {
                 ResolveResult::Unknown(_) => continue,
             };
             match (prefix, local) {
-                (None, _) if self.markup == Markup::Control => {}
+                (None, _) if around_text => {}
                 /* A file, a page, a place to go to; another copy of the
                 object in a format of its own. */
                 (None, "src" | "href" | "target") => {}
@@ -693,7 +695,7 @@ impl<'p> Filter<'p> {
                     let uri = family::to_family(&uri, self.place.family());
                     self.attribute(None, local, &uri);
                 }
-                (Some("r"), _) if value.is_empty() || self.markup == Markup::Control => {}
+                (Some("r"), _) if value.is_empty() || around_text => {}
                 (Some("r"), _) => {
                     match self.place.relationship(&value) {
                         Some(there) => self.attribute(prefix, local, &there),

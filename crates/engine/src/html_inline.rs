@@ -105,8 +105,9 @@ pub fn push_inline(
     let mut run = 0;
     let mut open: Vec<(usize, Cow<'static, str>)> = Vec::new();
     for (i, &lo) in cuts.iter().enumerate() {
-        while let Some((_, close)) = open.pop_if(|(hi, _)| *hi <= lo) {
-            out.push_str(&close);
+        while let Some((_, close)) = open.last().filter(|(hi, _)| *hi <= lo) {
+            out.push_str(close);
+            open.pop();
         }
         while let Some(e) = elements.next_if(|e| e.lo <= lo) {
             out.push_str(&e.open);
