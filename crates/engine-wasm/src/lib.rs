@@ -38281,6 +38281,10 @@ mod style_faces_tests;
 #[cfg(test)]
 mod named_fonts_tests;
 
+/// Issue #1479 — a document that names a weight of a variable font.
+#[cfg(test)]
+mod font_weight_tests;
+
 #[cfg(test)]
 mod picked_font_tests;
 

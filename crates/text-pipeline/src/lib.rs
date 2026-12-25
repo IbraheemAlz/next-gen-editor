@@ -12,6 +12,7 @@
 //! Issue #845: `normalize` (Unicode decomposition for comparing text).
 //! Issues #1306 / #1307: `named_face` (the fonts of a document and of the
 //! user, which serve only the text that names them).
+//! Issue #1479: `named_weight` (the weights of a variable font a document names).
 
 pub mod bidi;
 pub mod color_glyph;
@@ -30,6 +31,7 @@ pub mod justify_kashida;
 pub mod line_break;
 pub mod math_font;
 pub mod named_face;
+mod named_weight;
 pub mod normalize;
 mod owned_face;
 pub mod script;

@@ -18,14 +18,14 @@ use crate::fonts::{FontId, LoadedFont};
 use rustybuzz::Variation;
 use rustybuzz::ttf_parser::{Face, Tag};
 
-const WEIGHT: Tag = Tag::from_bytes(b"wght");
-const ITALIC: Tag = Tag::from_bytes(b"ital");
-const SLANT: Tag = Tag::from_bytes(b"slnt");
+pub(crate) const WEIGHT: Tag = Tag::from_bytes(b"wght");
+pub(crate) const ITALIC: Tag = Tag::from_bytes(b"ital");
+pub(crate) const SLANT: Tag = Tag::from_bytes(b"slnt");
 
 /// The weights of plain and of bold text, and from where on a face is bold.
 const PLAIN_WEIGHT: f32 = 400.0;
-const BOLD_WEIGHT: f32 = 700.0;
-const BOLD_FROM: f32 = 600.0;
+pub(crate) const BOLD_WEIGHT: f32 = 700.0;
+pub(crate) const BOLD_FROM: f32 = 600.0;
 /// An italic leans as far as its axis goes, in degrees to the left as `fvar`
 /// counts them, within this; less than the second is no italic.
 const MOST_SLANT: f32 = -20.0;
@@ -41,6 +41,9 @@ pub(crate) struct Place {
     pub(crate) slant: f32,
     /// The id of the face it was made from, for one that no file was loaded as.
     pub(crate) style_of: Option<FontId>,
+    /// Issue #1479 — the weight the name of its family says ("Cairo SemiBold"):
+    /// this family has no other.
+    pub(crate) named: Option<f32>,
 }
 
 /// The id of a family's face in that style, as `fonts.json` and the shell say it.
@@ -80,7 +83,10 @@ impl LoadedFont {
             .filter_map(|(bold, italic)| {
                 let mut face = self.styled(bold, italic)?;
                 face.place.style_of = Some(self.id().to_string());
-                face.id = style_id(family, bold, italic);
+                face.id = match self.place.named {
+                    Some(_) => style_id(self.id(), false, italic),
+                    None => style_id(family, bold, italic),
+                };
                 if face.id == self.id {
                     face.id.push_str(":regular");
                 }
@@ -101,6 +107,16 @@ impl LoadedFont {
     /// The same font at the place of that style; `None` where no axis leads
     /// there.
     pub(crate) fn styled(&self, bold: bool, italic: bool) -> Option<LoadedFont> {
+        self.styled_at(self.place.named, bold, italic)
+    }
+
+    /// [`Self::styled`], in a family of the weight `named` alone.
+    pub(crate) fn styled_at(
+        &self,
+        named: Option<f32>,
+        bold: bool,
+        italic: bool,
+    ) -> Option<LoadedFont> {
         if !self.varies {
             return None;
         }
@@ -115,7 +131,8 @@ impl LoadedFont {
 
         let weight = match axis(WEIGHT) {
             Some(axis) => {
-                let weight = on(axis, if bold { BOLD_WEIGHT } else { PLAIN_WEIGHT });
+                let usual = if bold { BOLD_WEIGHT } else { PLAIN_WEIGHT };
+                let weight = on(axis, named.unwrap_or(usual));
                 set(WEIGHT, weight);
                 ((weight >= BOLD_FROM) == bold).then_some(weight as u16)?
             }
@@ -138,7 +155,11 @@ impl LoadedFont {
                 turned || sloped
             }
         };
-        (leans == italic).then(|| self.at(&place, weight, italic, slant))
+        (leans == italic).then(|| {
+            let mut face = self.at(&place, weight, italic, slant);
+            face.place.named = named;
+            face
+        })
     }
 }
 
@@ -305,7 +326,7 @@ fn points(file: Option<&[u8]>) -> u32 {
     outline().unwrap_or(0) + 4
 }
 
-fn long(data: &[u8], at: usize) -> Option<usize> {
+pub(crate) fn long(data: &[u8], at: usize) -> Option<usize> {
     let bytes = data.get(at..at.checked_add(4)?)?.try_into().ok()?;
     Some(u32::from_be_bytes(bytes) as usize)
 }

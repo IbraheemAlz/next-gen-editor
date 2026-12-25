@@ -3,7 +3,7 @@
 use crate::color_glyph::pictures_fit;
 use crate::composite::letters_end;
 use crate::coverage::needs_glyph;
-use crate::instance::{Place, moved_metric, varies};
+use crate::instance::{BOLD_FROM, BOLD_WEIGHT, Place, moved_metric, varies};
 use crate::named_face::{Letters, serves_its_name};
 use crate::owned_face::OwnedFace;
 use crate::script::{Script, script_of};
@@ -274,9 +274,9 @@ pub struct LoadedFont {
     /// [`FontStack`] matches a document's family name against these as
     /// well as against the face's id, so a face registered under any id
     /// still answers to its real name ("Liberation Sans" → `liberation`).
-    family_names: Vec<String>,
+    pub(crate) family_names: Vec<String>,
     /// See [`Self::family_name`].
-    family_name: Option<String>,
+    pub(crate) family_name: Option<String>,
     /// Issue #329 — Word's line metrics for the face ([`LineMetrics`]).
     line_metrics: LineMetrics,
     /// Issue #707 — the face's own weight class and italic / oblique flag
@@ -405,6 +405,7 @@ impl LoadedFont {
                 coords,
                 slant,
                 style_of: self.place.style_of.clone(),
+                named: self.place.named,
             },
             varies: self.varies,
             file,
@@ -425,7 +426,20 @@ impl LoadedFont {
     /// axes (issue #1329); one whose axes are not used is drawn in the style it
     /// opens with whatever place it stands in, so it is not bold in the place of
     /// the bold one, and bold text is thickened.
+    ///
+    /// Issue #1479 — a name can say a weight of the font ("Cairo SemiBold"): the
+    /// plain place is that weight then.
     pub fn listed_as(mut self, names: Vec<String>, bold: bool, italic: bool) -> Self {
+        let named = self.weight_called(&names);
+        let named = named.map(|weight| {
+            if bold {
+                weight.max(BOLD_WEIGHT)
+            } else {
+                weight
+            }
+        });
+        let bold = named.map_or(bold, |weight| weight >= BOLD_FROM);
+        self.place.named = named;
         self.family_name = names.first().cloned();
         self.family_names = names;
         let tables = self.face_rustybuzz().raw_face();
@@ -764,7 +778,7 @@ fn decoded_name(name: &rustybuzz::ttf_parser::name::Name<'_>) -> Option<String> 
 
 /// [`LoadedFont::family_name`]: the record `kind` in English (a face may name
 /// itself in its own language too), else its first one.
-fn listed_family(face: &rustybuzz::Face<'_>, kind: u16) -> Option<String> {
+pub(crate) fn listed_family(face: &rustybuzz::Face<'_>, kind: u16) -> Option<String> {
     use rustybuzz::ttf_parser::PlatformId;
     let mut first = None;
     for name in face.names() {
@@ -898,12 +912,15 @@ impl FontStack {
         let text_faces = |ids: Vec<FontId>| {
             let (math, text): (Vec<_>, Vec<_>) = ids
                 .into_iter()
+                /* Issue #1479 — nor what draws one weight of a family by its
+                own name. */
+                .filter(|id| !faces[id].is_named_weight())
                 .partition(|id| id != primary && faces[id].has_math_table());
             if text.is_empty() { math } else { text }
         };
         let mut math: Vec<FontId> = faces
             .iter()
-            .filter(|(_, f)| f.has_math_table())
+            .filter(|(_, f)| f.has_math_table() && !f.is_named_weight())
             .map(|(id, _)| id.clone())
             .collect();
         math.sort();

@@ -13,13 +13,18 @@ export const spelled = (family: string): string =>
         .filter((word) => word !== '')
         .join('-');
 
-/** The ids of the `fonts` that are one of `families`, by id or by name. */
+/** The ids of the `fonts` that are one of `families`, by id or by name; the
+ *  name of a weight in the file counts too (issue #1479: "Cairo SemiBold"). */
 export function namedFaces(
     families: readonly string[],
-    fonts: readonly { id: string; label: string }[],
+    fonts: readonly { id: string; label: string; weights?: readonly string[] }[],
 ): string[] {
     const named = new Set(families.map(spelled));
     return fonts
-        .filter(({ id, label }) => named.has(spelled(id)) || named.has(spelled(label)))
+        .filter(({ id, label, weights = [] }) =>
+            [id, label, ...weights.map((weight) => `${label} ${weight}`)].some((name) =>
+                named.has(spelled(name)),
+            ),
+        )
         .map(({ id }) => id);
 }
