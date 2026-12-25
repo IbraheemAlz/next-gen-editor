@@ -15,6 +15,7 @@
  * position exactly; uniform-A4 fallback before the first paint. */
 import { For } from 'solid-js';
 import type { EngineStore } from '../state/engine-store';
+import { boxStyle } from './overlay-box';
 
 export function PageSelectionOverlay(props: { store: EngineStore; pageIdx: number }) {
     const pageTopCss = () => props.store.pageTopCss(props.pageIdx);
@@ -40,20 +41,9 @@ export function PageSelectionOverlay(props: { store: EngineStore; pageIdx: numbe
 
     return (
         <For each={visibleRects()}>
-            {(r) => {
-                const localTop = r.y - pageTopCss();
-                return (
-                    <div
-                        class="selection-rect"
-                        style={{
-                            left: `${r.x}px`,
-                            top: `${localTop}px`,
-                            width: `${r.w}px`,
-                            height: `${r.h}px`,
-                        }}
-                    />
-                );
-            }}
+            {(r) => (
+                <div class="selection-rect" style={boxStyle({ ...r, y: r.y - pageTopCss() })} />
+            )}
         </For>
     );
 }

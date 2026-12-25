@@ -10,7 +10,7 @@
  * and none may listen to every engine event.
  */
 import { createEffect, createMemo, For, onCleanup, type Component } from 'solid-js';
-import { useEngine, type Rect } from '@nge/core';
+import { boxStyle, useEngine, type Rect } from '@nge/core';
 import { findSessionOf } from './findSession';
 import './FindHighlights.css';
 
@@ -50,17 +50,7 @@ export const FindHighlights: Component<FindHighlightsProps> = (props) => {
     return (
         <div ref={(el) => (root = el)} class="nge-find-highlights" aria-hidden="true">
             <For each={rects()}>
-                {(r) => (
-                    <div
-                        class="nge-find-highlight"
-                        style={{
-                            left: `${r.x}px`,
-                            top: `${r.y}px`,
-                            width: `${r.w}px`,
-                            height: `${r.h}px`,
-                        }}
-                    />
-                )}
+                {(r) => <div class="nge-find-highlight" style={boxStyle(r)} />}
             </For>
         </div>
     );
