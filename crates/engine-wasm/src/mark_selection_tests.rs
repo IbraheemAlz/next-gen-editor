@@ -20,6 +20,17 @@ fn doc_of(body: &str) -> Vec<u8> {
     fixtures::settings_docx(body, A4, "", "")
 }
 
+/// The paragraphs `text`, a picture of one inch at `at` in the `block`-th.
+fn with_picture(text: &[&str], block: u32, at: u32) -> DocumentTree {
+    let png = engine::ImageBlob {
+        content_type: "image/png".into(),
+        data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
+    };
+    let place = EnginePos::new(EngineBlockPath::top(block), at);
+    DocumentTree::from_paragraphs(text.iter().map(|t| t.to_string()))
+        .insert_inline_image_at(place, png, 914_400, 914_400)
+}
+
 /// Three paragraphs of one line each.
 fn three() -> Engine {
     open(&doc_of(&[p("alpha"), p("beta"), p("gamma")].concat()))
@@ -201,14 +212,7 @@ fn hidden_text_and_a_floating_picture_at_the_ends_do_not_count() {
         open(&doc_of(&[p("alpha"), middle, p("gamma")].concat()))
     };
     let floating = |at: u32| {
-        let text = ["alpha", "beta", "gamma"].map(String::from);
-        let doc = DocumentTree::from_paragraphs(text);
-        let place = EnginePos::new(EngineBlockPath::top(1), at);
-        let png = engine::ImageBlob {
-            content_type: "image/png".into(),
-            data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
-        };
-        let doc = doc.insert_inline_image_at(place, png, 914_400, 914_400);
+        let doc = with_picture(&["alpha", "beta", "gamma"], 1, at);
         engine_with(with_object(&doc, 1, |io| io.anchor = Some(Box::default())))
     };
     let at = bpos_top(1, 0);
@@ -638,4 +642,17 @@ fn the_selected_mark_can_be_seen() {
     assert_eq!(spans(&reply), [behind(0)]);
     let reply = spans(&apply(&mut e, Command::SelectAll));
     assert_eq!((&reply[..7], reply[7]), (&all[..], behind(7)));
+}
+
+/// Behind a picture the mark is as wide as behind letters: the line is tall, a
+/// space on it is not.
+#[test]
+fn the_mark_behind_a_picture_is_no_wider() {
+    let mut e = engine_with(with_picture(&["", "word"], 0, 0));
+    let texts = texts(&e);
+    assert!(texts[0].1 - texts[0].0 > 50.0, "{texts:?}");
+    let all = spans(&apply(&mut e, Command::SelectAll));
+    let mark = |line: usize| all[line].1 - texts[line].1;
+    assert!(mark(1) > 2.0, "{all:?} {texts:?}");
+    assert!((mark(0) - mark(1)).abs() < 0.01, "{all:?} {texts:?}");
 }

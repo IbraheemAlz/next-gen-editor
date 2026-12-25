@@ -73,7 +73,7 @@ fn told(reply: &Event) -> (BridgeRect, bool) {
             caret,
             reveal_caret,
             ..
-        } => (caret.clone(), *reveal_caret),
+        } => (*caret, *reveal_caret),
         other => panic!("{other:?}"),
     }
 }
@@ -193,7 +193,7 @@ fn undo_and_redo_go_where_the_step_was() {
     };
     apply(&mut e, delete);
 
-    let mut go = |e: &mut Engine, cmd: Command, offset: u32| {
+    let go = |e: &mut Engine, cmd: Command, offset: u32| {
         caret_at(e, 0, 0);
         from_the_top(e);
         let reply = apply(e, cmd.clone());
