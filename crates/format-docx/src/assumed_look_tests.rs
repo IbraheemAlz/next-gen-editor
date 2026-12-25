@@ -4,7 +4,7 @@
 
 use crate::test_fixtures::{docx_with_body, docx_with_styles};
 use crate::{DocxArchive, read_docx, write_docx};
-use engine::{BlockPath, DocumentTree, FontFamily, LogicalPos, SpanStyle};
+use engine::{BlockPath, DocumentTree, FontFamily, LogicalPos, RangeTarget, SpanStyle};
 
 const CAIRO: &str = r#"<w:rFonts w:ascii="Cairo" w:hAnsi="Cairo" w:cs="Cairo"/>"#;
 const BIG: &str = r#"<w:sz w:val="40"/><w:szCs w:val="40"/>"#;
@@ -118,6 +118,45 @@ fn the_choice_is_recorded_and_taken_back() {
             "{own}"
         );
     }
+}
+
+/// The format painter carries what its source says itself, and no more.
+#[test]
+fn a_painted_font_and_size_are_written_where_no_styles_part_says_them() {
+    let run = |rpr: &str| format!("<w:r><w:rPr>{rpr}</w:rPr><w:t>world</w:t></w:r>");
+    let painted = |styles: Option<&str>, source: &str| {
+        let text = format!(
+            "<w:p>{}{}</w:p>",
+            run(source),
+            run(&format!("{CAIRO}{BIG}"))
+        );
+        let bytes = match styles {
+            Some(styles) => docx_with_styles(&text, styles),
+            None => docx_with_body(&text),
+        };
+        let archive = open(&bytes);
+        let target = |lo, hi| {
+            [RangeTarget {
+                path: BlockPath::top(0),
+                lo,
+                hi,
+                mark: false,
+            }]
+        };
+        let (doc, defaults) = (&archive.document, SpanStyle::default());
+        let copied = doc.copy_formatting(&target(0, 5), &defaults);
+        let edited = doc.try_paste_formatting(&target(5, 10), &copied.unwrap(), &defaults, None);
+        saved(&archive, &edited.expect("a change"))
+    };
+    let said = |xml: &str| (xml.matches(CALIBRI).count(), xml.matches(TWELVE).count());
+
+    let chosen = format!("{CALIBRI}{TWELVE}");
+    let xml = painted(None, &chosen);
+    assert_eq!(said(&xml), (2, 2), "{xml}");
+    let xml = painted(None, "");
+    assert!(!xml.contains("rFonts") && !xml.contains("w:sz"), "{xml}");
+    let xml = painted(Some(SAID), &chosen);
+    assert_eq!(said(&xml), (1, 1), "{xml}");
 }
 
 /// The spacing that is assumed of such a file is no word of it either.

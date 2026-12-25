@@ -248,6 +248,24 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
     }
 }
 
+/// Issue #1480 — the fonts and the sizes `own` says itself. A file without
+/// styles is only assumed to have a font and a size
+/// ([`DocumentTree::look_is_assumed`]): text painted in one says those its
+/// source says, also where they are the assumed ones.
+fn fonts_and_sizes(own: &SpanStyle) -> SpanStyle {
+    let own = own.clone();
+    SpanStyle {
+        font_size: own.font_size,
+        font_size_cs: own.font_size_cs,
+        font_family: own.font_family,
+        raw_font_family: own.raw_font_family,
+        font_theme: own.font_theme,
+        font_bindings: own.font_bindings,
+        font_family_cs: own.font_family_cs,
+        ..SpanStyle::default()
+    }
+}
+
 impl DocumentTree {
     /// `own` (run formatting in the paragraph `para` at `path`) as the
     /// painter carries it: never hidden (module docs).
@@ -400,6 +418,7 @@ impl DocumentTree {
         let mark_text = mark_text.as_ref().unwrap_or(&text);
         let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
         let cascade = doc.style_cascade();
+        let assumed = doc.look_is_assumed();
         let mut blocks = doc.blocks.clone();
         let changed = mutate_format_in_top(&mut blocks, &paths, |k, para| {
             let target = &targets[k];
@@ -416,7 +435,11 @@ impl DocumentTree {
                     ..SpanStyle::default()
                 };
                 let base = cascade.text_style(&run_base, Some(&named));
-                direct_formatting(text, &spelled(defaults, base))
+                let look = direct_formatting(text, &spelled(defaults, base));
+                match assumed {
+                    true => fonts_and_sizes(&text.own).merged_with(look),
+                    false => look,
+                }
             };
             let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
             if lo < hi {
