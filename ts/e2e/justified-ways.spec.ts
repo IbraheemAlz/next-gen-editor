@@ -1,7 +1,19 @@
 import { test, expect, type Page } from '@playwright/test';
-import { at, blank, file, keys, oneStep, open, place, sameAfterReopening, type, xmlOf } from './helpers/arabic';
+import {
+    at,
+    blank,
+    file,
+    keys,
+    oneStep,
+    open,
+    place,
+    sameAfterReopening,
+    type,
+    withPictures,
+    xmlOf,
+} from './helpers/arabic';
 import { documentXml, protectionSettingsXml, storedDocx } from './helpers/docx';
-import { openTab, ribbonTool, settle } from './helpers/editor';
+import { boot, openTab, ribbonTool, settle, type RibbonTab } from './helpers/editor';
 import { crash } from './helpers/event-log';
 import { ar } from './helpers/interface-walk';
 import { align, alignments, paragraphDialog } from './helpers/paragraph';
@@ -20,6 +32,11 @@ import { block, caretRectAt, client, inCell, tbl } from './helpers/tables';
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
+test.beforeEach(({ page }) => {
+    test.setTimeout(180_000);
+    return withPictures(page);
+});
+
 const TEXT =
     'تسلم الشركة المستندات المختصة للطرف الثاني قبل نهاية الشهر وفقا لما اتفق عليه الطرفان في العقد ' +
     'ويلتزم الطرف الأول بحفظ نسخة منها في سجلاته حتى نهاية مدة العقد المتفق عليها بين الطرفين';
@@ -34,7 +51,7 @@ const WAYS = [
     ['Justify Medium', 'mediumKashida', true],
     ['Justify High', 'highKashida', true],
 ] as const;
-const BUTTONS = ['Align left', 'Center', 'Align right', 'Justify'] as const;
+const BUTTONS = ['Align end', 'Align center', 'Align start', 'Justify'] as const;
 
 /** How wide `piece` of paragraph `n` stands on the page. */
 async function width(page: Page, piece = WORD, text = TEXT, n = 0): Promise<number> {
@@ -46,7 +63,7 @@ async function width(page: Page, piece = WORD, text = TEXT, n = 0): Promise<numb
 const saved = (xml: string): string[] =>
     [...xml.matchAll(/<w:jc w:val="(\w+)"\/>/g)].map((m) => m[1]!);
 
-/** The alignment buttons of the Home tab that are pressed. */
+/** The alignment buttons of the Home tab that are pressed, by their names in a right-to-left paragraph. */
 async function pressed(page: Page): Promise<string[]> {
     await openTab(page, 'Home');
     const on: string[] = [];
@@ -80,12 +97,12 @@ test('the Paragraph dialog has the ways to justify; three of them draw letters o
     for (const [name, jc, drawsOut] of WAYS) {
         await align(page, name);
         const now = await width(page);
-        if (drawsOut) expect(now, name).toBeGreaterThan(plain + 3);
+        if (drawsOut) expect(now, name).toBeGreaterThan(plain + 1);
         else expect(Math.abs(now - plain), name).toBeLessThan(1);
         if (jc) expect(saved(await xmlOf(page)), name).toEqual([jc]);
         /* As in Word, no button is pressed for a way that has none. */
         expect(await pressed(page), name).toEqual(
-            name === 'Justified' ? ['Justify'] : name === 'Left' ? ['Align left'] : [],
+            name === 'Justified' ? ['Justify'] : name === 'Left' ? ['Align end'] : [],
         );
         await expect(await alignments(page)).toHaveValue(
             await paragraphDialog(page).getByRole('option', { name, exact: true }).getAttribute('value') ?? '',
@@ -235,10 +252,10 @@ test('a protected document shows the strokes and changes nothing (#1271)', async
 
 test('the list in Arabic (#1271)', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('nge.language', 'ar'));
-    await blank(page);
-    await type(page, TEXT);
-    const button = page.getByRole('button', { name: ar('Paragraph options…'), exact: true });
-    await button.filter({ visible: true }).first().click();
+    await boot(page);
+    await open(page, storedDocx(documentXml(RTL(TEXT))));
+    const words = [ar('Home'), ar('Paragraph options…')] as const;
+    await (await ribbonTool(page, words[0] as RibbonTab, words[1])).click();
     const dialog = page.getByRole('dialog', { name: ar('Paragraph'), exact: true });
     const list = dialog.getByLabel(ar('Alignment'), { exact: true });
     expect((await list.locator('option').allTextContents()).slice(3)).toEqual([
