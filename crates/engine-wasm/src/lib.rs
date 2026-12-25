@@ -39265,7 +39265,7 @@ mod theme_colors_tests;
 #[cfg(test)]
 mod word_look_tests;
 
-/// Issues #1241 / #912 — justified paragraphs beside Word's own line ends.
+/// Issues #1241 / #912 / #1271 / #108 — paragraphs beside Word's own line ends.
 #[cfg(test)]
 mod word_line_ends_tests;
 

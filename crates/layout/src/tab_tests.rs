@@ -1053,12 +1053,12 @@ fn justification_stretches_the_text_behind_the_last_tab() {
     );
     near(laid.ink(0).1, 200.0, "the spaces do not");
     /* Arabic behind a tab: its spaces, or its letters too, behind the tab
-    only. */
+    only. (A line that is 2 px wider squeezes its spaces for one more word.) */
     let arabic = "كتاب\tقلم مدرسة كتاب قلم مدرسة كتاب قلم مدرسة";
     for alignment in [Alignment::Justify, Alignment::LowKashida] {
         let k = Knobs {
             alignment,
-            ..Knobs::rtl(120.0)
+            ..Knobs::rtl(118.0)
         };
         let laid = lay(&fonts, arabic, &k);
         let plain = lay(
@@ -1074,7 +1074,7 @@ fn justification_stretches_the_text_behind_the_last_tab() {
         let (_, plo, phi) = plain.word("كتاب");
         near(lo, plo, "the word in front of the tab");
         near(hi, phi, "is not stretched");
-        near(laid.ink(0).1, 120.0, "the line is full");
+        near(laid.ink(0).1, 118.0, "the line is full");
         let (_, lo, hi) = laid.word("مدرسة");
         let (_, plo, phi) = plain.word("مدرسة");
         let longer = (hi - lo) - (phi - plo);

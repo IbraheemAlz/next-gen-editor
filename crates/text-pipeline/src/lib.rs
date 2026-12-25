@@ -38,6 +38,7 @@ pub mod normalize;
 mod owned_face;
 pub mod script;
 pub mod shape;
+mod space_kerning;
 pub mod stand_in;
 mod still_file;
 #[cfg(test)]

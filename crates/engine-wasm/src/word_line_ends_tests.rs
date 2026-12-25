@@ -1,7 +1,8 @@
-//! Issues #1241 / #912 / #1271 — the lines of justified text end at the words
-//! Word ends them at: whole paragraphs, beside the line ends of Word's own PDF
-//! of them. Excerpts of the probes `justify`, `justify-14`, `justify-more` and
-//! `justify-strokes` of `tools/layout-compare`, made by its `make_fixture.py`.
+//! Issues #1241 / #912 / #1271 / #108 — the lines of a paragraph end at the
+//! words Word ends them at: whole paragraphs, beside the line ends of Word's own
+//! PDF of them. Excerpts of the probes `justify`, `justify-14`, `justify-more`,
+//! `justify-strokes` and `arabic-lines` of `tools/layout-compare`, made by its
+//! `make_fixture.py`.
 
 use super::*;
 
@@ -9,7 +10,9 @@ use super::*;
 /// many characters that are no white space stand in front of each line's end.
 fn line_ends(docx: &[u8]) -> Vec<Vec<usize>> {
     let read = format_docx::read_docx(docx).expect("read");
-    let e = crate::font_substitution_tests::engine_with_editor_faces(read.document);
+    let mut e = crate::font_substitution_tests::engine_with_editor_faces(read.document);
+    e.document_geometry().expect("layout"); // the first pages
+    e.do_expand_layout(1.0e6);
     let doc = e.undo.current();
     let mut last = None;
     let mut out: Vec<Vec<usize>> = Vec::new();
@@ -36,8 +39,10 @@ fn line_ends(docx: &[u8]) -> Vec<Vec<usize>> {
 /// Times New Roman, Arial and Calibri in columns of many widths, as a document
 /// of Word 2013 and of Word 2010; and the line beside a tab, in front of
 /// Shift+Enter, with hyphens in its words, two spaces, no-break spaces, two
-/// sizes, letters set apart, and in cells. The last one: the three Kashida
-/// values, whose lines wrap when their words fill 100, 90 and 80 % of them.
+/// sizes, letters set apart, and in cells. Then the three Kashida values, whose
+/// lines wrap when their words fill 100, 90 and 80 % of them; and Arabic text
+/// with numbers and Latin words in it, justified and not, in Amiri, which the
+/// document Word printed had in it.
 ///
 /// The first three probes as a whole, cut into documents of a few pages, had
 /// not one of their 3,334 line ends elsewhere than Word (24 December 2026).
@@ -48,6 +53,7 @@ fn justified_lines_end_at_the_words_of_words_page() {
         ("word_line_ends_mode_14", 94),
         ("word_line_ends_more", 130),
         ("word_line_ends_kashida", 26),
+        ("word_line_ends_arabic", 132),
     ] {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
         let file =

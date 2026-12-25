@@ -190,7 +190,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `measure_text` (an in-line picture / text box its reserved width, a
   floating object 0), and a forced break that reaches the end of a
   segment's ink takes the whole segment (the picture overflows alone, its
-  space hangs). (6) Automatic hyphenation offers the WHOLE word's points
+  space hangs). Letters kerned or joined across a break count
+  (`Probe::advance`, #704), across a space too where the face does that
+  (`Probe::kerns_spaces`: Amiri; Word fills its lines so, #108). (6) Automatic
+  hyphenation offers the WHOLE word's points
   (#761): the word starts where its letters do — before `seg_from` when an
   earlier line hyphenated it — and only points past `seg_from` qualify. (7)
   `both` stretches U+0020 and nothing else (#603,
@@ -203,7 +206,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (`break_rules::takes_by_squeezing`, the last line too). Spaces of different
   widths share the room of a line by their widths up to half of them, the rest
   alike (`break_rules::SpaceShares`, #1363, measured). `word_line_ends_tests`
-  holds Word's own line ends. A soft break
+  holds Word's own line ends, of Arabic text too (#108). A soft break
   (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, unless
   `<w:doNotExpandShiftReturn/>`
   (`DocumentSettings::do_not_expand_shift_return`); what a break character

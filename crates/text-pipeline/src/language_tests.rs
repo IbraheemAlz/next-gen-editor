@@ -88,6 +88,26 @@ fn latin_and_cyrillic_letters_are_those_of_the_language() {
     }
 }
 
+/// Issue #108 — Word tells Amiri that Arabic text is Arabic: the first of two
+/// tehs is 274 thousandths of an em wide in its printed lines, not 319.
+#[test]
+fn the_first_of_two_tehs_is_that_of_arabic() {
+    for (name, usual, arabic) in [
+        ("Amiri-Regular", 3262, 3257),
+        ("Amiri-Bold", 3119, 3114),
+        ("Amiri-Italic", 3262, 3257),
+    ] {
+        let first = |language| {
+            *glyphs(&font(name), language, "تتكرر")
+                .last()
+                .expect("a teh")
+        };
+        assert_eq!(first(""), usual, "{name}");
+        assert_eq!(first("fa-IR"), usual, "{name}");
+        assert_eq!(first("ar-SA"), arabic, "{name}");
+    }
+}
+
 /// Caladea has one set of letters for Turkish and Romanian, with a comma under
 /// the ş. The Turkish letter has a cedilla: it keeps the usual one.
 #[test]
@@ -110,11 +130,11 @@ fn a_font_is_asked_whose_letters_it_has() {
         all.filter(|l| font.with_forms(LanguageForms::of(l)).is_some())
             .collect()
     };
-    assert_eq!(known("Amiri-Regular"), ["ks", "ms", "sd", "ur", "tr"]);
+    assert_eq!(known("Amiri-Regular"), ["ar", "ks", "ms", "sd", "ur", "tr"]);
     assert_eq!(known("Cairo-Regular"), ["ur", "mo"]);
     assert_eq!(known("LiberationSerif-Bold"), [""; 0]);
     assert_eq!(font("Amiri-Regular").with_forms(None), None);
-    for language in ["", "-", "ar", "ar-SA", "en-US", "u", "urdu", "x-none"] {
+    for language in ["", "-", "arabic", "en-US", "u", "urdu", "x-none"] {
         assert_eq!(LanguageForms::of(language), None, "{language:?}");
     }
     assert_eq!(LanguageForms::of("UR-pk"), LanguageForms::of("ur"));

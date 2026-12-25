@@ -29,6 +29,8 @@
 
 use crate::fonts::{LineMetrics, ScriptOffsets};
 use crate::script::Script;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// The script class a substitution row applies to — which `<w:rFonts>`
 /// slot's text the substitute must cover (ECMA-376 Part 1 §17.3.2.26).
@@ -239,15 +241,69 @@ pub fn script_scale(family: Option<&str>) -> f32 {
         .map_or(ScriptOffsets::USUAL_SIZE, |asked| asked.size)
 }
 
-/// The name the tables of this module know `family` by: its own in their
-/// spelling, else that of the family it is a cut of, the longest one its name
-/// begins with. `Aptos Narrow` and `Segoe UI Light` have the lines of `Aptos`
-/// and `Segoe UI`; a cut that differs has a row (`Arial Black`).
+/// What the tables of this module know of a family.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Known {
+    /// The name they have it by: its own in their spelling, else that of the
+    /// family it is a cut of, the longest one its name begins with. `Aptos
+    /// Narrow` and `Segoe UI Light` have the lines of `Aptos` and `Segoe UI`; a
+    /// cut that differs has a row (`Arial Black`).
+    name: Option<&'static str>,
+    /// The [`SUBSTITUTIONS`] row of that name for Latin text, and for that of a
+    /// complex script.
+    latin: Option<&'static Substitution>,
+    complex: Option<&'static Substitution>,
+    /// See [`is_own`].
+    own: bool,
+}
+
+impl Known {
+    fn of(family: &str) -> Self {
+        let substituted = SUBSTITUTIONS.iter().map(|row| row.family);
+        let names = substituted.chain(PUBLISHED.iter().map(|row| row.0));
+        let known = names.filter(|name| begins_with(family, name));
+        let name = known.max_by_key(|name| name.len());
+        let row = |class| {
+            let mut rows = SUBSTITUTIONS.iter();
+            rows.find(|row| row.class == class && Some(row.family) == name)
+        };
+        let shown = SUBSTITUTIONS.iter().flat_map(|row| row.substitutes);
+        let mut shown = shown.chain(&["liberation", "noto-naskh"]);
+        Self {
+            name,
+            latin: row(ScriptClass::Latin),
+            complex: row(ScriptClass::ComplexScript),
+            own: shown.any(|name| same_family(name, family)),
+        }
+    }
+}
+
+/// Of how many families [`known`] keeps the answer: more than any document
+/// names, and few enough for one that names a new font for every word.
+const MAX_KNOWN: usize = 1024;
+
+/// Issue #1492 — [`Known::of`], asked once of each name: every word that is
+/// measured asks for the font of its text, and the tables have ninety rows.
+fn known(family: &str) -> Known {
+    thread_local! {
+        static ASKED: RefCell<HashMap<String, Known>> = RefCell::default();
+    }
+    ASKED.with_borrow_mut(|asked| {
+        if let Some(known) = asked.get(family) {
+            return *known;
+        }
+        if asked.len() >= MAX_KNOWN {
+            asked.clear();
+        }
+        let known = Known::of(family);
+        asked.insert(family.to_string(), known);
+        known
+    })
+}
+
+/// See [`Known::name`].
 fn table_name(family: &str) -> Option<&'static str> {
-    let substituted = SUBSTITUTIONS.iter().map(|row| row.family);
-    let names = substituted.chain(PUBLISHED.iter().map(|row| row.0));
-    let known = names.filter(|name| begins_with(family, name));
-    known.max_by_key(|name| name.len())
+    known(family).name
 }
 
 /// Whether `family` is one of the editor's own, that stand in for others: by
@@ -255,9 +311,7 @@ fn table_name(family: &str) -> Option<&'static str> {
 /// (`engine::FontFamily::id`). While no face of it is loaded the default's shows
 /// its text with its own lines: nothing stands in for a stand-in.
 pub(crate) fn is_own(family: &str) -> bool {
-    let shown = SUBSTITUTIONS.iter().flat_map(|row| row.substitutes);
-    let mut names = shown.chain(&["liberation", "noto-naskh"]);
-    names.any(|name| same_family(name, family))
+    known(family).own
 }
 
 /// Whether the tables of this module know a font of this name.
@@ -454,12 +508,13 @@ pub fn known_spelling(family: &str) -> Option<&'static str> {
 
 /// The [`SUBSTITUTIONS`] row for `family` (any spelling — see
 /// [`family_key`]) in `class`, if the table has one: a cut without a row of its
-/// own has its family's ([`table_name`]).
+/// own has its family's ([`Known::name`]).
 pub fn substitution_for(family: &str, class: ScriptClass) -> Option<&'static Substitution> {
-    let name = table_name(family)?;
-    SUBSTITUTIONS
-        .iter()
-        .find(|row| row.class == class && row.family == name)
+    let known = known(family);
+    match class {
+        ScriptClass::Latin => known.latin,
+        ScriptClass::ComplexScript => known.complex,
+    }
 }
 
 #[cfg(test)]
@@ -523,6 +578,22 @@ mod tests {
         );
         assert!(substitution_for("Comic Sans MS", ScriptClass::Latin).is_none());
         assert!(substitution_for("", ScriptClass::Latin).is_none());
+    }
+
+    /// Issue #1492 — also behind more names than are kept.
+    #[test]
+    fn a_name_has_one_answer_however_often_it_is_asked() {
+        let rows = SUBSTITUTIONS.iter().map(|row| row.family);
+        let names = rows.chain(PUBLISHED.iter().map(|row| row.0));
+        let names: Vec<&str> = names
+            .chain(["Aptos Narrow", "house & co", "carlito", "liberation", ""])
+            .collect();
+        for _ in 0..3 {
+            for name in &names {
+                assert_eq!(known(name), Known::of(name), "{name}");
+            }
+            (0..MAX_KNOWN).for_each(|n| assert_eq!(known(&format!("Font {n}")).name, None));
+        }
     }
 
     #[test]

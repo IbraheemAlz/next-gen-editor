@@ -12,6 +12,8 @@
 //! Issue #704 — a line may end behind a hyphen or a U+200B as well as behind a
 //! space, and there the text goes on: the pair is kerned, and Arabic letters
 //! join. Such a piece is as wide as the line becomes by it ([`Probe::advance`]).
+//! Issue #108 — behind a space so few faces do it that only a word that would
+//! not fit is asked ([`Probe::kerns_spaces`]).
 //!
 //! Issue #1160 — a line reads what it holds, not what is left of the text: of a
 //! piece that goes on for pages only the beginning is shaped, as much of it as
@@ -83,6 +85,8 @@ pub(crate) struct Probe<'c, 'a> {
     pace_before: Cell<usize>,
     /// The last ink end found: `(from, to, ink)`.
     ink: Cell<(usize, usize, usize)>,
+    /// See [`Self::kerns_spaces`].
+    kerns_spaces: OnceCell<bool>,
 }
 
 /// Issue #1160 — the beginning of a piece of text, shaped as one: as much of
@@ -210,6 +214,7 @@ impl<'c, 'a> Probe<'c, 'a> {
             #[cfg(test)]
             pace_before: Cell::new(0),
             ink: Cell::new((0, 0, 0)),
+            kerns_spaces: OnceCell::new(),
         }
     }
 
@@ -308,9 +313,31 @@ impl<'c, 'a> Probe<'c, 'a> {
         joint
     }
 
+    /// Issue #108 — whether the text has letters of a complex script, which
+    /// are always kerned, in a face that kerns across a space: a line of it is
+    /// not as wide as its words are together.
+    pub(crate) fn kerns_spaces(&self) -> bool {
+        *self.kerns_spaces.get_or_init(|| {
+            let cfg = self.cfg;
+            let runs = self.runs.get_or_init(|| Runs::of(cfg.text, &self.bidi));
+            let mut complex = (runs.letters.iter()).filter(|(_, (_, complex))| *complex);
+            complex.any(|(letters, (script, _))| {
+                let first = (cfg.spans).partition_point(|s| s.end as usize <= letters.start);
+                let spans = cfg.spans[first..].iter();
+                let mut spans = spans.take_while(|s| (s.start as usize) < letters.end);
+                spans.any(|s| {
+                    let of = s.face_for(true);
+                    let face =
+                        (cfg.fonts).resolve_detailed(*script, of.font_family, of.bold, of.italic);
+                    face.is_some_and(|r| r.face.kerns_spaces())
+                })
+            })
+        })
+    }
+
     /// The advance of `text[piece]` on a line that starts at byte `line`,
     /// whatever is in front of it.
-    fn alone(&self, line: usize, piece: Range<usize>) -> f32 {
+    pub(crate) fn alone(&self, line: usize, piece: Range<usize>) -> f32 {
         let cfg = self.cfg;
         let mut parts = self.parts(line, piece.clone()).peekable();
         /* Behind its first part a piece is the same on every line. */
