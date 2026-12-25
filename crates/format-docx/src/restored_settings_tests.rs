@@ -168,6 +168,8 @@ fn an_older_sessions_table_styles_are_completed() {
     for style in old.table_styles.values_mut() {
         style.props = Default::default();
         for part in style.parts.values_mut() {
+            /* Issue #1208 — what is drawn at the letters is new again. */
+            part.run = Default::default();
             part.cell_margins = None;
             part.v_align = None;
             part.row = Default::default();

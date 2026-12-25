@@ -290,6 +290,8 @@ impl TableStyle {
         self.props = self.props.over(read.props);
         for (region, from) in &read.parts {
             let part = self.parts.entry(*region).or_default();
+            part.para.clone_from(&from.para);
+            part.run.clone_from(&from.run);
             part.cell_margins = part.cell_margins.or(from.cell_margins);
             part.v_align = part.v_align.or(from.v_align);
             part.text = part.text.over(from.text);

@@ -1,7 +1,7 @@
 use super::*;
 use crate::reader::read_docx;
 use crate::restored_settings::complete_restored_settings;
-use crate::test_fixtures::docx_with_styles;
+use crate::test_fixtures::{RICH_NUMBERING_XML, docx_with_styles, list_document};
 use crate::writer::save_docx;
 use engine::{BlockPath, LogicalPos};
 
@@ -151,6 +151,47 @@ fn an_older_sessions_styles_look_as_the_file_says() {
     for line in others {
         assert!(saved.contains(line), "{line}");
     }
+}
+
+/// The next change of a list writes every level that is not the file's.
+#[test]
+fn an_older_sessions_numbers_look_as_the_file_says() {
+    let look =
+        "<w:sz w:val=\"28\"/><w:u w:val=\"dashLong\" w:color=\"FF0000\"/><w:em w:val=\"dot\"/>";
+    let numbering = RICH_NUMBERING_XML.replace("<w:sz w:val=\"28\"/>", look);
+    let item = |num: u32| {
+        format!(
+            "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{num}\"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>"
+        )
+    };
+    let docx = list_document(&(item(1) + &item(2) + &item(3)), &numbering);
+    let doc = read_docx(&docx).expect("read").document;
+    let mut old = doc.clone();
+    for level in old.numbering_mut().levels_mut() {
+        if let Some(style) = level.marker_style.as_deref_mut() {
+            style.underline = style.underline.map(older_line);
+            style.letters = LetterLook::default();
+        }
+    }
+    assert_ne!(old.numbering, doc.numbering);
+    let back = restored(&old, 10);
+    assert_eq!(back.numbering, doc.numbering);
+    let changed = |d: &DocumentTree| {
+        let next = d.shift_list_indent_at(&BlockPath::top(1), 1);
+        let saved = save_docx(&next.expect("a list")).expect("save");
+        part(&saved, "word/numbering.xml")
+    };
+    let saved = changed(&back);
+    assert_eq!(saved, changed(&doc));
+    assert!(saved.contains(look), "{saved}");
+
+    /* Another look given to them since is theirs. */
+    for level in old.numbering_mut().levels_mut() {
+        if let Some(style) = level.marker_style.as_deref_mut() {
+            style.italic = Some(true);
+        }
+    }
+    assert_eq!(restored(&old, 10).numbering, old.numbering);
 }
 
 /// What the older session changed itself is not the file's any more.

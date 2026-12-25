@@ -92,8 +92,9 @@
 //!   (`SpanStyle::letters`, every kind of line under text, the kinds of
 //!   ligatures) and every way to fill a line (`Alignment`). Older builds read
 //!   the nearest of the few they knew and kept the file's own in the bytes of
-//!   the run, the mark and the style; this one writes what its model says: the
-//!   same function takes them from there, where nobody changed them since.
+//!   the run, the mark, the style and the list level; this one writes what its
+//!   model says: the same function takes them from there, where nobody changed
+//!   them since.
 //!
 //! ## Untrusted input — declared lengths are checked first (issue #422)
 //!

@@ -112,8 +112,8 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
             lists
         });
     let knows_lists_and_styles = format >= RECORDS_LISTS_AND_STYLES;
-    if let Some(lists) = lists.as_ref().filter(|_| !knows_lists_and_styles) {
-        complete_lists(history, lists);
+    if let Some(lists) = lists.as_ref().filter(|_| format < RECORDS_LETTER_LOOKS) {
+        complete_lists(history, lists, knows_lists_and_styles);
     }
     let knows_color = format >= RECORDS_PAGE_COLOR;
     let pictures = match package.as_deref() {
@@ -330,9 +330,10 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
 }
 
 /// What an older build did not read of a list definition and its levels, taken
-/// from the file's `lists` where the history has none. The entries that shared one
-/// set of definitions share one again.
-fn complete_lists(history: &mut [DocumentTree], lists: &NumberingDefinitions) {
+/// from the file's `lists` where the history has none: of one that `knows` the
+/// levels, only how their numbers look. The entries that shared one set of
+/// definitions share one again.
+fn complete_lists(history: &mut [DocumentTree], lists: &NumberingDefinitions, knows: bool) {
     let mut done: Vec<(Arc<NumberingDefinitions>, Arc<NumberingDefinitions>)> = Vec::new();
     for doc in history {
         let known = done
@@ -341,7 +342,7 @@ fn complete_lists(history: &mut [DocumentTree], lists: &NumberingDefinitions) {
         let completed = known.map_or_else(
             || {
                 let mut own = NumberingDefinitions::clone(&doc.numbering);
-                complete_definitions(&mut own, lists);
+                complete_definitions(&mut own, lists, knows);
                 Arc::new(own)
             },
             |(_, completed)| completed.clone(),
@@ -357,8 +358,14 @@ fn complete_lists(history: &mut [DocumentTree], lists: &NumberingDefinitions) {
     }
 }
 
-fn complete_definitions(own: &mut NumberingDefinitions, lists: &NumberingDefinitions) {
-    if own.style_nums.is_empty() {
+fn complete_definitions(own: &mut NumberingDefinitions, lists: &NumberingDefinitions, knows: bool) {
+    let complete = |level: &mut LvlDef, source: &LvlDef| {
+        if !knows {
+            fill_level(level, source);
+        }
+        restored_looks::complete_level(level, source);
+    };
+    if own.style_nums.is_empty() && !knows {
         own.style_nums.clone_from(&lists.style_nums);
     }
     for (id, abs) in &mut own.abstract_nums {
@@ -371,15 +378,15 @@ fn complete_definitions(own: &mut NumberingDefinitions, lists: &NumberingDefinit
             style_link,
             num_style_link,
         } = source;
-        if abs.style_link.is_none() {
+        if abs.style_link.is_none() && !knows {
             abs.style_link.clone_from(style_link);
         }
-        if abs.num_style_link.is_none() {
+        if abs.num_style_link.is_none() && !knows {
             abs.num_style_link.clone_from(num_style_link);
         }
         for level in &mut abs.levels {
             if let Some(source) = source.level(level.ilvl) {
-                fill_level(level, source);
+                complete(level, source);
             }
         }
     }
@@ -399,7 +406,7 @@ fn complete_definitions(own: &mut NumberingDefinitions, lists: &NumberingDefinit
                     abs.level(o.ilvl)
                 });
             if let (Some(level), Some(source)) = (o.lvl.as_mut(), source) {
-                fill_level(level, source);
+                complete(level, source);
             }
         }
     }

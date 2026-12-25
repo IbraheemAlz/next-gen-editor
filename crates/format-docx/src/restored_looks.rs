@@ -4,17 +4,18 @@
 //! It read `dashLong` as its one dashed line, `distribute` as justified and
 //! every choice of ligatures as the usual one, and of the colour of a line
 //! under text, or what else a style draws at its letters, nothing. The bytes
-//! of the run, of the mark and of the style kept them. This build writes what
-//! its model says: the next change of the run, or of ANY style, took them out
-//! of the file. So the file's value is taken where the session still has what
-//! that build made of it; another one was set since.
+//! of the run, of the mark, of the style and of the list level kept them. This
+//! build writes what its model says: the next change of the run, of ANY style
+//! or of ANY list took them out of the file. So the file's value is taken where
+//! the session still has what that build made of it; another one was set since.
 
 use crate::parts::styles::{StyleKind, StyleTable};
 use crate::schema::ct_rpr::mark_rpr_style;
 use crate::writer::mark_rpr_fragment;
+use engine::numbering::LvlDef;
 use engine::{
     Alignment, DocumentTree, LetterLook, Ligatures, LinePattern, Paragraph, SpanStyle, StyleRun,
-    UnderlineStyle,
+    Typography, UnderlineStyle,
 };
 
 /// The one of its five lines such a build read `line` as.
@@ -103,6 +104,37 @@ pub(crate) fn complete_styles(doc: &mut DocumentTree, file: &StyleTable) {
         let thai = own.is_none() && said == Alignment::Justify;
         (thai || own == older_alignment(said)).then_some(said)
     });
+}
+
+/// What such a build read of the look `said`.
+fn older_look(said: &SpanStyle) -> SpanStyle {
+    let typography = Typography {
+        kern_from_half_pt: said.typography.kern_from_half_pt,
+        ligatures: said.typography.ligatures.map(older_ligatures),
+        ..Typography::default()
+    };
+    SpanStyle {
+        underline: said.underline.map(older_line),
+        letters: LetterLook::default(),
+        typography,
+        ..said.clone()
+    }
+}
+
+/// The look of the numbers of `level`, unless somebody gave it another one. The
+/// next change of a list compares all levels with the file's.
+pub(crate) fn complete_level(level: &mut LvlDef, file: &LvlDef) {
+    let Some(said) = file.marker_style.as_deref() else {
+        return;
+    };
+    if *level
+        .marker_style
+        .as_deref()
+        .unwrap_or(&SpanStyle::default())
+        == older_look(said)
+    {
+        level.marker_style = Some(Box::new(said.clone()));
+    }
 }
 
 /// `p` with the look of its runs and of its mark as their bytes say it.
