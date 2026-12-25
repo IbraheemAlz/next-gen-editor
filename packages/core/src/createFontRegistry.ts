@@ -115,6 +115,9 @@ export interface FontDescriptor {
     /** Issue #474 — the font of Word this face has the widths of: the lists
      *  offer that name too, and text given it says so in the document. */
     stands_for?: string;
+    /** Issue #1479 — the weights a variable font has names for: a document
+     *  names each with the family ("Cairo SemiBold"), and it is this file. */
+    weights?: string[];
 }
 
 /** A font a document names and a face of the same widths draws: offered by its

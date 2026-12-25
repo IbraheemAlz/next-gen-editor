@@ -9,7 +9,7 @@
  *   - 1 000 commands in one burst (the D2.8 gate, issue #956)
  *
  * plus, issue #379, the table-heavy repaint: open
- * `tests/perf/tables-30p.docx` (30 three-deep nested autofit tables,
+ * `tests/perf/tables-30p.docx` (35 three-deep nested autofit tables,
  * `tools/perf-fixtures`), lay it out in full, and time one-character body
  * edits above every table — each one a repaint that re-lays (or, with the
  * cross-paint table cache, reuses) every table and repaints the page

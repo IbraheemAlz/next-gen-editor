@@ -53,11 +53,10 @@ impl Engine {
             return own;
         }
         /* Issue #1306 — the document's own faces and the user's have a name
-        for the shell, no id. */
+        for the shell, no id; nor has a weight in the file of another (#1479). */
         self.face_named(family)
-            .map(|(id, _)| id.as_str())
-            .filter(|id| !text_pipeline::serves_its_name(id))
-            .unwrap_or(own)
+            .filter(|(id, face)| !text_pipeline::serves_its_name(id) && face.style_of().is_none())
+            .map_or(own, |(id, _)| id.as_str())
     }
 
     /// The loaded font that answers to the name of `family`: the editor's

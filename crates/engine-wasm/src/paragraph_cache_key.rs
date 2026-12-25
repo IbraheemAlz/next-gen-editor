@@ -62,9 +62,10 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         grab_bag: _,
         font_bindings,
         color_theme,
-        // `w:val` only decides hyphenation, which the key mixes in through
-        // the resolved hyphenatable ranges (and the hyphenator identity);
-        // `w:bidi` the order of the numbers in right-to-left text too, and
+        // `w:val` decides hyphenation, which the key mixes in through the
+        // resolved hyphenatable ranges (and the hyphenator identity), and whose
+        // letters the text is set in, where fonts have some (issue #1454);
+        // `w:bidi` this and the order of the numbers in right-to-left text,
         // `w:eastAsia` the theme font of East Asian text.
         lang,
     } = style;
@@ -90,6 +91,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     typography.hash(h);
     rtl.hash(h);
     let lang = lang.as_deref();
+    let letters = lang.and_then(|l| l.val.as_deref());
+    letters.and_then(text_pipeline::LanguageForms::of).hash(h);
     lang.and_then(|l| l.bidi.as_deref()).hash(h);
     lang.and_then(|l| l.east_asia.as_deref()).hash(h);
     raw_font_family.hash(h);

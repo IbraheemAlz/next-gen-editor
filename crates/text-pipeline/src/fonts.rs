@@ -3,7 +3,8 @@
 use crate::color_glyph::pictures_fit;
 use crate::composite::letters_end;
 use crate::coverage::needs_glyph;
-use crate::instance::{Place, moved_metric, varies};
+use crate::instance::{BOLD_FROM, BOLD_WEIGHT, Place, moved_metric, varies};
+use crate::language::LanguageForms;
 use crate::named_face::{Letters, serves_its_name};
 use crate::owned_face::OwnedFace;
 use crate::script::{Script, script_of};
@@ -16,8 +17,8 @@ use crate::substitution::{
 use rustybuzz::Variation;
 use rustybuzz::ttf_parser::{GlyphId, Tag, name_id};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use swash::FontRef;
 use swash::scale::ScaleContext;
 use swash::zeno::{Bounds, Mask, Origin};
@@ -332,9 +333,9 @@ pub struct LoadedFont {
     /// [`FontStack`] matches a document's family name against these as
     /// well as against the face's id, so a face registered under any id
     /// still answers to its real name ("Liberation Sans" → `liberation`).
-    family_names: Vec<String>,
+    pub(crate) family_names: Vec<String>,
     /// See [`Self::family_name`].
-    family_name: Option<String>,
+    pub(crate) family_name: Option<String>,
     /// Issue #329 — Word's line metrics for the face ([`LineMetrics`]).
     line_metrics: LineMetrics,
     script_offsets: ScriptOffsets,
@@ -353,6 +354,7 @@ pub struct LoadedFont {
     pub(crate) varies: bool,
     /// Issue #1287 — made for the texts shaped so far.
     plans: ShapePlans,
+    languages: OnceLock<Vec<LanguageForms>>,
 }
 
 /// See [`LoadedFont::serial`].
@@ -426,6 +428,7 @@ impl LoadedFont {
             varies,
             file,
             plans: ShapePlans::default(),
+            languages: OnceLock::new(),
         };
         font.letters = named_only.then(|| Letters::of(&font));
         let plain = font.styled(font.is_bold(), font.is_italic());
@@ -466,10 +469,12 @@ impl LoadedFont {
                 coords,
                 slant,
                 style_of: self.place.style_of.clone(),
+                named: self.place.named,
             },
             varies: self.varies,
             file,
             plans: ShapePlans::default(),
+            languages: OnceLock::new(),
         }
     }
 
@@ -486,7 +491,20 @@ impl LoadedFont {
     /// axes (issue #1329); one whose axes are not used is drawn in the style it
     /// opens with whatever place it stands in, so it is not bold in the place of
     /// the bold one, and bold text is thickened.
+    ///
+    /// Issue #1479 — a name can say a weight of the font ("Cairo SemiBold"): the
+    /// plain place is that weight then.
     pub fn listed_as(mut self, names: Vec<String>, bold: bool, italic: bool) -> Self {
+        let named = self.weight_called(&names);
+        let named = named.map(|weight| {
+            if bold {
+                weight.max(BOLD_WEIGHT)
+            } else {
+                weight
+            }
+        });
+        let bold = named.map_or(bold, |weight| weight >= BOLD_FROM);
+        self.place.named = named;
         self.family_name = names.first().cloned();
         self.family_names = names;
         let tables = self.face_rustybuzz().raw_face();
@@ -609,6 +627,11 @@ impl LoadedFont {
 
     pub(crate) fn shape_plans(&self) -> &ShapePlans {
         &self.plans
+    }
+
+    /// Issue #1454 — whose letters it has forms for, read when a text asks.
+    pub(crate) fn languages(&self) -> &OnceLock<Vec<LanguageForms>> {
+        &self.languages
     }
 
     /// Per-glyph horizontal advance widths in 1000-em units — the PDF font
@@ -825,7 +848,7 @@ fn decoded_name(name: &rustybuzz::ttf_parser::name::Name<'_>) -> Option<String> 
 
 /// [`LoadedFont::family_name`]: the record `kind` in English (a face may name
 /// itself in its own language too), else its first one.
-fn listed_family(face: &rustybuzz::Face<'_>, kind: u16) -> Option<String> {
+pub(crate) fn listed_family(face: &rustybuzz::Face<'_>, kind: u16) -> Option<String> {
     use rustybuzz::ttf_parser::PlatformId;
     let mut first = None;
     for name in face.names() {
@@ -961,12 +984,15 @@ impl FontStack {
         let text_faces = |ids: Vec<FontId>| {
             let (math, text): (Vec<_>, Vec<_>) = ids
                 .into_iter()
+                /* Issue #1479 — nor what draws one weight of a family by its
+                own name. */
+                .filter(|id| !faces[id].is_named_weight())
                 .partition(|id| id != primary && faces[id].has_math_table());
             if text.is_empty() { math } else { text }
         };
         let mut math: Vec<FontId> = faces
             .iter()
-            .filter(|(_, f)| f.has_math_table())
+            .filter(|(_, f)| f.has_math_table() && !f.is_named_weight())
             .map(|(id, _)| id.clone())
             .collect();
         math.sort();

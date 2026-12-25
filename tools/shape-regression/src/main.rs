@@ -70,10 +70,7 @@ fn run_case(case: &TestCase, root: &Path) -> Result<Expected> {
     let context = ShapeContext {
         pre: &case.pre_context,
         post: &case.post_context,
-        mark_clusters: false,
-        no_ligatures: &[],
-        no_kerning: &[],
-        features: &[],
+        ..Default::default()
     };
     let shaped = shape_text_in_context(&font, &case.text, dir, case.px_size, context);
     let glyph_ids: Vec<u32> = shaped.glyphs.iter().map(|g| g.glyph_id).collect();

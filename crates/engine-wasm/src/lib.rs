@@ -5113,6 +5113,11 @@ fn materialize_span(
     — text without a colour takes the one that shows on what it stands on. */
     let named = style.resolve_color(sctx.theme);
     let ground = sctx.on(style.fill(sctx.theme)).ground;
+    /* Issue #1454 — a font may have letters for the language of the text. */
+    let forms = |of: fn(&engine::Lang) -> Option<&str>| {
+        let language = style.lang.as_deref().and_then(of);
+        language.and_then(text_pipeline::LanguageForms::of)
+    };
     let span = StyleSpan {
         start,
         end,
@@ -5140,6 +5145,8 @@ fn materialize_span(
             unjoined: !style.typography.joins(),
             typography: style.typography,
             letters: text_effects::letters(style, sctx.theme, scale),
+            language: forms(|lang| lang.val.as_deref()),
+            language_cs: forms(|lang| lang.bidi.as_deref()),
             ..Default::default()
         },
     };
@@ -38471,6 +38478,14 @@ mod style_faces_tests;
 /// Issue #1196 — a font a document names and nobody has loaded.
 #[cfg(test)]
 mod named_fonts_tests;
+
+/// Issue #1479 — a document that names a weight of a variable font.
+#[cfg(test)]
+mod font_weight_tests;
+
+/// Issue #1454 — the letters of Urdu, Sindhi, Turkish.
+#[cfg(test)]
+mod language_forms_tests;
 
 #[cfg(test)]
 mod picked_font_tests;

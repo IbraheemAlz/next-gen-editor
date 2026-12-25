@@ -209,6 +209,10 @@ pub struct SpanFx {
     /// says anything about.
     pub unkerned: bool,
     pub unjoined: bool,
+    /// Issue #1454 — the language its text is in (`<w:lang w:val>`), and that
+    /// of text of a complex script (`w:bidi`): a face may have letters for it.
+    pub language: Option<text_pipeline::LanguageForms>,
+    pub language_cs: Option<text_pipeline::LanguageForms>,
     /// Issue #1189 — set by [`crate::guide`] only: small text stands over the
     /// word the span is in.
     pub guide: Option<crate::guide::GuideRoom>,
@@ -250,6 +254,8 @@ impl Default for SpanFx {
             automatic: false,
             unkerned: false,
             unjoined: false,
+            language: None,
+            language_cs: None,
             guide: None,
             typography: engine::Typography::default(),
             letters: LetterFx::default(),

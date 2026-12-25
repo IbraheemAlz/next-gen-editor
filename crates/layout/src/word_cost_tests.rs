@@ -250,6 +250,9 @@ fn look(rng: &mut Rng, last: &StyleSpan) -> StyleSpan {
     s.fx.x_scale = [1.0, 1.0, 1.0, 0.8, 1.5][rng.below(5)];
     s.fx.unkerned = rng.below(3) == 0;
     s.fx.unjoined = rng.below(3) == 0;
+    let mut language = |of: [&str; 4]| LanguageForms::of(of[rng.below(4)]);
+    s.fx.language = language(["", "", "tr", "ro"]);
+    s.fx.language_cs = language(["", "", "ur", "sd"]);
     s.fx.seam = rng.below(12) == 0;
     s
 }

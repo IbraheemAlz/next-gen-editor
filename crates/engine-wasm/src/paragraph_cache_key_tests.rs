@@ -237,6 +237,12 @@ fn every_hashed_paragraph_field_changes_the_key() {
                 ..Default::default()
             }))
         }),
+        ("style.lang.val", |p| {
+            span_style_mut(p).lang = Some(Box::new(engine::Lang {
+                val: Some("tr-TR".into()),
+                ..Default::default()
+            }))
+        }),
         ("style.forces_complex_script", |p| {
             engine::GrabBag::push_into(&mut span_style_mut(p).grab_bag, b"<w:cs/>".to_vec())
         }),
@@ -391,7 +397,7 @@ fn layout_irrelevant_fields_do_not_change_the_key() {
             p.hyperlinks[0].target = "https://other.example".into()
         }),
         ("hyperlinks.attrs", |p| p.hyperlinks[0].attrs.clear()),
-        ("style.lang", |p| {
+        ("style.lang without letters of its own", |p| {
             span_style_mut(p).lang = Some(Box::new(engine::Lang {
                 val: Some("en-US".into()),
                 ..Default::default()
