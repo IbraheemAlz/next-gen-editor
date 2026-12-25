@@ -225,6 +225,10 @@ discipline.
   there, entered at the chosen one (#1371). When it closes, the keys are the
   document's, whoever opened it (#1444); only a box somebody was writing in and a
   dialog below get them back (`getsKeysBack`). e2e: `ts/e2e/menu-keyboard.spec.ts`.
+  An OK that waits for the engine goes through `createAnswer` (`dialogAnswer.ts`):
+  from the press on the keys are the document's already (`lendKeys`), and what is
+  typed goes behind what OK said, or to nobody when the dialog has to stay
+  (#1493). e2e: `ts/e2e/typing-behind-dialog.spec.ts`.
   A press beside a `Dialog` closes it only until something was entered in it
   (issue #1164).
 - **A number is typed into one of four boxes (issues #979 / #1346):**

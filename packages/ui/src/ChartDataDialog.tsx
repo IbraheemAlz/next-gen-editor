@@ -37,7 +37,7 @@ import {
     type PictureAddress,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import {
     MAX_ROWS,
     MAX_SERIES,
@@ -112,13 +112,16 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
     const [legend, setLegend] = createSignal<ChartLegendPlace | undefined>(undefined);
     const [labels, setLabels] = createSignal(false);
     const [locked, setLocked] = createSignal(false);
-    const [message, setMessage] = createSignal('');
+    const close = (): void => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const { problem, say, send } = createAnswer(close);
     /* The current cell: row -1 is the names, column 0 the categories. */
     const [at, setAt] = createSignal({ row: 0, column: 1 });
     const [top, setTop] = createSignal(0);
     let box: HTMLDivElement | undefined;
     let chart: PictureAddress | undefined;
-    let sending = false;
     /* The example numbers, for as long as the sheet shows them. */
     let example: Sheet | undefined;
 
@@ -153,14 +156,14 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
         const evt = await cmd.getChart(chart);
         if (!props.open) return;
         if (evt.type !== 'CHART_DATA') {
-            setMessage(
+            say(
                 evt.type === 'ERROR' ? t('This chart is no longer in the document.') : '',
             );
             return;
         }
         const data = evt.data;
         if (!data) {
-            setMessage(t('The numbers of this kind of chart cannot be changed here.'));
+            say(t('The numbers of this kind of chart cannot be changed here.'));
             return;
         }
         batch(() => {
@@ -183,12 +186,11 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                 if (!open) return;
                 batch(() => {
                     setSheet(undefined);
-                    setMessage('');
+                    say('');
                     setLocked(false);
                     setAt({ row: 0, column: 1 });
                     setTop(0);
                 });
-                sending = false;
                 ask();
             },
         ),
@@ -231,7 +233,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
 
     const change = (next: Sheet | undefined): void => {
         if (!next || locked()) return;
-        setMessage('');
+        say('');
         setSheet(next);
     };
     const type = (row: number, column: number, text: string): void => {
@@ -316,47 +318,34 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
     const here = (): number => Math.max(0, at().row);
     const seriesHere = (): number => Math.max(0, at().column - 1);
 
-    const close = (): void => {
-        props.onClose();
-        focusEditorInput();
-    };
-
     /** Who gets the numbers: the new chart, or the one in the document. */
     const receiver = (): NewChart['insert'] | undefined => {
         const old = chart;
         return props.make?.insert ?? (old && ((data) => cmd.setChart(old, data)));
     };
 
-    const apply = async (): Promise<void> => {
-        const now = sheet();
-        const send = receiver();
-        if (sending || !now || !send) return;
-        const numbers = fromSheet(now);
-        if ('row' in numbers) {
-            const text = cellText(now, numbers.row, numbers.series + 1);
-            setMessage(t('“{text}” is no number.', { text }));
-            go(numbers.row, numbers.series + 1);
-            return;
-        }
-        const looks = { kind: kind(), title: title(), legend: legend() };
-        const data: ChartData = {
-            ...(looks.kind === undefined ? {} : { kind: looks.kind }),
-            ...(looks.title.trim() === '' ? {} : { title: looks.title }),
-            ...(looks.legend === undefined ? {} : { legend: looks.legend }),
-            labels: labels(),
-            ...numbers,
-        };
-        sending = true;
-        try {
-            const evt = await send(data);
-            if (evt.type === 'ERROR') setMessage(refusalText(evt));
-            else close();
-        } catch {
-            setMessage(t('Nothing was changed because the editor restarted. Try again.'));
-        } finally {
-            sending = false;
-        }
-    };
+    const apply = (): Promise<void> =>
+        send(() => {
+            const now = sheet();
+            const receive = receiver();
+            if (!now || !receive) return false;
+            const numbers = fromSheet(now);
+            if ('row' in numbers) {
+                const text = cellText(now, numbers.row, numbers.series + 1);
+                say(t('“{text}” is no number.', { text }));
+                go(numbers.row, numbers.series + 1);
+                return false;
+            }
+            const looks = { kind: kind(), title: title(), legend: legend() };
+            const data: ChartData = {
+                ...(looks.kind === undefined ? {} : { kind: looks.kind }),
+                ...(looks.title.trim() === '' ? {} : { title: looks.title }),
+                ...(looks.legend === undefined ? {} : { legend: looks.legend }),
+                labels: labels(),
+                ...numbers,
+            };
+            return receive(data);
+        });
 
     const submit = () =>
         ({
@@ -642,7 +631,7 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
                 </Show>
                 <p class="nge-form__message" role="alert">
                     {/* Its own side, not that of the word it begins with. */}
-                    <bdi dir={interfaceDirection()}>{message()}</bdi>
+                    <bdi dir={interfaceDirection()}>{problem()}</bdi>
                 </p>
             </form>
         </Dialog>

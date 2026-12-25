@@ -40,6 +40,9 @@ export interface Place {
 export interface PastePlace extends Place {
     /** Nobody is asked anything (any more), and what is pasted is being read. */
     coming(): void;
+    /** Issue #1493 — it was taken behind the OK of a dialog, and the dialog has
+     *  to stay: nobody gets what was typed since. */
+    drop(): void;
 }
 
 export interface PostOrder {
@@ -135,7 +138,8 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
             return add(row, post, cmd);
         },
         place() {
-            const place = take({ posts: [], open: true });
+            const row: Row = { posts: [], open: true };
+            const place = take(row);
             let timer: ReturnType<typeof setTimeout> | undefined;
             const leave = (): void => {
                 clearTimeout(timer);
@@ -150,6 +154,16 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
                     if (timer === undefined) return;
                     clearTimeout(timer);
                     timer = setTimeout(leave, LONGEST_READ_MS);
+                },
+                drop() {
+                    const behind = rows.indexOf(row);
+                    if (behind >= 0) {
+                        /* A paste asked for since keeps its own place. */
+                        for (const { open, posts } of rows.slice(behind + 1)) {
+                            if (!open) posts.length = 0;
+                        }
+                    }
+                    leave();
                 },
             };
         },

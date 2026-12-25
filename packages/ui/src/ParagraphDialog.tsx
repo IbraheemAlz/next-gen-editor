@@ -17,7 +17,7 @@ import {
     type ParagraphValues,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { Icon } from './icons';
 import { t } from './language';
 import { ParagraphFields } from './ParagraphFields';
@@ -40,16 +40,15 @@ export const ParagraphDialog: Component<{
 }> = (props) => {
     const cmd = createEditorCommands();
     const [form, setForm] = createSignal<ParagraphForm>();
-    const [error, setError] = createSignal('');
+    const { problem, say, send } = createAnswer(() => props.onClose());
     let opened: ParagraphForm | undefined;
     /** Whether `opened` is the style's. */
     let fromStyle = false;
-    let sending = false;
 
     const show = (start: ParagraphForm | undefined, ofStyle: boolean) => {
         [opened, fromStyle] = [start, ofStyle];
         setForm(start);
-        setError('');
+        say('');
     };
     /* Not an effect: the boxes have to be there when the dialog looks for the
        one to focus. */
@@ -58,27 +57,18 @@ export const ParagraphDialog: Component<{
         show(report && openForm(report.values), false);
     });
 
-    const apply = async () => {
-        const now = form();
-        if (!opened || !now || sending) return;
-        const answer = patchFrom(opened, now, fromStyle);
-        if ('error' in answer) {
-            setError(answer.error);
-            document.getElementById(`${ID}-${answer.field}`)?.focus();
-            return;
-        }
-        if (!answer.patch) return props.onClose();
-        sending = true;
-        try {
-            const evt = await cmd.setParagraphProperties(answer.patch);
-            if (evt.type === 'ERROR') setError(refusalText(evt));
-            else props.onClose();
-        } catch {
-            setError(t('Nothing was changed because the editor restarted. Try again.'));
-        } finally {
-            sending = false;
-        }
-    };
+    const apply = () =>
+        send(() => {
+            const now = form();
+            if (!opened || !now) return false;
+            const answer = patchFrom(opened, now, fromStyle);
+            if ('error' in answer) {
+                say(answer.error);
+                document.getElementById(`${ID}-${answer.field}`)?.focus();
+                return false;
+            }
+            return answer.patch && cmd.setParagraphProperties(answer.patch);
+        });
 
     return (
         <Dialog
@@ -125,12 +115,12 @@ export const ParagraphDialog: Component<{
                             id={ID}
                             form={now()}
                             onChange={(change) => {
-                                setError('');
+                                say('');
                                 setForm((f) => f && { ...f, ...change });
                             }}
                         />
                         <p class="nge-form__message" role="alert">
-                            {error()}
+                            {problem()}
                         </p>
                     </form>
                 )}

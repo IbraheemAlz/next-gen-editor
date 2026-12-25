@@ -85,6 +85,9 @@ export type { FormatPainter, PainterMode } from './formatPainter';
 /* Issue #259 - what is typed while a file is being opened is for that file. */
 export { nextDocumentFor } from './nextDocument';
 export type { NextDocument } from './nextDocument';
+/* Issue #1493 - and what is typed behind the OK of a dialog is for the text. */
+export { keysBehindFor } from './keysBehind';
+export type { GiveBack, KeysBehind } from './keysBehind';
 /* Issue #938 - the theme colours of the document, for the palettes. */
 export { createThemeColors } from './themeColors';
 export { errorCommand } from './errorCommand';

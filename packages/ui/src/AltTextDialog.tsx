@@ -26,6 +26,7 @@ import {
     type PictureDetails,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { createAnswer } from './dialogAnswer';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
 import { t } from './language';
@@ -47,10 +48,13 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
     const [typed, setTyped] = createSignal<string | undefined>(undefined);
     const [marked, setMarked] = createSignal<boolean | undefined>(undefined);
     const [told, setTold] = createSignal<PictureDetails | undefined>(undefined);
-    const [message, setMessage] = createSignal('');
+    const close = (): void => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const { problem, say, send } = createAnswer(close);
     let picture: PictureAddress | undefined;
     let loaded: Promise<void> = Promise.resolve();
-    let sending = false;
 
     const text = (): string => typed() ?? told()?.description ?? '';
     const decorative = (): boolean => marked() ?? told()?.decorative ?? false;
@@ -62,11 +66,11 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
         const evt = await cmd.getPictureDetails(picture);
         if (!props.open) return;
         if (evt.type !== 'PICTURE_DETAILS') {
-            if (evt.type === 'ERROR') setMessage(refusalText(evt));
+            if (evt.type === 'ERROR') say(refusalText(evt));
             return;
         }
         setTold(evt.details);
-        if (!evt.details) setMessage(t('This picture is no longer in the document.'));
+        if (!evt.details) say(t('This picture is no longer in the document.'));
     };
     const ask = (): void => {
         /* An engine that stops does not answer; the recovered one is asked. */
@@ -82,37 +86,22 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
                 setTyped(undefined);
                 setMarked(undefined);
                 setTold(undefined);
-                setMessage('');
-                sending = false;
+                say('');
                 ask();
             },
         ),
     );
     createEffect(on(state.lastRecovery, () => props.open && ask(), { defer: true }));
 
-    const close = (): void => {
-        props.onClose();
-        focusEditorInput();
-    };
-
-    const apply = async (): Promise<void> => {
-        if (sending || !picture) return;
-        sending = true;
-        try {
+    const apply = (): Promise<void> =>
+        send(async () => {
             await loaded;
             const now = told();
-            if (!props.open || !now) return;
+            if (!props.open || !picture || !now) return false;
             const same =
                 text() === (now.description ?? '') && decorative() === (now.decorative ?? false);
-            const evt = same ? undefined : await cmd.setImageAltText(picture, text(), decorative());
-            if (evt?.type === 'ERROR') setMessage(refusalText(evt));
-            else close();
-        } catch {
-            setMessage(t('Nothing was changed because the editor restarted. Try again.'));
-        } finally {
-            sending = false;
-        }
-    };
+            return same ? undefined : cmd.setImageAltText(picture, text(), decorative());
+        });
 
     return (
         <Dialog
@@ -157,7 +146,7 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
                         disabled={decorative()}
                         value={text()}
                         onInput={(e) => {
-                            setMessage('');
+                            say('');
                             setTyped(e.currentTarget.value);
                         }}
                         onKeyDown={(e) => {
@@ -180,7 +169,7 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
                                 aria-describedby={`${id}-mark`}
                                 checked={decorative()}
                                 onChange={(e) => {
-                                    setMessage('');
+                                    say('');
                                     setMarked(e.currentTarget.checked);
                                 }}
                             />
@@ -194,7 +183,7 @@ export const AltTextDialog: Component<AltTextDialogProps> = (props) => {
                     </div>
                 </Show>
                 <p class="nge-form__message" role="alert">
-                    <bdi>{message()}</bdi>
+                    <bdi>{problem()}</bdi>
                 </p>
             </form>
         </Dialog>

@@ -14,13 +14,16 @@
  *   - on close, the keys are the document's, whoever opened it (issue #1444);
  *     a box somebody was writing in and a dialog below get them back
  *     (`getsKeysBack`), unless they are gone or out of sight. They stay in a
- *     dialog that opens as this one closes (issue #1058).
+ *     dialog that opens as this one closes (issue #1058);
+ *   - from its OK until the engine has answered they are the document's already
+ *     (`lendKeys`, issue #1493).
  *
  * Escape is NOT handled here: whether Escape dismisses is the owner's call
  * (`Dialog` closes on it; the crash overlay must never bind it).
  */
 import { createEffect, onCleanup, type Accessor } from 'solid-js';
-import { focusEditorInput } from './focus';
+import type { GiveBack } from '@nge/core';
+import { EDITOR_INPUT, focusEditorInput } from './focus';
 
 /* Everything a Tab press can land on inside the trapped chrome. */
 export const FOCUSABLE =
@@ -36,7 +39,18 @@ export interface FocusTrapOptions {
     /** A selector inside the container whose first control is preferred over
      *  the chrome's own (a dialog's body over its header). */
     preferWithin?: string;
+    /** Hands the keys to the document while the modal still stands. */
+    behind?: () => GiveBack;
 }
+
+/** The traps that are set, the newest last: how each lends its keys. */
+const traps: Array<() => GiveBack> = [];
+const NOBODY: GiveBack = () => undefined;
+
+/** Issue #1493 — the OK of the open dialog was pressed, and the engine is at it:
+ *  what is typed from here on is for the document, where the keys go when the
+ *  dialog closes. To be called back with whether it did. */
+export const lendKeys = (): GiveBack => traps.at(-1)?.() ?? NOBODY;
 
 /** What makes radio buttons one group, and which of them is chosen. */
 export interface Choice {
@@ -112,9 +126,27 @@ export function createFocusTrap(options: FocusTrapOptions): void {
             if (at instanceof HTMLElement && root?.contains(at)) stopOf(at, root).focus();
         });
 
+        const holder = prev !== null && getsKeysBack(prev) ? prev : null;
+        let lent = false;
+        const lend = (): GiveBack => {
+            const toDocument = holder === null || holder.closest(EDITOR_INPUT) !== null;
+            if (!options.behind || !toDocument) return NOBODY;
+            const from = document.activeElement;
+            lent = true;
+            const give = options.behind();
+            return (gone) => {
+                lent = false;
+                give(gone);
+                /* It stays: who has said why may have put them into a box. */
+                const inside = options.container()?.contains(document.activeElement);
+                if (!gone && !inside && from instanceof HTMLElement) from.focus();
+            };
+        };
+        traps.push(lend);
+
         const onTab = (e: KeyboardEvent) => {
             const el = options.container();
-            if (e.key !== 'Tab' || !el) return;
+            if (e.key !== 'Tab' || !el || lent) return;
             const stops = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE))
                 .filter((item) => item.offsetParent !== null)
                 .map((item) => stopOf(item, el));
@@ -135,12 +167,12 @@ export function createFocusTrap(options: FocusTrapOptions): void {
         window.addEventListener('keydown', onTab);
         onCleanup(() => {
             window.removeEventListener('keydown', onTab);
+            traps.splice(traps.indexOf(lend), 1);
             /* Another dialog took this one's place: the focus is in it. This
                one may still stand there itself: a popup that is dropped whole
                is taken off the page after its clean-up. */
             const modal = document.activeElement?.closest('[aria-modal="true"]');
             if (modal && modal !== root) return;
-            const holder = prev !== null && getsKeysBack(prev) ? prev : null;
             /* The document's stands at the caret, which one may have scrolled
                away from (issue #510). */
             holder?.focus({ preventScroll: true });

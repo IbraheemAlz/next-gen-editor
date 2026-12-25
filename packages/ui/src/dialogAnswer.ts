@@ -6,14 +6,16 @@
  * stays, saying why, when the engine refuses or restarts, or when a box refused
  * its entry on the very key or press that also means OK (`refuse`: the user has
  * not seen yet that the value went back; `newPress` belongs on the form's keys
- * and the button's).
+ * and the button's). While the engine is asked, the keys are the document's
+ * (issue #1493).
  *
  * `createQuestion` — what it asks as it opens, and once more when the editor
  * restarted under it.
  */
 import { createEffect, createSignal, on } from 'solid-js';
-import { createEditorState, type Event } from '@nge/core';
+import { createEditorState, type Event, type GiveBack } from '@nge/core';
 import { refusalText } from './ErrorToast';
+import { lendKeys } from './focusTrap';
 import { t } from './language';
 
 /** What is said when the engine stopped before it answered. */
@@ -38,17 +40,25 @@ export function createAnswer(close: () => void) {
         ask: () => Promise<Event | false | undefined> | false | undefined,
     ): Promise<void> => {
         if (refused || busy()) return;
+        let giveBack: GiveBack | undefined;
+        let gone = false;
         setBusy(true);
         say('');
         try {
-            const evt = await ask();
+            const asked = ask();
+            if (asked) giveBack = lendKeys();
+            const evt = await asked;
             if (evt === false) return;
             if (evt?.type === 'ERROR') say(refusalText(evt));
-            else close();
+            else {
+                gone = true;
+                close();
+            }
         } catch {
             say(restarted());
         } finally {
             setBusy(false);
+            giveBack?.(gone);
         }
     };
     return { problem, say, refuse, newPress, busy, send };
