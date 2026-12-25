@@ -431,11 +431,14 @@ impl Engine {
         if self.undo.stored().hidden_shown == on {
             return;
         }
-        self.undo.show_hidden_text(on);
-        if self.undo.stored().hides_text() {
-            self.retire_layout_snapshot();
-            self.page_shows_other_text();
-        }
+        /* What a review view shows (issue #47) is made of the stored one. */
+        self.on_stored(|e| {
+            e.undo.show_hidden_text(on);
+            if e.undo.stored().hides_text() {
+                e.retire_layout_snapshot();
+                e.page_shows_other_text();
+            }
+        });
     }
 
     /// The live selection with its caret where one can rest: a collapsed
