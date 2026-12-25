@@ -2207,8 +2207,9 @@ fn shape_group(
             for p in members {
                 let lo = (p.range.start - abs) as usize;
                 let src = &stretch[lo..(p.range.end - abs) as usize];
+                let tabs = src.contains('\u{0009}');
                 let (piece_text, piece_map) =
-                    transform_for_shape(src, p.span.caps_transform, src.contains('\u{0009}'));
+                    transform_for_shape(src, p.span.caps_transform, p.language, tabs);
                 let off = (lo - g_start) as u32;
                 match piece_map {
                     Some(m) => map.extend(m.iter().map(|b| b + off)),
@@ -2218,7 +2219,7 @@ fn shape_group(
             }
             (Cow::Owned(text), Some(map))
         } else {
-            transform_for_shape(raw, false, raw.contains('\u{0009}'))
+            transform_for_shape(raw, false, None, raw.contains('\u{0009}'))
         };
     let seam_in_grapheme = members[1..].iter().any(|p| {
         stretch[(p.range.start - abs) as usize..]
@@ -3050,6 +3051,7 @@ pub(crate) fn line_advance(runs: &[VisualRun]) -> f32 {
 pub(crate) fn transform_for_shape(
     src: &str,
     caps: bool,
+    language: Option<LanguageForms>,
     tabs_to_space: bool,
 ) -> (Cow<'_, str>, Option<Vec<u32>>) {
     if !caps && !tabs_to_space {
@@ -3063,7 +3065,7 @@ pub(crate) fn transform_for_shape(
     let mut map: Vec<u32> = Vec::with_capacity(src.len());
     for (src_byte_idx, ch) in src.char_indices() {
         let normalized = if tabs_to_space && ch == '\t' { ' ' } else { ch };
-        for upper_ch in normalized.to_uppercase() {
+        for upper_ch in shown_capital(normalized, language) {
             let before = upper.len();
             upper.push(upper_ch);
             for _ in before..upper.len() {
@@ -3072,6 +3074,11 @@ pub(crate) fn transform_for_shape(
         }
     }
     (Cow::Owned(upper), Some(map))
+}
+
+/// The capital `c` is shown as in text of `language` (issue #1491).
+pub(crate) fn shown_capital(c: char, language: Option<LanguageForms>) -> std::char::ToUppercase {
+    engine::capital(c, language.is_some_and(LanguageForms::is_turkic))
 }
 
 /// The style span covering byte `offset`. `cfg.spans` covers the whole
@@ -3390,7 +3397,7 @@ mod tests {
 
     #[test]
     fn transform_for_shape_noop_borrows() {
-        let (text, map) = transform_for_shape("hello", false, false);
+        let (text, map) = transform_for_shape("hello", false, None, false);
         assert!(matches!(text, Cow::Borrowed(_)));
         assert_eq!(text.as_ref(), "hello");
         assert!(map.is_none());
@@ -3398,7 +3405,7 @@ mod tests {
 
     #[test]
     fn transform_for_shape_tabs_only_skips_map() {
-        let (text, map) = transform_for_shape("a\tb", false, true);
+        let (text, map) = transform_for_shape("a\tb", false, None, true);
         assert_eq!(text.as_ref(), "a b");
         assert!(
             map.is_none(),
@@ -3412,7 +3419,7 @@ mod tests {
         (ß is 2 UTF-8 bytes at byte index 4). Uppercase expands
         ß → "SS" so the transformed text is 7 ASCII bytes "STRASSE";
         the two "SS" bytes both map back to source byte index 4. */
-        let (text, map) = transform_for_shape("Straße", true, false);
+        let (text, map) = transform_for_shape("Straße", true, None, false);
         assert_eq!(text.as_ref(), "STRASSE");
         let map = map.expect("caps path returns map");
         assert_eq!(map, vec![0, 1, 2, 3, 4, 4, 6]);
@@ -3424,10 +3431,29 @@ mod tests {
         at index 3, `e` at index 4. ﬁ uppercases to "FI" (2 ASCII
         bytes), so the transformed string is 4 bytes "FILE" and the
         first two bytes both map back to source byte 0. */
-        let (text, map) = transform_for_shape("ﬁle", true, false);
+        let (text, map) = transform_for_shape("ﬁle", true, None, false);
         assert_eq!(text.as_ref(), "FILE");
         let map = map.expect("caps path returns map");
         assert_eq!(map, vec![0, 0, 3, 4]);
+    }
+
+    /// Issue #1491 — the capital of a Turkish or Azerbaijani i keeps its dot,
+    /// and two bytes stand for one.
+    #[test]
+    fn transform_for_shape_knows_the_turkish_i() {
+        let turkish = |language| {
+            let (text, map) =
+                transform_for_shape("istanbul ı", true, LanguageForms::of(language), false);
+            (text.into_owned(), map.expect("caps map"))
+        };
+        for language in ["tr-TR", "az-Latn-AZ"] {
+            let (text, map) = turkish(language);
+            assert_eq!(text, "İSTANBUL I", "{language}");
+            assert_eq!(map[..4], [0, 0, 1, 2], "{language}");
+        }
+        for language in ["en-US", "kk-KZ", "de-DE"] {
+            assert_eq!(turkish(language).0, "ISTANBUL I", "{language}");
+        }
     }
 
     #[test]
@@ -3435,7 +3461,7 @@ mod tests {
         /* `ως` (omega + final sigma): ω at byte 0 (2 bytes),
         ς at byte 2 (2 bytes). Uppercase → ΩΣ, same byte width.
         Map is identity in source-space. */
-        let (text, map) = transform_for_shape("ως", true, false);
+        let (text, map) = transform_for_shape("ως", true, None, false);
         assert_eq!(text.as_ref(), "ΩΣ");
         let map = map.expect("caps path returns map");
         assert_eq!(map, vec![0, 0, 2, 2]);
@@ -3446,7 +3472,7 @@ mod tests {
         /* `a\tß` — tab at byte 1, ß at byte 2 (2 bytes). With caps
         + tab subs: tab → ' ', ß → "SS". Transformed = "A SS",
         map = [0,1,2,2]. */
-        let (text, map) = transform_for_shape("a\tß", true, true);
+        let (text, map) = transform_for_shape("a\tß", true, None, true);
         assert_eq!(text.as_ref(), "A SS");
         let map = map.expect("caps path returns map");
         assert_eq!(map, vec![0, 1, 2, 2]);
@@ -3845,7 +3871,7 @@ mod tests {
         remapped, must land on a UTF-8 char boundary in the source.
         Run a small alphabet of expanding cases and verify. */
         for src in &["Straße", "ﬁle", "ﬂip", "ﬀ", "a\tß", "ως"] {
-            let (text, map) = transform_for_shape(src, true, true);
+            let (text, map) = transform_for_shape(src, true, None, true);
             let map = map.expect("caps path returns map");
             for &source_byte in &map {
                 assert!(

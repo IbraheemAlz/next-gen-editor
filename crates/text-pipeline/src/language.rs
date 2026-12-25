@@ -65,6 +65,11 @@ impl LanguageForms {
         LANGUAGES.iter().position(named).map(|row| Self(row as u8))
     }
 
+    /// Turkish or Azerbaijani: the capital of their `i` keeps its dot.
+    pub fn is_turkic(self) -> bool {
+        matches!(LANGUAGES[usize::from(self.0)].0, "az" | "tr")
+    }
+
     /// As the shaper is told it.
     pub(crate) fn language(self) -> Option<Language> {
         LANGUAGES[usize::from(self.0)].0.parse().ok()

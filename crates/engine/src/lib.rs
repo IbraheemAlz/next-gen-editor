@@ -270,7 +270,7 @@ pub mod find;
 #[cfg(test)]
 mod find_tests;
 pub mod form_field;
-pub use change_case::{CaseChange, LetterCase};
+pub use change_case::{CaseChange, LetterCase, capital};
 /// Issue #415 — the four fonts of a run and which character shows which.
 mod font_slots;
 /// Issue #847 — the Format Painter's copy and paste of formatting.

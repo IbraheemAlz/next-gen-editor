@@ -53,7 +53,7 @@
 //!   never enters this module.
 
 use crate::missing_text::{note_emoji, note_partial, note_style, note_text};
-use crate::paragraph::transform_for_shape;
+use crate::paragraph::{shown_capital, transform_for_shape};
 use engine::run_content::UNKNOWN_SYMBOL;
 use std::borrow::Cow;
 use std::ops::Range;
@@ -142,7 +142,7 @@ fn fill<'f>(
     let source =
         &ctx.stretch[(text.range.start - ctx.abs) as usize..(text.range.end - ctx.abs) as usize];
     let gaps = find_gaps(source, &text.glyphs, emoji && may_hold_emoji(source), |c| {
-        draws(text.resolved.face, c, ctx.caps)
+        draws(text.resolved.face, c, ctx.caps.then_some(ctx.language))
     });
     if gaps.is_empty() {
         return vec![text];
@@ -296,7 +296,7 @@ impl<'f> GapContext<'f, '_> {
             (range.end - self.abs) as usize,
         );
         let raw = &self.stretch[lo..hi];
-        let (text, map) = transform_for_shape(raw, self.caps, false);
+        let (text, map) = transform_for_shape(raw, self.caps, self.language, false);
         let whole = 0..text.len() as u32;
         let all_if = |on: bool| {
             if on {
@@ -333,16 +333,16 @@ impl<'f> GapContext<'f, '_> {
 
     /// `text` as it is shaped: its capitals under `<w:caps/>`.
     fn shaped_form<'t>(&self, text: &'t str) -> Cow<'t, str> {
-        transform_for_shape(text, self.caps, false).0
+        transform_for_shape(text, self.caps, self.language, false).0
     }
 }
 
-/// `true` when `face` draws `c` (its capital under `caps`).
-fn draws(face: &LoadedFont, c: char, caps: bool) -> bool {
-    if caps {
-        c.to_uppercase().all(|u| !needs_glyph(u) || face.covers(u))
-    } else {
-        face.covers(c)
+/// `true` when `face` draws `c`, or its capital in text of the language `caps`
+/// that is shown in capitals.
+fn draws(face: &LoadedFont, c: char, caps: Option<Option<LanguageForms>>) -> bool {
+    match caps {
+        Some(language) => shown_capital(c, language).all(|u| !needs_glyph(u) || face.covers(u)),
+        None => face.covers(c),
     }
 }
 

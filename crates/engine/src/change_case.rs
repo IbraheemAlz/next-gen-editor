@@ -171,11 +171,17 @@ fn sentence_starts(text: &str) -> Vec<usize> {
     starts
 }
 
-fn upper(c: char, turkic: bool) -> String {
+/// The capital of `c`: in Turkish and Azerbaijani that of `i` keeps its dot.
+/// One rule for the command and for text shown in capitals (issue #1491).
+pub fn capital(c: char, turkic: bool) -> std::char::ToUppercase {
     match c {
-        'i' if turkic => "İ".to_owned(),
-        _ => c.to_uppercase().collect(),
+        'i' if turkic => 'İ'.to_uppercase(),
+        _ => c.to_uppercase(),
     }
+}
+
+fn upper(c: char, turkic: bool) -> String {
+    capital(c, turkic).collect()
 }
 
 /// `c` as the first letter of a capitalized word: the title form of a
