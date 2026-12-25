@@ -12,6 +12,7 @@ use super::incremental_layout_tests::{
     Twins, first_difference, place, range_at, select, something,
 };
 use super::own_formatting_tests::save;
+use super::picture_command_tests::send;
 use super::varied_documents::Rng;
 use super::*;
 use bridge::{
@@ -58,7 +59,7 @@ const WORDS: [&str; 34] = [
     "😀",
 ];
 
-const LOOKS: [&str; 46] = [
+const LOOKS: [&str; 48] = [
     "<w:b/><w:bCs/>",
     "<w:i/><w:iCs/>",
     "<w:caps/>",
@@ -102,6 +103,8 @@ const LOOKS: [&str; 46] = [
     "<w14:numForm w14:val=\"oldStyle\"/>",
     "<w:rFonts w:ascii=\"Carlito\" w:hAnsi=\"Carlito\" w:cs=\"Carlito\"/>",
     "<w:rFonts w:ascii=\"Amiri\" w:hAnsi=\"Amiri\" w:cs=\"Amiri\"/>",
+    "<w:rFonts w:ascii=\"Cairo\" w:hAnsi=\"Cairo\" w:cs=\"Noto Naskh Arabic\"/>",
+    "<w:rFonts w:ascii=\"Cairo Light\" w:hAnsi=\"Cairo Light\" w:cs=\"Cairo SemiBold\"/>",
     "<w:rStyle w:val=\"Boxed\"/>",
     "<w:lang w:val=\"tr-TR\" w:bidi=\"ur-PK\"/>",
     "<w:lang w:val=\"ro-RO\" w:bidi=\"sd-Arab-PK\"/>",
@@ -219,7 +222,7 @@ impl Writer<'_> {
 }
 
 const STYLES: &str = concat!(
-    r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>"#,
+    r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Cairo"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>"#,
     r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
     r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:b/><w:shadow/><w:sz w:val="32"/></w:rPr></w:style>"#,
     r#"<w:style w:type="paragraph" w:styleId="Tight"><w:name w:val="Tight"/><w:basedOn w:val="Normal"/><w:rPr><w:kern w:val="4"/><w:em w:val="circle"/></w:rPr></w:style>"#,
@@ -316,31 +319,35 @@ fn file(rng: &mut Rng, blocks: usize) -> Vec<u8> {
     ])
 }
 
-/// The faces of the editor's boot, and one that comes for a document.
+/// The faces of the editor's start, the styles and weights in the file of Cairo
+/// among them, and one that comes for a document.
 fn load_faces(e: &mut Engine) {
-    for (id, bytes) in [
-        (
-            "amiri",
-            &include_bytes!("../../../ts/fonts/Amiri-Regular.ttf")[..],
-        ),
-        (
-            "noto-naskh",
-            &include_bytes!("../../../ts/fonts/NotoNaskhArabic-Regular.ttf")[..],
-        ),
-        (
-            "carlito",
-            &include_bytes!("../../../ts/public/fonts/Carlito-Regular.ttf")[..],
-        ),
-    ] {
-        thread_local! {
-            static FACES: RefCell<HashMap<&'static str, Arc<LoadedFont>>> = RefCell::default();
-        }
-        let face = FACES.with_borrow_mut(|known| {
-            let new =
-                || Arc::new(LoadedFont::parse(id.to_string(), bytes.to_vec()).expect("a face"));
-            Arc::clone(known.entry(id).or_insert_with(new))
-        });
-        e.fonts.insert(id.to_string(), face);
+    thread_local! {
+        static FACES: Vec<Arc<LoadedFont>> = {
+            let files: [(&str, &[u8]); 4] = [
+                ("amiri", include_bytes!("../../../ts/fonts/Amiri-Regular.ttf")),
+                (
+                    "noto-naskh",
+                    include_bytes!("../../../ts/fonts/NotoNaskhArabic-Regular.ttf"),
+                ),
+                ("cairo", include_bytes!("../../../ts/public/fonts/Cairo-Regular.ttf")),
+                (
+                    "carlito",
+                    include_bytes!("../../../ts/public/fonts/Carlito-Regular.ttf"),
+                ),
+            ];
+            let mut faces = Vec::new();
+            for (id, bytes) in files {
+                let face = LoadedFont::parse(id.into(), bytes.to_vec()).expect("a face");
+                faces.extend(face.other_styles());
+                faces.extend(face.named_weights());
+                faces.push(face);
+            }
+            faces.into_iter().map(Arc::new).collect()
+        };
+    }
+    for face in FACES.with(Clone::clone) {
+        e.fonts.insert(face.id().to_string(), face);
     }
     let of = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     use text_pipeline::Script;
@@ -500,7 +507,7 @@ fn dressed_text_comes_out_of_the_caches_as_cold_ones_make_it() {
             let mut what = format!("seed {seed} step {step}:");
             for cmd in cmds {
                 what.extend(format!(" {cmd:?}").chars().take(200));
-                block_on_ready(e.apply(cmd));
+                send(&mut e, cmd);
             }
             as_with_cold_caches(&mut e, &what);
         }
@@ -519,7 +526,7 @@ fn dressed_text_opens_as_the_page_it_was() {
             for cmd in dressing(&mut rng, &doc) {
                 /* What is shown of the marks is no part of the file. */
                 if !matches!(cmd, Command::SetFormattingMarks { .. }) {
-                    block_on_ready(e.apply(cmd));
+                    send(&mut e, cmd);
                 }
             }
             let again = opened(save(&mut e));
@@ -547,7 +554,7 @@ fn dressed_text_is_exported() {
         for _ in 0..4 {
             let doc = doc_of(&e);
             for cmd in dressing(&mut rng, &doc) {
-                block_on_ready(e.apply(cmd));
+                send(&mut e, cmd);
             }
         }
         for profile in [
