@@ -1065,15 +1065,46 @@ fn a_word_that_was_double_clicked_before_is_replaced_whole_by_keys() {
             typed(&mut e, "2");
             apply(&mut e, Command::Undo);
         }
-        assert!(e.word_selection.is_some());
         caret_at(&mut e, 0);
-        assert!(e.word_selection.is_none());
         caret_at(&mut e, 8);
         let direction = MoveDirection::WordLeft;
         let extend = true;
         apply(&mut e, Command::MoveCaret { direction, extend });
         typed(&mut e, "TWO");
         assert_eq!(text_of(&e), "one TWOthree");
+    }
+}
+
+/// Issue #1501 — ... and as long as it is the last thing that was selected: what
+/// the page asks in between, or a caret set elsewhere, changes nothing about the
+/// word an Undo selects again.
+#[test]
+fn a_double_clicked_word_typed_over_again_after_an_undo_keeps_its_space() {
+    for moved in [false, true] {
+        let mut e = engine_for("one two three");
+        let geom = lines(&e);
+        let on_two = on(&geom[0], (stop_x(&geom[0], 5) + stop_x(&geom[0], 6)) / 2.0);
+        assert_eq!(word_at(&mut e, on_two), "two ");
+        for word in ["2", "zwei"] {
+            typed(&mut e, word);
+            assert_eq!(text_of(&e), format!("one {word} three"));
+            apply(&mut e, Command::RequestStats);
+            if moved {
+                let direction = MoveDirection::LineHome;
+                let extend = false;
+                apply(&mut e, Command::MoveCaret { direction, extend });
+            }
+            apply(&mut e, Command::Undo);
+            apply(&mut e, Command::RequestStats);
+        }
+        /* The page sends the live selection once more: the same one. */
+        let sel = e.selection.clone().expect("a selection");
+        let (start, end) = (sel.anchor.clone(), sel.caret.clone());
+        let range = BridgeLogicalRange { start, end };
+        let caret = sel.caret;
+        apply(&mut e, Command::SetSelection { range, caret });
+        typed(&mut e, "deux");
+        assert_eq!(text_of(&e), "one deux three");
     }
 }
 

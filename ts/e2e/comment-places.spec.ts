@@ -202,19 +202,25 @@ test.describe('the line and the highlight of a comment (#465)', () => {
     test('the line begins at the first letter, in Arabic at the right', async ({ page }) => {
         await boot(page);
         await commented(page, 'هذا نص', 'لماذا؟');
-        const { highlight, points } = await drawn(page);
-        expect(Math.abs(points[0]! - (highlight.x + highlight.width))).toBeLessThan(2);
+        await expect(async () => {
+            const { highlight, points } = await drawn(page);
+            expect(Math.abs(points[0]! - (highlight.x + highlight.width))).toBeLessThan(2);
+        }).toPass({ timeout: 20_000 });
     });
 
     test('a column at the left gets it at its right edge', async ({ page }) => {
         await rightToLeftHost(page);
         await boot(page);
         await commented(page, 'alpha beta gamma', 'why gamma?');
-        const { highlight, points } = await drawn(page);
-        expect(Math.abs(points[0]! - highlight.x)).toBeLessThan(2);
-        const column = (await page.locator('.nge-cm').boundingBox())!;
-        expect(column.x).toBeLessThan(highlight.x);
-        expect(Math.abs(points[4]! - (column.x + column.width))).toBeLessThan(2);
+        /* The column that opens moves the page, and what is drawn on it comes
+           a moment later. */
+        await expect(async () => {
+            const { highlight, points } = await drawn(page);
+            expect(Math.abs(points[0]! - highlight.x)).toBeLessThan(2);
+            const column = (await page.locator('.nge-cm').boundingBox())!;
+            expect(column.x).toBeLessThan(highlight.x);
+            expect(Math.abs(points[4]! - (column.x + column.width))).toBeLessThan(2);
+        }).toPass({ timeout: 20_000 });
     });
 
     test('a click on the far half of its last letter makes it the active one', async ({ page }) => {

@@ -12447,11 +12447,7 @@ impl Engine {
         }
         /* Issue #1322 — what the command leaves the caret at is said. */
         let heard = self.listen(&cmd);
-        let revision = self.undo.revision();
         let evt = self.apply_whole(cmd).await;
-        if self.undo.revision() == revision {
-            self.forget_left_words();
-        }
         if let Some(heard) = heard {
             self.say(heard, &evt);
         }
@@ -18911,6 +18907,7 @@ impl Engine {
         }
         let kind =
             self.with_selection_doc(|d| derive_selection_kind(d, &shown_anchor, &shown_caret));
+        self.forget_words_but(&shown_anchor, &shown_caret);
         self.selection = Some(SelectionState {
             anchor: shown_anchor,
             caret: shown_caret,
@@ -19187,15 +19184,18 @@ impl Engine {
         self.word_selection = sel.map(|s| ordered(s.anchor, s.caret));
     }
 
-    /// Issue #1501 — what was selected by words with the mouse is forgotten when
-    /// something else gets selected: the same range selected again with the keys
-    /// is replaced whole. An edit does not ask, so its Undo gives the words back.
-    fn forget_left_words(&mut self) {
-        let sel = self.selection.clone();
-        if self.composition.is_none()
-            && self.word_selection.is_some()
-            && self.word_selection != sel.map(|s| ordered(s.anchor, s.caret))
-        {
+    /// Issue #1501 — another range gets selected, from `anchor` to `caret`: what
+    /// was selected by words with the mouse is over, and the same range selected
+    /// with the keys later is replaced whole. The live selection stored again is
+    /// no other one, and a caret is no range: what was typed over the words can
+    /// be undone from there, and they are selected again.
+    fn forget_words_but(&mut self, anchor: &BridgeLogicalPos, caret: &BridgeLogicalPos) {
+        let live = self.selection.as_ref();
+        let again = live.is_some_and(|s| {
+            let ends = (&s.anchor, &s.caret);
+            ends == (anchor, caret) || ends == (caret, anchor)
+        });
+        if anchor != caret && !again {
             self.word_selection = None;
         }
     }
