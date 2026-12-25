@@ -64,6 +64,8 @@ pub mod note_separator;
 mod own_time;
 pub mod page;
 pub mod paginate;
+#[cfg(test)]
+mod pair_font_tests;
 pub mod para_border;
 pub mod paragraph;
 pub mod pattern;

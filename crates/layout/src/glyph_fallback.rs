@@ -14,7 +14,9 @@
 //! cluster holding a gap, the first of these that applies:
 //!
 //! 1. **Another loaded face has all of it** (#790): the cluster moves there,
-//!    base and marks together, through the stack's one walk
+//!    base and marks together: to the font the run names, where another one
+//!    stands in for its letters only (#1489: the `%` behind an Arabic word is
+//!    that of the numbers), else through the stack's one walk
 //!    ([`FontStack::resolve_cluster`], the closest weight / slant).
 //!    Neighbouring clusters that move to the same face shape as one buffer
 //!    with the text around it as context, so Arabic letters keep their
@@ -101,6 +103,8 @@ pub(crate) struct GapContext<'f, 's> {
     pub(crate) unkerned: bool,
     /// What it asks of its font ([`crate::char_fx::features`]).
     pub(crate) features: Vec<([u8; 4], bool)>,
+    /// The font the run names, as it draws signs without letters beside them.
+    pub(crate) named: Option<Resolved<'f>>,
     /// Issue #858 — of words inside a formula: the formula's own face. It is
     /// asked before the stack, whose walk leaves such a face out.
     pub(crate) formula: Option<Resolved<'f>>,
@@ -270,9 +274,8 @@ impl<'f> GapContext<'f, '_> {
             /* Issue #1306 — a document brings only the letters it uses: the
             shell may have the whole font. */
             note_partial(own);
-            let face = self
-                .fonts
-                .resolve_cluster_for(own, cluster, self.bold, self.italic)?;
+            let walk = || (self.fonts).resolve_cluster_for(own, cluster, self.bold, self.italic);
+            let face = self.named.filter(has).or_else(walk)?;
             /* What its own family lacks, the text's own face has told. */
             let fonts = self.fonts;
             if fonts.regular_face(own.id()) != fonts.regular_face(face.id) {

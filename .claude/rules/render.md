@@ -553,6 +553,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   run's own face as `metrics_font`: it never makes a line taller. A piece
   without glyph 0 never enters the module, so covered text is
   glyph-identical.
+- **Both signs of a pair have one font (issue #1489).** Brackets and quotation
+  marks (`text_pipeline::is_paired_sign`) come from the font their run names,
+  also among Arabic letters another font stands in for: `plan_pieces` cuts them
+  out (`signs_apart`). Where only an Arabic font stands in (Traditional Arabic),
+  from that one. A full stop stays with its word; a sign the stand-in lacks
+  comes from the font of the run too (`GapContext::named`).
 - **A big face loads when a character needs it (issue #763).** Never at boot
   and never from a hand-kept list: `fonts.json` `on_demand` rows carry the
   face's EXACT character map as `ranges` (`cargo test -p harness-fonts`

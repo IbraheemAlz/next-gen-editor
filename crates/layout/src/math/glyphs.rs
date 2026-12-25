@@ -251,6 +251,7 @@ impl<'a> Faces<'a> {
                             apart: false,
                             unkerned: false,
                             features: Vec::new(),
+                            named: None,
                             formula: math,
                             name_missing: self.settled(),
                         };
