@@ -21,6 +21,9 @@ mod paste;
 #[cfg(test)]
 mod picture_tests;
 mod section;
+mod styles;
+#[cfg(test)]
+mod styles_tests;
 #[cfg(test)]
 mod tests;
 
@@ -313,6 +316,10 @@ impl ObjectWriter for ObjectCopier<'_> {
 
     fn section(&self, section: &SectionProps) -> Option<Vec<u8>> {
         section::leaving(section)
+    }
+
+    fn styles(&self, ids: &BTreeSet<&str>) -> Option<Vec<u8>> {
+        styles::copied(self.doc, &self.source, ids)
     }
 
     fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_> {

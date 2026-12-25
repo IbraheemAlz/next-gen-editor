@@ -931,6 +931,8 @@ fn repair_table_style(style: &mut TableStyle) -> u32 {
                 layout: _,
             },
         parts,
+        /* Bytes, read again when the file they are saved in is. */
+        source_xml: _,
     } = style;
     let mut n = border_bounds::repair_cell_borders(table_borders);
     if let Some(indent) = indent_twips {

@@ -6,7 +6,9 @@
 //! `data-nge-own` beside it lists what the paragraph has directly, value by
 //! value: where our own paste finds the paragraph's style (and its table's)
 //! it takes these alone, so what the styles gave follows the styles there. A
-//! style the target lacks leaves its look behind, as direct formatting.
+//! style the target lacks leaves its look behind, as direct formatting. The
+//! list is among them (`list:style`, issue #1301): a heading that its style
+//! numbered has here the number its style gives it here, or none.
 //!
 //! Other programs' markup says how the paragraph ends up; what its style does
 //! not give it here becomes direct formatting. Only programs that write
@@ -32,6 +34,10 @@ use crate::{
 };
 
 const OWN: &str = "data-nge-own";
+/// In [`OWN`]: the list the paragraph is in, or that it is in none, is its
+/// style's doing.
+const LIST: &str = "list";
+const STYLE_S: &str = "style";
 /// Tab stops read from one paragraph.
 const MAX_TABS: usize = 64;
 /// `w:line` of one line in 240ths.
@@ -169,7 +175,11 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing<'_>,
         css.push("tab-stops", &tabs.join(" "));
     }
     push_attr(out, "style", &css.0);
-    push_attr(out, OWN, &own_list(&p.direct_overrides, at));
+    let mut own = own_list(&p.direct_overrides, at);
+    if p.style_id.is_some() && p.direct_list_binding().is_none() {
+        own.push(LIST, STYLE_S);
+    }
+    push_attr(out, OWN, &own.0);
 }
 
 /// A tab stop as Word writes it: `right dotted 453.5pt`.
@@ -194,7 +204,7 @@ fn tab_css(tab: &TabStop) -> Option<String> {
 }
 
 /// What the paragraph has directly, as `data-nge-own` lists it.
-fn own_list(direct: &ParaProperties, at: Standing<'_>) -> String {
+fn own_list(direct: &ParaProperties, at: Standing<'_>) -> Css {
     let mut list = Css::default();
     if let Some(a) = direct.alignment {
         list.push("align", align_token(a));
@@ -260,7 +270,7 @@ fn own_list(direct: &ParaProperties, at: Standing<'_>) -> String {
         let tabs: Vec<String> = direct.tab_stops.iter().map(tab).collect();
         list.push("tabs", &tabs.join(","));
     }
-    list.0
+    list
 }
 
 /// A shading that is none on purpose, over the one of a style.
@@ -679,6 +689,12 @@ impl Declared {
     /// The look of a paragraph our own copy wrote.
     pub(crate) fn is_own(&self) -> bool {
         self.own.is_some()
+    }
+
+    /// Whether its style said there what list it is in.
+    pub(crate) fn is_listed_by_style(&self) -> bool {
+        let own = self.own.as_deref().unwrap_or_default();
+        entries(own).any(|entry| entry == (LIST, STYLE_S))
     }
 
     /// Word for the web keeps the height of the lines beside the text, not in

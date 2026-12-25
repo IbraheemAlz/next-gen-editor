@@ -162,9 +162,14 @@ fn every_story_gets_the_look_of_what_was_copied() {
             for (text, want) in looks_in(name) {
                 assert_eq!(look_of(&paras, &text), want, "{name}: {text}");
             }
+            /* Issue #1301 — its style came along and says how it looks. */
             let warning = paras.iter().find(|p| p.text == "mind").expect("mind");
-            assert_eq!(warning.style_id, None, "{name}");
-            assert_eq!(warning.style_at(0).italic, Some(true), "{name}");
+            let id = warning.style_id.as_deref();
+            let style = id.and_then(|id| doc.styles.get(id));
+            assert_eq!(style.map(|s| &*s.name), Some("Warning"), "{name}");
+            assert_eq!(warning.style_at(0).italic, None, "{name}");
+            let shown = doc.resolve_text_style(id, None);
+            assert_eq!(shown.italic, Some(true), "{name}");
         }
         /* A copy of the copy is the same again. */
         ok(&mut e, Command::Undo);

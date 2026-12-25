@@ -17,6 +17,7 @@ use crate::html_text::push_text;
 use crate::{Block, DocumentTree, Field, FieldSource, ImageBlob};
 use crate::{InlineKind, InlineObject, NoteKind, Paragraph, SectionProps};
 use std::cell::{Cell, OnceCell};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The object an element stands for; empty for one that cannot travel.
@@ -71,6 +72,12 @@ pub trait ObjectWriter {
         None
     }
 
+    /// The definitions of the styles `ids`, as a save writes them, with their
+    /// lists ([`crate::html_styles`]).
+    fn styles(&self, _ids: &BTreeSet<&str>) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Writes what stands in the notes of `kind`, a part of their own.
     fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_>;
 
@@ -105,6 +112,12 @@ pub trait ObjectReader {
     }
 
     fn section(&self, _bytes: &[u8]) -> Option<SectionProps> {
+        None
+    }
+
+    /// A document with the styles in `bytes` and their lists. An object read
+    /// from then on may be in one of them.
+    fn styles(&self, _bytes: &[u8]) -> Option<DocumentTree> {
         None
     }
 }
@@ -321,6 +334,7 @@ impl HtmlTarget<'_> {
     pub(crate) fn carried_object(&mut self, body: &str) -> Option<InlineObject> {
         let payload = attr(body, OBJECT)?;
         let read = self.objects?;
+        self.copied_styles();
         let linked = attr(body, LEFT_OUT).as_deref() == Some(LINKED);
         let pasted = self
             .payload(&payload, crate::media::MAX_CLIPBOARD_MEDIA_BYTES)
@@ -344,6 +358,7 @@ impl HtmlTarget<'_> {
             /* The paragraph around it is another one. */
             story.host_range = None;
             if !story.unstyled {
+                story.dirty |= self.settle_styles(&mut story.body);
                 for_each_paragraph_mut(&mut story.body, &mut |p| self.restyle(p));
             }
         }

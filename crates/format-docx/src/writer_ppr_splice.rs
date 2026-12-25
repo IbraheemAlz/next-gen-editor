@@ -730,6 +730,8 @@ pub(super) struct StyleParts<'a> {
     pub based_on: Option<&'a str>,
     pub next: Option<&'a str>,
     pub link: Option<&'a str>,
+    /// Where a style menu lists it.
+    pub gallery: engine::StyleGallery,
     pub ppr: String,
     pub ppr_children: Vec<(u16, String)>,
     pub rpr: String,
@@ -792,6 +794,11 @@ fn style_gens(p: &StyleParts<'_>) -> Vec<Gen> {
             });
         }
     }
+    out.extend(super::gallery_children(&p.gallery).map(|(q, xml)| Gen {
+        rank: style_rank_of(q.as_bytes()),
+        key: q.as_bytes().to_vec(),
+        xml,
+    }));
     for (q, xml) in [("w:pPr", &p.ppr), ("w:rPr", &p.rpr)] {
         if !xml.is_empty() {
             out.push(Gen {
@@ -806,10 +813,10 @@ fn style_gens(p: &StyleParts<'_>) -> Vec<Gen> {
 
 /// Issue #371 — one `<w:style>` element of a source `styles.xml`
 /// (`source`) re-written for an edited style: every child whose
-/// meaning did not change keeps its source bytes (`<w:uiPriority>`,
-/// `<w:qFormat>`, `<w:rsid>`, unmodeled pPr / rPr children, the start
-/// tag's `w:default` / `w:customStyle`); a changed `<w:name>` /
-/// `<w:basedOn>` / `<w:next>` / `<w:link>` is re-emitted, a changed `<w:pPr>` spliced
+/// meaning did not change keeps its source bytes (`<w:rsid>`, unmodeled
+/// pPr / rPr children, the start tag's `w:default` / `w:customStyle`); a
+/// changed `<w:name>` / `<w:basedOn>` / `<w:next>` / `<w:link>` or child of
+/// the gallery's is re-emitted, a changed `<w:pPr>` spliced
 /// child by child ([`splice_ppr`]), a changed `<w:rPr>` the same way
 /// ([`splice_rpr`]). `None` when the element cannot be split.
 pub(super) fn splice_style(

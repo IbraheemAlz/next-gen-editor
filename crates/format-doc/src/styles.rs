@@ -297,6 +297,7 @@ impl StyleSheet {
                             link: id_of(std.istd_link, Stk::Character),
                             is_default: default_istd == Some(istd),
                             gallery: gallery(std),
+                            source_xml: None,
                         },
                     );
                     let id = id.clone();
@@ -321,6 +322,7 @@ impl StyleSheet {
                             link: id_of(std.istd_link, Stk::Paragraph),
                             is_default,
                             gallery: gallery(std),
+                            source_xml: None,
                         },
                     );
                     if !is_default {

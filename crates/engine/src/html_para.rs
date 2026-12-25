@@ -270,6 +270,7 @@ pub(crate) fn finish_paragraph(
     let known = look.style.as_ref().and_then(|s| target.paragraph_style(s));
     /* Its own style and its table's say the rest here as they did there. */
     let styled = styled && known.is_some() == look.style.is_some();
+    let by_style = known.is_some() && look.declared.is_listed_by_style();
     let ours = look.declared.is_own();
     p.style_id = known.or_else(|| {
         let heading = look.heading.as_ref().filter(|_| !ours || !styled)?;
@@ -307,7 +308,12 @@ pub(crate) fn finish_paragraph(
     }
     p.props = p.direct_overrides.clone();
     if let Some(item) = item {
-        target.place_in_item(p, item);
+        target.place_in_item(p, item, by_style);
+        return;
+    }
+    if by_style {
+        let list = target.list_of_style(p);
+        target.cascade(p, list);
         return;
     }
     let word = look.mso_list.map(|mso| target.word_item(mso));
@@ -476,13 +482,13 @@ impl Para {
 
     /// The paragraph, its text finished; `None`: there was only white space
     /// between two elements. `block` is what the block element around it
-    /// makes of its text, `styled` as for [`finish_paragraph`], `item` the
-    /// list item it is in, `space` learns whether a space the page does not
-    /// show stood at its end.
+    /// makes of its text, `styled` as for [`finish_paragraph`], `cells` as for
+    /// [`settle`], `item` the list item it is in, `space` learns whether a
+    /// space the page does not show stood at its end.
     pub(crate) fn finish(
         mut self,
         block: &Look,
-        (para, styled): (&ParaLook, bool),
+        (para, styled, cells): (&ParaLook, bool, &[SpanStyle]),
         item: Option<(&mut ListTag, &mut ItemTag)>,
         target: &mut HtmlTarget<'_>,
         space: &mut bool,
@@ -569,7 +575,7 @@ impl Para {
         /* What is off where the paragraph's style has it off says nothing. */
         for run in &mut p.spans {
             let named = run.style.char_style.clone();
-            settle(&mut run.style, || {
+            settle(&mut run.style, cells, || {
                 target.text_base(p.style_id.as_deref(), named.as_deref())
             });
         }
@@ -577,7 +583,7 @@ impl Para {
         let style = p.style_id.clone();
         let base = |character: Option<&str>| target.text_base(style.as_deref(), character);
         self.guides.finish(&mut p, base);
-        settle(&mut mark, || base(None));
+        settle(&mut mark, cells, || base(None));
         if mark != SpanStyle::default() {
             p.mark_style = Some(Box::new(mark));
         }

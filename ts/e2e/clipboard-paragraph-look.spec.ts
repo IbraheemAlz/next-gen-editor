@@ -12,7 +12,8 @@ import { settle } from './helpers/editor';
 import { openDocx } from './helpers/tables';
 
 /* Issue #1085 — a copied paragraph lost its indents, spacing, borders and tab
- * stops, and all of the look a style gave it where the style is unknown. */
+ * stops, and all of the look a style gave it where the style is unknown. Such a
+ * style comes along now (issue #1301). */
 
 const OWN =
     '<w:pBdr><w:left w:val="single" w:sz="24" w:space="4" w:color="C00000"/></w:pBdr>' +
@@ -41,6 +42,14 @@ function propertiesOf(xml: string, text: string): string {
     return paragraph!.match(/<w:pPr>.*?<\/w:pPr>/s)?.[0] ?? '';
 }
 
+/** The definition of the style called `name`. */
+function definitionOf(styles: string, name: string): string {
+    const all = styles.match(/<w:style .*?<\/w:style>/gs) ?? [];
+    const named = all.filter((xml) => xml.includes(`<w:name w:val="${name}"/>`));
+    expect(named, `${name} in ${styles}`).toHaveLength(1);
+    return named[0]!;
+}
+
 test('a copied paragraph looks the same in another document', async ({ context }) => {
     test.setTimeout(90_000);
     const a = await editorPage(context);
@@ -64,19 +73,21 @@ test('a copied paragraph looks the same in another document', async ({ context }
         expect(look).toMatch(/w:hanging="720"/);
     }
     expect(propertiesOf(xml, 'نص منسق')).toContain('<w:bidi/>');
-    /* This document has no "Warning": the look stays, the name goes. */
-    const warning = propertiesOf(xml, 'Mind the gap');
-    expect(warning).not.toContain('Warning');
-    expect(warning).toMatch(/<w:jc w:val="center"\/>/);
-    expect(warning).toMatch(/w:after="400"/);
+    /* This document had no "Warning": the style came along with its look, and
+       the text says nothing of its own. */
+    expect(propertiesOf(xml, 'Mind the gap')).toBe('<w:pPr><w:pStyle w:val="Warning"/></w:pPr>');
     const run = xml.match(/<w:r>(?:(?!<\/w:r>).)*Mind the gap/s)![0];
-    expect(run).toContain('<w:i/>');
-    expect(run).toContain('C00000');
+    expect(run).not.toMatch(/<w:i\/>|C00000/);
+    const warning = definitionOf(await savedXml(b, 'word/styles.xml'), 'Warning');
+    for (const look of ['<w:jc w:val="center"/>', 'w:after="400"', '<w:i/>', 'C00000']) {
+        expect(warning).toContain(look);
+    }
 
     /* One step takes all of it out again. */
     await b.keyboard.press('Control+z');
     await settle(b);
     expect(await savedXml(b)).not.toContain('Formatted here');
+    expect(await savedXml(b, 'word/styles.xml')).not.toContain('Warning');
 });
 
 test('where the style is known a copied paragraph follows it', async ({ context }) => {

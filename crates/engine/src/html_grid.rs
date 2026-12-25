@@ -18,8 +18,8 @@ use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
     CellTextFlow, CellWidth, DocumentTree, Paragraph, ResolvedCellMargins, RowHeight,
-    RowProperties, Table, TableCell, TableLayout, TableProperties, TableRow, TextDirection,
-    VMergeRole, VerticalAlign, html_table,
+    RowProperties, SpanStyle, Table, TableCell, TableLayout, TableProperties, TableRow,
+    TextDirection, VMergeRole, VerticalAlign, html_table,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -171,6 +171,8 @@ pub(crate) struct TableBuild {
     inherits: bool,
     /// The room its cells have when they say nothing.
     given: ResolvedCellMargins,
+    /// [`html_table::text_given`].
+    text: Rc<[SpanStyle]>,
     looks: (Rc<Look>, Rc<ParaLook>),
     /// The rows being read are in a `<thead>`.
     pub in_head: bool,
@@ -203,8 +205,10 @@ impl TableBuild {
         css: &str,
         looks: (Look, ParaLook),
         side: Option<CssAlign>,
-        target: &HtmlTarget<'_>,
+        target: &mut HtmlTarget<'_>,
     ) -> Self {
+        let style = attr(body, "data-nge-table-style").map(|id| target.table_style(&id));
+        let target = &*target;
         let rtl = looks.1.dir == Some(Dir::To(TextDirection::Rtl));
         let mut props = TableProperties {
             bidi_visual: rtl,
@@ -221,12 +225,8 @@ impl TableBuild {
         /* Issue #617 — the table's own formatting, when our clipboard wrote
         it, and whether it inherits its style's here. */
         let list = attr(body, "data-nge-table");
-        let inherits = html_table::read_table_attrs(
-            attr(body, "data-nge-table-style").map(|v| v.into_owned()),
-            list.as_deref(),
-            target.document(),
-            &mut props,
-        );
+        let inherits =
+            html_table::read_table_attrs(style, list.as_deref(), target.styles(), &mut props);
         if list.is_none() {
             let word = value_of(css, "mso-padding-alt").map(|v| lengths(four(v)));
             let web = raw_attr(body, "cellpadding").and_then(css_length_to_twips);
@@ -235,15 +235,16 @@ impl TableBuild {
                 padding.swap(1, 3);
             }
             let margins = cell_margins(padding);
-            if !same_room(margins, html_table::room_given(&props, target.document())) {
+            if !same_room(margins, html_table::room_given(&props, target.styles())) {
                 props.cell_margins = margins.over(props.cell_margins);
             }
             props.indent_twips = declared_indent(css, rtl);
         }
-        let given = html_table::room_given(&props, target.document());
+        let given = html_table::room_given(&props, target.styles());
         let ruled = raw_attr(body, "border")
             .is_some_and(|v| v.is_empty() || css_length_to_twips(v).is_some_and(|tw| tw > 0));
         TableBuild {
+            text: html_table::text_given(&props, target.styles()),
             props,
             inherits,
             given,
@@ -258,7 +259,7 @@ impl TableBuild {
             row: None,
             blank: Rc::new(
                 target
-                    .document()
+                    .styles()
                     .map_or_else(Paragraph::default, DocumentTree::new_paragraph),
             ),
             spans: Vec::new(),
@@ -272,6 +273,11 @@ impl TableBuild {
     /// Whether the table gets here what its style gave it where it was copied.
     pub(crate) fn inherits(&self) -> bool {
         self.inherits
+    }
+
+    /// What its style gives text here, in one cell or another.
+    pub(crate) fn text(&self) -> Rc<[SpanStyle]> {
+        Rc::clone(&self.text)
     }
 
     /// What the rows start with.
