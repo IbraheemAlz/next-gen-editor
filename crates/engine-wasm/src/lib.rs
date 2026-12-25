@@ -12447,7 +12447,11 @@ impl Engine {
         }
         /* Issue #1322 — what the command leaves the caret at is said. */
         let heard = self.listen(&cmd);
+        let revision = self.undo.revision();
         let evt = self.apply_whole(cmd).await;
+        if self.undo.revision() == revision {
+            self.forget_left_words();
+        }
         if let Some(heard) = heard {
             self.say(heard, &evt);
         }
@@ -19181,6 +19185,19 @@ impl Engine {
     fn note_words(&mut self) {
         let sel = self.selection.clone();
         self.word_selection = sel.map(|s| ordered(s.anchor, s.caret));
+    }
+
+    /// Issue #1501 — what was selected by words with the mouse is forgotten when
+    /// something else gets selected: the same range selected again with the keys
+    /// is replaced whole. An edit does not ask, so its Undo gives the words back.
+    fn forget_left_words(&mut self) {
+        let sel = self.selection.clone();
+        if self.composition.is_none()
+            && self.word_selection.is_some()
+            && self.word_selection != sel.map(|s| ordered(s.anchor, s.caret))
+        {
+            self.word_selection = None;
+        }
     }
 
     /// Select from `anchor` to `caret` for a gesture of `unit`s — the live
