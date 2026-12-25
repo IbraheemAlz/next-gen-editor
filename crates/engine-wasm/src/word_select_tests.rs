@@ -1045,6 +1045,38 @@ fn words_selected_with_the_keys_are_typed_over_with_their_space() {
     );
 }
 
+/// Issue #1501 — the mouse's word is remembered while it is selected: the same
+/// range selected with the keys later, after a click elsewhere, goes whole.
+#[test]
+fn a_word_that_was_double_clicked_before_is_replaced_whole_by_keys() {
+    let caret_at = |e: &mut Engine, at: u32| {
+        let caret = bpos_top(0, at);
+        let (start, end) = (caret.clone(), caret.clone());
+        let range = BridgeLogicalRange { start, end };
+        apply(e, Command::SetSelection { range, caret });
+    };
+    for undone in [false, true] {
+        let mut e = engine_for("one two three");
+        let geom = lines(&e);
+        let on_two = on(&geom[0], (stop_x(&geom[0], 5) + stop_x(&geom[0], 6)) / 2.0);
+        assert_eq!(word_at(&mut e, on_two), "two ");
+        if undone {
+            /* The Undo selects the word of the mouse again. */
+            typed(&mut e, "2");
+            apply(&mut e, Command::Undo);
+        }
+        assert!(e.word_selection.is_some());
+        caret_at(&mut e, 0);
+        assert!(e.word_selection.is_none());
+        caret_at(&mut e, 8);
+        let direction = MoveDirection::WordLeft;
+        let extend = true;
+        apply(&mut e, Command::MoveCaret { direction, extend });
+        typed(&mut e, "TWO");
+        assert_eq!(text_of(&e), "one TWOthree");
+    }
+}
+
 /// The paragraphs of the body as texts.
 fn paragraphs_of(e: &Engine) -> Vec<String> {
     e.undo
