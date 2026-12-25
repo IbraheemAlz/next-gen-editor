@@ -188,7 +188,7 @@ impl Engine {
         );
         let (start, end) = (to_bridge_pos(made.start), to_bridge_pos(made.end));
         let reply = self.commit_in_selection_doc(made.doc, start.clone(), end.clone());
-        if matches!(reply, Event::Error { .. }) {
+        if self.is_refusal(&reply) {
             return reply;
         }
         /* Its cells, as in Word: the table tools work on all of them. */

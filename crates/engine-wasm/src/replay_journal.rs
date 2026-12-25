@@ -212,6 +212,15 @@ fn replays_as_sent(cmd: &Command) -> bool {
 }
 
 impl Engine {
+    /// Whether `reply` says that its command did nothing. A replay has no
+    /// pages: there one that was carried out answers `NotReady` as well.
+    pub(crate) fn is_refusal(&self, reply: &Event) -> bool {
+        let Event::Error { kind, .. } = reply else {
+            return false;
+        };
+        !(self.replaying && *kind == Some(bridge::ErrorKind::NotReady))
+    }
+
     /// Open a display scope (see [`LayoutAudit`]); closed when the
     /// returned guard drops.
     pub(crate) fn display_scope(&self) -> DisplayScope {

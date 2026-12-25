@@ -306,3 +306,33 @@ fn a_locked_control_refuses_and_one_around_the_text_holds_the_table() {
     assert!(inside.ends_with("</w:tbl>"), "{inside}");
     assert_eq!(shown(&open(&save(&mut e))), ["x\tx", "[a|b / c|d]", "y"]);
 }
+
+/// Behind a crash the commands are done again before there is a page: the new
+/// table is selected there too, and what was typed over it goes where it went.
+#[test]
+fn what_is_typed_behind_a_conversion_is_the_same_behind_a_crash() {
+    let source = docx(&[p("before"), line(&["a", "b"]), line(&["c", "d"])].concat());
+    let mut e = open(&source);
+    let snapshot = e.snapshot_bytes().expect("a snapshot");
+    select(&mut e, pos(1, 0), pos(2, 1));
+    let mut log_tail = vec![Command::SetSelection {
+        range: BridgeLogicalRange {
+            start: pos(1, 0),
+            end: pos(2, 1),
+        },
+        caret: pos(2, 1),
+    }];
+    let convert = Command::ConvertTextToTable {
+        separator: TAB,
+        columns: 2,
+    };
+    let text = "x".to_string();
+    for command in [convert, Command::InsertText { at: None, text }] {
+        let evt = apply(&mut e, command.clone());
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        log_tail.push(e.journal_entry_for(&command, true));
+    }
+    let back = crate::clipboard_object_tests::recovered(snapshot, log_tail);
+    assert_eq!(shown(&back), shown(&e));
+    assert_eq!(back.selection, e.selection);
+}

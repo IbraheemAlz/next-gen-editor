@@ -12417,7 +12417,7 @@ impl Engine {
         {
             let begin = Command::BeginComposition { at: None };
             let begun = self.apply_whole(begin).await;
-            if matches!(begun, Event::Error { .. }) {
+            if self.is_refusal(&begun) {
                 return begun;
             }
         }
