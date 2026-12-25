@@ -1191,6 +1191,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **One loop, `layout::wrap`.** A finished page says what its objects cut out of each paragraph (`derive_plan`), the
   text is laid out again, until the two agree (`WrapConvergence`). The body runs round every object of its page, those
   of the header and footer too: it begins at its margin and the object stays (measured in Word's reading view).
+- **What a header or a footer holds is gone around while the page is filled** (`paginate/beside_bands.rs`, #1360): it is
+  known before the text is, so a paragraph, the rest of a split one and a chain that moves on are laid out around it
+  where they are placed (`ColumnReflow::relayout_beside`), and a letterhead of any length takes one pass. In the loop
+  one page settled per pass, and a paragraph cut for the next page fitted at the foot of this one again. The plan
+  leaves out what the paginator did (`ParaFlow::bands`); it still does a page of several columns or one that is
+  centred, a dropped letter and a paragraph over 24 KiB. A picture as large as the page is stood over.
 - **A header or footer, a table cell and a text box are pages of their own for that loop:** `layout::story_wrap` makes
   the page, engine-wasm `story_wrap::settle` drives it, and the function that lays the story out anyway takes the
   `WrapPlan`; never add a second one. In a band every object counts where it is painted, a logo placed from the page

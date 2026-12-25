@@ -1105,6 +1105,27 @@ pub struct ParaFlow {
     /// Issue #1261 — the last paragraph of a table cell: its end is the
     /// cell's.
     pub ends_cell: bool,
+    /// Issue #1360 — how far down its paragraph this part of it begins: the
+    /// height of the text on the pages and in the columns in front.
+    pub from_row: f32,
+    /// Issue #1360 — how it stands to the objects of its page's header and
+    /// footer.
+    pub bands: BesideBands,
+}
+
+/// Issue #1360 — whether a paragraph was laid out around what the header and
+/// the footer of its page hold when it was placed there
+/// ([`crate::paginate`]'s `beside_bands`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BesideBands {
+    /// Nobody asked: the wrap plan says what they cut out of it
+    /// ([`crate::wrap::derive_plan`]).
+    #[default]
+    Unasked,
+    /// None of them is in its way.
+    Clear,
+    /// Its lines run around one.
+    Cut,
 }
 
 impl ParaFlow {
@@ -1853,6 +1874,9 @@ pub struct PageDecor {
     pub letters: Vec<usize>,
     /// Issue #185 — the blocks that are tables beside the text.
     pub beside: Vec<crate::TableBeside>,
+    /// Issue #1360 — where the objects of the header and the footer stood when
+    /// the text of the page was laid out around them.
+    pub band_objects: Vec<Point>,
 }
 
 impl PageDecor {

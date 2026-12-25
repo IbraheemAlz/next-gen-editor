@@ -1183,12 +1183,28 @@ impl Drop for ForcedWrapBandCap {
 /// many Kashida strokes, wherever it is (issue #1159: no `cuts`). Never call
 /// the layout function directly from the engine.
 fn lay_out_wrapped(cfg: ParagraphConfig<'_>, cuts: &[layout::WrapCutout]) -> ParagraphBox {
+    let all = 0..cfg.text.len();
+    lay_out_part_wrapped(cfg, cuts, all)
+}
+
+/// [`lay_out_wrapped`] of the bytes `range` alone (issue #1360): `cuts` are in
+/// the space of their own lines.
+fn lay_out_part_wrapped(
+    cfg: ParagraphConfig<'_>,
+    cuts: &[layout::WrapCutout],
+    range: std::ops::Range<usize>,
+) -> ParagraphBox {
     let band_cap = layout::wrap_band_cap(cfg.text.len(), cuts.len());
     #[cfg(test)]
     let band_cap = WRAP_BAND_CAP_OVERRIDE
         .with(std::cell::Cell::get)
         .unwrap_or(band_cap);
-    let wrapped = layout::layout_paragraph_wrapped_with_cap(cfg, cuts, band_cap);
+    let whole = range == (0..cfg.text.len());
+    let wrapped = if whole {
+        layout::layout_paragraph_wrapped_with_cap(cfg, cuts, band_cap)
+    } else {
+        layout::layout_fragment_wrapped(cfg, cuts, band_cap, range)
+    };
     if let Some(reason) = wrapped.degraded {
         note_layout_degradation(bridge_reason(reason));
     }
@@ -8010,10 +8026,23 @@ fn cuts_meet(
     if cuts.is_empty() {
         return false;
     }
+    let (line_height, outside) = cut_measures(para, fonts, cfg, scale, sctx);
+    layout::cuts_meet(cuts, whole, line_height, outside)
+}
+
+/// The nominal line height of `para`, and how far its text may stand out of
+/// its column.
+fn cut_measures(
+    para: &engine::Paragraph,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+) -> (f32, f32) {
     let (start, end, first, hanging) = effective_layout_indents(para, scale);
     let outside = (-start).max(0.0) + (-end).max(0.0) + first.abs() + hanging.abs();
     let (line_height, ..) = paragraph_line_rule(para, cfg, scale, sctx, fonts);
-    layout::cuts_meet(cuts, whole, line_height, outside)
+    (line_height, outside)
 }
 
 /// Issue #460 — bytes `range` of one engine paragraph (a fragment that
@@ -8098,24 +8127,41 @@ fn with_paragraph_config<R>(
 
 /// Issue #460 — the body build's [`layout::ColumnReflow`]: re-lays a
 /// paragraph fragment the paginator moved into a column of another width
-/// (uneven `<w:cols>`). Only paragraphs laid out as they stand are
-/// registered — a paragraph cut by float wrap or a drop cap and its anchor
-/// keep their lines (the reflow declines).
+/// (uneven `<w:cols>`), and one beside an object of its page's header or footer
+/// (issue #1360). A paragraph cut by float wrap or a drop cap and its anchor
+/// keep their lines in a column of another width (the reflow declines).
 struct BodyColumnReflow<'a> {
     doc: &'a DocumentTree,
     fonts: &'a FontStack,
     cfg: &'a RenderConfig,
     scale: f32,
     sctx: StyleContext<'a>,
-    /// `source_paragraph_id` → top-level block index.
-    blocks: std::cell::RefCell<HashMap<u32, u32>>,
+    /// By `source_paragraph_id`.
+    blocks: std::cell::RefCell<HashMap<u32, LaidOut>>,
+}
+
+/// What a paragraph the flow knows was laid out from.
+#[derive(Clone, PartialEq)]
+struct LaidOut {
+    /// Its top-level block.
+    block: u32,
+    /// What the wrap plan cuts out of it.
+    cuts: Rc<[layout::WrapCutout]>,
+    /// What its dropped letter does.
+    letter: Option<layout::WrapCutout>,
 }
 
 impl BodyColumnReflow<'_> {
-    fn register(&self, source_paragraph_id: u32, block_idx: u32) {
+    fn register(&self, source_paragraph_id: u32, laid_out: LaidOut) {
         self.blocks
             .borrow_mut()
-            .insert(source_paragraph_id, block_idx);
+            .insert(source_paragraph_id, laid_out);
+    }
+
+    fn laid_out(&self, id: u32) -> Option<(LaidOut, &engine::Paragraph)> {
+        let laid_out = self.blocks.borrow().get(&id)?.clone();
+        let para = self.doc.blocks.get(laid_out.block as usize)?;
+        Some((laid_out, para.as_paragraph()?))
     }
 }
 
@@ -8126,11 +8172,49 @@ impl layout::ColumnReflow for BodyColumnReflow<'_> {
         range: std::ops::Range<usize>,
         width: f32,
     ) -> Option<ParagraphBox> {
-        let block_idx = *self.blocks.borrow().get(&source_paragraph_id)?;
-        let para = self.doc.blocks.get(block_idx as usize)?.as_paragraph()?;
+        let (laid_out, para) = self.laid_out(source_paragraph_id)?;
+        if !laid_out.cuts.is_empty() || laid_out.letter.is_some() {
+            return None;
+        }
         Some(layout_paragraph_fragment_uncached(
             para, self.fonts, self.cfg, self.scale, width, self.sctx, range,
         ))
+    }
+
+    fn measures(&self, source_paragraph_id: u32) -> Option<(f32, f32)> {
+        let (_, para) = self.laid_out(source_paragraph_id)?;
+        Some(cut_measures(
+            para, self.fonts, self.cfg, self.scale, self.sctx,
+        ))
+    }
+
+    fn relayout_beside(
+        &self,
+        source_paragraph_id: u32,
+        range: std::ops::Range<usize>,
+        width: f32,
+        from_row: f32,
+        cuts: &[layout::WrapCutout],
+    ) -> Option<ParagraphBox> {
+        let (laid_out, para) = self.laid_out(source_paragraph_id)?;
+        let room = layout::wrap::ROOM_BESIDE_PT * self.scale;
+        let mut all = layout::cuts_of_fragment(&laid_out.cuts, from_row, cuts, room);
+        let letter = laid_out.letter.as_slice();
+        all.extend(layout::cuts_of_fragment(letter, from_row, &[], room));
+        let (fonts, cfg, scale) = (self.fonts, self.cfg, self.scale);
+        Some(with_paragraph_config(
+            para,
+            fonts,
+            cfg,
+            scale,
+            width,
+            self.sctx,
+            |para_cfg| lay_out_part_wrapped(para_cfg, &all, range),
+        ))
+    }
+
+    fn slab_height(&self) -> f32 {
+        self.cfg.line_height * self.scale
     }
 
     fn relayout_note(
@@ -15912,6 +15996,8 @@ impl Engine {
                         the uncut layout — the cap never changes line
                         heights, only widths). */
                         let carry = drop_carry.take();
+                        let in_plan: Rc<[layout::WrapCutout]> = owned_cuts.as_slice().into();
+                        let mut letter = None;
                         let drop_probe = carry.as_ref().map(|_| {
                             layout_paragraph_cached(
                                 para,
@@ -15927,6 +16013,7 @@ impl Engine {
                             && let Some(cut) = c.cutout(probe, &font_stack)
                         {
                             owned_cuts.push(cut);
+                            letter = Some(cut);
                         }
                         let cuts: &[layout::WrapCutout] = &owned_cuts;
                         /* Issue #51/#34 — same shared LRU-backed layout the
@@ -16066,13 +16153,16 @@ impl Engine {
                             processed_blocks += 1;
                             continue;
                         }
-                        /* Issue #460 — a paragraph laid out as it stands
-                        can be re-laid when a fragment of it lands in a
-                        column of another width; a float wrap or a drop cap
-                        keeps its lines. */
-                        if cuts.is_empty() && drop_probe.is_none() {
-                            column_reflow.register(para_box.source_paragraph_id, block_idx);
-                        }
+                        /* Issues #460 / #1360 — a paragraph can be re-laid
+                        when a fragment of it lands in a column of another
+                        width, or beside what the header or the footer of
+                        its page holds. */
+                        let laid_out = LaidOut {
+                            block: block_idx,
+                            cuts: in_plan,
+                            letter,
+                        };
+                        column_reflow.register(para_box.source_paragraph_id, laid_out);
                         let gaps = (before_px, after_px);
                         column_breaks::push(pag, para, para_box, gaps, sctx);
                         processed_blocks += 1;

@@ -20,8 +20,8 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-struct Twins {
-    quick: Engine,
+pub(crate) struct Twins {
+    pub(crate) quick: Engine,
     full: Engine,
     /// Every page the quick one gave a name, by its name.
     named: HashMap<u64, PageBox>,
@@ -31,7 +31,7 @@ struct Twins {
 
 impl Twins {
     /// Two engines on `doc`, laid out `depth` points deep.
-    fn new(doc: DocumentTree, depth: f32) -> Self {
+    pub(crate) fn new(doc: DocumentTree, depth: f32) -> Self {
         let engine = |doc| {
             let mut e = test_engine_with_doc(doc);
             e.lazy_layout.min_target_y = depth;
@@ -55,14 +55,14 @@ impl Twins {
         out
     }
 
-    fn apply(&mut self, cmd: &Command, what: &str) {
+    pub(crate) fn apply(&mut self, cmd: &Command, what: &str) {
         let a = block_on(self.quick.apply(cmd.clone()));
         let b = self.in_full(|e| block_on(e.apply(cmd.clone())));
         assert_eq!(format!("{a:?}"), format!("{b:?}"), "{what}: the reply");
         self.compare(what);
     }
 
-    fn compare(&mut self, what: &str) {
+    pub(crate) fn compare(&mut self, what: &str) {
         self.compare_pages(what);
         let delta = self.quick.build_a11y_delta();
         a11y_semantics_tests::apply_patches(&mut self.mirror, delta);

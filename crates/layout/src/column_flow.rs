@@ -17,6 +17,7 @@
 //! geometry is untouched.
 
 use crate::boxes::{LineBox, ParagraphBox, Size};
+use crate::wrap::WrapCutout;
 use engine::NoteAnchor;
 use std::ops::Range;
 
@@ -35,6 +36,32 @@ pub trait ColumnReflow {
         range: Range<usize>,
         width: f32,
     ) -> Option<ParagraphBox>;
+
+    /// Issue #1360 — whether [`Self::relayout_beside`] knows the paragraph:
+    /// its nominal line height and how far its text may stand out of its
+    /// column, as [`crate::cuts_meet`] asks for them.
+    fn measures(&self, _source_paragraph_id: u32) -> Option<(f32, f32)> {
+        None
+    }
+
+    /// Issue #1360 — [`Self::relayout`] around `cuts`, which are in the space
+    /// of the fragment's lines, and around what the wrap plan cuts out of the
+    /// paragraph, whose fragment begins `from_row` down.
+    fn relayout_beside(
+        &self,
+        _source_paragraph_id: u32,
+        _range: Range<usize>,
+        _width: f32,
+        _from_row: f32,
+        _cuts: &[WrapCutout],
+    ) -> Option<ParagraphBox> {
+        None
+    }
+
+    /// The nominal line height a wrap polygon is cut into slabs of.
+    fn slab_height(&self) -> f32 {
+        12.0
+    }
 
     /// The same of paragraph `block` of a note (issue #235).
     fn relayout_note(

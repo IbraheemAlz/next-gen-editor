@@ -119,7 +119,7 @@ struct Point {
     /// Of the page being filled: where its blocks come from, and which may be
     /// laid out anew in a column of another width.
     paths: BlockPaths,
-    reflow: Vec<(u32, u32)>,
+    reflow: Vec<(u32, LaidOut)>,
     number_in_front: u32,
     blank_sheets: usize,
     processed: u32,
@@ -582,9 +582,9 @@ impl Point {
         self.placed = self.placed.map(|p| shift(p, blocks));
         self.flow.renumber(ids);
         self.paths.move_by(blocks, ids);
-        for (id, block) in &mut self.reflow {
+        for (id, laid_out) in &mut self.reflow {
             *id = shift(*id, ids);
-            *block = shift(*block, blocks);
+            laid_out.block = shift(laid_out.block, blocks);
         }
     }
 
@@ -824,8 +824,8 @@ impl Reuse {
             old.facts = run.kept_facts.split_off(kept);
         }
 
-        for &(id, block) in &p.reflow {
-            flow.reflow.register(id, block);
+        for (id, laid_out) in p.reflow {
+            flow.reflow.register(id, laid_out);
         }
         *flow.paginator = Some(Paginator::resumed(&p.flow, own, Some(flow.reflow)));
         *flow.block_paths = p.paths;
@@ -888,7 +888,8 @@ impl Reuse {
                 LayoutBlock::Paragraph(p) => Some(p.source_paragraph_id),
                 LayoutBlock::Table(_) => None,
             });
-            ids.filter_map(|id| Some((id, *known.get(&id)?))).collect()
+            ids.filter_map(|id| Some((id, known.get(&id)?.clone())))
+                .collect()
         };
         let now = Point {
             section,

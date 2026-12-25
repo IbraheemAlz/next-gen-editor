@@ -36,9 +36,11 @@
 //! runs one pass with an empty plan, exactly the pre-#82 pipeline.
 
 use crate::boxes::{
-    FloatAnchorRef, FloatBox, LayoutBlock, LineSegment, PageBox, ParagraphBox, Point, WrapSide,
+    BesideBands, FloatAnchorRef, FloatBox, LayoutBlock, LineSegment, PageBox, ParagraphBox, Point,
+    WrapSide,
 };
 use crate::dropped_letter;
+use crate::paginate::beside_bands;
 use crate::table_beside;
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use crate::wrap_through::openings;
@@ -403,6 +405,27 @@ fn strips_between(cuts: &[WrapCutout], room: f32) -> Vec<WrapCutout> {
     out
 }
 
+/// Issue #1360 — what cuts the lines of a part of a paragraph that begins
+/// `from_row` down it: `own`, the paragraph's cutouts in a plan, and `more`,
+/// which are in the space of the part's lines. `room`: [`ROOM_BESIDE_PT`] in
+/// the page's units.
+pub fn cuts_of_fragment(
+    own: &[WrapCutout],
+    from_row: f32,
+    more: &[WrapCutout],
+    room: f32,
+) -> Vec<WrapCutout> {
+    let own = own.iter().filter(|c| c.y1 > from_row).map(|c| WrapCutout {
+        y0: c.y0 - from_row,
+        y1: c.y1 - from_row,
+        ..*c
+    });
+    let mut all: Vec<WrapCutout> = own.chain(more.iter().copied()).collect();
+    let strips = strips_between(&all, room);
+    all.extend(strips);
+    all
+}
+
 /// Issue #191 — the wrap polygon of a turned or mirrored picture. Its
 /// vertices are in the picture's own shape space, so they turn with it: each
 /// goes through the mirror and the rotation about the frame's centre and comes
@@ -615,8 +638,15 @@ pub fn derive_plan(
                 c
             });
             letters.extend(beside.filter_map(of_fragment));
+            /* Issue #1360 — it was laid out around those of the header and the
+            footer when it was placed. */
+            let went_around =
+                p.flow.bands != BesideBands::Unasked && beside_bands::stand_there(page);
             let mut fallback = false;
             for f in objects(page) {
+                if went_around && !matches!(f.anchor, FloatAnchorRef::Body { .. }) {
+                    continue;
+                }
                 if let Some(key) = float_key(page, f)
                     && frozen.contains(&key)
                 {

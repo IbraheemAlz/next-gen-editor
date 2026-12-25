@@ -100,6 +100,8 @@ impl<'r> Paginator<'r> {
             footer_notes,
             footer_room,
             band_notes_placed,
+            /* Asked for again. */
+            band_objects: _,
         } = self;
         FlowPoint {
             finished: pages.len(),
@@ -170,6 +172,7 @@ impl<'r> Paginator<'r> {
                 footer_notes: footer_notes.clone(),
                 footer_room: *footer_room,
                 band_notes_placed: band_notes_placed.clone(),
+                band_objects: None,
             }),
         }
     }
@@ -368,6 +371,7 @@ impl FlowPoint {
             footer_notes,
             footer_room,
             band_notes_placed,
+            band_objects: _,
         } = &**a;
         finished_a == finished_b
             && pages_height.to_bits() == b.pages_height.to_bits()
