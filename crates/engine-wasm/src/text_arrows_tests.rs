@@ -1,10 +1,11 @@
 //! Epic #555 — the caret in lines and tables of two directions, as measured in
 //! Word for the web and in Google Docs on 2026-12-25 (their rows are named):
 //! Left and Right go by the text, inside a word that is read the other way and
-//! out of a table cell too.
+//! out of a table cell too; a click beside a line that begins with such a word
+//! stands at the edge of the word.
 
 use super::nav_cursor_tests::apply;
-use super::pointed_side_tests::engine_of;
+use super::pointed_side_tests::{click, engine_of, lines, point};
 use super::visual_walk_tests::place;
 use super::*;
 use MoveDirection::{Left, LineEnd, LineHome, Right};
@@ -165,5 +166,62 @@ fn an_arrow_leaves_a_cell_by_the_text() {
         caret_at(&mut e, at(7, words[7].len()));
         press(&mut e, on, false, 2);
         assert_eq!(place(&mut e).at, at(7, words[7].len()));
+    }
+}
+
+/// C3, C4: the caret stands behind the first word, at the edge one clicked at;
+/// on the other side, and beside a line that begins the way it is read, it is
+/// the end or the start of the line as ever.
+#[test]
+fn a_click_beside_a_line_stands_at_the_edge_of_its_first_word() {
+    for (text, rtl, starts, leads_to) in [
+        ("مرحبا hello", false, "left", "مرحبا"),
+        ("hello مرحبا", true, "right", "hello"),
+        ("2026 سنة", true, "right", "2026"),
+        ("مرحبا hello", true, "right", ""),
+        ("hello مرحبا", false, "left", ""),
+    ] {
+        let mut e = engine_of(text, rtl);
+        let line = lines(&mut e).remove(0);
+        let xs = line.slots.iter().map(|s| s.x);
+        let (left, right) = (
+            xs.clone().fold(f32::MAX, f32::min),
+            xs.fold(f32::MIN, f32::max),
+        );
+        for by in [2.0, 30.0] {
+            let (beside, behind, edge) = match starts {
+                "left" => (left - by, right + by, left),
+                _ => (right + by, left - by, right),
+            };
+            click(&mut e, point(&line, beside));
+            assert_eq!(in_front(&mut e, text), leads_to, "{text}, rtl {rtl}");
+            assert!((place(&mut e).x - edge).abs() < 0.6, "{text}: at the edge");
+            click(&mut e, point(&line, behind));
+            assert_eq!(in_front(&mut e, text), text, "{text}, rtl {rtl}: the end");
+        }
+
+        /* A drag to that side goes over all of the line. */
+        let middle = point(&line, (left + right) / 2.0);
+        let end = point(
+            &line,
+            if starts == "left" {
+                right + 9.0
+            } else {
+                left - 9.0
+            },
+        );
+        let out = point(
+            &line,
+            if starts == "left" {
+                left - 9.0
+            } else {
+                right + 9.0
+            },
+        );
+        for (from, to) in [(end, out), (middle, out)] {
+            click(&mut e, from);
+            apply(&mut e, Command::ExtendSelectionToPoint { page: 0, at: to });
+            assert!(text.starts_with(selected(&e, text)), "{text}: a drag out");
+        }
     }
 }

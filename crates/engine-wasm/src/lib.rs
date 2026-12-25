@@ -9585,6 +9585,24 @@ enum LineEdge {
     End,
 }
 
+/// Where a press at a point puts the caret: [`hit_test_geom_hinted`], but
+/// beside a line that begins with a word read the other way, on that side, it
+/// is the edge of the word one pressed at (epic #555; Word for the web and
+/// Google Docs). The end of a drag there is the start of the line all the
+/// same: it goes over all of it.
+fn pressed_place(geom: &[LineGeom], x: f32, y: f32) -> PointedPlace {
+    let (mut pos, hint, side) = hit_test_geom_hinted(geom, x, y);
+    let line = nearest_line(geom, x, y).filter(|line| {
+        let (x, _) = line.local(x, y);
+        line_edge_at(line, x) == Some(LineEdge::Start)
+    });
+    let Some((line, (offset, at))) = line.and_then(|l| Some((l, visual_walk::opening(l)?))) else {
+        return (pos, hint, side);
+    };
+    pos.offset = offset;
+    (pos, LineHint::for_line(line, offset), at)
+}
+
 /// Issue #553 — which logical end of `line` a pointer at `x` is beyond, or
 /// `None` when it is over the line's ink (`x` strictly between the
 /// outermost caret stops).
@@ -18512,7 +18530,7 @@ impl Engine {
     ) -> Result<PointedPlace, Box<Event>> {
         let at = self.page_point_to_document(page_idx, at)?;
         let geom = self.geometry_at_point(at)?;
-        let (pos, hint, side) = hit_test_geom_hinted(&geom, at.x, at.y);
+        let (pos, hint, side) = pressed_place(&geom, at.x, at.y);
         Ok(self.rest_at(&geom, pos, hint, side))
     }
 

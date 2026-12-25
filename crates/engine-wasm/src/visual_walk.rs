@@ -370,6 +370,22 @@ pub(super) fn nearest(line: &LineGeom, x: f32) -> Option<(u32, CaretAffinity)> {
     Some((stop.byte, side.unwrap_or_default()))
 }
 
+/// Where a press beside `line` puts the caret, on the side the line starts at:
+/// `None`, in front of its text, unless it begins with a word that is read the
+/// other way. What stands at that edge then is the end of that word.
+pub(super) fn opening(line: &LineGeom) -> Option<(u32, CaretAffinity)> {
+    let first = match line.rtl {
+        true => line.runs.last(),
+        false => line.runs.first(),
+    }?;
+    let xs = line.slots.iter().map(|s| s.x);
+    let edge = match line.rtl {
+        true => xs.reduce(f32::max)?,
+        false => xs.reduce(f32::min)?,
+    };
+    nearest(line, edge).filter(|_| first.rtl != line.rtl)
+}
+
 /// The last place of the text that stands where `slot` does, in its run.
 pub(super) fn last_there(line: &LineGeom, slot: CaretSlot) -> u32 {
     let there = |s: &&CaretSlot| (s.x - slot.x).abs() <= ONE_PLACE;
