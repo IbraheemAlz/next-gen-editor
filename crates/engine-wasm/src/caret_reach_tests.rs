@@ -106,7 +106,10 @@ fn a_long_paste_takes_the_pages_with_it() {
     let html: String = (0..600).map(|i| format!("<p>pasted {i}</p>")).collect();
     for paste in [
         Command::PastePlain { text: pasted() },
-        Command::PasteHtml { html },
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
     ] {
         let mut e = opened(lines(900));
         caret_at(&mut e, 0, 6);
