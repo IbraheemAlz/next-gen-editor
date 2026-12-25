@@ -7,8 +7,11 @@ use crate::fonts::LoadedFont;
 use crate::justify_kashida::ALAPH;
 use crate::language::LanguageForms;
 use crate::script::{has_script, same_script};
-use rustybuzz::ttf_parser::Tag;
-use rustybuzz::{BufferClusterLevel, Direction, Face, Feature, Script, ShapePlan, UnicodeBuffer};
+use rustybuzz::ttf_parser::{GlyphId, Tag};
+use rustybuzz::{
+    BufferClusterLevel, Direction, Face, Feature, GlyphInfo, GlyphPosition, Script, ShapePlan,
+    UnicodeBuffer,
+};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -263,14 +266,18 @@ pub fn shape_text_in_context(
 
     let mut glyphs = Vec::with_capacity(infos.len());
     let mut total = 0.0_f32;
-    for (info, pos) in infos.iter().zip(positions.iter()) {
+    for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
         let (at, clean) = (info.cluster as usize, !info.unsafe_to_break());
+        let moved = match direction {
+            ShapingDirection::Ltr => 0,
+            ShapingDirection::Rtl => sign_moves_by(face, text, infos, positions, i),
+        };
         let g = ShapedGlyph {
             glyph_id: info.glyph_id,
             cluster: info.cluster,
             x_advance: pos.x_advance as f32 * scale,
             y_advance: pos.y_advance as f32 * scale,
-            x_offset: pos.x_offset as f32 * scale,
+            x_offset: (pos.x_offset + moved) as f32 * scale,
             y_offset: pos.y_offset as f32 * scale,
             ends_clean: clean && ends(at),
             begins_clean: clean && begins(at),
@@ -283,6 +290,37 @@ pub fn shape_text_in_context(
         glyphs,
         direction,
         total_advance: total,
+    }
+}
+
+/// Issue #1497 — how far the glyph `i` of a text read from the right has to move,
+/// in units of the face, when it is the first of a pair of signs.
+///
+/// The first of a pair stands on the right there. A pair that is kerned for text
+/// read from the left narrows the advance of its first glyph alone (Cairo: `".`),
+/// and that lets the glyph run into the letter in front of it instead of bringing
+/// the second one nearer. It moves by as much as it was narrowed. A font made for
+/// this direction moves its glyphs itself, and an old `kern` table gives each of
+/// the two its half.
+fn sign_moves_by(
+    face: &Face<'_>,
+    text: &str,
+    infos: &[GlyphInfo],
+    positions: &[GlyphPosition],
+    i: usize,
+) -> i32 {
+    let (info, pos) = (&infos[i], &positions[i]);
+    let sign = |c: char| !c.is_alphanumeric() && !c.is_whitespace() && !continues_cluster(c);
+    let first = text[info.cluster as usize..].chars().next();
+    if pos.x_offset != 0 || pos.x_advance == 0 || !first.is_some_and(sign) {
+        return 0;
+    }
+    let own = face.glyph_hor_advance(GlyphId(info.glyph_id as u16));
+    let by = own.map_or(0, |own| pos.x_advance - i32::from(own));
+    let halved = |right: &GlyphPosition| (right.x_offset - by).abs() <= 1;
+    match positions.get(i + 1).is_some_and(halved) {
+        true => 0,
+        false => by,
     }
 }
 

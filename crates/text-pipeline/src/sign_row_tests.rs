@@ -1,7 +1,8 @@
 //! Issue #1449 — a row of signs read from the right (`" ("` between a number
 //! and a Latin word) keeps its order in every shipped face, its pairs kerned or
 //! not. A new version of rustybuzz: these tests say whether the way around it in
-//! [`super::switched_off`] still holds.
+//! [`super::switched`] still holds. Issue #1497 — and its distance to the word in
+//! front of it ([`super::sign_moves_by`]).
 
 use super::*;
 
@@ -87,4 +88,60 @@ fn nothing_is_kerned_where_kerning_is_off() {
             }
         }
     }
+}
+
+/// The width the face gives a glyph, in pixels.
+fn own_width(font: &LoadedFont, g: &ShapedGlyph) -> f32 {
+    let face = font.face_rustybuzz();
+    let own = face.glyph_hor_advance(GlyphId(g.glyph_id as u16));
+    f32::from(own.expect("a width")) * PX / face.units_per_em() as f32
+}
+
+const PX: f32 = 100.0;
+
+/// Read from the right, the first sign of a pair stands beside the word in front
+/// of it. What follows the sign moves that word's neighbour nowhere: the space
+/// between the two is that of the sign alone, in every shipped face.
+#[test]
+fn a_sign_keeps_its_distance_to_the_word_in_front_of_it() {
+    let signs = [
+        '"', '\'', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}', '\u{ab}', '\u{bb}', '(', ')',
+        '[', ']', '.', ',', ':', ';', '!', '?', '\u{60c}', '\u{61b}', '\u{61f}', '-', '%',
+        '\u{2026}',
+    ];
+    for (name, font) in &shipped() {
+        for pair in signs.iter().flat_map(|a| signs.map(|b| [*a, b])) {
+            let text: String = pair.iter().collect();
+            let run = shape_text(font, &text, ShapingDirection::Rtl, PX);
+            let first = run.glyphs.last().expect("a glyph");
+            let place = first.x_advance - first.x_offset;
+            let off = place - own_width(font, first);
+            assert!(off.abs() < 0.2, "{name}, {text}: {off}");
+        }
+    }
+}
+
+/// The pair itself stands as close as the font wants it, and text read from the
+/// left is as it was.
+#[test]
+fn the_full_stop_comes_under_the_quotation_mark() {
+    let faces = shipped();
+    let (_, cairo) = faces
+        .iter()
+        .find(|(n, _)| n == "Cairo-Regular")
+        .expect("Cairo");
+    let gap = |direction| {
+        let run = shape_text(cairo, "\".", direction, PX);
+        let [left, right] = &run.glyphs[..] else {
+            panic!("two glyphs")
+        };
+        let between = left.x_advance + right.x_offset - left.x_offset;
+        between - own_width(cairo, left)
+    };
+    let (from_the_left, from_the_right) = (gap(ShapingDirection::Ltr), gap(ShapingDirection::Rtl));
+    assert!(from_the_left < -10.0, "{from_the_left}");
+    assert!(
+        (from_the_left - from_the_right).abs() < 0.2,
+        "{from_the_right}"
+    );
 }
