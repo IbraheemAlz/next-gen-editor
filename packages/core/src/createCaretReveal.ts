@@ -59,6 +59,9 @@
  * a caret out of view stays out of view. The zoom
  * that "Fit width" asks for when the paper changes belongs to it
  * (`holdThroughZoom`).
+ *
+ * Issue #1494 — a notice above the text takes its room from the viewport, and
+ * gives it back: the text stays where it is on the screen (`steady`).
  */
 import { createEffect, on, onCleanup, onMount, untrack } from 'solid-js';
 import { useEngine, type EngineHandle } from './EngineProvider';
@@ -255,7 +258,9 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         viewport.addEventListener('pointerdown', onPointerDown, passive);
         viewport.addEventListener('keydown', onKeyDown, passive);
         viewport.addEventListener('scroll', onScroll, passive);
+        const release = steady(viewport);
         unwatch = () => {
+            release?.();
             viewport.removeEventListener('wheel', intent);
             viewport.removeEventListener('touchmove', intent);
             viewport.removeEventListener('pointerdown', onPointerDown);
@@ -280,6 +285,25 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         if (viewport.scrollTop !== beforeTop || viewport.scrollLeft !== beforeLeft) {
             ledger.noteOwnWrite(viewport.scrollTop, viewport.scrollLeft);
         }
+    };
+
+    /** Issue #1494 — what comes in or goes above `viewport` leaves its text in
+     *  place, before the next frame is drawn: a click that is on its way finds
+     *  the word it was meant for. At its very top the document moves along,
+     *  instead of beginning under the notice. */
+    const steady = (viewport: HTMLElement): (() => void) | undefined => {
+        if (typeof ResizeObserver === 'undefined') return undefined;
+        let edge = viewport.getBoundingClientRect().top;
+        const size = new ResizeObserver(() => {
+            const moved = viewport.getBoundingClientRect().top - edge;
+            edge += moved;
+            if (moved === 0 || viewport.scrollTop === 0 || !enabled()) return;
+            scrolling(viewport, () => {
+                viewport.scrollTop += moved;
+            });
+        });
+        size.observe(viewport);
+        return () => size.disconnect();
     };
 
     const margin = (): number => opts.margin ?? CARET_REVEAL_MARGIN_PX;
