@@ -528,6 +528,25 @@ fn the_stored_date_stays_until_the_date_is_edited() {
     assert_eq!(undone, 2, "the deletions and the letters");
 }
 
+/// Nor when it is not edited: a key a document that is only read refuses.
+#[test]
+fn a_refused_key_leaves_the_stored_date() {
+    let guard = "<w:documentProtection w:edit=\"readOnly\" w:enforcement=\"1\"/>";
+    let body = with_field("On ", "DATE \\@ \"d MMMM yyyy\"", "1 May 2026", " it is.");
+    let mut e = opened(&settings_docx(&body, A4, guard, ""));
+    select(&mut e, 5, 16);
+    let was = (stored(&e), e.selection.clone());
+    let text = "7".to_string();
+    let evt = apply(&mut e, Command::InsertText { at: None, text });
+    let kind = Some(bridge::ErrorKind::Protected);
+    assert!(
+        matches!(&evt, Event::Error { kind: k, .. } if *k == kind),
+        "{evt:?}"
+    );
+    assert_eq!((stored(&e), e.selection.clone()), was);
+    assert!(!e.edit_read_clock());
+}
+
 /// The same in a header and in a footnote.
 #[test]
 fn a_date_of_an_earlier_day_in_a_header_and_in_a_note() {

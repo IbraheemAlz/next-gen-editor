@@ -123,8 +123,8 @@ impl Engine {
             return self.selection_changed();
         }
         /* The very text a cut takes along, with the mark, hidden text and the
-        comments on it. */
-        let taken = self.in_view_event(|e| e.do_get_selection_as_clipboard(false));
+        comments on it, and what its fields have stored. */
+        let taken = self.in_view_event(|e| e.selection_payload(false, false));
         let Event::ClipboardPayload {
             html,
             own_html,

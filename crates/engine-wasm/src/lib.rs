@@ -12484,6 +12484,7 @@ impl Engine {
         }
         let revision = self.undo.revision();
         let evt = self.apply_one(cmd).await;
+        self.settle_what_is_shown(&evt);
         if let (Some(c), Some(mut shape)) = (self.composition.as_mut(), shape) {
             shape.revision = revision;
             c.origin.shape = Some(shape);
@@ -24109,6 +24110,13 @@ impl Engine {
     /// debounced prefetch) skips the `.docx` ZIP build and leaves
     /// `docx_fragment` empty; `plain` + `html` are identical either way.
     fn do_get_selection_as_clipboard(&self, include_docx: bool) -> Event {
+        self.selection_payload(include_docx, true)
+    }
+
+    /// The flavours of the selection. `as_shown`: its dates and page numbers
+    /// are those of the page (issue #854). Text that only goes to another place
+    /// keeps what the document says, for a replay has no page to read them from.
+    fn selection_payload(&self, include_docx: bool, as_shown: bool) -> Event {
         let empty = Event::ClipboardPayload {
             plain: String::new(),
             html: String::new(),
@@ -24157,7 +24165,7 @@ impl Engine {
         out (it travels in `html`). */
         let mut targets = self.format_targets_in(&doc, &start, &end);
         /* Issue #854 — a date is the one the page shows. */
-        if let Some(shown) = self.selected_as_shown(&doc, &targets) {
+        if as_shown && let Some(shown) = self.selected_as_shown(&doc, &targets) {
             (doc, targets) = shown;
             whole_tree = false;
         }

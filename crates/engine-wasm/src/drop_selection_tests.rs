@@ -421,6 +421,26 @@ fn the_journal_says_where_it_went() {
     );
 }
 
+/// A page number goes along as the file says it: the page shows its own, and
+/// what is typed behind it stands at the same place behind a crash.
+#[test]
+fn a_page_number_goes_as_the_file_says_it() {
+    use crate::caret_in_result::tests::with_field;
+    let numbered = with_field("On page ", "PAGE", "777", " it is.");
+    let source = fixtures::settings_docx(&(p("There: ") + &numbered), A4, "", "");
+    let mut e = open(&source);
+    select(&mut e, bpos_top(1, 0), bpos_top(1, 18));
+    let cmd = drop_at(bpos_top(0, 7), false);
+    run(&mut e, cmd.clone());
+    assert_eq!(read(&e), "There: On page 777 it is.|");
+    let entry = e.journal_entry_for(&cmd, true);
+    let mut again = open(&source);
+    again.layout_cfg = None;
+    select_quietly(&mut again, bpos_top(1, 0), bpos_top(1, 18));
+    let _ = apply(&mut again, entry);
+    assert_eq!((read(&again), ends(&again)), (read(&e), ends(&e)));
+}
+
 fn select_quietly(e: &mut Engine, start: BridgeLogicalPos, caret: BridgeLogicalPos) {
     let range = BridgeLogicalRange {
         start,
