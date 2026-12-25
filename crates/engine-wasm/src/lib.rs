@@ -40042,6 +40042,10 @@ mod caret_step_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod full_stop_tests;
 
+/// Epic #555 row 2 — the caret between the lam and the alef of لا.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod lam_alef_tests;
+
 /// Issue #1311 — a mark behind a space, in a table.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod mark_behind_space_tests;

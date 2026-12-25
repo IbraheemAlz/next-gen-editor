@@ -199,14 +199,22 @@ fn go_through(e: &mut Engine, rtl: bool, runs: Runs) -> Walked<()> {
         let met = met(e, &there);
         let all: BTreeSet<_> = met.iter().copied().collect();
         let text = places_of_the_text(e);
-        /* The alef of لا has no width in some faces: it is at the place of
-        the lam. */
+        /* What has no width and is no letter (a soft hyphen) is at the place of
+        what stands beside it. */
+        let is_letter = |at: &BridgeLogicalPos| {
+            let path = bridge_to_engine_path(at.path.clone());
+            e.with_selection_doc(|d| {
+                let rest = d.paragraph_at_path(&path)?.text.get(at.offset as usize..)?;
+                rest.chars().next()
+            })
+            .is_some_and(char::is_alphabetic)
+        };
         let drawn = |at: &BridgeLogicalPos| {
             let geom = e.geometry_at_caret(at).expect("the lines");
             let line = caret_line(&geom, at, LineHint::Following).expect("a line");
             let x = slot_x_for_byte(line, at.offset);
             let mut on_it = there.iter().filter(|p| p.line.offset == line.start_byte);
-            on_it.any(|p| p.at.path == at.path && (p.x - x).abs() < 0.5)
+            !is_letter(at) && on_it.any(|p| p.at.path == at.path && (p.x - x).abs() < 0.5)
         };
         let paths = e.with_selection_doc(doc_paragraph_paths);
         let mut missed = text.difference(&all).filter(|(n, at)| {
