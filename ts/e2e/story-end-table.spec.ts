@@ -4,12 +4,13 @@ import { documentXml, storedDocx } from './helpers/docx';
 import { docxPackage, sectPr, REL } from './helpers/picture-docx';
 import { openDocx, p, tbl } from './helpers/tables';
 
-/* Issues #637 / #638 — the end of a document (or a header) that ENDS in a
+/* Issues #637 / #638 — the end of a document (or a header) whose file ENDS in a
  * table. Ctrl+End, Select All and Shift+Down stopped at the last top-level
  * paragraph, above the table; and where the table's right-hand column is
  * merged over its rows, the last cell in file order is a continuation that
  * is never laid out, so the caret was drawn somewhere else while the typed
- * text went into an invisible paragraph.
+ * text went into an invisible paragraph. Since issue #1452 the end is the
+ * empty line below the table, as in Word.
  *
  * Real keys on the hidden textarea and a real double-click on the header;
  * the accessibility mirror (one `<td>` per laid-out cell), the caret
@@ -67,30 +68,35 @@ async function open(page: Page, table: string): Promise<void> {
     await press(page, 'Control+Home');
 }
 
-test('Ctrl+End types into the last cell; Shift+Down extends to it', async ({ page }) => {
+test('Ctrl+End types into the line below the table; Shift+Down extends to it', async ({ page }) => {
     await open(page, PLAIN);
-    const top = await caretTop(page);
     await press(page, 'Control+End');
-    expect(await caretTop(page), 'the caret is drawn in the table').toBeGreaterThan(top + 10);
+    const below = await caretTop(page);
+    await press(page, 'ArrowUp');
+    expect(await caretTop(page), 'the caret was drawn below the table').toBeLessThan(below - 10);
     await page.keyboard.type('!');
-    await expect(cell(page, 1, 1)).toHaveText('b1!');
+    await expect(cell(page, 1, 0)).toHaveText('!a1');
 
     /* On the last line, Shift+Down extends forward to the story's end. */
+    await press(page, 'Control+End');
+    await page.keyboard.type('end');
     await press(page, 'Home');
     await press(page, 'Shift+ArrowDown');
-    expect(await selectedText(page)).toBe('b1!');
+    expect(await selectedText(page)).toBe('end');
 });
 
-test('a merged right-hand column: Ctrl+End lands in the last cell that is laid out', async ({
+test('a merged right-hand column: Up from the line below lands in a cell that is laid out', async ({
     page,
 }) => {
     await open(page, MERGED);
-    const top = await caretTop(page);
     await press(page, 'Control+End');
-    expect(await caretTop(page), 'the caret is drawn in row 2').toBeGreaterThan(top + 10);
+    const below = await caretTop(page);
+    await page.keyboard.type('this line is so long that its end is under the logo, in the right half');
+    await press(page, 'ArrowUp');
+    expect(await caretTop(page), 'the caret is drawn in the table').toBeLessThan(below - 10);
     await page.keyboard.type('!');
-    await expect(cell(page, 1, 0)).toHaveText('a1!');
-    await expect(cell(page, 0, 1)).toHaveText('logo');
+    await expect(cell(page, 0, 1)).toHaveText('logo!');
+    await expect(cell(page, 1, 0)).toHaveText('a1');
 });
 
 test('Select All covers the trailing table; Delete removes it, undo restores it', async ({
@@ -129,8 +135,8 @@ test('a letterhead header (one table, merged right-hand column): Ctrl+End stays 
     await press(page, 'Control+Home');
     const top = await caretTop(page);
     await press(page, 'Control+End');
-    expect(await caretTop(page), 'drawn on the second row').toBeGreaterThan(top + 5);
+    expect(await caretTop(page), 'drawn below both rows').toBeGreaterThan(top + 20);
     await page.keyboard.type('Z');
     await press(page, 'ControlOrMeta+a');
-    expect(await selectedText(page)).toContain('a1Z');
+    expect(await selectedText(page)).toMatch(/a1\s*\nZ$/);
 });
