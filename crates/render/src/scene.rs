@@ -998,10 +998,10 @@ fn paint_line(
             /* Issue #81 — a leadered tab fills its advance with
             the leader pattern (TOC dot leaders); the tab glyph
             itself draws nothing. */
-            if let Some(kind) = glyph.leader {
+            if let Some(fill) = glyph.leader {
                 let x0 = (line_x as f64) + (pen as f64);
                 let x1 = x0 + glyph.x_advance as f64;
-                lines.leader(cmds, kind, (x0, x1), run.attrs.px_size as f64);
+                lines.leader(cmds, fill, (x0, x1), run.attrs.px_size as f64);
                 pen += glyph.x_advance;
                 continue;
             }

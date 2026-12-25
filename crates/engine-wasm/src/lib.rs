@@ -36406,7 +36406,7 @@ mod tests {
                 .iter()
                 .flat_map(|l| l.runs.iter())
                 .flat_map(|r| r.glyphs.iter())
-                .filter(|g| g.leader == Some(layout::TabLeaderKind::Dot))
+                .filter(|g| g.leader.map(|f| f.kind) == Some(layout::TabLeaderKind::Dot))
                 .count();
             assert_eq!(n, 1, "one dot-leader tab per entry");
             leadered += n;

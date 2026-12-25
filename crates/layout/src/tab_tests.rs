@@ -947,7 +947,46 @@ fn a_page_number_that_does_not_fit_goes_to_the_next_line() {
         .iter()
         .flat_map(|r| &r.glyphs)
         .find(|g| g.leader.is_some());
-    assert_eq!(tab.expect("leader").leader, Some(TabLeaderKind::Dot));
+    let fill = tab.expect("leader").leader.expect("a fill");
+    assert_eq!(fill.kind, TabLeaderKind::Dot);
+}
+
+/// Issue #1488 — the dots of a contents list stand as far apart as the tab's
+/// own font sets its full stops: Word repeats the character, and so does the
+/// PDF. The two kinds that repeat none leave the distance to the painter.
+#[test]
+fn a_leader_is_as_dense_as_the_signs_of_its_font() {
+    let amiri = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf").to_vec();
+    let amiri = LoadedFont::parse("naskh".into(), amiri).expect("font");
+    let amiri = HashMap::from([("naskh".to_string(), Arc::new(amiri))]);
+    let mut seen = Vec::new();
+    for fonts in [stack(), FontStack::from_faces(amiri, "naskh")] {
+        let fill = |kind| {
+            let mut knobs = Knobs::ltr(200.0);
+            knobs.stops = vec![(200.0, TabKind::Right, Some(kind))];
+            let laid = lay(&fonts, "Chapter\t7", &knobs);
+            let runs = &laid.para.lines[0].runs;
+            let tab = |r: &crate::boxes::VisualRun| {
+                let fill = r.glyphs.iter().find_map(|g| g.leader)?;
+                Some((r.font.clone(), fill.pitch(256.0)))
+            };
+            runs.iter().find_map(tab).expect("a leader")
+        };
+        for (kind, sign) in [(TabLeaderKind::Dot, '.'), (TabLeaderKind::Hyphen, '-')] {
+            let (font, pitch) = fill(kind);
+            let face = fonts.face(&font).expect("face");
+            let wide = face.glyph_metrics(sign, 256.0).expect("the sign");
+            let pitch = pitch.expect("the font has the sign") as f32;
+            assert!(
+                (pitch - wide.advance_width).abs() <= 0.5,
+                "{sign} in {font}"
+            );
+            seen.push(pitch);
+        }
+        assert_eq!(fill(TabLeaderKind::MiddleDot).1, None);
+        assert_eq!(fill(TabLeaderKind::Heavy).1, None);
+    }
+    assert_ne!(seen[0], seen[2], "each font its own: {seen:?}");
 }
 
 /// A right stop past the margin (a letter-size footer on an A4 page) is a

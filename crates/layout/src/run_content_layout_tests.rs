@@ -168,7 +168,7 @@ fn positional_tabs_align_against_the_margins() {
         .collect();
     assert_eq!(tabs.len(), 2);
     assert!(tabs.iter().all(|g| g.id == 0 && g.x_advance > 0.0));
-    assert_eq!(tabs[1].leader, Some(TabLeaderKind::Dot));
+    assert_eq!(tabs[1].leader.map(|f| f.kind), Some(TabLeaderKind::Dot));
 }
 
 /// A symbol draws its Unicode equivalent — in the run's face when it has

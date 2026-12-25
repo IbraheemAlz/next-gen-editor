@@ -581,6 +581,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             &fit.tabs,
             wrapped,
             self.cfg.base_direction,
+            self.cfg.fonts,
         );
         let last_tab = fit.tabs.last().copied();
         /* Issue #882 — like every aligned tab in front of text that wrapped

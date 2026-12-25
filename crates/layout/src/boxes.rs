@@ -383,7 +383,7 @@ pub struct PositionedGlyph {
     /// `<w:tab w:leader>`: the renderer fills the tab's advance with the
     /// leader pattern (TOC dot leaders). Geometry-neutral — the
     /// advance is the tab's own, so fingerprints never see it.
-    pub leader: Option<TabLeaderKind>,
+    pub leader: Option<TabFill>,
 }
 
 impl PositionedGlyph {
@@ -468,6 +468,48 @@ pub enum TabLeaderKind {
     Underscore,
     Heavy,
     MiddleDot,
+}
+
+impl TabLeaderKind {
+    /// The character Word repeats across the tab. None for the two that both
+    /// painters draw as shapes.
+    pub fn sign(self) -> Option<char> {
+        match self {
+            Self::Dot => Some('.'),
+            Self::Hyphen => Some('-'),
+            Self::Underscore => Some('_'),
+            Self::Heavy | Self::MiddleDot => None,
+        }
+    }
+}
+
+/// The leader of a laid out tab: what fills it and, issue #1488, how far one
+/// sign stands from the next. The PDF shows the signs of the tab's own font,
+/// one behind the other; the page draws dots, as many as these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabFill {
+    pub kind: TabLeaderKind,
+    /// The advance of the sign in 256ths of an em, 0 where the font has none.
+    /// A byte, which every glyph has to spare.
+    em256: u8,
+}
+
+impl TabFill {
+    pub fn new(kind: TabLeaderKind, font: Option<&text_pipeline::LoadedFont>) -> Self {
+        let advance = kind.sign().zip(font).and_then(|(sign, font)| {
+            let wide = font.glyph_metrics(sign, 256.0).ok()?;
+            Some(wide.advance_width.round().clamp(0.0, 255.0) as u8)
+        });
+        Self {
+            kind,
+            em256: advance.unwrap_or(0),
+        }
+    }
+
+    /// From one sign to the next in text of `px`, where the font says it.
+    pub fn pitch(self, px: f64) -> Option<f64> {
+        (self.em256 > 0).then(|| px * f64::from(self.em256) / 256.0)
+    }
 }
 
 /// Issue #69 — the floating-object payload a sentinel glyph carries into

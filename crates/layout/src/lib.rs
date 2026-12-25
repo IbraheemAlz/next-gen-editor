@@ -117,9 +117,9 @@ pub use boxes::{
     FloatWrap, FontId, FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LayoutField, LineBox,
     LineHyphen, LineSegment, LiveText, MAX_TABLE_LAYOUT_DEPTH, MarkerBox, NoteBand, PageBorderBox,
     PageBox, PageColumn, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph,
-    ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
-    TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
-    for_each_paragraph_in_blocks, stacked_height,
+    ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabFill, TabLeaderKind,
+    TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun,
+    WrapSide, for_each_paragraph_in_blocks, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK, NoteMark, line_opportunities};
 pub use cell_diagonal::CellDiagonal;

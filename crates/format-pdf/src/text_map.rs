@@ -649,15 +649,12 @@ fn add_hyphen_mappings(line: &LineBox, run: &VisualRun, fonts: &FontStack, map: 
 /// the layout pass, so it carries no source cluster. Map its glyph id
 /// straight to the fill character so text extraction returns the
 /// dots / hyphens / underscores, matching what a viewer copies out of a
-/// real Word TOC. A no-op for `Heavy` / `MiddleDot` (`leader_fill_char`
+/// real Word TOC. A no-op for `Heavy` / `MiddleDot` (`TabLeaderKind::sign`
 /// returns `None`) or a font that can't shape the fill character —
 /// `emit_tab_leader_rule` paints those as plain ink instead.
 fn add_leader_mappings(run: &VisualRun, fonts: &FontStack, map: &mut UnicodeMap) {
     for glyph in &run.glyphs {
-        let Some(kind) = glyph.leader else {
-            continue;
-        };
-        let Some(ch) = crate::leader_fill_char(kind) else {
+        let Some(ch) = glyph.leader.and_then(|fill| fill.kind.sign()) else {
             continue;
         };
         let Some(face) = fonts.face(&run.font) else {

@@ -7,8 +7,8 @@ use engine::UnderlineStyle;
 use kurbo::Rect;
 use layout::{
     BorderUnits, DrawingBox, DrawingItem, DrawingText, FloatAnchorRef, FloatBox, FloatWrap,
-    LayoutBlock, Margins, PageBox, ParagraphBox, ParagraphConfig, Size, StyleSpan, TabLeaderKind,
-    Transform, layout_paragraph,
+    LayoutBlock, Margins, PageBox, ParagraphBox, ParagraphConfig, Size, StyleSpan, TabFill,
+    TabLeaderKind, Transform, layout_paragraph,
 };
 use peniko::Color;
 use std::sync::Arc;
@@ -288,7 +288,7 @@ fn leader_dots_are_all_alike() {
             let of = |x0: f64, foot: f64| {
                 let mut cmds = Vec::new();
                 let tab = (x0 * f64::from(scale), 400.3 * f64::from(scale));
-                lines_of(units, foot).leader(&mut cmds, kind, tab, px);
+                lines_of(units, foot).leader(&mut cmds, plain(kind), tab, px);
                 fills(&cmds, [0, 0, 0, 255])
             };
             let (one, two) = (of(100.4, 200.0), of(151.7, 221.0));
@@ -308,10 +308,34 @@ fn leader_dots_are_all_alike() {
         }
         for kind in [TabLeaderKind::Underscore, TabLeaderKind::Heavy] {
             let mut cmds = Vec::new();
-            lines_of(units, 200.0).leader(&mut cmds, kind, (100.4, 400.3), px);
+            lines_of(units, 200.0).leader(&mut cmds, plain(kind), (100.4, 400.3), px);
             let line = fills(&cmds, [0, 0, 0, 255]);
             assert!(line.len() == 1 && whole(&line[0]), "{kind:?}: {line:?}");
         }
+    }
+}
+
+/// Issue #1488: as far apart as the font sets its full stops and hyphens (0.278
+/// and 0.333 of the letters' size here), on a screen to the next whole pixel.
+#[test]
+fn leader_dots_stand_as_the_font_sets_them() {
+    let stack = stack();
+    let font = stack.face("lib");
+    for (kind, apart, pixels) in [
+        (TabLeaderKind::Dot, 4.45, 4.0),
+        (TabLeaderKind::Hyphen, 5.33, 5.0),
+    ] {
+        let of = |units: BorderUnits<'_>, fill| {
+            let mut cmds = Vec::new();
+            lines_of(units, 50.0).leader(&mut cmds, fill, (10.0, 410.0), 16.0);
+            let signs = fills(&cmds, [0, 0, 0, 255]);
+            (signs[1].x0 - signs[0].x0, signs.len())
+        };
+        let own = TabFill::new(kind, font);
+        let (pitch, count) = of(exact(), own);
+        assert!((pitch - apart).abs() < 0.05, "{kind:?}: {pitch}");
+        assert!(count > of(exact(), plain(kind)).1, "{kind:?}: denser");
+        assert_eq!(of(BorderUnits::screen(1.0), own).0, pixels, "{kind:?}");
     }
 }
 
@@ -459,9 +483,14 @@ fn patterned_underline_under_the_cap_matches_the_unbounded_loop() {
     assert_eq!(got, expect);
 }
 
+/// The leader of a tab whose font has no sign for it.
+fn plain(kind: TabLeaderKind) -> TabFill {
+    TabFill::new(kind, None)
+}
+
 fn leader(kind: TabLeaderKind, x: (f64, f64)) -> Vec<Rect> {
     let mut cmds = Vec::new();
-    lines_of(exact(), 50.0).leader(&mut cmds, kind, x, 12.0);
+    lines_of(exact(), 50.0).leader(&mut cmds, plain(kind), x, 12.0);
     fills(&cmds, [0, 0, 0, 255])
 }
 
