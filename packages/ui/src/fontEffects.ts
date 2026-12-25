@@ -118,9 +118,12 @@ export function withWay(o: Offset | undefined, way: Way, first: number): Offset 
 const saysNoScale = (seed: EffectsDraft, draft: EffectsDraft): boolean =>
     draft.scale === undefined || (Number.isNaN(draft.scale) && seed.scale === undefined);
 
-/** So does an empty box for kerning. */
+/** So does an empty box for kerning, and the size a file says: LibreOffice begins at half
+ *  a point, which nobody can enter. */
 const saysNoKerning = (seed: EffectsDraft, draft: EffectsDraft): boolean =>
-    draft.kerning === undefined || (Number.isNaN(draft.kerning) && seed.kerning === undefined);
+    draft.kerning === undefined ||
+    draft.kerning === seed.kerning ||
+    (Number.isNaN(draft.kerning) && seed.kerning === undefined);
 
 /** The changes between `seed` and `draft`; `undefined` when there are none. */
 export function effectsPatch(seed: EffectsDraft, draft: EffectsDraft): TextEffectsPatch | undefined {
