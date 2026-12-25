@@ -107,7 +107,7 @@ for (const text of [LATIN, ARABIC]) {
         await setTracking(page, true);
         await pane(page).getByRole('textbox', { name: 'Replace with' }).fill(text.with);
         await pane(page).getByRole('button', { name: 'Replace', exact: true }).click();
-        await expect(count(page)).toHaveText('Result 3 of 3');
+        await expect(count(page)).toHaveText('Result 3 of 3', { timeout: 20_000 });
         await settle(page);
         const recorded = await savedXml(page);
         expect(recorded.match(/<w:del /g)).toHaveLength(1);

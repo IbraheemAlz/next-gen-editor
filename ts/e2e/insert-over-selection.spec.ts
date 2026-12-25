@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, documentText, openTab, setClock, settle } from './helpers/editor';
+import { boot, documentText, openTab, ribbonTool, setClock, settle } from './helpers/editor';
 import { INSERTS } from './helpers/inserts';
 import { outline, savedXml } from './helpers/outline';
 import { decideAll, setTracking } from './helpers/review';
@@ -12,12 +12,17 @@ import { block, caretRectAt, client, openDocx } from './helpers/tables';
  * of the control. The words are selected with a real double click, the control
  * with a real click into its prompt. */
 
-/** Wide enough for every tool of the Insert tab: they are clicked where they are. */
-test.use({ viewport: { width: 2100, height: 1200 } });
+test.use({ viewport: { width: 1600, height: 1200 } });
 
 /** What replaces the selection; what goes behind it or beside it (a note's
  *  number, a text box) is not among them. */
-const REPLACING = ['a page number', 'a horizontal line', 'a symbol', 'an equation', 'a chart'];
+const REPLACING = [
+    ['a page number', 'Field'],
+    ['a horizontal line', 'Horizontal line'],
+    ['a symbol', 'Insert symbol'],
+    ['an equation', 'Equation'],
+    ['a chart', 'Chart'],
+] as const;
 
 const insert = (name: string) => {
     const row = INSERTS.find(([what]) => what === name);
@@ -25,7 +30,7 @@ const insert = (name: string) => {
     return row;
 };
 
-/** Where a letter of the first line is, with the caret put to its end again. */
+/** Where the letter in front of byte `at` of a line is. */
 async function spot(page: Page, line: number, at: number): Promise<{ x: number; y: number }> {
     const r = await caretRectAt(page, block(line), at);
     return client(page, r.x + 3, r.y + r.h / 2);
@@ -40,14 +45,15 @@ async function type(page: Page, text: string): Promise<void> {
 }
 
 test.describe('over a double-clicked word', () => {
-    for (const name of REPLACING) {
+    for (const [name, tool] of REPLACING) {
         test(`${name} takes its place, and Undo brings it back`, async ({ page }) => {
             await type(page, 'one two three');
             const word = await spot(page, 0, 5);
-            const [, tab, clicks, after] = insert(name);
+            const [, tab, [, ...clicks], after] = insert(name);
             await openTab(page, tab);
             await page.mouse.dblclick(word.x, word.y);
             await settle(page);
+            await (await ribbonTool(page, tab, tool)).click();
             for (const click of clicks) await page.locator(click).first().click();
             await settle(page);
             /* The space behind the word stays, as when one types over it. */
@@ -68,12 +74,13 @@ test.describe('over a double-clicked word', () => {
 test('a date over an Arabic word, recorded, accepted and taken back', async ({ page }) => {
     await setClock(page, [2026, 12, 25]);
     await type(page, 'الموعد غدا صباحا');
-    const word = await spot(page, 0, 'الموعد غ'.length);
     await setTracking(page, true);
     await openTab(page, 'Insert');
+    /* Behind the tools: they may have moved the page. */
+    const word = await spot(page, 0, Buffer.byteLength('الموعد غ'));
     await page.mouse.dblclick(word.x, word.y);
     await settle(page);
-    await page.locator('button[title^="Insert a dynamic field"]').click();
+    await (await ribbonTool(page, 'Insert', 'Field')).click();
     await page.getByRole('menuitem', { name: 'Date, Gregorian', exact: true }).click();
     await settle(page);
     const recorded = await savedXml(page);
@@ -109,7 +116,7 @@ test('the date over the prompt of a control is what the control holds', async ({
     await page.mouse.click(label.x + 40, label.y);
     await settle(page);
     await expect(page.locator('.nge-content-control__title')).toHaveText('Name');
-    await page.locator('button[title^="Insert a dynamic field"]').click();
+    await (await ribbonTool(page, 'Insert', 'Field')).click();
     await page.getByRole('menuitem', { name: 'Date', exact: true }).click();
     await settle(page);
     await expect(line).toHaveText('Name: 12/25/2026 (required)');
