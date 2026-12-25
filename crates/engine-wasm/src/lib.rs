@@ -64,6 +64,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
+mod a11y_fields;
 mod a11y_memory;
 mod a11y_review;
 /// Issue #162 - the text boxes of headers and footers.
@@ -260,6 +261,9 @@ mod point_guard;
 #[cfg(test)]
 mod row_exceptions_tests;
 /// Issue #915 — rows nothing of which shows.
+mod shown_fields;
+#[cfg(test)]
+mod shown_fields_tests;
 mod shown_rows;
 #[cfg(test)]
 mod shown_rows_tests;
@@ -2389,11 +2393,13 @@ impl Engine {
         self.page_revision() as f64
     }
 
-    /// Issue #237 — whether pages laid out since the last accessibility delta
-    /// number their notes another way than the mirror says. `page_text_seq`
-    /// stays then, so the worker asks after a repaint.
-    pub fn note_numbers_moved(&mut self) -> bool {
-        self.mirror_shows_other_note_numbers()
+    /// Issues #237 / #854 — whether the pages painted since the last
+    /// accessibility delta number their notes another way than the mirror says,
+    /// or show another value in a field: more of them are laid out, the day is
+    /// another one. `page_text_seq` stays then, so the worker asks after a
+    /// repaint.
+    pub fn mirror_is_behind(&mut self) -> bool {
+        self.mirror_says_something_else()
     }
 
     /// Issue #231 — the engine's own "a repaint just produced fresh page
@@ -11371,6 +11377,7 @@ fn build_a11y_note(
     let story = doc.note_story(anchor)?;
     let id = a11y_note_id(anchor);
     let id_prefix = format!("{id}:");
+    let place = engine::StoryRef::of(engine::StoryRoot::Note(anchor.kind, anchor.id as i32));
     let nodes = build_a11y_nodes_of(
         &story.body,
         dirs,
@@ -11378,6 +11385,7 @@ fn build_a11y_note(
             id_prefix: &id_prefix,
             self_marker: Some(marker),
             sctx: Some(StyleContext::of(doc)),
+            place: &place,
             ..A11yScope::BODY
         },
     );
@@ -11406,6 +11414,8 @@ struct A11yDirs<'a> {
     threads: &'a a11y_review::Threads<'a>,
     /// Issue #859 — the document's charts: what a chart object is called.
     charts: Option<&'a engine::chart::ChartTable>,
+    /// Issue #854 — what the fields say on the page.
+    fields: &'a a11y_fields::FieldTeller<'a>,
 }
 
 /// Issue #165 — where a block list sits, for the text-box region ids its
@@ -11430,6 +11440,8 @@ struct A11yScope<'a> {
     sctx: Option<StyleContext<'a>>,
     /// Issue #1323 — the comments met in the story so far; `None` in the body.
     story: Option<&'a RefCell<a11y_review::StoryThreads>>,
+    /// Issue #854 — the address of the story, for its fields.
+    place: &'a engine::StoryRef,
 }
 
 impl A11yScope<'static> {
@@ -11441,6 +11453,7 @@ impl A11yScope<'static> {
         self_marker: None,
         sctx: None,
         story: None,
+        place: &a11y_fields::BODY,
     };
 }
 
@@ -11530,12 +11543,19 @@ fn push_a11y_paragraph(
     scope: A11yScope<'_>,
     path: &str,
 ) {
-    let comments = dirs.threads.on(p, path, scope.story);
+    let mut comments = dirs.threads.on(p, path, scope.story);
     /* Issue #857 — a hidden paragraph is not there, nor is what is
     anchored in hidden text. */
     let hidden = scope.sctx.map(|s| s.hidden);
     if hidden.is_some_and(|h| h.paragraph(p)) {
         return;
+    }
+    let mut marks = a11y_inline_marks(p, scope, path, dirs.charts);
+    /* Issue #854 — a field reads as on the page. */
+    let shown = dirs.fields.shown(p, scope, path);
+    if let Some(shown) = &shown {
+        a11y_fields::follow(p, shown, &mut marks);
+        comments.iter_mut().for_each(|c| c.follow(p, shown));
     }
     let gone = hidden.map(|h| h.ranges(p)).unwrap_or_default();
     /* Issue #195 — the paragraph's OWN base direction (explicit bidi →
@@ -11552,12 +11572,7 @@ fn push_a11y_paragraph(
         #758 — a list item with the marker the page shows. */
         heading: dirs.headings.level(p),
         list: a11y_delta::a11y_list_item(p, hidden),
-        runs: a11y_runs(
-            p,
-            &a11y_inline_marks(p, scope, path, dirs.charts),
-            scope.sctx,
-            &comments,
-        ),
+        runs: a11y_runs(shown.as_ref().unwrap_or(p), &marks, scope.sctx, &comments),
     }));
     push_a11y_text_boxes(out, p, &gone, dirs, scope, path);
     /* Issue #203 — the footnotes FIRST referenced in this paragraph
@@ -11620,10 +11635,13 @@ fn push_a11y_text_boxes(
             id.push_str(&format!(".{i}"));
         }
         let inner_prefix = format!("{id}/");
+        let mut place = scope.place.clone();
+        place.boxes.push((a11y_review::body_path(path), io.at));
         let nodes = build_a11y_nodes_of(
             &story.body,
             dirs,
             A11yScope {
+                place: &place,
                 id_prefix: &inner_prefix,
                 path_prefix: "",
                 depth: scope.depth + 1,
@@ -17814,18 +17832,11 @@ impl Engine {
     }
 
     /// Issue #77 — `(story, paragraph path, field index) → live value`
-    /// for every PAGE / NUMPAGES field, those in text boxes included (issue
-    /// #1006), from a full pagination of the SOURCE document. A body field
-    /// takes the page it stands on; a band field takes the FIRST page that
-    /// renders its part (the model holds one cached value per field, and Word
-    /// likewise stamps the first rendering). Empty when no layout is possible
-    /// yet (no fonts / config) — page kinds then keep their cached text.
-    /// Issue #126 — a field in a table cell (any depth; body, header or
-    /// footer table) is addressed by its cell path, and takes the page the
-    /// cell's paragraph first lands on; a repeated header row's is the
-    /// page the row belongs to.
+    /// for every PAGE / NUMPAGES field ([`shown_fields::page_numbers_on`]),
+    /// from a full pagination of the SOURCE document. Empty when no layout is
+    /// possible yet (no fonts / config) — page kinds then keep their cached
+    /// text.
     fn page_field_values_of(&self, doc: &DocumentTree) -> PageFieldValues {
-        let mut out = PageFieldValues::new();
         let Ok((pages, _fonts, page_paths, _info)) = self.build_pages_of(
             doc.clone(),
             self.scale(),
@@ -17833,92 +17844,9 @@ impl Engine {
             FieldMode::Probe,
             BandScope::Saved,
         ) else {
-            return out;
+            return PageFieldValues::new();
         };
-        let mut push = |story: &engine::StoryRef,
-                        path: &EngineBlockPath,
-                        sp: &engine::Paragraph,
-                        pb: &ParagraphBox| {
-            /* Issue #1055 — of a paragraph over a page break, the page the
-            field itself is on. */
-            for lf in pb
-                .fields
-                .iter()
-                .filter(|lf| field_layout::stands_in(pb, sp, lf))
-            {
-                let Some(v) = lf.evaluated_text.as_deref() else {
-                    continue;
-                };
-                let Some((index, _)) = sp.self_updating_fields().find(|(_, f)| {
-                    /* Issue #697 — by the whole range: two fields can
-                    start at one byte (a nested one, an empty one). */
-                    f.start == lf.byte_range.start && f.end == lf.byte_range.end
-                }) else {
-                    continue;
-                };
-                out.entry((story.clone(), path.clone(), index))
-                    .or_insert_with(|| v.to_string());
-            }
-        };
-        let body = engine::StoryRef::body();
-        for (pi, page) in pages.iter().enumerate() {
-            let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
-            for float in &page.floats {
-                let part =
-                    |band: &Option<layout::HeaderFooterBox>| band.as_ref()?.source_rid.clone();
-                let (root, host) = match float.anchor {
-                    layout::FloatAnchorRef::Body { .. } => {
-                        (Some(engine::StoryRoot::Body), float_host_path(paths, float))
-                    }
-                    layout::FloatAnchorRef::Header { .. } => (
-                        part(&page.header).map(engine::StoryRoot::Header),
-                        Some(band_host_path(float)),
-                    ),
-                    layout::FloatAnchorRef::Footer { .. } => (
-                        part(&page.footer).map(engine::StoryRoot::Footer),
-                        Some(band_host_path(float)),
-                    ),
-                };
-                if let (Some(root), Some(host)) = (root, host) {
-                    let story = engine::StoryRef::of(root);
-                    field_layout::for_each_box_field(float, &story, host, &mut push);
-                }
-            }
-            for (block, path) in page.blocks.iter().zip(paths) {
-                let Some(source) = path
-                    .last_block_index()
-                    .and_then(|i| doc.blocks.get(i as usize))
-                else {
-                    continue;
-                };
-                field_layout::for_each_field_paragraph(block, source, path, &mut |p, sp, pb| {
-                    push(&body, p, sp, pb);
-                });
-            }
-            field_layout::for_each_note_field(page, doc, &mut push);
-            for (is_header, band) in [(true, page.header.as_ref()), (false, page.footer.as_ref())] {
-                let Some(band) = band else { continue };
-                let Some(rid) = band.source_rid.as_deref() else {
-                    continue;
-                };
-                let (table, root) = if is_header {
-                    (&doc.headers, engine::StoryRoot::Header(rid.to_owned()))
-                } else {
-                    (&doc.footers, engine::StoryRoot::Footer(rid.to_owned()))
-                };
-                let Some(source) = table.get(rid) else {
-                    continue;
-                };
-                let story = engine::StoryRef::of(root);
-                for (j, (bb, sb)) in band.blocks.iter().zip(source).enumerate() {
-                    let path = EngineBlockPath::top(j as u32);
-                    field_layout::for_each_field_paragraph(bb, sb, &path, &mut |p, sp, pb| {
-                        push(&story, p, sp, pb);
-                    });
-                }
-            }
-        }
-        out
+        shown_fields::page_numbers_on((&pages, &page_paths), doc, None, None)
     }
 
     /// Wire shape of the active story for `SelectionChanged`. `linked`
@@ -23761,7 +23689,12 @@ impl Engine {
         rows (cells joined with tabs, rows with newlines). Issue #579 — a
         picture has no plain-text form: `plain` leaves its U+FFFC sentinel
         out (it travels in `html`). */
-        let targets = self.format_targets_in(&doc, &start, &end);
+        let mut targets = self.format_targets_in(&doc, &start, &end);
+        /* Issue #854 — a date is the one the page shows. */
+        if let Some(shown) = self.selected_as_shown(&doc, &targets) {
+            (doc, targets) = shown;
+            whole_tree = false;
+        }
         /* Issue #1102 — struck text stays behind. */
         let taken = self.taken_from(doc, whole_tree, targets);
         let (doc, targets) = (&taken.doc, taken.targets);
@@ -25289,7 +25222,7 @@ impl Engine {
     }
 
     fn html_file(&self) -> Event {
-        let (doc, notes) = (self.taken_whole().0, self.taken_note_numbers());
+        let (doc, notes) = (self.taken_as_file(), self.taken_note_numbers());
         let html = format_html::to_html_with_note_markers(&doc, &notes.markers, &notes.order);
         let bytes = html.into_bytes();
         let size = bytes.len() as u32;
@@ -25308,7 +25241,7 @@ impl Engine {
     }
 
     fn plain_text_file(&self) -> Event {
-        let text = self.taken_whole().0.to_plain_text_file();
+        let text = self.taken_as_file().to_plain_text_file();
         let bytes = text.into_bytes();
         let size = bytes.len() as u32;
         Event::DocumentSaved {

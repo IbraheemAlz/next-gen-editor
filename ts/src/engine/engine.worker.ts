@@ -2325,7 +2325,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 /* Issue #237 — the text is what it was, but footnotes that
                    count anew on each page have their numbers from the pages,
                    and more of them may be laid out now. */
-                if (engine.note_numbers_moved()) await broadcastMirror();
+                if (engine.mirror_is_behind()) await broadcastMirror();
             }
         }
         /* Issue #557 — a command that replaced the document without

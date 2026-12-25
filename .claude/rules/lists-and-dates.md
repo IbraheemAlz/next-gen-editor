@@ -72,6 +72,15 @@ paths:
   every command that changes text at the selection, puts it in the place of the stored one in the same undo entry
   (`replace_current`) and moves both ends of the selection. The clock it read stands in the journal in front of that row
   (`Engine::read_clock`, `journal-safe.ts`), or a recovery would write another date.
+- **What leaves the document or is read out says what the page says (#854, `engine-wasm/src/shown_fields.rs`).** Copy, a
+  text or HTML file, the screen reader's mirror, the words of a moved caret and the tip of a note take their paragraphs
+  through `as_shown` / `ShownFields`, never from the document alone: it keeps the date of the last save. A number of the
+  page is asked of the laid-out pages (`page_numbers_on`, the one walk, F9's too), and only for the blocks that are
+  asked about. Places keep their addresses in the stored text; `Paragraph::offset_after_update` says where they are in
+  the shown one. `documentText` of a browser test is a copy: a stored value is read from the saved file.
+- **Such a value changes without an edit,** so the mirror remembers what each field said (`a11y_fields.rs`) and reads
+  again what holds one that says something else: after midnight, or when a line more moves a page number on. The worker
+  asks `mirror_is_behind` after a repaint that is no edit.
 - **A paragraph mark inside a result cuts no field (#1133, `cut_fields.rs`):** `split_at` leaves a `Head` and a `Tail`,
   `concat` makes it one again; which halves without their other end become text is `whole_fields.rs` alone. **F9 takes
   the mark out first (#1351, `with_whole_results`),** in its own undo step; not in review mode, and not over a table, a

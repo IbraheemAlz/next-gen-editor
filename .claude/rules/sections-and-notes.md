@@ -142,7 +142,7 @@ paths:
 - **Where a header or a footer refers to a note, or footnotes count anew on each page, only the pages say the numbers**
   (`engine-wasm/src/note_numbers.rs`): the layout is made with those of the last pages and checked, so typing costs one
   (#236). Notes on pages not laid out yet have the number the text says; laying these out is no edit, so the worker asks
-  `note_numbers_moved` after a repaint and the screen reader's mirror follows (#237).
+  `mirror_is_behind` after a repaint and the screen reader's mirror follows (#237).
 - **How notes are numbered (#1339): `engine/src/note_options.rs`, one command, `SetNoteNumbering`.** A section's own
   `NoteProps` stand before the document's, and what neither says is Word's; a choice writes only what differs from what
   shows. The whole document says it in every section AND in `settings.xml`; in review mode in the sections alone, since

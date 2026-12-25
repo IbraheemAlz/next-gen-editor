@@ -98,12 +98,17 @@ test('F9 updates a DATE field inside a nested table (#697)', async ({ page }) =>
     }, bytes);
     expect(type).toBe('DOCUMENT_LOADED');
     await settle(page);
-    expect(await documentText(page)).toContain('On 1 January 2000');
+    /* As the page says it (issue #854), the file keeps the old one till F9. */
+    expect(await documentText(page)).toContain('On 27 November 2026');
+    const steps = async (): Promise<number> =>
+        (await dispatch(page, { type: 'SELECT_ALL' })).undo_depth;
+    const before = await steps();
 
     /* F9 on the editor's hidden textarea, caret in the body. */
     const at = pos(1, 0);
     await dispatch(page, { type: 'SET_SELECTION', range: { start: at, end: at }, caret: at });
     await page.locator('textarea').first().focus();
     await page.keyboard.press('F9');
-    await expect.poll(() => documentText(page)).toContain('On 27 November 2026');
+    await expect.poll(steps, 'F9 has written the date').toBe(before + 1);
+    expect(await documentText(page)).toContain('On 27 November 2026');
 });

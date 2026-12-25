@@ -93,7 +93,9 @@ fn a_copy_of_a_field_is_brought_up_to_date_with_it() {
     ok(&mut e, Command::SplitParagraph { at: None });
     ok(&mut e, Command::PasteHtml { html });
     let p = paragraphs(&e);
-    assert_eq!(p[2].text, "Figure 3 on 2, 5");
+    /* As on the page (issue #854): the document has one page, not the two it
+    had when the field was brought up to date last. */
+    assert_eq!(p[2].text, "Figure 3 on 1, 5");
     assert_eq!(fields(&p[2]), own);
 
     ok(
