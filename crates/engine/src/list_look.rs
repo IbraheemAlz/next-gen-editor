@@ -123,7 +123,9 @@ impl StyleCascade<'_> {
     /// level's own.
     ///
     /// One property of the mark does not reach the number: its underline. A
-    /// level that says `<w:u>` itself underlines its numbers. And no symbol
+    /// level that says `<w:u>` itself underlines its numbers. The strike-through
+    /// of a ticked item (issue #1226) is the tick in its box, no line through
+    /// it. And no symbol
     /// face is left in it: the resolved marker already holds the characters
     /// its codes stand for (`marker_in_font`, issue #730), which a symbol
     /// face does not have.
@@ -139,6 +141,8 @@ impl StyleCascade<'_> {
             own = own.merged_with(rpr.clone());
         }
         let mut look = self.text_style(base, Some(&own));
+        look.strike
+            .take_if(|_| level.is_some_and(LvlDef::is_check_box));
         let symbol = |face: &mut FontFamily| SymbolFont::of_family(face.id()).is_some();
         look.font_family.take_if(symbol);
         look.font_family_cs.take_if(symbol);

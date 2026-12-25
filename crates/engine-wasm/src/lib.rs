@@ -40327,6 +40327,10 @@ mod format_marks_tests;
 #[cfg(test)]
 mod shown_hidden_tests;
 
+/// Issue #1226 — a file with a checklist.
+#[cfg(test)]
+mod check_items_tests;
+
 #[cfg(test)]
 mod incremental_layout_tests;
 

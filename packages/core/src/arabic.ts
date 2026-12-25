@@ -3212,6 +3212,8 @@ export const ENGINE_ARABIC: Words = {
     'row {row}, column {column}': 'الصف {row}، العمود {column}',
     'out of the table': 'خارج الجدول',
     'out of the list': 'خارج القائمة',
+    checked: 'محدد',
+    'not checked': 'غير محدد',
     link: 'ارتباط',
     'end of link': 'نهاية الارتباط',
     inserted: 'نص مدرج',

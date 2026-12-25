@@ -48,6 +48,9 @@ pub struct ListMarker {
     /// it is drawn in: Word's bullet is a letter of `Symbol`, read here
     /// through that font's table and drawn in the text's.
     pub lines_of: Option<&'static str>,
+    /// Issue #1226 — it is the box of a checklist, with a tick in it or
+    /// without.
+    pub tick: Option<bool>,
 }
 
 impl From<String> for ListMarker {
@@ -63,6 +66,12 @@ impl From<&str> for ListMarker {
     fn from(text: &str) -> Self {
         text.to_string().into()
     }
+}
+
+/// Whether `cfg`'s paragraph is an item of a checklist with a tick in its box.
+pub(crate) fn is_ticked(cfg: &ParagraphConfig<'_>) -> bool {
+    let tick = cfg.marker_text.as_ref().and_then(|marker| marker.tick);
+    tick == Some(true)
 }
 
 /// The paragraph's number, shaped. [`Self::beside`] puts it on the line.

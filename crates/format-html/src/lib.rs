@@ -182,6 +182,8 @@ struct Media<'a> {
     doc: &'a DocumentTree,
     /// Issue #1173 — how its paragraphs look.
     page: PageLook<'a>,
+    /// What stands in front of its list items.
+    hidden: engine::HiddenText<'a>,
     headings: engine::toc::HeadingLevels<'a>,
     blobs: &'a HashMap<String, engine::ImageBlob>,
     markers: &'a HashMap<engine::NoteAnchor, String>,
@@ -219,6 +221,7 @@ impl<'a> Media<'a> {
         Self {
             doc,
             page,
+            hidden: doc.hidden_text(),
             headings: engine::toc::HeadingLevels::of(doc),
             blobs: &doc.media,
             markers,
@@ -442,7 +445,7 @@ fn emit_paragraph(
         .headings
         .level(p)
         .and_then(|l| HEADINGS.get(usize::from(l).checked_sub(1)?).copied());
-    let marker = p.resolved_marker.as_deref().unwrap_or_default();
+    let marker = media.hidden.marker(p).unwrap_or_default();
     let item = p.list_item.filter(|_| heading.is_none());
     let mut element = heading.unwrap_or("p");
     let direction = paragraph_direction(p, Some(media.doc));

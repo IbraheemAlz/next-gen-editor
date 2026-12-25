@@ -21,7 +21,7 @@ use crate::format_marks::ParagraphSource;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
 use crate::line_pitch::LineRoom;
-use crate::marker::{ListMarker, MarkerLead, ShapedMarker};
+use crate::marker::{ListMarker, MarkerLead, ShapedMarker, is_ticked};
 use crate::missing_text::text_face;
 use crate::probe::Probe;
 use crate::tabs::{LineFrame, PlacedTab, TabRules};
@@ -677,6 +677,7 @@ fn layout_paragraph_in(
         keep_next: false,
         flow: crate::boxes::ParaFlow {
             fits_from,
+            ticked: is_ticked(&cfg),
             ..Default::default()
         },
         review_mark: None,
@@ -942,7 +943,10 @@ pub fn layout_paragraph_wrapped_with_cap(
         shading: None,
         bars: Vec::new(),
         keep_next: false,
-        flow: crate::boxes::ParaFlow::default(),
+        flow: crate::boxes::ParaFlow {
+            ticked: is_ticked(&cfg),
+            ..Default::default()
+        },
         review_mark: None,
         source: Some(ParagraphSource::of(&cfg)),
     };

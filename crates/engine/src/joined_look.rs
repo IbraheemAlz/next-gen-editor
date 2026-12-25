@@ -405,6 +405,8 @@ impl DocumentTree {
             let cascade = self.style_cascade();
             right.begin_in_style(next, &cascade, &self.style_defaults, unmodeled);
         }
+        hidden.untick_without_text(&mut left);
+        hidden.untick_without_text(&mut right);
         ((left, right), offset)
     }
 

@@ -19,8 +19,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::text_input::PAGE_BREAK;
 use crate::{
-    Block, DocumentTree, InlineKind, InlineObject, NoteAnchor, NoteKind, ObjectText, Paragraph,
-    Table, VMergeRole, html_text, run_content, snap_offset,
+    Block, DocumentTree, HiddenText, InlineKind, InlineObject, NoteAnchor, NoteKind, ObjectText,
+    Paragraph, Table, VMergeRole, html_text, run_content, snap_offset,
 };
 
 impl DocumentTree {
@@ -37,7 +37,12 @@ impl DocumentTree {
         let shown = self.without_hidden_text();
         let file = |own| {
             let numbers = &numbers;
-            Some(TextFile { numbers, own })
+            let hidden = shown.hidden_text();
+            Some(TextFile {
+                hidden,
+                numbers,
+                own,
+            })
         };
         let mut out = lines(shown.blocks.iter(), file(""));
         let references = self.note_references();
@@ -74,6 +79,8 @@ fn says_its_number(block: &Block) -> bool {
 /// What a text file says that the short reading does not.
 #[derive(Clone, Copy)]
 struct TextFile<'a> {
+    /// What stands in front of an item.
+    hidden: HiddenText<'a>,
     /// The number of every note.
     numbers: &'a HashMap<NoteAnchor, String>,
     /// Inside a note: its own.
@@ -101,8 +108,8 @@ fn lines<'b>(blocks: impl Iterator<Item = &'b Block>, file: Option<TextFile<'_>>
 
 /// A paragraph without a line end behind it, behind its number in a file.
 fn push_paragraph(p: &Paragraph, file: Option<TextFile<'_>>, out: &mut String) {
-    let marker = p.resolved_marker.as_deref().filter(|m| !m.is_empty());
-    if let Some(marker) = marker.filter(|_| file.is_some()) {
+    let marker = file.and_then(|f| f.hidden.marker(p));
+    if let Some(marker) = marker.filter(|m| !m.is_empty()) {
         out.push_str(marker);
         out.push('\t');
     }

@@ -25,6 +25,7 @@ pub(crate) fn a11y_list_item(
         num_id: item.num_id,
         level: item.ilvl.saturating_add(1),
         marker: marker.to_owned(),
+        checked: hidden.and_then(|hidden| hidden.tick_box(p)),
     })
 }
 
@@ -70,8 +71,9 @@ fn same_but_marker(a: &A11yNode, b: &A11yNode) -> bool {
                 num_id,
                 level,
                 marker: _,
+                checked,
             } = x;
-            *num_id == y.num_id && *level == y.level
+            *num_id == y.num_id && *level == y.level && *checked == y.checked
         }
         _ => false,
     };

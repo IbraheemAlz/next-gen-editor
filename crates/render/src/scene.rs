@@ -295,7 +295,7 @@ pub fn build_marked_scene<'a>(
         }
         /* Issue #328 — line numbers (page-relative gutter runs). */
         for n in &page.decor.line_numbers {
-            paint_line(&n.line, (0.0, top), units, &mut cmds);
+            paint_line(&n.line, (0.0, top), as_it_is, units, &mut cmds);
         }
         /* Issue #47 — the bars beside changed lines. */
         let changed = page.change_bars();
@@ -911,10 +911,11 @@ fn paint_page_borders(
 ///
 /// Issue #1213 — on a screen its letters stand on a pixel row, and everything
 /// that belongs to them ([`TextLines`], the highlight) covers whole pixels, as
-/// far from that row as in every other line.
+/// far from that row as in every other line. `ink` is what shows of a colour.
 fn paint_line(
     line: &layout::LineBox,
     (base_x, base_y): (f32, f32),
+    ink: Ink,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
@@ -932,7 +933,7 @@ fn paint_line(
     let mut underlined = None;
     let mut hidden: Option<(f64, f64)> = None;
     for run in &line.runs {
-        let [r, g, b, a] = run.attrs.color;
+        let [r, g, b, a] = ink(run.attrs.color);
         let text_color = Color::from_rgba8(r, g, b, a);
         let lines = TextLines {
             units,
@@ -1100,6 +1101,24 @@ fn paint_line(
     }
 }
 
+/// What shows of a letter's colour.
+type Ink = fn([u8; 4]) -> [u8; 4];
+
+fn as_it_is(color: [u8; 4]) -> [u8; 4] {
+    color
+}
+
+/// Issue #1226 — the text of a ticked item, at seven tenths of its strength as
+/// in Word for the web: on the way to white, and pale letters, which stand on
+/// a dark ground, to black.
+fn paler([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    let light = [(r, 0.30), (g, 0.59), (b, 0.11)];
+    let light: f32 = light.iter().map(|(c, share)| f32::from(*c) * share).sum();
+    let ground = if light > 160.0 { 0.0 } else { 255.0 };
+    let mix = |c: u8| (f32::from(c) * 0.7 + ground * 0.3).round() as u8;
+    [mix(r), mix(g), mix(b), a]
+}
+
 /// One paragraph's number, lines and review mark (its shading and borders are
 /// [`paint_paragraph_decor`]'s).
 fn paint_paragraph(
@@ -1111,8 +1130,9 @@ fn paint_paragraph(
 ) {
     let para_x = base_x + para.origin.x;
     let para_y = base_y + para.origin.y;
+    let ink = if para.flow.ticked { paler } else { as_it_is };
     for line in para.painted_lines() {
-        paint_line(line, (para_x, para_y), units, cmds);
+        paint_line(line, (para_x, para_y), ink, units, cmds);
     }
     /* Issue #262 — a tracked change on the paragraph mark. */
     if let Some((bars, [r, g, b, a])) =
@@ -1131,7 +1151,7 @@ fn paint_paragraph(
                 item: Arc::new(item),
                 at: Point::ORIGIN,
             }),
-            Mark::Name(line, at) => paint_line(&line, at, units, cmds),
+            Mark::Name(line, at) => paint_line(&line, at, as_it_is, units, cmds),
         });
     }
 }

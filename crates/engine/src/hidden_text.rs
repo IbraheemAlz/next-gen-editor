@@ -32,7 +32,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::char_styles::CharacterStyles;
-use crate::numbering::NumberingDefinitions;
+use crate::numbering::{LvlDef, NumberingDefinitions};
+use crate::tracked_format::Look;
 use crate::{
     Block, BlockPath, DocumentTree, InlineKind, InlineObject, LogicalPos, Paragraph, PathStep,
     RangeTarget, SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
@@ -849,20 +850,35 @@ impl<'a> HiddenText<'a> {
     /// level; the item counts all the same). Whoever shows a number or hands
     /// one on asks this, never `resolved_marker`. An empty one is an answer
     /// too: a level that shows no number still sets its text off.
+    ///
+    /// Issue #1226 — in front of an item of a checklist stands its box, with
+    /// the tick in it or without.
     pub fn marker<'p>(&self, p: &'p Paragraph) -> Option<&'p str> {
         let marker = p.resolved_marker.as_deref()?;
-        (!self.hides_marker(p)).then_some(marker)
+        (!self.hides_marker(p)).then(|| match self.ticked(p) {
+            Some(ticked) => crate::check_items::box_of(ticked),
+            None => marker,
+        })
     }
 
-    fn hides_marker(&self, p: &Paragraph) -> bool {
+    /// The level of the document's lists `p` is an item of.
+    pub(crate) fn list_level(&self, p: &Paragraph) -> Option<&LvlDef> {
+        self.lists?.level_of(p)
+    }
+
+    /// How the text of `p` looks.
+    pub(crate) fn look_in(&self, p: &Paragraph) -> Look<'_> {
+        Look::new(self.cascade, self.run_defaults, p.style_id.as_deref())
+    }
+
+    pub(crate) fn hides_marker(&self, p: &Paragraph) -> bool {
         let mark = p.mark_style.as_deref();
         let mark_hides = mark.is_some_and(|m| m.vanish == Some(true));
         if self.shown || (self.runs_only() && !self.lists_hide && !mark_hides) {
             return false;
         }
-        let level = self.lists.and_then(|lists| lists.level_of(p));
         let base = self.cascade.run(self.run_defaults, p.style_id.as_deref());
-        self.hides(&self.cascade.marker_style(&base, p, level))
+        self.hides(&self.cascade.marker_style(&base, p, self.list_level(p)))
     }
 
     /// Whether nothing of `p` shows: its mark is hidden and so is all of

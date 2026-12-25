@@ -1110,6 +1110,9 @@ pub struct ParaFlow {
     /// Issue #1261 — the last paragraph of a table cell: its end is the
     /// cell's.
     pub ends_cell: bool,
+    /// Issue #1226 — an item of a checklist that is ticked: a screen shows it
+    /// paler, paper does not. On both sides of a page break.
+    pub ticked: bool,
 }
 
 impl ParaFlow {

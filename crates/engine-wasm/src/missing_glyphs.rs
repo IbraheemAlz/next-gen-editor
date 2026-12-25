@@ -154,7 +154,7 @@ fn note_paragraph(para: &engine::Paragraph, fonts: &FontStack, seen: &mut HashSe
         }
     }
     if let Some(marker) = &para.resolved_marker {
-        layout::note_unseen_text(marker, fonts, seen);
+        layout::note_unseen_text(&layout::without_drawn_boxes(marker), fonts, seen);
     }
 }
 

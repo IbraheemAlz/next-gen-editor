@@ -460,6 +460,11 @@ pub(crate) fn paragraph_layout_key(
         let level = sctx.list_level(para);
         level.map(|l| (l.suffix, l.align)).hash(&mut h);
         sctx.marker_symbol_font(para).hash(&mut h);
+        /* Issue #1226 — a box one can tick is another thing than the same
+        sign in front of an item of an ordinary list. */
+        if let Some(ticked) = sctx.hidden.tick_box(para) {
+            (0x1226_u16, ticked).hash(&mut h);
+        }
     }
     /* Issue #910 — the screen shows what this one hides. Mixed in only there:
     the others are not laid out again when that view is turned. */
