@@ -2,7 +2,7 @@ use crate::boxes::{LineBox, ParagraphBox, StyleSpan};
 use crate::guide::{GuideBox, WordGuide};
 use crate::paragraph::{ParagraphConfig, layout_paragraph, layout_paragraph_fragment};
 use crate::tabs::DEFAULT_TAB_GRID_PT;
-use crate::{BreakRules, WrapCutout, layout_paragraph_wrapped};
+use crate::{BreakRules, WrapCutout, layout_fragment_wrapped, layout_paragraph_wrapped};
 use engine::phonetic_guide::GuideAlign;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -433,7 +433,16 @@ fn it_is_the_same_beside_an_object_and_in_another_column() {
     let wrapped = page.with(|cfg| layout_paragraph_wrapped(cfg, &cut).paragraph);
     let word = text.find("six").expect("it");
     let tail = page.with(|cfg| layout_paragraph_fragment(cfg, word..text.len()));
-    for p in [&wrapped, &tail] {
+    /* The rest of a paragraph on the next page, beside a letterhead's logo
+    (issue #1360): that rest alone. */
+    let beside = page.with(|cfg| layout_fragment_wrapped(cfg, &cut, 100, word..text.len()));
+    let beside = beside.paragraph;
+    assert_eq!(beside.lines[0].source_start as usize, word);
+    assert!(
+        beside.lines[0].origin.x >= 60.0,
+        "it runs around the object"
+    );
+    for p in [&wrapped, &tail, &beside] {
         let (line, small) = only(p);
         let (left, right) = extent(line, small.word.clone());
         close(small.line.origin.x, left, "over its word");

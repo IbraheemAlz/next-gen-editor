@@ -889,7 +889,7 @@ fn layout_wrapped_in(
     if let Some(guided) = crate::guide::Guided::of(&cfg) {
         return guided
             .compose(cfg, |cfg| {
-                layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
+                layout_wrapped_in(cfg, cutouts, band_cap, fragment)
             })
             .with_guides(&guided);
     }
