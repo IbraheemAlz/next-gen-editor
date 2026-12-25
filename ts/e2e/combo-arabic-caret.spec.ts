@@ -90,13 +90,13 @@ test('Home and End stay on their line where the text wraps, and a letter typed t
     page,
 }) => {
     const text =
-        'هذه فقرة طويلة نكتبها كي تمتد على أكثر من سطر واحد في الصفحة مع كلمة Microsoft Word في نهايته، ونرى أين يبدأ السطر الأول وأين يبدأ السطر الثاني وما بعده من الأسطر في عام 2026 وما يليه.';
-    const seam = text.indexOf('ونرى');
+        'هذه فقرة طويلة نكتبها كي تمتد على أكثر من سطر واحد في الصفحة مع كلمة Microsoft Word في نهايته، ونرى أين يبدأ السطر الأول وأين يبدأ السطر الثاني وما بعده في عام 2026.';
     await line(page, text, 'Home');
     await keys(page, 'Control+Home', 'End');
-    expect(await at(page, text), 'End: in front of the space that ends the line').toBe(
-        `${text.slice(0, seam - 1)}|${text.slice(seam - 1)}`,
-    );
+    /* Which word it is that ends the line is the font's affair. */
+    const stop = (await at(page, text)).indexOf('|');
+    expect(stop, 'the text wraps').toBeLessThan(text.length - 20);
+    expect(text[stop], 'End: in front of the space that ends the line').toBe(' ');
     const end = (await caret(page))!;
     await keys(page, 'ArrowLeft');
     const second = (await caret(page))!;
@@ -107,7 +107,7 @@ test('Home and End stay on their line where the text wraps, and a letter typed t
     await keys(page, 'Home', 'ArrowRight');
     expect((await caret(page))!, 'Right comes back to the end of the first line').toEqual(end);
     await type(page, 'ز');
-    expect((await spoken(page))[0]).toBe(`rtl: ${text.slice(0, seam - 1)}ز${text.slice(seam - 1)}`);
+    expect((await spoken(page))[0]).toBe(`rtl: ${text.slice(0, stop)}ز${text.slice(stop)}`);
 });
 
 test('the mouse: a click into, a drag across and a double click beside numbers and Latin names', async ({
