@@ -52,8 +52,8 @@ const MAX_EXPAND_BUILDS: u32 = MAX_EXPAND_ROUNDS + 2;
 const MAX_BAND_TARGET_PT: f32 = 1.0e30;
 
 /// Where a `PageDown` / `PageUp` lands: the caret, the column it carries
-/// (`SelectionState::ideal_x`) and the line it is drawn on.
-type PageStep = (BridgeLogicalPos, Option<f32>, LineHint);
+/// (`SelectionState::ideal_x`), the line and the side it is drawn on.
+type PageStep = (BridgeLogicalPos, Option<f32>, LineHint, CaretAffinity);
 
 /// Issue #1032 — the depth a run of `PageDown` / `PageUp` presses aims at. A
 /// step lands on the line at its depth, not at the same place of it, so steps
@@ -603,11 +603,11 @@ impl Engine {
         let scale = self.scale().max(f32::MIN_POSITIVE);
         let gap = render::scene::PAGE_GAP_PT * scale;
         let caret = &sel.caret;
-        let hint = self.caret_line_hint;
+        let (hint, side) = (self.caret_line_hint, self.caret_affinity);
         let (cur_y, cur_h, ideal, column) = {
             let geom = self.geometry_at_caret(caret)?;
             let Some(cur) = caret_line(&geom, caret, hint) else {
-                return Ok((caret.clone(), sel.ideal_x, hint));
+                return Ok((caret.clone(), sel.ideal_x, hint, side));
             };
             /* Issue #1061 — the column of turned text is its own. */
             let ideal = sel
@@ -645,7 +645,8 @@ impl Engine {
                     },
                 });
                 let at = line.landing_x(ideal, down);
-                let offset = nearest_slot_by_x(&line.slots, at).map_or(line.start_byte, |s| s.byte);
+                let (offset, side) =
+                    visual_walk::nearest(line, at).unwrap_or((line.start_byte, side));
                 (
                     BridgeLogicalPos {
                         path: line.path.clone(),
@@ -653,9 +654,10 @@ impl Engine {
                     },
                     Some(ideal).filter(|_| line.turn.is_none()),
                     LineHint::for_line(line, offset),
+                    side,
                 )
             }
-            None => (caret.clone(), Some(ideal), hint),
+            None => (caret.clone(), Some(ideal), hint, side),
         })
     }
 
@@ -687,7 +689,7 @@ impl Engine {
             }
         };
         let caret = &sel.caret;
-        let hint = self.caret_line_hint;
+        let (hint, side) = (self.caret_line_hint, self.caret_affinity);
         /* The caret's line (index into the band's lines) and the column. */
         let (line_idx, ideal) = {
             let geom = self.document_geometry()?;
@@ -701,7 +703,7 @@ impl Engine {
             }
         };
         let Some(target) = self.page_showing_part(from, &rid, is_header, down)? else {
-            return Ok(Some((caret.clone(), Some(ideal), hint)));
+            return Ok(Some((caret.clone(), Some(ideal), hint, side)));
         };
         let section_block = self.page_section_block(target);
         let role = self.page_hf_role(target);
@@ -734,8 +736,8 @@ impl Engine {
             .or_else(|| caret_line(&geom, caret, hint));
         Ok(Some(match line {
             Some(line) => {
-                let offset =
-                    nearest_slot_by_x(&line.slots, ideal).map_or(line.start_byte, |s| s.byte);
+                let (offset, side) =
+                    visual_walk::nearest(line, ideal).unwrap_or((line.start_byte, side));
                 (
                     BridgeLogicalPos {
                         path: line.path.clone(),
@@ -743,9 +745,10 @@ impl Engine {
                     },
                     Some(ideal),
                     LineHint::for_line(line, offset),
+                    side,
                 )
             }
-            None => (caret.clone(), Some(ideal), hint),
+            None => (caret.clone(), Some(ideal), hint, side),
         }))
     }
 

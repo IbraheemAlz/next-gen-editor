@@ -62,6 +62,8 @@ paths:
   #373 / #1107): text of the target that its mark still ends keeps the target's look, whatever was put in front of it. A
   paragraph that says nothing (empty, or only struck text) takes the whole look of what comes in, its mark's formatting
   too; review mode records that (`settle_replaced_look`), or a rejected paste would leave the paragraph formatted.
+  Behind whole lines (the copy ends with a mark: its last paragraph is empty) nothing comes into it, so it keeps its look,
+  empty or not (#1462: an empty Arabic line turned left-to-right).
 - **Items pasted into an item of another list of the document are items of that list** (`paste_list.rs`, #1244: Word's
   "Merge pasted lists with existing lists"; not measured): the paragraph at the caret decides, the outermost of the
   pasted items stand on its level, the others keep their distance. Between lines of text a list stays its own, so does

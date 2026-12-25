@@ -638,7 +638,9 @@ paths:
   { Restart }` (`restart_list`) mints a num over the item's definition with a
   `<w:startOverride>` on the item's level and the deeper ones (the outer list
   keeps counting) and rebinds the item and every later item of its list;
-  `Continue` rebinds to an existing numId. `ShiftListIndent` moves a list whose
+  `Continue` rebinds to an existing numId: the closest list before it that
+  counts in the same signs, else the closest one that counts at all (#1461:
+  `1.` goes on behind `١. ٢. ٣.` with `٤.`). `ShiftListIndent` moves a list whose
   definition another num shares through the num's own `<w:lvlOverride><w:lvl>`
   (a definition of its own would take it out of the shared count). A num the
   session minted that no paragraph or style names is NOT saved

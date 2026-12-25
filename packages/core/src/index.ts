@@ -110,6 +110,8 @@ export {
     revealScroll,
 } from './caretReveal';
 export type { ScrollView, ViewBox } from './caretReveal';
+export { boxStyle } from './overlayBox';
+export type { OverlayBox } from './overlayBox';
 
 /* Issue #678 - a shortcut chord, or AltGr typing a character? */
 export { openExternalLink, normalizeLinkAddress, shownAddress } from './linkAddress';

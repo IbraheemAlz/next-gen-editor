@@ -102,7 +102,7 @@ fn a_click_meets_the_letter_that_is_painted_there() {
                 });
                 let (x, y) = (caret.x + caret.w / 2.0, caret.y);
                 assert!(cell.contains(x, y), "{way}: in the cell");
-                let (hit, _) = hit_test_geom_hinted(&geom, x, y);
+                let (hit, ..) = hit_test_geom_hinted(&geom, x, y);
                 assert_eq!(hit.path, line.path);
                 assert_eq!(hit.offset, slot.byte, "{way} at ({x}, {y})");
             }

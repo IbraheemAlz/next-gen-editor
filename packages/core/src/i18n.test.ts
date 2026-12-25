@@ -116,6 +116,8 @@ describe('the words of the interface (issue #454)', () => {
         );
         /* A heading of the user's own that only begins like Word's. */
         expect(tEngine('Heading of mine')).toBe('Heading of mine');
+        /* The style every link brings into the list of styles. */
+        expect(tEngine('Hyperlink')).toBe('ارتباط تشعبي');
     });
 
     it('leaves out the command in front of an error it has words for', () => {

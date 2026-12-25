@@ -744,7 +744,7 @@ impl Engine {
             self.enter_equation(EquationCaret { selection, ..place });
             return Some(self.selection_changed());
         }
-        let (to, _) = match self.hit_test_in_page_hinted(page, at) {
+        let (to, ..) = match self.hit_test_in_page_hinted(page, at) {
             Ok(hit) => hit,
             Err(e) => return Some(*e),
         };

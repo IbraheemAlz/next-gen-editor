@@ -9526,7 +9526,7 @@ impl LineGeom {
 }
 
 /// Map an absolute pixel to a logical position — nearest line by `y`, then
-/// nearest caret slot by `x`; a pointer past the line's ink resolves to the
+/// nearest caret stop by `x`; a pointer past the line's ink resolves to the
 /// line's logical end on that side (issue #553, [`line_edge_at`]). The
 /// returned `path` is the line's owning paragraph path, descending into a
 /// cell when the hit lands inside one.
@@ -9534,29 +9534,36 @@ fn hit_test_geom(geom: &[LineGeom], x: f32, y: f32) -> BridgeLogicalPos {
     hit_test_geom_hinted(geom, x, y).0
 }
 
-/// [`hit_test_geom`] plus the [`LineHint`] that keeps the position on the
-/// line the point hit (epic #555, memo §1): a click right of a wrapped
-/// line's ink lands on its logical end, which is also the next line's
-/// start, and must stay drawn where the user clicked.
-fn hit_test_geom_hinted(geom: &[LineGeom], x: f32, y: f32) -> (BridgeLogicalPos, LineHint) {
+/// What a point means: the place in the text, and where the caret is drawn
+/// for it. The [`LineHint`] keeps it on the line the point hit (epic #555,
+/// memo §1): a click right of a wrapped line's ink lands on its logical end,
+/// which is also the next line's start, and must stay drawn where the user
+/// clicked. The [`CaretAffinity`] keeps it on the side of the number or the
+/// Latin word that was hit ([`visual_walk::nearest`]).
+type PointedPlace = (BridgeLogicalPos, LineHint, CaretAffinity);
+
+/// [`hit_test_geom`], and how the caret is drawn there.
+fn hit_test_geom_hinted(geom: &[LineGeom], x: f32, y: f32) -> PointedPlace {
     let Some(line) = nearest_line(geom, x, y) else {
-        return (bpos_top(0, 0), LineHint::default());
+        return (
+            bpos_top(0, 0),
+            LineHint::default(),
+            CaretAffinity::default(),
+        );
     };
     let (x, _) = line.local(x, y);
-    let offset = match line_edge_at(line, x) {
-        Some(edge) => line.edge_byte(edge),
-        None => line
-            .slots
-            .iter()
-            .min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs()))
-            .map_or(line.start_byte, |s| s.byte),
+    let over = match line_edge_at(line, x) {
+        Some(edge) => Some((line.edge_byte(edge), CaretAffinity::default())),
+        None => visual_walk::nearest(line, x),
     };
+    let (offset, side) = over.unwrap_or((line.start_byte, CaretAffinity::default()));
     (
         BridgeLogicalPos {
             path: line.path.clone(),
             offset,
         },
         LineHint::for_line(line, offset),
+        side,
     )
 }
 
@@ -18403,17 +18410,17 @@ impl Engine {
         }
     }
 
-    /// [`Self::do_hit_test_in_page`]'s walk, also answering the
-    /// [`LineHint`] of the line hit (epic #555) for the pointer
-    /// placements.
+    /// [`Self::do_hit_test_in_page`]'s walk, also answering how the caret is
+    /// drawn there (epic #555) for the pointer placements.
     fn hit_test_in_page_hinted(
         &mut self,
         page_idx: u32,
         at: BridgePoint,
-    ) -> Result<(BridgeLogicalPos, LineHint), Box<Event>> {
+    ) -> Result<PointedPlace, Box<Event>> {
         let at = self.page_point_to_document(page_idx, at)?;
         let geom = self.geometry_at_point(at)?;
-        Ok(hit_test_geom_hinted(&geom, at.x, at.y))
+        let (pos, hint, side) = hit_test_geom_hinted(&geom, at.x, at.y);
+        Ok(self.rest_at(&geom, pos, hint, side))
     }
 
     /// A point in page `page_idx`'s LOCAL device pixels → document-absolute
@@ -18509,11 +18516,11 @@ impl Engine {
                 }
             }
         }
-        let (pos, hint) = match self.hit_test_in_page_hinted(page_idx, at) {
+        let (hit, hint, side) = match self.hit_test_in_page_hinted(page_idx, at) {
             Ok(hit) => hit,
             Err(e) => return *e,
         };
-        let (pos, hint) = self.in_front_of_page_break(pos, hint);
+        let (pos, hint) = self.in_front_of_page_break(hit.clone(), hint);
         /* Epic #555 — drawn on the line that was clicked. */
         self.caret_line_hint = hint;
         /* Issue #862 — a click on a check box or a placeholder takes it
@@ -18533,14 +18540,17 @@ impl Engine {
                 return self.selection_changed();
             }
         }
+        /* Drawn on the side of the number that was clicked, too. */
+        let side = match object.is_none() && pos == hit {
+            true => side,
+            false => CaretAffinity::default(),
+        };
         let (start, end) = object.unwrap_or_else(|| (pos.clone(), pos));
-        let reply = self.do_set_selection(
-            BridgeLogicalRange {
-                start,
-                end: end.clone(),
-            },
-            end,
-        );
+        let range = BridgeLogicalRange {
+            start,
+            end: end.clone(),
+        };
+        let reply = self.set_selection_drawn(range, end, side);
         Self::mark_control_click(reply, point)
     }
 
@@ -18561,11 +18571,11 @@ impl Engine {
             let on_mark = mark_selection::is_on_mark(&geom, at.x, at.y);
             Ok((hit_test_geom_hinted(&geom, at.x, at.y), on_mark))
         });
-        let ((pos, hint), on_mark) = match hit {
+        let ((hit, hint, side), on_mark) = match hit {
             Ok(hit) => hit,
             Err(e) => return *e,
         };
-        let (pos, hint) = self.dragged_to(pos, hint);
+        let (pos, hint) = self.dragged_to(hit.clone(), hint);
         self.caret_line_hint = hint;
         /* Issue #862 — a click on a check box selects it; the pointer moving
         a little before the button comes up leaves it so. */
@@ -18573,6 +18583,11 @@ impl Engine {
             return self.selection_changed();
         }
         self.extend_selection(pos);
+        /* Shift and an arrow go on from where the button came up. */
+        let caret = self.selection.as_ref().map(|s| &s.caret);
+        if caret == Some(&hit) {
+            self.caret_affinity = side;
+        }
         /* Issue #608 — the pointer may have come back from the mark. */
         self.mark_selection = None;
         if on_mark {
@@ -18663,6 +18678,22 @@ impl Engine {
 
     /// `Command::SetSelection` — set the selection to `range`, caret at `caret`.
     fn do_set_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
+        /* Audit gap B.M4 — non-arrow selection change resets the BiDi
+        seam affinity to the leading-x default. The arrow-key motions
+        carry their own directional intent, a click the place that was
+        clicked; SetSelection, SelectAll, paste, or type starts a fresh
+        visual journey from the leading slot at a seam. */
+        self.set_selection_drawn(range, caret, CaretAffinity::default())
+    }
+
+    /// [`Self::do_set_selection`], the caret drawn at the place `side` says
+    /// where its byte has two.
+    fn set_selection_drawn(
+        &mut self,
+        range: BridgeLogicalRange,
+        caret: BridgeLogicalPos,
+        side: CaretAffinity,
+    ) -> Event {
         /* Issue #117 — the wire range is a REQUEST. The engine owns the
         selection and stores only positions that resolve in the document
         the selection addresses (body, or the active story), exactly
@@ -18694,12 +18725,7 @@ impl Engine {
         let (anchor, caret) = self.widen_selection_over_fields(anchor, caret, None);
         /* A caret move discards any armed sticky style (Backlog #11). */
         self.pending_format = None;
-        /* Audit gap B.M4 — non-arrow selection change resets the BiDi
-        seam affinity to the leading-x default. The arrow-key motions
-        carry their own directional intent; a click, SetSelection,
-        SelectAll, paste, or type starts a fresh visual journey from
-        the leading slot at a seam. */
-        self.caret_affinity = CaretAffinity::default();
+        self.caret_affinity = side;
         self.store_selection(anchor, caret, None);
         self.selection_changed()
     }
@@ -19171,8 +19197,8 @@ impl Engine {
             /* Issue #462 — one viewport height, through the lazy band. */
             MoveDirection::PageDown | MoveDirection::PageUp => {
                 match self.page_step(&sel, direction == MoveDirection::PageDown) {
-                    Ok((pos, ideal, hint)) => {
-                        new_hint = hint;
+                    Ok((pos, ideal, hint, side)) => {
+                        (new_hint, new_affinity) = (hint, side);
                         (pos, ideal)
                     }
                     Err(e) => return *e,
@@ -19231,11 +19257,11 @@ impl Engine {
                         the bottom row of a table whose trailing
                         paragraph is empty resolves the right target
                         line, then loses the caret because
-                        `nearest_slot_by_x` returns None on a slotless
+                        `visual_walk::nearest` returns None on a slotless
                         line. */
-                        let offset = nearest_slot_by_x(&line.slots, ideal)
-                            .map(|s| s.byte)
-                            .unwrap_or(line.start_byte);
+                        let (offset, side) = visual_walk::nearest(line, ideal)
+                            .unwrap_or((line.start_byte, new_affinity));
+                        new_affinity = side;
                         /* Epic #555 — stay drawn on the line landed on
                         (the end of a short line that wraps is also the
                         next line's start). */
@@ -20067,6 +20093,23 @@ impl Engine {
         self.end_of_step(caret, &geom, step, going_right)
     }
 
+    /// The caret at `stop`, drawn as `hint` and `side` say, in front of the
+    /// floating objects there, unless it is drawn somewhere else then (their
+    /// two sides may be read two ways, or stand on two lines).
+    fn rest_at(
+        &self,
+        geom: &[LineGeom],
+        stop: BridgeLogicalPos,
+        hint: LineHint,
+        side: CaretAffinity,
+    ) -> PointedPlace {
+        let at = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop.clone()));
+        match visual_walk::drawn_there(geom, (&stop, side, hint), &at) {
+            Some(there) => (at, hint, there.unwrap_or(side)),
+            None => (stop, hint, side),
+        }
+    }
+
     /// Where `step` puts the caret, over the end of its line and out of its
     /// paragraph too.
     fn end_of_step(
@@ -20083,16 +20126,9 @@ impl Engine {
             CaretAffinity::LeadingX
         };
         let before = |stop| self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
-        /* In front of the floating objects there, unless the caret is drawn
-        somewhere else then (their two sides may be read two ways, or stand on
-        two lines). */
         let rest = |geom: &[LineGeom], stop, affinity: Option<_>, hint| {
-            let drawn = affinity.unwrap_or(key);
-            let at = before(BridgeLogicalPos::clone(&stop));
-            match visual_walk::drawn_there(geom, (&stop, drawn, hint), &at) {
-                Some(there) => (at, there.unwrap_or(key), hint),
-                None => (stop, drawn, hint),
-            }
+            let (at, hint, side) = self.rest_at(geom, stop, hint, affinity.unwrap_or(key));
+            (at, side, hint)
         };
         let from = match step {
             Some(Step::To(stop, affinity, hint)) => return rest(geom, stop, affinity, hint),
@@ -40007,6 +40043,9 @@ mod voice_language_tests;
 /// Enter in an empty list item, the undo caret.
 #[cfg(test)]
 mod nav_cursor_tests;
+/// A click, a drag, Up and Down in such lines.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pointed_side_tests;
 /// Issue #1227 — Left and Right along lines read both ways.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod visual_walk_tests;

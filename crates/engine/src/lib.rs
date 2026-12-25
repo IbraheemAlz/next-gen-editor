@@ -202,6 +202,9 @@ mod paste_seam;
 use paste_seam::Pasted;
 #[cfg(test)]
 mod paste_seam_tests;
+/// Whole lines pasted into a line.
+#[cfg(test)]
+mod pasted_lines_tests;
 pub use paragraph_run::{ParagraphRun, RunRefusal, TextSeparator, text_fields};
 /// Issue #815 — setting / reading a paragraph's space before / after.
 mod paragraph_settings;
@@ -372,6 +375,9 @@ mod list_toggle_tests;
 mod locked_field_tests;
 mod text_count;
 pub use list_edit::INDENT_STOP_TWIPS;
+/// Issue #1461 — a list goes on behind one that counts in other signs.
+#[cfg(test)]
+mod list_continue_tests;
 #[cfg(test)]
 mod list_edit_tests;
 /// Issues #1221 / #1223 — the bullet, the number format or the scheme of a
@@ -602,6 +608,9 @@ mod table_lines_tests;
 /// Issue #1355 — cells split into columns and rows.
 mod table_split_cells;
 pub use table_split_cells::CellSplit;
+/// What empty cells leave in the cell they are merged into.
+#[cfg(test)]
+mod table_merge_empty_tests;
 #[cfg(test)]
 mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
@@ -9067,7 +9076,7 @@ impl Table {
             if r != r0 {
                 /* The continuation row's own cell stays as the
                 `vMerge` placeholder; its content moves to the owner. */
-                let free = is_content_free_placeholder(&row.cells[lo]);
+                let free = brings_nothing(&row.cells[lo]);
                 let own = std::mem::replace(
                     &mut row.cells[lo].blocks,
                     vec![Block::Paragraph(placeholder.clone())],
@@ -9078,7 +9087,7 @@ impl Table {
             }
             for _ in lo..hi {
                 let gone = row.cells.remove(lo + 1);
-                if !is_content_free_placeholder(&gone) {
+                if !brings_nothing(&gone) {
                     appended.extend(gone.blocks);
                 }
             }
@@ -9100,9 +9109,11 @@ impl Table {
                 table_props::restate_cell_width(&self.grid, row, lo);
             }
         }
-        self.rows[r0 as usize].cells[owner_col]
-            .blocks
-            .extend(appended);
+        let owner = &mut self.rows[r0 as usize].cells[owner_col];
+        if !appended.is_empty() && is_blank_cell(owner) {
+            owner.blocks.clear();
+        }
+        owner.blocks.extend(appended);
         true
     }
 }
@@ -9116,6 +9127,35 @@ fn is_content_free_placeholder(cell: &TableCell) -> bool {
             cell.blocks.as_slice(),
             [Block::Paragraph(p)] if p.text.is_empty() && p.inline_objects.is_empty()
         )
+}
+
+/// One empty paragraph and nothing else: joined with others, an empty cell
+/// adds no empty line to them, so that a heading put over the four columns of
+/// a new table is one line high. A bookmark or a content control of the file
+/// that stands there stays.
+fn is_blank_cell(cell: &TableCell) -> bool {
+    let [Block::Paragraph(p)] = cell.blocks.as_slice() else {
+        return false;
+    };
+    let says = |f: &BodyFragment| match f {
+        BodyFragment::Verbatim { xml } => !xml.iter().all(u8::is_ascii_whitespace),
+        BodyFragment::Open { .. } | BodyFragment::Close { .. } => true,
+    };
+    let markers = p.source_markup.as_ref().map_or(0, |m| m.markers.len());
+    let around = p
+        .body_xml
+        .iter()
+        .flat_map(|b| b.before.iter().chain(&b.after));
+    p.text.is_empty()
+        && p.inline_objects.is_empty()
+        && p.bookmarks.is_empty()
+        && markers == 0
+        && !around.into_iter().any(says)
+}
+
+/// Whether a cell that is merged into another one leaves nothing behind.
+fn brings_nothing(cell: &TableCell) -> bool {
+    is_content_free_placeholder(cell) || is_blank_cell(cell)
 }
 
 impl DocumentTree {
@@ -14011,9 +14051,9 @@ impl DocumentTree {
     ///
     /// Issue #263 - none of the content is dropped: every merged-away
     /// cell's blocks are appended into the owner, in row-major order
-    /// (Word's behaviour), by [`Self::merge_cells_unmapped`]; the one
-    /// exception is a placeholder (`vMerge` continue cell holding a single
-    /// empty paragraph), which carries no content.
+    /// (Word's behaviour), by [`Self::merge_cells_unmapped`]. An empty cell
+    /// (a `vMerge` placeholder too) adds no empty line to them, the owner
+    /// itself neither.
     ///
     /// The rectangle is expected to have passed [`Table::check_merge_rect`]
     /// (the engine-wasm boundary does that): a merged region that is only
@@ -14060,7 +14100,11 @@ impl DocumentTree {
             if first_row != r0 {
                 return None;
             }
-            let mut cursor = t.rows[r0 as usize].cells[owner_col].blocks.len() as u32;
+            let owner = &t.rows[r0 as usize].cells[owner_col];
+            let mut cursor = match is_blank_cell(owner) {
+                true => 0,
+                false => owner.blocks.len() as u32,
+            };
             /* (row, col, block offset in the owner, content kept). */
             let mut absorbed: Vec<(u32, usize, u32, bool)> = Vec::new();
             for &(r, lo, hi) in &plan {
@@ -14068,7 +14112,7 @@ impl DocumentTree {
                 let from = if r == r0 { lo + 1 } else { lo };
                 for c in from..=hi {
                     let cell = &row.cells[c];
-                    let kept = !is_content_free_placeholder(cell);
+                    let kept = !brings_nothing(cell);
                     absorbed.push((r, c, cursor, kept));
                     if kept {
                         cursor += cell.blocks.len() as u32;
