@@ -158,10 +158,16 @@ pub(crate) fn at_the_pen(
     }
     let hangs =
         run.direction == ShapingDirection::Rtl && all.hangs(glyph.id, face, run.attrs.px_size);
-    if room == Room::Own && glyph.y_offset == 0.0 && !hangs {
+    /* The letters of condensed text stand left of the pen; the alef of a لا,
+    which takes no room, does not. */
+    let condensed = run.direction == ShapingDirection::Rtl
+        && run.attrs.fx.spacing_px < 0.0
+        && glyph.x_offset < 0.0;
+    if room == Room::Own && glyph.y_offset == 0.0 && !hangs && !condensed {
         return None;
     }
-    let by = way(run, face, [glyph.x_offset, glyph.y_offset])?;
+    let right = glyph.x_offset - glyph.x_advance.min(0.0);
+    let by = way(run, face, [right, glyph.y_offset])?;
     /* Nothing to draw: a joiner has no width, and a space may be as wide as it
     likes. */
     let empty = || file.glyph_bounding_box(id).is_none();
@@ -268,8 +274,10 @@ pub(crate) fn joined(
             let place = letters.iter().position(|c| c == read)?;
             letters.remove(place);
         }
+        /* The room it takes, if any, is in `pen`. */
         pieces.push(Piece::of(PositionedGlyph {
             x_offset: at,
+            x_advance: 0.0,
             ..glyph.clone()
         }));
     }
