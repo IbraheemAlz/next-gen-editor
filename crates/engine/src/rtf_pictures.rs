@@ -39,7 +39,9 @@ enum Kind {
     Other,
     /// A picture.
     Picture,
-    /// The name of a property of a shape.
+    /// A property of a shape: its name and its value.
+    Property,
+    /// The name of one.
     Name,
     /// A footnote: the HTML has them behind the text.
     Note,
@@ -308,13 +310,16 @@ impl RtfPictures {
             self.passed -= 1;
             return;
         }
-        if let Some(group) = self.groups.pop()
-            && group.kind == Kind::Picture
-        {
-            self.digit = None;
-            if let Some(found) = self.reading.take() {
-                self.keep(found);
+        match self.groups.pop().map(|group| group.kind) {
+            Some(Kind::Picture) => {
+                self.digit = None;
+                if let Some(found) = self.reading.take() {
+                    self.keep(found);
+                }
             }
+            /* What comes behind it is no value of it. */
+            Some(Kind::Property) => self.property.clear(),
+            _ => {}
         }
     }
 
@@ -384,10 +389,11 @@ impl RtfPictures {
             group.kind = match word {
                 b"pict" => Kind::Picture,
                 b"footnote" => Kind::Note,
+                b"sp" => Kind::Property,
                 b"sn" => Kind::Name,
                 /* Of a shape's properties only the picture it is. */
                 b"sv" if !named => Kind::Other,
-                b"shppict" | b"shpinst" | b"sp" | b"sv" => Kind::Text,
+                b"shppict" | b"shpinst" | b"sv" => Kind::Text,
                 b"nonshppict" | b"shprslt" | b"shpgrp" | b"fonttbl" | b"colortbl"
                 | b"stylesheet" | b"info" | b"header" | b"headerl" | b"headerr" | b"headerf"
                 | b"footer" | b"footerl" | b"footerr" | b"footerf" => Kind::Other,
