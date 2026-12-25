@@ -1076,11 +1076,14 @@ fn without_ranges(p: &Paragraph, ranges: &[(u32, u32)]) -> Paragraph {
     out
 }
 
-/// Whether a run or a paragraph mark somewhere in `b` says it is hidden.
+/// Whether a run or a paragraph mark somewhere in `b` says it is hidden, or a
+/// small text over a word may (issue #1505: its bytes name the property).
 fn block_hides(b: &Block) -> bool {
+    let named = |guide: &[u8]| guide.windows(6).any(|w| w == b"vanish");
     match b {
         Block::Paragraph(p) => {
             p.spans.iter().any(|r| r.style.vanish == Some(true))
+                || p.guided_words().iter().any(|(_, guide)| named(guide))
                 || p.mark_style
                     .as_deref()
                     .is_some_and(|m| m.vanish == Some(true))

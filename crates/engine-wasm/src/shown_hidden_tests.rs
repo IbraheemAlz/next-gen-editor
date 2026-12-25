@@ -583,23 +583,25 @@ fn a_crash_finds_the_edits_as_they_were() {
 }
 
 /// Issue #1189 — a small text over a word can be hidden like any other: it comes
-/// and goes with the view, and the word is laid out anew for it.
+/// and goes with the view, and the word is laid out anew for it. Issue #1505 —
+/// also where nothing else in the document is hidden.
 #[test]
 fn a_hidden_small_text_over_a_word_comes_with_the_view() {
-    let mut e = painted(read(
-        "<w:p><w:r><w:ruby><w:rubyPr><w:hps w:val=\"20\"/></w:rubyPr>\
+    let word = "<w:p><w:r><w:ruby><w:rubyPr><w:hps w:val=\"20\"/></w:rubyPr>\
          <w:rt><w:r><w:rPr><w:vanish/></w:rPr><w:t>up</w:t></w:r></w:rt>\
-         <w:rubyBase><w:r><w:t>WORD</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>\
-         <w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r><w:r><w:t>seen</w:t></w:r></w:p>",
-    ));
-    let small = |e: &Engine| match &pages(e)[0].blocks[0] {
-        LayoutBlock::Paragraph(p) => p.lines[0].runs.guides().len(),
-        LayoutBlock::Table(_) => unreachable!("a paragraph"),
-    };
-    assert_eq!(small(&e), 0);
-    for shown in [true, false, true] {
-        show(&mut e, shown, shown);
-        assert_eq!(small(&e), usize::from(shown), "{shown}");
+         <w:rubyBase><w:r><w:t>WORD</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>";
+    let more = "<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r><w:r><w:t>seen</w:t></w:r></w:p>";
+    for body in [word.to_owned(), format!("{word}{more}")] {
+        let mut e = painted(read(&body));
+        let small = |e: &Engine| match &pages(e)[0].blocks[0] {
+            LayoutBlock::Paragraph(p) => p.lines[0].runs.guides().len(),
+            LayoutBlock::Table(_) => unreachable!("a paragraph"),
+        };
+        assert_eq!(small(&e), 0);
+        for shown in [true, false, true] {
+            show(&mut e, shown, shown);
+            assert_eq!(small(&e), usize::from(shown), "{shown}");
+        }
     }
 }
 
