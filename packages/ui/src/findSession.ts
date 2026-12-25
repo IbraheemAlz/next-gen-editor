@@ -182,7 +182,7 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
     /* The document as the last answer saw it; the replacements since something
        was typed in a box, each a step of the document's history, and those
        that Ctrl+Z took back. */
-    let revision = -1;
+    let revision: number | undefined;
     let made = 0;
     let takenBack = 0;
     let settle: ReturnType<typeof setTimeout> | undefined;
@@ -340,7 +340,7 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
                         pages: new Map(
                             evt.pages.map((p) => [
                                 p.page,
-                                [...drawnAs(p.rects, false), ...drawnAs(p.current, true)],
+                                [...drawnAs(p.rects, false), ...drawnAs(p.current ?? [], true)],
                             ]),
                         ),
                         zoom: deps.zoom(),
