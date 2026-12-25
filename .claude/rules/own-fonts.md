@@ -1,7 +1,7 @@
 ---
 description: Fonts inside a document, font files of one's own and those of the computer serve only the text that names them.
 paths:
-  - "crates/text-pipeline/src/{named_face,instance,still_file}*.rs"
+  - "crates/text-pipeline/src/{named_face,named_weight,instance,still_file}*.rs"
   - "crates/engine-wasm/src/document_fonts*.rs"
   - "crates/format-docx/src/parts/embedded_fonts*.rs"
   - "packages/core/src/{createFontRegistry,ownFonts,ownFontStore,localFonts}.ts"
@@ -28,6 +28,11 @@ paths:
   `slnt`; a bold FILE wins. `take_face` / `drop_face` (`document_fonts.rs`) take them in and away with the font. Whoever
   reads the bytes of a face passes its `coords()` on. A PDF has no axes: `still_file` writes a TrueType file of the
   letters shown. A font whose changes would cost too much (`instance::varies`) is drawn as it opens, and thickened.
+- **And so is each weight its file names (issue #1479):** Word lists the static files of Cairo as families ("Cairo SemiBold"),
+  so `LoadedFont::named_weights` makes `cairo:600` and `cairo:600:italic`, which answer to that name alone: in no fallback
+  chain, in no list of fonts, never an id for the shell. Bold on top follows the rule for any face (from 600 on it is
+  bold already). `weights` in `fonts.json` are the same names, for the shell to fetch the file; a test compares them. A
+  font of a document (`doc:`) gets none: Word gives each name a file of its own.
 - **The user's files** (`ownFonts.ts`) are in a database of the browser, never in the event log, and load with the first fonts
   (16 MB; larger ones when a text names them or no other font has a letter). `LOAD_FONT` without bytes takes a font away.
   Neither names nor files go into telemetry, warnings or a saved document; the ids are random. A list row has the engine's

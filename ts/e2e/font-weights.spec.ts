@@ -51,8 +51,8 @@ test('a document that names weights of Cairo is drawn in them', async ({ page })
         await lineWidth(page, 1),
         await lineWidth(page, 2),
     ];
-    /* HarfBuzz: 5567 units at weight 600, 4960 at 300. */
-    expect(semi / light, 'heavier letters are wider').toBeCloseTo(5567 / 4960, 1);
+    /* HarfBuzz: 5567 units at weight 600, 5104 at 300. */
+    expect(semi / light, 'heavier letters are wider').toBeCloseTo(5567 / 5104, 2);
     expect(inCell, 'in a cell').toBeCloseTo(semi, 1);
     await expect(replaced(page), 'nothing is replaced').toHaveCount(0);
     expect(await shown(page)).toContain('Cairo SemiBold');
