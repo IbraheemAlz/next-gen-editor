@@ -61,6 +61,10 @@ const PAGE_SCROLL_OVERLAP_PX = 40;
  *  Chrome on a Mac sends it by way of its menu; Safari sends none. */
 const PASTE_EVENT_MS = 300;
 
+/** How tall a line is in sizes of its letters, in the fonts systems give a text
+ *  input (1.13 to 1.33). */
+const LETTERS_PER_LINE = 1.13;
+
 /** Keys that lead from one control to the next, or say nothing alone. */
 const MOVES_FOCUS: ReadonlySet<string> = new Set(['Tab', 'Shift', 'Alt', 'AltGraph', 'Escape']);
 
@@ -132,6 +136,9 @@ export function HiddenInput(props: {
             ref.style.left = `${c.x}px`;
             ref.style.top = `${c.y}px`;
             ref.style.height = `${c.h}px`;
+            /* Issue #2 - the list of an input method opens below the caret of
+               this text input, which is as tall as its letters. */
+            ref.style.fontSize = `${c.h / LETTERS_PER_LINE}px`;
         }
     });
 
