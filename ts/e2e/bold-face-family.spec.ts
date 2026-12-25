@@ -19,8 +19,8 @@ import { toldSelection, watchSelection } from './helpers/selection';
  * and its `fsSelection` BOLD bit set (outlines and family name kept), loaded
  * under a new id through `LOAD_FONT` - how a host's JIT bold file arrives.
  * That, emptying the start page and the read-backs are SETUP; the typing and
- * the bold toggle are the behaviour under test. Liberation Sans's own bold
- * file ships and comes with the first bold text (issue #474).
+ * the bold toggle are the behaviour under test. The bold files of Liberation
+ * Sans and Amiri ship and come with the first bold text (issue #474).
  *
  * Evidence is engine truth (headless Chrome never composites the
  * interactive canvas, CLAUDE.md):
@@ -38,6 +38,8 @@ const LATIN = 'Hello bold world';
 const CAIRO_BOLD = 'test-cairo-bold';
 /** Liberation Sans's own bold file (the Latin default's family). */
 const LIBERATION_BOLD = 'liberation:bold';
+/** Amiri's own bold file (the Arabic default's family). */
+const AMIRI_BOLD = 'amiri:bold';
 
 /** Setup: load `fonts/<file>` re-flagged bold under `id`. */
 async function loadBoldVariant(page: Page, id: string, file: string): Promise<void> {
@@ -119,10 +121,10 @@ test('#707: bold Arabic with no font keeps the declared Arabic face, not a loade
     const cs = (await slots(page)).complex_script;
     expect(cs.bold, 'Ctrl+B bolded the Arabic text').toBe(true);
     expect(cs.font_family).toBe('amiri');
-    /* The glyphs were shaped with Amiri (synthesized bold), never with the
+    /* The glyphs were shaped with Amiri's own bold file (#474), never with the
      * Cairo Bold file. */
     const faces = await shapedFaces(page);
-    expect(faces).toContain('amiri');
+    expect(faces).toContain(AMIRI_BOLD);
     expect(faces).not.toContain(CAIRO_BOLD);
 });
 

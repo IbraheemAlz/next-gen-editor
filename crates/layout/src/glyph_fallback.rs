@@ -273,7 +273,11 @@ impl<'f> GapContext<'f, '_> {
             let face = self
                 .fonts
                 .resolve_cluster_for(own, cluster, self.bold, self.italic)?;
-            note_style(self.fonts, &face, self.bold, self.italic);
+            /* What its own family lacks, the text's own face has told. */
+            let fonts = self.fonts;
+            if fonts.regular_face(own.id()) != fonts.regular_face(face.id) {
+                note_style(self.fonts, &face, self.bold, self.italic);
+            }
             Some(face)
         })
     }

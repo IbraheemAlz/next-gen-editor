@@ -1349,15 +1349,6 @@ impl FontStack {
         italic: bool,
         fits: impl Fn(&LoadedFont) -> bool,
     ) -> Option<(&FontId, &LoadedFont)> {
-        let family = |id: &str| -> Vec<(&FontId, &LoadedFont)> {
-            let mut members = self.family_members(id, script);
-            members.retain(|(_, face)| fits(face));
-            members
-        };
-        let regular = |members: &[(&FontId, &LoadedFont)]| {
-            let plain = |face: &LoadedFont| !face.is_bold() && !face.is_italic();
-            members.iter().any(|(_, face)| plain(face))
-        };
         let mut first: Option<&FontId> = None;
         for id in self.walk_order(script) {
             let Some((id, face)) = self.faces.get_key_value(id) else {
@@ -1366,18 +1357,48 @@ impl FontStack {
             if !fits(face) {
                 continue;
             }
-            let members = family(id);
-            if regular(&members) {
+            if let Some(members) = self.family_with_regular(id, script, &fits) {
                 return closest_style(members, bold, italic);
             }
             /* Issue #474 — a bold or italic file comes and goes with the text
             that asks for it: what it has and its family's regular face lacks
             is drawn by none of them, or a page would depend on the others. */
-            if first.is_none() && !regular(&self.family_members(id, script)) {
+            if first.is_none() && self.family_with_regular(id, script, |_| true).is_none() {
                 first = Some(id);
             }
         }
-        closest_style(family(first?), bold, italic)
+        let mut members = self.family_members(first?, script);
+        members.retain(|(_, face)| fits(face));
+        closest_style(members, bold, italic)
+    }
+
+    /// The faces of `anchor`'s family that `fits` accepts, when its upright one
+    /// of regular weight is among them.
+    fn family_with_regular(
+        &self,
+        anchor: &str,
+        script: Script,
+        fits: impl Fn(&LoadedFont) -> bool,
+    ) -> Option<Vec<(&FontId, &LoadedFont)>> {
+        let mut members = self.family_members(anchor, script);
+        members.retain(|(_, face)| fits(face));
+        let regular = |face: &LoadedFont| !face.is_bold() && !face.is_italic();
+        let found = members.iter().any(|(_, face)| regular(face));
+        found.then_some(members)
+    }
+
+    /// Issue #474 — the face of `own`'s family for a cluster that `own`, its
+    /// bold or italic file, lacks (`has` says which have it): the italic of
+    /// Caladea has no `ș`, its regular face does.
+    pub(crate) fn sibling_with(
+        &self,
+        own: &str,
+        script: Script,
+        bold: bool,
+        italic: bool,
+        has: impl Fn(&LoadedFont) -> bool,
+    ) -> Option<(&FontId, &LoadedFont)> {
+        closest_style(self.family_with_regular(own, script, has)?, bold, italic)
     }
 
     /// Issue #790 — the face for a piece of ordinary text the run's own face

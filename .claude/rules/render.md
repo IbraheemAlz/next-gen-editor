@@ -473,11 +473,11 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   is reported like a missing character (`MissingGlyphs.styles`, once per
   document and set of loaded faces; an opened document is read whole, so an
   export waits for far pages too), and the registry loads what the family
-  ships, all of one report with ONE repaint. What ships no such file (Amiri,
-  Caladea, Gelasio, Selawik, Scheherazade New) stays thickened or slanted
+  ships, all of one report with ONE repaint. A style nobody ever drew (the
+  italic of Noto Naskh, Scheherazade New and Selawik) stays slanted
   (`synth::slant` leans a row by parts of a pixel: by whole ones a stem was a
-  staircase, #900); `tools/style-fonts` takes the files in once they are on the
-  computer. Cairo has its styles in its one file (`own-fonts.md`).
+  staircase, #900). A new file comes in with `tools/style-fonts`. Cairo has its
+  styles in its one file (`own-fonts.md`).
   - A style file never draws a character its regular face lacks
     (`FontStack::walk_families`): two Liberation italics have private-use
     signs, and a page must not depend on which file came first.
