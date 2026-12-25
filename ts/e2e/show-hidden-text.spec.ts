@@ -221,7 +221,8 @@ for (const { name, enter, part, word = 'SECRET' } of PLACES) {
         await page.keyboard.type(before + word + after);
         const line = lines(page).filter({ hasText: before }).first();
         await expect(line).toContainText(before + word + after);
-        /* `Shift+Left`, in Arabic too, goes back over what was typed last. */
+        /* Back over what was typed last: to the left, in Arabic to the right.
+         * The caret takes a joined lam-alef in one step: no word here has one. */
         const [back, take] =
             word === 'SECRET' ? ['ArrowLeft', 'Shift+ArrowLeft'] : ['ArrowRight', 'Shift+ArrowRight'];
         await press(page, back, after.length);

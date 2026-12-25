@@ -134,7 +134,7 @@ impl Engine {
             self.format_marks.words = words;
             self.format_marks.names.replace(None);
         }
-        if !turned && !text_turned && !(renamed && on) {
+        if !(turned || text_turned || renamed && on) {
             return self.marks_answer();
         }
         self.format_marks.on = on;
