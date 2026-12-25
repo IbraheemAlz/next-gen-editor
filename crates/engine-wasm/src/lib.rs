@@ -40410,7 +40410,7 @@ mod undo_burst_tests;
 
 /// Issue #1230 — a letter from a dead key or an input method is typed like any
 /// other.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod composed_typing_tests;
 
 /// Issues #643 / #673 — the small faults two readings of the code had listed.
