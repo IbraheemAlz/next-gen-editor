@@ -35,16 +35,29 @@ impl DocumentFonts {
 
 /// The id of the face of `family` with this weight and slant.
 fn face_id(family: &str, bold: bool, italic: bool) -> String {
-    let style = match (bold, italic) {
-        (false, false) => "",
-        (true, false) => ":bold",
-        (false, true) => ":italic",
-        (true, true) => ":bold-italic",
-    };
-    format!("doc:{family}{style}")
+    text_pipeline::style_id(&format!("doc:{family}"), bold, italic)
 }
 
 impl Engine {
+    /// A font that a file was loaded as, and the other styles its axes hold
+    /// (issue #1329): each is a face like one with a file of its own, which
+    /// comes before it.
+    fn take_face(&mut self, face: LoadedFont) {
+        for style in face.other_styles() {
+            let held = self.fonts.get(style.id());
+            if held.is_none_or(|held| held.style_of().is_some()) {
+                self.fonts.insert(style.id().to_string(), Arc::new(style));
+            }
+        }
+        self.fonts.insert(face.id().to_string(), Arc::new(face));
+    }
+
+    /// The font `id` goes, with the styles that were made from it.
+    pub(crate) fn drop_face(&mut self, id: &str) {
+        self.fonts.remove(id);
+        self.fonts.retain(|_, face| face.style_of() != Some(id));
+    }
+
     /// The current document's own fonts instead of the last one's.
     pub(crate) fn take_document_fonts(&mut self) {
         let package = self.undo.current().source_package.clone();
@@ -83,10 +96,10 @@ impl Engine {
         for font in read.fonts {
             let family = font.names[0].clone();
             let id = face_id(&family, font.bold, font.italic);
-            match LoadedFont::parse(id.clone(), font.data) {
+            match LoadedFont::parse(id, font.data) {
                 Ok(face) if face.rights().may_travel => {
                     let face = face.listed_as(font.names, font.bold, font.italic);
-                    faces.push((family, id, Arc::new(face)));
+                    faces.push((family, face));
                 }
                 Ok(_) => refuse(&family, FontRefusal::Restricted),
                 Err(_) => refuse(&family, FontRefusal::Unreadable),
@@ -95,14 +108,19 @@ impl Engine {
         for family in &read.left_out {
             refuse(family, FontRefusal::Unreadable);
         }
-        for (family, id, face) in faces {
-            self.fonts.insert(id, face);
+        let mut taken = Vec::new();
+        for (family, face) in faces {
+            taken.push(face);
             if !now.families.contains(&family) {
                 now.families.push(family);
             }
         }
         now.news = before.news || now.families != before.families || now.refused != before.refused;
-        if !(now.families.is_empty() && before.families.is_empty()) {
+        let changed = !(now.families.is_empty() && before.families.is_empty());
+        for face in taken {
+            self.take_face(face);
+        }
+        if changed {
             self.faces_changed();
         }
     }
@@ -135,7 +153,7 @@ impl Engine {
         let mut metrics = BridgeMetrics::default();
         let mut face = None;
         if bytes.is_empty() {
-            self.fonts.remove(&id);
+            self.drop_face(&id);
         } else {
             let font = match LoadedFont::parse(id.clone(), bytes) {
                 Ok(font) => font,
@@ -160,7 +178,8 @@ impl Engine {
                 bold: font.is_bold(),
                 italic: font.is_italic(),
             });
-            self.fonts.insert(id.clone(), Arc::new(font));
+            self.drop_face(&id);
+            self.take_face(font);
         }
         self.faces_changed();
         Event::FontLoaded {
@@ -191,7 +210,7 @@ impl Engine {
         };
         let stays = |face: &LoadedFont| {
             /* What a colour face draws goes as pictures, never as a font. */
-            let held = face.is_color() || format_pdf::can_embed(face.data());
+            let held = face.is_color() || format_pdf::can_embed(face);
             !(held && face.rights().may_travel)
         };
         if !self.fonts.values().any(|face| stays(face)) {

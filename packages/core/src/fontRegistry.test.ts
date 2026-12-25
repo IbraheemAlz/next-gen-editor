@@ -60,6 +60,27 @@ describe('FontRegistry.documentFont (#932)', () => {
         expect(registry.stateOf('arial')).toBe(registry.stateOf('liberation'));
     });
 
+    /* Issue #474 - somebody who knows Word looks for its names. */
+    it('stands in the list among the others by name, like all fonts a face stands for', async () => {
+        const mono = { id: 'liberation-mono', label: 'Liberation Mono', url: 'm.ttf' };
+        const { registry } = registryFor(
+            manifest({ fonts: [face, { ...mono, stands_for: 'Courier New' }], document_font }),
+            () => refused,
+        );
+        await registry.loadManifest();
+        expect(registry.fonts().map(({ id, label }) => [id, label])).toEqual([
+            ['arial', 'Arial'],
+            ['courier-new', 'Courier New'],
+            ['liberation-mono', 'Liberation Mono'],
+            ['liberation', 'Liberation Sans'],
+        ]);
+        /* The document says the name, not the id. */
+        expect(registry.nameOf('courier-new')).toBe('Courier New');
+        expect(registry.offers('courier-new')).toBe(true);
+        expect(registry.stateOf('courier-new')).toBe(registry.stateOf('liberation-mono'));
+        expect(registry.documentFont()).toEqual(document_font);
+    });
+
     it('is not offered when no face here draws it', async () => {
         const { registry } = registryFor(manifest({ document_font }), () => refused);
         await registry.loadManifest();

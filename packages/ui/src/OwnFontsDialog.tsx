@@ -7,6 +7,7 @@
  */
 import { createSignal, For, Show, type Component } from 'solid-js';
 import { useFontRegistry, type AddedFont } from '@nge/core';
+import { AddFontFiles } from './AddFontFiles';
 import { Dialog } from './Dialog';
 import { t } from './language';
 import { addedLine, ownFamilies, problemLines } from './ownFontWords';
@@ -21,11 +22,9 @@ export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
     const registry = useFontRegistry();
     const [added, setAdded] = createSignal<AddedFont[]>([]);
     const [busy, setBusy] = createSignal(false);
-    let input: HTMLInputElement | undefined;
     let choose: HTMLButtonElement | undefined;
 
     const add = async (files: File[]) => {
-        if (files.length === 0 || busy()) return;
         setBusy(true);
         setAdded([]);
         setAdded(await registry.own.add(files));
@@ -57,29 +56,12 @@ export const OwnFontsDialog: Component<OwnFontsDialogProps> = (props) => {
                 </button>
             }
         >
-            <button
-                ref={choose}
-                class="nge-btn"
-                type="button"
+            <AddFontFiles
+                label={t('Add font files…')}
+                busy={busy()}
+                onFiles={(files) => void add(files)}
+                ref={(button) => (choose = button)}
                 autofocus
-                aria-disabled={busy()}
-                onClick={() => input?.click()}
-            >
-                {t('Add font files…')}
-            </button>
-            <input
-                ref={input}
-                type="file"
-                accept=".ttf,.otf"
-                multiple
-                hidden
-                aria-label={t('Font files')}
-                onChange={(e) => {
-                    const files = [...(e.currentTarget.files ?? [])];
-                    /* The same file again is a change too. */
-                    e.currentTarget.value = '';
-                    void add(files);
-                }}
             />
             <Show when={registry.computer.askable()}>
                 <button

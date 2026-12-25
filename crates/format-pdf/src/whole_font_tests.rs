@@ -82,13 +82,17 @@ fn a_whole_cid_keyed_font_shows_its_own_letters_at_their_widths() {
 #[test]
 fn a_font_without_outlines_a_pdf_knows_is_known_beforehand() {
     let cff = cff_from_truetype(SANS, "NGE Synth Sans");
-    assert!(can_embed(SANS) && can_embed(&cff));
-    /* The table of a variable font with cubic outlines. */
+    let can = |data: &[u8]| {
+        let face = LoadedFont::parse("f".into(), data.to_vec()).expect("a font");
+        can_embed(&face)
+    };
+    assert!(can(SANS) && can(&cff));
+    /* The table of a variable font with cubic outlines, which hold nothing a
+    reader finds. */
     let at = cff.windows(4).position(|w| w == b"CFF ").expect("a record");
     let mut cff2 = cff;
     cff2[at + 3] = b'2';
-    assert!(!can_embed(&cff2));
-    assert!(!can_embed(b"no font at all"));
+    assert!(!can(&cff2));
 }
 
 /// A reader's list of the fonts in the file is what a print shop checks.

@@ -1,6 +1,6 @@
 /**
- * Issue #907 — one font out of a collection (`.ttc`): a computer keeps several
- * faces of a family in one file, and the engine reads single fonts. The tables
+ * Issue #907 — the fonts of a collection (`.ttc`): a computer keeps several
+ * faces in one file, and the engine reads single fonts. The tables
  * are copied as they are behind a directory of their own (OpenType
  * specification, "Font Collections"). Pure.
  */
@@ -8,6 +8,11 @@
 interface Table {
     row: Uint8Array;
     data: Uint8Array;
+}
+
+interface Face {
+    at: number;
+    tables: Map<string, Table>;
 }
 
 const text = (bytes: Uint8Array): string => String.fromCharCode(...bytes);
@@ -44,21 +49,24 @@ function postScriptNames(table: Uint8Array | undefined): string[] {
     return names;
 }
 
-/** The font `postScriptName` of a collection; any other file as it is. */
-export function oneFont(file: Uint8Array, postScriptName: string): Uint8Array {
-    if (text(file.subarray(0, 4)) !== 'ttcf') return file;
+/** The fonts of a collection; `undefined` for any other file. */
+function facesIn(file: Uint8Array): Face[] | undefined {
+    if (text(file.subarray(0, 4)) !== 'ttcf') return undefined;
     const view = viewOf(file);
-    const faces = Array.from({ length: Math.min(view.getUint32(8), 100) }, (_, i) =>
-        view.getUint32(12 + 4 * i),
-    ).map((at) => ({ at, tables: tablesAt(file, at) }));
-    const named = ({ tables }: (typeof faces)[number]): boolean =>
-        postScriptNames(tables.get('name')?.data).includes(postScriptName);
-    const face = faces.find(named) ?? faces[0];
-    if (!face) throw new RangeError('an empty collection');
+    const count = Math.min(view.getUint32(8), 100);
+    if (count === 0) throw new RangeError('an empty collection');
+    return Array.from({ length: count }, (_, i) => view.getUint32(12 + 4 * i)).map((at) => ({
+        at,
+        tables: tablesAt(file, at),
+    }));
+}
 
+const padded = (length: number): number => Math.ceil(length / 4) * 4;
+
+/** One of them as a file of its own. */
+function cut(file: Uint8Array, face: Face): Uint8Array {
     const tables = [...face.tables.values()];
     const head = 12 + 16 * tables.length;
-    const padded = (length: number): number => Math.ceil(length / 4) * 4;
     /* Tables that all say "the whole file" would make a hundred of it. */
     const size = tables.reduce((n, t) => n + padded(t.data.length), head);
     if (size > head + padded(file.length) + 4 * tables.length) {
@@ -75,4 +83,30 @@ export function oneFont(file: Uint8Array, postScriptName: string): Uint8Array {
         at += padded(data.length);
     });
     return out;
+}
+
+/** The font `postScriptName` of a collection; any other file as it is. */
+export function oneFont(file: Uint8Array, postScriptName: string): Uint8Array {
+    const faces = facesIn(file);
+    if (!faces) return file;
+    const named = ({ tables }: Face): boolean =>
+        postScriptNames(tables.get('name')?.data).includes(postScriptName);
+    return cut(file, faces.find(named) ?? faces[0]!);
+}
+
+/** The fonts in a file, each a file of its own: the first, and those behind it
+ *  while they are `room` bytes together. In a collection they share their
+ *  letters, here they do not. */
+export function fontsIn(file: Uint8Array, room: number): Uint8Array[] {
+    const faces = facesIn(file);
+    if (!faces) return [file];
+    const fonts: Uint8Array[] = [];
+    let left = room;
+    for (const face of faces) {
+        const font = cut(file, face);
+        if (fonts.length > 0 && font.length > left) break;
+        fonts.push(font);
+        left -= font.length;
+    }
+    return fonts;
 }

@@ -25,10 +25,19 @@ export function slotFromTheme(
     return (slot === 'latin' ? sources.latin_from_theme : sources.complex_script_from_theme) === true;
 }
 
+/** The family that draws the slot's text in the place of its own (issue
+ *  #329); `undefined` where that one is here. */
+export function standInOf(
+    sources: BridgeFontSources | undefined,
+    slot: FontSlotKey,
+): string | undefined {
+    return slot === 'latin' ? sources?.latin_stand_in : sources?.complex_script_stand_in;
+}
+
 /** The marker beside the family picker for a substituted family:
  *  "(Carlito)", or "(theme → Carlito)" when a theme binding named it. */
 export function substituteMarker(substitute: string, fromTheme: boolean): string {
-    return fromTheme ? t('(theme → {font})', { font: substitute }) : `(${substitute})`;
+    return t(fromTheme ? '(theme → {font})' : '({font})', { font: substitute });
 }
 
 /** The marker's tooltip. */

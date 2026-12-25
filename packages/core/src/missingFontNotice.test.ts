@@ -25,6 +25,21 @@ describe('missingFontNotice (#861)', () => {
                 'the text itself is kept and saved.',
         );
     });
+
+    it('names a font anybody may have, where there is one (#907)', () => {
+        const action = (chars: string) => missingFontNotice(chars)?.action;
+        const choose =
+            'If you have a font file for it, choose it here. The editor keeps it in this browser ' +
+            'for the next time.';
+        expect(action('⇒')).toBe(choose);
+        expect(action('中')).toBe(`${choose} A free font with these letters is “Noto Sans SC”.`);
+        expect(action('かน')).toBe(
+            `${choose} Free fonts with these letters are “Noto Sans JP” and “Noto Sans Thai”.`,
+        );
+        for (const c of 'かㄅ가กລខहবதతമಕગਕසမཀአԱაא') {
+            expect(action(c), c).toMatch(/“Noto S(ans|erif) (?!CJK)/);
+        }
+    });
 });
 
 describe('refusedFontNotice (#1306)', () => {

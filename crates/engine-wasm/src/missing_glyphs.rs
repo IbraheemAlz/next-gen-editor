@@ -122,6 +122,11 @@ impl Engine {
             .collect();
         let any =
             !(text.is_empty() && emoji.is_empty() && styles.is_empty() && families.is_empty());
+        let substituted = if families.is_empty() {
+            Vec::new()
+        } else {
+            self.font_substitutions()
+        };
         any.then_some(Event::MissingGlyphs {
             text,
             emoji,
@@ -132,6 +137,7 @@ impl Engine {
                 .into_iter()
                 .map(|f| self.document_fonts.spelled(f))
                 .collect(),
+            substituted,
         })
     }
 }

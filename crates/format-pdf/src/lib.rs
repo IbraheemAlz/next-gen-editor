@@ -198,7 +198,7 @@ use pdf_writer::types::{
 use pdf_writer::{Content, Date, Filter, Name, Pdf, Rect, Ref, Str, TextStr};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use tagging::{ArtifactKind, FigureMark};
 use text_map::RunSource;
@@ -237,6 +237,8 @@ mod tagging;
 mod text_map;
 #[cfg(test)]
 mod text_map_tests;
+#[cfg(test)]
+mod variable_font_tests;
 #[cfg(test)]
 mod whole_font_tests;
 pub use font_program::can_embed;
@@ -1044,13 +1046,16 @@ pub fn export_pdf_document(
                 build_page_content(page, &res)
             })
             .collect();
-        let mut programs: Vec<FontProgram> = Vec::with_capacity(font_objs.len());
+        let mut programs = Vec::with_capacity(font_objs.len());
         let mut rejected = false;
         for (id, fo) in &font_objs {
             let face = fonts
                 .face(id)
                 .ok_or_else(|| format!("export_pdf: font `{id}` not in the stack"))?;
-            let data = letter_slots::embedded_data(face, slots.get(id));
+            let shown = shown_glyphs(face, fo);
+            let data = letter_slots::embedded_data(face, slots.get(id), shown.as_ref());
+            let data = data.ok_or_else(|| format!("export_pdf: font `{id}` has no file"))?;
+            let described = font_descriptor::descriptor_of(face, &data);
             let Some(data) = fo.moved.borrow().added_to(data) else {
                 *fo.moved.borrow_mut() = moved_glyphs::MovedGlyphs::off();
                 rejected = true;
@@ -1066,7 +1071,7 @@ pub fn export_pdf_document(
                 }
             };
             match program {
-                Some(p) => programs.push(p),
+                Some(p) => programs.push((p, described)),
                 None => {
                     *fo.codes.borrow_mut() = GlyphCodes::whole(face.data());
                     *fo.moved.borrow_mut() = moved_glyphs::MovedGlyphs::off();
@@ -1109,7 +1114,7 @@ pub fn export_pdf_document(
     checks one that is present), so it rides A-1b alone. */
     let cid_sets: Vec<Option<Ref>> = programs
         .iter()
-        .map(|p| (profile == PdfProfile::A1b && p.subset_tag.is_some()).then(&mut alloc))
+        .map(|(p, _)| (profile == PdfProfile::A1b && p.subset_tag.is_some()).then(&mut alloc))
         .collect();
     /* Issue #360 — every object below is allocated only when the document
     has the feature, AFTER every pre-#360 object, so a document without
@@ -3691,6 +3696,19 @@ fn stroke_borders(
     }
 }
 
+/// The glyphs of `face` a page shows, for one whose file is made for them: also
+/// those the descriptor measures. `None` for all, where the font goes whole.
+fn shown_glyphs(face: &LoadedFont, fo: &FontObj) -> Option<BTreeSet<u16>> {
+    let codes = fo.codes.borrow();
+    let GlyphCodes::Subset(shown) = &*codes else {
+        return None;
+    };
+    let measured = ['H', 'x'].into_iter().filter_map(|c| face.glyph_id(c));
+    let moved = fo.moved.borrow();
+    let shown = shown.remapped_gids().chain(moved.parts()).chain(measured);
+    Some(shown.collect())
+}
+
 /// Embed one face as a `Type0` / `CIDFontType2` font with the TrueType bytes in
 /// a FlateDecode-compressed `FontFile2` stream — or (issue #361), for a CFF
 /// face, a `CIDFontType0` with the bare CFF program in a `FontFile3`
@@ -3702,12 +3720,14 @@ fn stroke_borders(
 /// Issue #327 — `program` is the subset (or, on fallback, the whole face):
 /// a subset is named `TAG+id`, its `/W` covers the subset's codes, and —
 /// when `cid_set` is given (PDF/A-1b) — its `/CIDSet` stream is written here.
+/// Issue #392 — every descriptor value (`m`) comes from the face's own tables
+/// (1000-unit glyph space); see `font_descriptor`.
 fn embed_font(
     pdf: &mut Pdf,
     id: &str,
     face: &LoadedFont,
     fo: &FontObj,
-    program: &FontProgram,
+    (program, m): &(FontProgram, font_descriptor::DescriptorMetrics),
     slots: Option<&letter_slots::FaceSlots>,
     cid_set: Option<Ref>,
 ) {
@@ -3718,9 +3738,6 @@ fn embed_font(
     };
     let base = Name(name.as_bytes());
     let data = program.data.as_slice();
-    /* Issue #392 — every descriptor value comes from the face's own
-    tables (1000-unit glyph space); see `font_descriptor`. */
-    let m = font_descriptor::descriptor_metrics(face.face_rustybuzz());
 
     pdf.type0_font(fo.type0)
         .base_font(base)

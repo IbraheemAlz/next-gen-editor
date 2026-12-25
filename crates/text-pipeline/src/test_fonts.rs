@@ -178,6 +178,71 @@ pub fn widened(data: &[u8], permille: u32) -> Vec<u8> {
     out
 }
 
+/// `data`, a font with two axes, the first one of weight, with cubic outlines
+/// that move along it (`CFF2`, issue #1329): each glyph is a box from 100 to 300
+/// and up to 700 units, half as wide again at the far end of the axis.
+///
+/// # Panics
+/// When `data` is no font.
+pub fn cubic(data: &[u8]) -> Vec<u8> {
+    let long = |n: usize| (n as u32).to_be_bytes();
+    let short = |n: i16| n.to_be_bytes();
+    let number = |n: i16| [&[28][..], &short(n)].concat();
+    /* `n more 1 blend`: n, and so much more at the end of the axis. */
+    let blended = |n: i16, more: i16| [number(n), number(more), number(1), vec![16]].concat();
+    let glyph = [
+        [number(100), number(0), vec![21]].concat(),
+        [blended(200, 100), number(700), blended(-200, -100), vec![6]].concat(),
+    ]
+    .concat();
+
+    let maxp = sfnt_table(data, b"maxp").expect("maxp").0;
+    let count = usize::from(u16::from_be_bytes([data[maxp + 4], data[maxp + 5]]));
+    let mut glyphs = [&long(count)[..], &[4]].concat();
+    for i in 0..=count {
+        glyphs.extend(long(1 + i * glyph.len()));
+    }
+    glyphs.extend(glyph.repeat(count));
+
+    let ends: [i16; 6] = [0, 1 << 14, 1 << 14, 0, 0, 0];
+    let regions = [2, 1].into_iter().chain(ends).flat_map(short);
+    let store = [&short(1)[..], &long(12), &short(1), &long(28)].concat();
+    let store = store.into_iter().chain(regions);
+    let store: Vec<u8> = store
+        .chain([0, 0, 1, 0].into_iter().flat_map(short))
+        .collect();
+    let store = [&short(store.len() as i16)[..], &store].concat();
+    /* One dictionary, that of an empty `Private`. */
+    let dictionaries = [&long(1)[..], &[1, 1, 4, 139, 139, 18]].concat();
+
+    let (top, none) = (5 + 19, 4);
+    let at_glyphs = top + none + store.len();
+    let at_dictionaries = at_glyphs + glyphs.len();
+    let place = |at: usize, operator: &[u8]| [&[29][..], &long(at), operator].concat();
+    let table = [
+        vec![2, 0, 5, 0, 19],
+        place(at_glyphs, &[17]),
+        place(at_dictionaries, &[12, 36]),
+        place(top + none, &[24]),
+        long(0).to_vec(),
+        store,
+        glyphs,
+        dictionaries,
+    ]
+    .concat();
+
+    let face = rustybuzz::ttf_parser::Face::parse(data, 0).expect("a font");
+    let gone = [b"glyf", b"loca", b"gvar", b"HVAR", b"MVAR"];
+    let kept = face.raw_face().table_records.into_iter().map(|r| r.tag);
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = kept
+        .filter(|tag| !gone.iter().any(|gone| tag.to_bytes() == **gone))
+        .filter_map(|tag| Some((tag.to_bytes(), face.raw_face().table(tag)?.to_vec())))
+        .chain([(*b"CFF2", table)])
+        .collect();
+    tables.sort_unstable_by_key(|table| table.0);
+    crate::still_file::font_file(tables).expect("a file")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

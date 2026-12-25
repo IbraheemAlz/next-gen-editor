@@ -519,9 +519,10 @@ export interface EditorState {
      * makes (a family it names that the editor does not ship, and the
      * loaded face standing in for it: Calibri -> Carlito, Simplified
      * Arabic -> Noto Naskh Arabic), sorted by slot then family; `[]` when
-     * nothing is substituted. Fed by `DOCUMENT_LOADED` and by every
-     * `FONT_LOADED` (a newly loaded face can start serving a family).
-     * Shared like `zoom`.
+     * nothing is substituted. Fed by `DOCUMENT_LOADED`, by every
+     * `FONT_LOADED` (a newly loaded face can start serving a family) and by a
+     * `MISSING_GLYPHS` that names a family an edit has brought. Shared like
+     * `zoom`.
      */
     fontSubstitutions: Accessor<FontSubstitution[]>;
     /**
@@ -915,6 +916,11 @@ function viewStateFor(engine: EngineHandle): ViewState {
             }
             if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'FONT_LOADED') {
                 setFontSubstitutions(evt.substituted ?? []);
+            } else if (evt.type === 'DOCUMENT_CLOSED') {
+                setFontSubstitutions([]);
+            } else if (evt.type === 'MISSING_GLYPHS' && evt.substituted) {
+                /* Issue #474 - a font that came with an edit. */
+                setFontSubstitutions(evt.substituted);
             }
             if (evt.type === 'SELECTION_CHANGED' && (evt.pictures_not_pasted?.length ?? 0) > 0) {
                 /* Issue #616 - only a paste that left pictures behind

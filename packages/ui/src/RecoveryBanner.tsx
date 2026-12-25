@@ -35,9 +35,11 @@
  * dismissed, another script appears, or another document opens. Issue #1135 -
  * and a font of the start that did not come (`awaited-font`), until it does.
  * Issue #1306 - and the fonts inside the document that are not used
- * (`document-fonts`). Issue #907 - and the ones this computer may have
- * (`replaced-fonts`), with the button that asks the browser for them; text
- * without any font has it too.
+ * (`document-fonts`). Issue #907 - and the ones it names and others stand in
+ * for (`replaced-fonts`). This bar and the one about text without a font take a
+ * font file, in every browser, and ask for the fonts of the computer where the
+ * browser can. What became of that file is said (`font-files`) where it did not
+ * simply help.
  *
  * Issue #190 - and a PDF export or a print that left something out (pictures
  * a PDF cannot carry, characters no font draws): one line per kind
@@ -74,6 +76,7 @@ import {
     saveNotices,
     useEngine,
     useFontRegistry,
+    type AddedFont,
     type ExportNote,
     type PictureLeftOut,
     type RecoveryNotice,
@@ -83,9 +86,12 @@ import {
     type RendererChoice,
     type SaveNote,
 } from '@nge/core';
+import { AddFontFiles } from './AddFontFiles';
+import { focusEditorInput } from './focus';
 import { KeptDocument } from './KeptDocument';
 import { t } from './language';
 import { openFilesFor } from './openFiles';
+import { fontFilesNotice, type StillLacking } from './ownFontWords';
 import './RecoveryBanner.css';
 
 function localTime(ms: number): string {
@@ -179,7 +185,29 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             dismiss: () => setDismissedTitle(notice()?.title),
         };
     };
-    const missingFont = perTitle(() => missingFontNotice(fonts.unavailable()));
+    /* Issue #907 - the text a font file is being read for: its notice stays
+       meanwhile, and the button in it. */
+    const [adding, setAdding] = createSignal<string>();
+    const missingFont = perTitle(() => missingFontNotice(adding() ?? fonts.unavailable()));
+    const [fontFiles, setFontFiles] = createSignal<AddedFont[]>([]);
+    /* What they were chosen for and did not bring. */
+    const [wanted, setWanted] = createSignal<StillLacking>();
+    createEffect(on(state.openWarnings, () => setFontFiles([]), { defer: true }));
+    const addFonts = async (files: File[], kind: RecoveryNotice['kind']): Promise<void> => {
+        const before = fonts.replaced().length;
+        setAdding(fonts.unavailable());
+        setFontFiles([]);
+        const added = await fonts.own.add(files);
+        await fonts.settled();
+        const named = fonts.replaced().length < before ? undefined : 'name';
+        setWanted(kind === 'missing-font' ? 'letters' : named);
+        setFontFiles(added);
+        setAdding(undefined);
+        /* The button that had the focus is gone with its notice. */
+        if (document.activeElement === document.body) focusEditorInput();
+    };
+    const lacking = () =>
+        wanted() === 'letters' && fonts.unavailable() === '' ? undefined : wanted();
     const awaitedFont = perTitle(() => awaitedFontNotice(fonts.awaited()));
     /* Issue #907 - a question put aside is not asked again for the same fonts,
        in the next document either. */
@@ -188,10 +216,10 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     const replacedFonts = createMemo(
         () => {
             const names = fonts.replaced().filter((name) => !putAside().includes(name));
-            return askable() ? replacedFontNotice(names) : undefined;
+            return replacedFontNotice(names, askable());
         },
         undefined,
-        { equals: (a, b) => a?.title === b?.title },
+        { equals: (a, b) => a?.title === b?.title && a?.detail === b?.detail },
     );
     /* Issue #1306 - dismissed per document. */
     const [refusedDismissed, setRefusedDismissed] = createSignal<RefusedFont[]>();
@@ -250,7 +278,9 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             ...pasted,
             ...awaitedFont.shown(),
             ...missingFont.shown(),
-            ...[replacedFonts()].flatMap((notice) => notice ?? []),
+            ...[replacedFonts(), fontFilesNotice(fontFiles(), lacking())].flatMap(
+                (notice) => notice ?? [],
+            ),
             ...refusedFont(),
         ];
     });
@@ -309,18 +339,29 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                 </Show>
                                 <Show
                                     when={
-                                        ['missing-font', 'replaced-fonts'].includes(notice.kind) &&
-                                        askable()
+                                        notice.kind === 'missing-font' ||
+                                        notice.kind === 'replaced-fonts'
                                     }
                                 >
                                     <div class="nge-recovery-banner__choices">
-                                        <button
-                                            class="nge-btn nge-recovery-banner__use-fonts"
-                                            type="button"
-                                            onClick={() => void useComputerFonts()}
-                                        >
-                                            {t("Use this computer's fonts")}
-                                        </button>
+                                        <Show when={askable()}>
+                                            <button
+                                                class="nge-btn nge-recovery-banner__use-fonts"
+                                                type="button"
+                                                onClick={() => void useComputerFonts()}
+                                            >
+                                                {t("Use this computer's fonts")}
+                                            </button>
+                                        </Show>
+                                        <AddFontFiles
+                                            label={
+                                                adding() === undefined
+                                                    ? t('Choose a font file…')
+                                                    : t('Adding…')
+                                            }
+                                            busy={adding() !== undefined}
+                                            onFiles={(files) => void addFonts(files, notice.kind)}
+                                        />
                                     </div>
                                 </Show>
                                 <Show when={notice.kind === 'previous-session'}>
@@ -388,7 +429,8 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setPasteDismissed(() => state.lastPasteNotes());
                         awaitedFont.dismiss();
                         missingFont.dismiss();
-                        if (askable()) setPutAside((names) => [...names, ...fonts.replaced()]);
+                        setFontFiles([]);
+                        setPutAside((names) => [...names, ...fonts.replaced()]);
                         setRefusedDismissed(fonts.documentFonts().refused);
                         setExportDismissed(() => state.lastExportNotes());
                         setElsewhereDismissed(true);

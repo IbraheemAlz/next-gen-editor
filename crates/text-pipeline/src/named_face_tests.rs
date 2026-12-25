@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 const LIBERATION: &[u8] = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf");
 const NASKH: &[u8] = include_bytes!("../../../ts/fonts/NotoNaskhArabic-Regular.ttf");
+/// A variable font (issue #1329).
+const CAIRO: &[u8] = include_bytes!("../../../ts/public/fonts/Cairo-Regular.ttf");
 
 /// A font of the family "House" with these letters alone; U+E000 in it is
 /// drawn like a Z.
@@ -136,8 +138,7 @@ fn a_listed_face_has_the_names_and_the_place_of_the_table() {
     assert!(!regular.is_bold() && !regular.is_italic());
 }
 
-/// LibreOffice puts one variable font into the places of the regular and the
-/// bold face.
+/// It has axes, but nothing that changes along them.
 #[test]
 fn a_variable_font_in_the_bold_place_is_thickened() {
     let mut variable = LIBERATION.to_vec();
@@ -189,12 +190,18 @@ fn two_faces_under_one_id_can_be_told_apart() {
     assert_ne!(of(first), of(second));
 }
 
-/// Everything the editor asks of a font.
+/// Everything the editor asks of a font, and of each style it has.
 fn used(bytes: Vec<u8>) -> bool {
-    use crate::{ShapingDirection, shape_text};
     let Ok(font) = LoadedFont::parse("doc:x".to_string(), bytes) else {
         return false;
     };
+    let styles = font.other_styles();
+    styles.iter().chain([&font]).for_each(asked);
+    true
+}
+
+fn asked(font: &LoadedFont) {
+    use crate::{ShapingDirection, shape_text};
     let _ = (font.rights(), font.line_metrics(), font.em_extents());
     let _ = (font.metrics(16.0), font.has_east_asian_letters());
     let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{644}\u{627}";
@@ -202,14 +209,16 @@ fn used(bytes: Vec<u8>) -> bool {
         ("Office fi 12", ShapingDirection::Ltr),
         (arabic, ShapingDirection::Rtl),
     ] {
-        for glyph in shape_text(&font, text, direction, 16.0).glyphs {
+        let mut shown = std::collections::BTreeSet::new();
+        for glyph in shape_text(font, text, direction, 16.0).glyphs {
             let id = glyph.glyph_id as u16;
             let _ = font.rasterize_glyph(id, 16.0);
             let _ = font.glyph_outline(id, 16.0);
             let _ = font.glyph_extents(id);
+            shown.insert(id);
         }
+        let _ = font.still_file(Some(&shown));
     }
-    true
 }
 
 /// A hostile font must not stop the editor, where a panic is the end of the
@@ -228,7 +237,7 @@ fn a_damaged_font_is_refused_or_drawn_but_never_stops_the_editor() {
         seed ^= seed << 17;
         seed as usize
     };
-    let sources = [LIBERATION, NASKH];
+    let sources = [LIBERATION, NASKH, CAIRO];
     let mut read = 0;
     let mut stopped = Vec::new();
     for round in 0..rounds {

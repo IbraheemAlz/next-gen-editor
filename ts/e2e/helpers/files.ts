@@ -104,3 +104,15 @@ export async function exportAs(page: Page, kind: string): Promise<Buffer> {
     });
     return bytes;
 }
+
+/** File > Export > PDF, and the names of the fonts in the file. */
+export async function pdfFonts(page: Page): Promise<string[]> {
+    const { bytes } = await downloaded(page, async () => {
+        await page.locator('.nge-fm__trigger').click();
+        await page.getByRole('menuitem', { name: 'Export', exact: true }).click();
+        await page.getByRole('menuitem', { name: /^PDF…/ }).click();
+        await page.getByRole('menuitem', { name: /PDF\/A-2u/ }).click();
+    });
+    const names = bytes.toString('latin1').matchAll(/\/BaseFont\s*\/(?:[A-Z]{6}\+)?([^\s/>]+)/g);
+    return [...new Set([...names].map((m) => m[1]!))];
+}

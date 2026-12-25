@@ -17,6 +17,8 @@ export interface MadeFont {
     rights?: number;
     /** How wide its letters are, times those of Liberation Sans. */
     wide?: number;
+    /** Characters it has besides, each drawn as a letter of Liberation Sans. */
+    letters?: Record<string, string>;
 }
 
 /** Several fonts in one file, as a computer keeps them (`.ttc`). */
@@ -39,7 +41,8 @@ export function collectionOf(fonts: readonly Buffer[]): Buffer {
 }
 
 /** Liberation Sans under another name, each letter 1.4 times as wide. */
-export function madeFont({ family, bold = false, rights = 0, wide = 1.4 }: MadeFont): Buffer {
+export function madeFont({ letters, ...font }: MadeFont): Buffer {
+    const { family, bold = false, rights = 0, wide = 1.4 } = font;
     const tables: [string, Buffer][] = [];
     for (let i = 0; i < SANS.readUInt16BE(4); i += 1) {
         const row = 12 + 16 * i;
@@ -57,6 +60,7 @@ export function madeFont({ family, bold = false, rights = 0, wide = 1.4 }: MadeF
     of('OS/2').writeUInt16BE(bold ? 0x20 : 0x40, 62);
     of('head').writeUInt16BE(bold ? 1 : 0, 44);
     tables.find(([name]) => name === 'name')![1] = names(family, bold ? 'Bold' : 'Regular');
+    if (letters) tables.find(([name]) => name === 'cmap')![1] = characters(of('cmap'), letters);
 
     const head = Buffer.from(SANS.subarray(0, 12 + 16 * tables.length));
     let at = head.length;
@@ -68,6 +72,44 @@ export function madeFont({ family, bold = false, rights = 0, wide = 1.4 }: MadeF
         return padded;
     });
     return Buffer.concat([head, ...parts]);
+}
+
+/** The glyph of a character in a `cmap` with a table of the kind 4. */
+function glyphIn(cmap: Buffer, char: string): number {
+    const code = char.codePointAt(0)!;
+    for (let i = 0; i < cmap.readUInt16BE(2); i += 1) {
+        const at = cmap.readUInt32BE(4 + 8 * i + 4);
+        if (cmap.readUInt16BE(at) !== 4) continue;
+        const twice = cmap.readUInt16BE(at + 6);
+        const [ends, starts] = [at + 14, at + 16 + twice];
+        for (let k = 0; k < twice; k += 2) {
+            const start = cmap.readUInt16BE(starts + k);
+            if (code > cmap.readUInt16BE(ends + k) || code < start) continue;
+            const delta = cmap.readUInt16BE(starts + twice + k);
+            const place = starts + 2 * twice + k;
+            const range = cmap.readUInt16BE(place);
+            if (range === 0) return (code + delta) & 0xffff;
+            return (cmap.readUInt16BE(place + range + 2 * (code - start)) + delta) & 0xffff;
+        }
+    }
+    throw new Error(`Liberation Sans has no ${char}`);
+}
+
+/** A `cmap` of the kind 12: ASCII, and `letters`. */
+function characters(cmap: Buffer, letters: Record<string, string>): Buffer {
+    const ascii = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
+    const rows = [...ascii.map((c) => [c, c] as const), ...Object.entries(letters)]
+        .map(([char, like]) => [char.codePointAt(0)!, glyphIn(cmap, like)] as const)
+        .sort(([a], [b]) => a - b);
+    const out = Buffer.alloc(12 + 16 + 12 * rows.length);
+    [0, 1, 3, 10].forEach((value, i) => out.writeUInt16BE(value, 2 * i));
+    out.writeUInt32BE(12, 8);
+    out.writeUInt16BE(12, 12);
+    [out.length - 12, 0, rows.length].forEach((value, i) => out.writeUInt32BE(value, 16 + 4 * i));
+    rows.forEach(([code, glyph], i) => {
+        [code, code, glyph].forEach((value, k) => out.writeUInt32BE(value, 28 + 12 * i + 4 * k));
+    });
+    return out;
 }
 
 function names(family: string, style: string): Buffer {
@@ -116,6 +158,9 @@ export function lineIn(family: string): string {
 
 /** A document of one line in `family`, for File > Open. */
 export const documentIn = (family: string) => picked(storedDocx(documentXml(lineIn(family))));
+
+/** A document of these paragraphs, for File > Open. */
+export const documentOf = (body: string) => picked(storedDocx(documentXml(body)));
 
 /** The same, with the font in it (Word: "Embed fonts in the file"). */
 export function documentWith(font: MadeFont) {

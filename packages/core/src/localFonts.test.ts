@@ -4,7 +4,7 @@
  * what the document still lacks. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFontRegistry } from './createFontRegistry';
-import { oneFont } from './fontCollection';
+import { fontsIn, oneFont } from './fontCollection';
 import { replacedFontNotice } from './missingFontNotice';
 import { spelled } from './namedFaces';
 import type { Command, Event } from './types';
@@ -178,12 +178,25 @@ describe('the fonts of this computer (#907)', () => {
     });
 
     it('are named in one line', () => {
-        expect(replacedFontNotice([])).toBeUndefined();
-        expect(replacedFontNotice(['sakkal-majalla', 'Dubai'])?.title).toBe(
+        expect(replacedFontNotice([], true)).toBeUndefined();
+        const two = replacedFontNotice(['sakkal-majalla', 'Dubai'], false);
+        expect(two?.title).toBe(
             'This document uses “Sakkal Majalla” and “Dubai”, shown with other fonts',
         );
-        expect(replacedFontNotice(['A', 'B', 'C', 'D', 'E'])?.title).toBe(
+        expect(replacedFontNotice(['A', 'B', 'C', 'D', 'E'], true)?.title).toBe(
             'This document uses “A”, “B”, “C”, and 2 more, shown with other fonts',
+        );
+    });
+
+    it('can be had as files, in every browser', () => {
+        const [here, there] = [true, false].map((ask) => replacedFontNotice(['Dubai'], ask)!);
+        expect(here!.detail).toContain('the browser asks you once');
+        expect(there!.detail).toBe('Lines and pages may break elsewhere.');
+        for (const notice of [here!, there!]) {
+            expect(notice.action).toMatch(/^If you have the font file, choose it here\./);
+        }
+        expect(replacedFontNotice(['Dubai', 'Tajawal'], false)!.action).toMatch(
+            /^If you have the font files, choose them here\./,
         );
     });
 });
@@ -229,6 +242,19 @@ describe('oneFont (#907)', () => {
         expect(String.fromCharCode(...oneFont(file, '?')).replace(/\0/g, '')).toContain('First');
         /* A single font stays what it is. */
         expect(oneFont(cut, 'x')).toBe(cut);
+    });
+
+    it('gives every font of a file while there is room, and the first in any case', () => {
+        const file = collection();
+        const all = fontsIn(file, 1_000);
+        expect(all).toEqual([oneFont(file, 'First'), oneFont(file, 'Other')]);
+        const [first] = all as [Uint8Array];
+        expect(fontsIn(file, first.length + 1)).toEqual([first]);
+        expect(fontsIn(file, 0)).toEqual([first]);
+        expect(fontsIn(first, 0), 'a single font').toEqual([first]);
+        for (let length = 4; length < file.length; length += 1) {
+            expect(() => fontsIn(file.subarray(0, length), 1_000)).toThrow(RangeError);
+        }
     });
 
     it('ends with a damaged file', () => {

@@ -193,6 +193,10 @@ mod picture_insert;
 /// Issue #853 — where the pictures of tables and notes stand.
 mod picture_rects;
 mod plain_paste;
+#[cfg(test)]
+mod stand_in_tests;
+#[cfg(test)]
+mod variable_fonts_tests;
 use plain_paste::PutOver;
 /// Issue #831 — what time a command records its changes at.
 mod command_clock;
@@ -15027,7 +15031,11 @@ impl Engine {
             document_tree_bytes: document_tree_bytes as u32,
             glyph_cache_entries: 0,
             undo_stack_depth: self.undo.depth(),
-            fonts_resident: self.fonts.len() as u32,
+            fonts_resident: self
+                .fonts
+                .values()
+                .filter(|face| face.style_of().is_none())
+                .count() as u32,
             last_paint_ms: self.last_paint_ms,
             last_command_ms: self.last_command_ms,
             paragraph_count: doc.paragraph_count(),
@@ -16707,17 +16715,13 @@ impl Engine {
             let scene = render::scene::build_marked_scene(pages, gap, &sheets);
             stats.layout_degraded.extend(drawn_without(&scene, 0));
             let fonts = &self.fonts;
-            vr.render(&scene, |id| {
-                fonts
-                    .get(id)
-                    .map(|f| render::vello_backend::font_data(f.shared_data()))
-            })
-            .map_err(|e| {
-                Box::new(Event::error_kind(
-                    bridge::ErrorKind::Internal,
-                    format!("vello paint: {e}"),
-                ))
-            })?;
+            vr.render(&scene, |id| fonts.get(id).cloned())
+                .map_err(|e| {
+                    Box::new(Event::error_kind(
+                        bridge::ErrorKind::Internal,
+                        format!("vello paint: {e}"),
+                    ))
+                })?;
             self.last_paint_ms = (now_ms() - paint_t0) as f32;
             self.last_paint_dims = LastPaintDims {
                 document_height: stats.document_height,
@@ -20609,11 +20613,12 @@ impl Engine {
                 /* Issue #329 — a named family the engine does not have, served
                 by the substitution table, reports `Substituted`. */
                 let id = family.as_ref().map(|f| self.shell_font_id(f).to_string());
-                let source = match &id {
-                    Some(id) if self.is_substituted(&stack, id, script, bold, italic) => {
-                        bridge::FontSource::Substituted
-                    }
-                    _ => source,
+                let stand_in = id
+                    .as_ref()
+                    .and_then(|id| self.stand_in(&stack, id, script, bold, italic));
+                let source = match &stand_in {
+                    Some(_) => bridge::FontSource::Substituted,
+                    None => source,
                 };
                 let (id, name) = match family.zip(id) {
                     Some((f, id)) => (id, f.display_name().to_string()),
@@ -20633,16 +20638,16 @@ impl Engine {
                     italic,
                     mixed: None,
                 };
-                (name, (source, from_theme), format)
+                (name, (source, from_theme, stand_in), format)
             };
-        let (latin_name, (latin_source, latin_theme), latin) = slot(
+        let (latin_name, (latin_source, latin_theme, latin_stand_in), latin) = slot(
             resolve(engine::FontClass::Latin, None, latin_named),
             text_pipeline::Script::Latin,
             full.font_size,
             full.bold,
             full.italic,
         );
-        let (cs_name, (cs_source, cs_theme), complex_script) = slot(
+        let (cs_name, (cs_source, cs_theme, cs_stand_in), complex_script) = slot(
             resolve(
                 engine::FontClass::ComplexScript,
                 Some(caret.script_hint),
@@ -20661,6 +20666,8 @@ impl Engine {
                 complex_script: cs_source,
                 latin_from_theme: latin_theme,
                 complex_script_from_theme: cs_theme,
+                latin_stand_in,
+                complex_script_stand_in: cs_stand_in,
             },
             formats: bridge::BridgeSlotFormats {
                 latin,
@@ -20674,20 +20681,19 @@ impl Engine {
         }
     }
 
-    /// Issue #329 — whether layout shapes `script` text named `family` (a
-    /// resolution id) with a substitute (`FamilyMatch::Substituted`).
-    /// `stack` caches the font stack like [`Self::default_face_for`].
-    fn is_substituted(
+    /// Issue #329 — the family layout shapes `script` text named `family` (a
+    /// resolution id) with, where that is a substitute
+    /// (`FamilyMatch::Substituted`). `stack` caches the font stack like
+    /// [`Self::default_face_for`].
+    fn stand_in(
         &self,
         stack: &std::cell::OnceCell<FontStack>,
         family: &str,
         script: text_pipeline::Script,
         bold: bool,
         italic: bool,
-    ) -> bool {
-        let Some(cfg) = self.layout_cfg.as_ref() else {
-            return false;
-        };
+    ) -> Option<String> {
+        let cfg = self.layout_cfg.as_ref()?;
         /* Cheap exits first — this runs on every `SelectionChanged`: a
         loaded id, or a family the table has no row for, never
         substitutes, and needs no font stack. */
@@ -20696,12 +20702,15 @@ impl Engine {
                 .is_none()
             || !self.has_faces()
         {
-            return false;
+            return None;
         }
-        stack
-            .get_or_init(|| self.font_stack(&cfg.font_id))
-            .resolve_family(family, script, bold, italic)
-            .is_some_and(|r| matches!(r.matched, text_pipeline::FamilyMatch::Substituted(_)))
+        font_substitution::stand_in(
+            stack.get_or_init(|| self.font_stack(&cfg.font_id)),
+            family,
+            script,
+            (bold, italic),
+        )
+        .map(|s| s.substitute)
     }
 
     /// Issue #423 — the face layout shapes `script` text with when the run

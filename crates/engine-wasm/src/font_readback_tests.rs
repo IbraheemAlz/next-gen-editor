@@ -93,6 +93,7 @@ fn sources(latin: FontSource, complex_script: FontSource) -> BridgeFontSources {
         complex_script,
         latin_from_theme: latin == FontSource::Theme,
         complex_script_from_theme: complex_script == FontSource::Theme,
+        ..Default::default()
     }
 }
 
