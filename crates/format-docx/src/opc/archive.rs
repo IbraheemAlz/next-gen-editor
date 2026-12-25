@@ -900,6 +900,8 @@ fn read_entries_scoped(
         a save writes the live mode back) and mirrored margins (layout). */
         document.settings.track_revisions = settings.track_revisions;
         document.settings.mirror_margins = settings.mirror_margins;
+        /* Issue #1483 — where an underline ends (read-only). */
+        document.settings.ul_trail_space = settings.ul_trail_space;
         /* Issue #603 — a compatibility switch of the line composer. */
         document.settings.do_not_expand_shift_return = settings.do_not_expand_shift_return;
         /* Issue #826 — how neighbouring paragraphs' spacing combines

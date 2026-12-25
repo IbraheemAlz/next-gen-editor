@@ -98,7 +98,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
     it begins and ends (`make_room`, in `shape_stretch`, so the filler, the
     caret and the paint agree), above and below in `line_pitch`.
   - Nothing is drawn at the blank a line was broken at, and a box closes before
-    it (`end_with_ink`); the blanks a paragraph ends with have their line.
+    it (`end_with_ink`); the blanks a paragraph ends with have their line (people
+    draw a line to write on that way). `<w:ulTrailSpace/>` asks for the underline
+    there too (#1483, `LetterFx::blank_lined`).
   - Marks and boxes make a line higher only by what the line spacing does not
     already leave (`LineRoom::spare`). Letters with marks form no ligature.
 - **Pairs are kerned and letters joined where the document asks (#912,

@@ -56,7 +56,7 @@ fn a_setting_the_build_did_not_read_comes_from_the_file() {
         "<w:p/>",
         "",
         "<w:gutterAtTop/>",
-        "<w:doNotExpandShiftReturn/><w:doNotUseHTMLParagraphAutoSpacing/>",
+        "<w:ulTrailSpace/><w:doNotExpandShiftReturn/><w:doNotUseHTMLParagraphAutoSpacing/>",
     );
     for format in [1, 2, 3, 4] {
         let (doc, old) = recovered(&docx, format, |s| *s = DocumentSettings::default());
@@ -65,6 +65,7 @@ fn a_setting_the_build_did_not_read_comes_from_the_file() {
         let numbers = (s.compatibility_mode, s.default_tab_stop);
         assert_eq!(numbers, (Some(15), Some(720)));
         assert!(s.do_not_expand_shift_return && s.no_html_auto_spacing && s.gutter_at_top);
+        assert!(s.ul_trail_space);
     }
 }
 

@@ -275,6 +275,7 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
     let SettingsPart {
         default_tab_stop_twips,
         decimal_symbol,
+        ul_trail_space,
         do_not_expand_shift_return,
         no_html_auto_spacing,
         gutter_at_top,
@@ -304,6 +305,7 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
     let s = settings;
     s.default_tab_stop = s.default_tab_stop.or(*default_tab_stop_twips);
     s.decimal_symbol = s.decimal_symbol.or(*decimal_symbol);
+    s.ul_trail_space |= ul_trail_space;
     s.do_not_expand_shift_return |= do_not_expand_shift_return;
     s.no_html_auto_spacing |= no_html_auto_spacing;
     s.gutter_at_top |= gutter_at_top;

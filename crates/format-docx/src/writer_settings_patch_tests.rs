@@ -390,6 +390,7 @@ fn a_minted_part_carries_every_setting_of_the_tree() {
         do_not_hyphenate_caps: true,
         hyphenation_zone: Some(425),
         consecutive_hyphen_limit: Some(3),
+        ul_trail_space: true,
         do_not_expand_shift_return: true,
         no_html_auto_spacing: true,
         compatibility_mode: Some(11),
@@ -415,7 +416,7 @@ fn a_minted_part_carries_every_setting_of_the_tree() {
          <w:doNotHyphenateCaps/><w:evenAndOddHeaders/>\
          <w:footnotePr><w:pos w:val=\"beneathText\"/><w:numStart w:val=\"4\"/></w:footnotePr>\
          <w:endnotePr><w:numFmt w:val=\"lowerRoman\"/><w:numRestart w:val=\"eachSect\"/>\
-         </w:endnotePr><w:compat><w:doNotExpandShiftReturn/>\
+         </w:endnotePr><w:compat><w:ulTrailSpace/><w:doNotExpandShiftReturn/>\
          <w:doNotUseHTMLParagraphAutoSpacing/><w:compatSetting w:name=\"compatibilityMode\" \
          w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"11\"/></w:compat>\
          </w:settings>"
@@ -426,6 +427,7 @@ fn a_minted_part_carries_every_setting_of_the_tree() {
     assert_eq!(back.hyphenation_zone, Some(425));
     assert_eq!(back.consecutive_hyphen_limit, Some(3));
     assert!(back.do_not_expand_shift_return && back.no_html_auto_spacing);
+    assert!(back.ul_trail_space);
     assert_eq!(back.compatibility_mode, Some(11));
     assert_eq!(back.footnote_props, footnotes);
     assert_eq!(back.endnote_props, endnotes);

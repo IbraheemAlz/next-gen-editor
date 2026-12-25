@@ -5139,7 +5139,10 @@ fn materialize_span(
             unkerned: !style.typography.kerns(size),
             unjoined: !style.typography.joins(),
             typography: style.typography,
-            letters: text_effects::letters(style, sctx.theme, scale),
+            letters: layout::LetterFx {
+                blank_lined: sctx.settings.is_some_and(|s| s.ul_trail_space),
+                ..text_effects::letters(style, sctx.theme, scale)
+            },
             ..Default::default()
         },
     };
@@ -40758,6 +40761,10 @@ mod incremental_layout_tests;
 /// Issue #1319 — what the layout caches hand out behind any command.
 #[cfg(test)]
 mod cache_after_commands_tests;
+
+/// Issue #1483 — the line under the text ends with its last word.
+#[cfg(test)]
+mod underline_end_tests;
 
 #[cfg(test)]
 mod float_cache_tests;

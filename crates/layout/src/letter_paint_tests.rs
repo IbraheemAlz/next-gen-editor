@@ -673,6 +673,32 @@ fn no_line_goes_on_over_the_blank_a_line_was_broken_at() {
     }
 }
 
+/// Issue #1483 — a document can ask for the line under that blank; the one
+/// through the text ends with the words all the same.
+#[test]
+fn only_the_line_under_the_text_goes_on_where_the_document_asks() {
+    let lined = |s: &mut StyleSpan| {
+        s.underline = UnderlineStyle::Single;
+        s.strike = true;
+        s.fx.letters.blank_lined = true;
+    };
+    for text in ["one two three four five", "كتاب المدرسة الجديدة في البيت"]
+    {
+        let lines = lines_of(&[(text, &lined)], 1.0, 70.0);
+        assert!(lines.len() > 1, "{text}");
+        for line in &lines[..lines.len() - 1] {
+            let mut rects = rects(&ink(line, BorderUnits::PDF));
+            rects.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+            let wide: Vec<f64> = rects.iter().map(|(r, _)| r[2] - r[0]).collect();
+            let [through, under] = wide[..] else {
+                panic!("two lines: {rects:?}");
+            };
+            assert!((under - width(line)).abs() < 0.01, "{text}: {under}");
+            assert!(through < under - 1.0, "{text}: {through}, {under}");
+        }
+    }
+}
+
 /// The number of closed shapes of a path.
 fn shapes(item: &PathItem) -> usize {
     let starts = |s: &&crate::PathSeg| matches!(s, crate::PathSeg::MoveTo(_));
