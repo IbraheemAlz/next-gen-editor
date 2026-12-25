@@ -234,9 +234,12 @@ fn enter_footer(e: &mut Engine) {
 #[test]
 fn the_arrows_follow_the_line() {
     let mut wrong = Vec::new();
-    /* Issue #1456 — a result in two pieces, which Shift takes whole. */
-    let in_one_piece = |said: &str| said != "@ {QUOTE x|12 34}";
-    for (said, ..) in LINES.into_iter().filter(|(said, ..)| in_one_piece(said)) {
+    let goes_on = [
+        "[@ ]{QUOTE x|12 34}[ @]",
+        "@ {QUOTE x|12 34} @ 5",
+        "ab {QUOTE x|@ 1} @",
+    ];
+    for said in LINES.map(|(said, ..)| said).into_iter().chain(goes_on) {
         for rtl in [false, true] {
             let p = paragraph(said, rtl);
             let mut e = engine_with(document(&[&p]));
@@ -247,6 +250,40 @@ fn the_arrows_follow_the_line() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Issue #1456 — `34 12 @`: the result of the field stands in two pieces. One
+/// press with Shift takes it, and both are covered.
+#[test]
+fn shift_covers_a_result_in_two_pieces() {
+    let (from, to) = (WORD.len() as u32 + 1, WORD.len() as u32 + 6);
+    for (rtl, direction) in [(false, MoveDirection::Right), (true, MoveDirection::Left)] {
+        let p = paragraph("@ {QUOTE x|12 34}", rtl);
+        let mut e = engine_with(document(&[&p]));
+        let caret = bpos_top(0, from);
+        let range = BridgeLogicalRange {
+            start: caret.clone(),
+            end: caret.clone(),
+        };
+        apply(&mut e, Command::SetSelection { range, caret });
+        let extend = true;
+        let pressed = apply(&mut e, Command::MoveCaret { direction, extend });
+        let Event::SelectionChanged { range, rects, .. } = pressed else {
+            panic!("{pressed:?}");
+        };
+        assert_eq!((range.start.offset, range.end.offset), (from, to));
+        let geom = e.geometry_at_caret(&bpos_top(0, from)).expect("the line");
+        let result = geom[0].runs.iter().filter(|r| r.src_start >= from);
+        let result: Vec<&RunGeom> = result.collect();
+        assert_eq!(result.len(), 3, "two numbers and the space between them");
+        for run in result {
+            let xs = run.slots.iter().map(|s| s.x);
+            let (left, right) = xs.fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(x), r.max(x)));
+            let middle = (left + right) / 2.0;
+            let covers = |r: &BridgeRect| r.x <= middle && middle <= r.x + r.w;
+            assert!(rects.iter().any(covers), "rtl {rtl}: {middle} of {rects:?}");
+        }
+    }
 }
 
 /// What was opened looks the same after a crash and in the saved file, which

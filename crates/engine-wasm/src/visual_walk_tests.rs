@@ -239,6 +239,17 @@ fn go_through(e: &mut Engine, rtl: bool, runs: Runs) -> Walked<()> {
     let shift = |why: String| format!("with Shift, {why}");
     let held = walk(e, on, true).map_err(shift)?;
     to_the_end(e, &held[held.len() - 1]).map_err(shift)?;
+    /* Issue #1456 — its end is drawn where the caret stands there, also behind
+    a field it took whole. */
+    let caret = |p: &Place| there.iter().find(|q| q.at == p.at && q.inside.is_none());
+    let elsewhere =
+        |p: &&Place| caret(p).is_some_and(|q| q.line == p.line && (q.x - p.x).abs() > 0.5);
+    if let Some(p) = held.iter().find(elsewhere) {
+        let caret = caret(p);
+        return Err(shift(format!(
+            "the end is drawn at {p:?}, not at {caret:?}"
+        )));
+    }
     let anchor = e.selection.clone().expect("a selection").anchor;
     /* A floating object at that end stays outside of it (#987). */
     let rests = |p: BridgeLogicalPos| e.with_selection_doc(|d| CaretWalk::of(d).before_floats(p));
