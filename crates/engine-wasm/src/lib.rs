@@ -40774,5 +40774,9 @@ mod cache_after_commands_tests;
 #[cfg(test)]
 mod zoom_band_tests;
 
+/// Letters in every look, in both directions, through all of the engine.
+#[cfg(test)]
+mod varied_looks_tests;
+
 #[cfg(test)]
 mod float_cache_tests;

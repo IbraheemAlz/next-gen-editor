@@ -45,6 +45,12 @@ impl Twins {
         }
     }
 
+    /// Something is done to each of the two.
+    pub(crate) fn each(&mut self, f: impl Fn(&mut Engine)) {
+        f(&mut self.quick);
+        f(&mut self.full);
+    }
+
     /// Both do the same; the full one borrows what the other has shaped (the
     /// caches go by content, so they are the same for both).
     fn in_full<T>(&mut self, f: impl FnOnce(&mut Engine) -> T) -> T {
