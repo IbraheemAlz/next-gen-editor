@@ -298,6 +298,17 @@ fn a_guided_word_longer_than_a_line_is_cut() {
     assert_eq!(over.iter().sum::<usize>(), 1);
     assert_eq!(over[1], 1, "{over:?}");
     assert_eq!(p.lines[1].source_start, 2);
+    /* The rest of the paragraph on another page, from inside the word on: its
+    small text stands on the page the word begins on. */
+    let rest = p.lines[2].source_start as usize..text.len();
+    let alone = page.with(|cfg| layout_paragraph_fragment(cfg, rest.clone()));
+    let beside = page.with(|cfg| layout_fragment_wrapped(cfg, &[], 100, rest));
+    for q in [&alone, &beside.paragraph] {
+        let wide = |lines: &[LineBox]| lines.iter().map(|l| l.width).collect::<Vec<_>>();
+        assert_eq!(wide(&q.lines), wide(&p.lines[2..]));
+        let small = q.lines.iter().map(|l| l.runs.guides().len());
+        assert_eq!(small.sum::<usize>(), 0, "no second small text");
+    }
 }
 
 /// A small text wider than the column makes no word wider than that, and goes
