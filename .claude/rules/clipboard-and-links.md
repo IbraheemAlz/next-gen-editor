@@ -49,7 +49,8 @@ paths:
   paragraphs is written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its
   settings.
 - **What a table's style makes of the text in a cell** (`html_cell_text`) stands on one `<span>` per paragraph;
-  `data-nge-given` lets our paste drop it where the table gets it from its style again.
+  `data-nge-given` lets our paste drop it where the table gets it from its style again. "Not bold"
+  in such a cell stays said while any part of the table's style is bold (`settle`): which part it is in shows at its end.
 - **How a paragraph looks (#1085) is `html_para_look`, both ways.** The CSS says everything it shows; `data-nge-own`
   says which of it is the paragraph's own. A target that knows the style (the next rule) takes only the own values,
   the rest is its style's there. Where the style is

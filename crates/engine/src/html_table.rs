@@ -36,10 +36,11 @@ use crate::text_ground::NO_COLOR;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
     CellTextFlow, CellWidth, DocumentTheme, DocumentTree, GrabBag, ResolvedCellMargins, RowHeight,
-    RowProperties, Table, TableLayout, TableLook, TableProperties, VerticalAlign,
+    RowProperties, SpanStyle, Table, TableLayout, TableLook, TableProperties, VerticalAlign,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The lines a cell paints, by name: its four edges and (issue #988) the two
@@ -918,6 +919,19 @@ pub(crate) fn read_table_attrs(
         state_cell_margins(props, styles);
     }
     known
+}
+
+/// What the style of a table with `props` gives text in `target`, in one cell
+/// or another.
+pub(crate) fn text_given(
+    props: &TableProperties,
+    target: Option<&DocumentTree>,
+) -> Rc<[SpanStyle]> {
+    let name = props.table_style_id.as_deref();
+    let style = target.and_then(|d| fold_table_style(&d.table_styles, name));
+    let parts = style.into_iter().flat_map(|s| s.parts.into_values());
+    let says = |run: &SpanStyle| *run != SpanStyle::default();
+    parts.map(|part| part.run).filter(says).collect()
 }
 
 /// The room the cells of a pasted table have where they say nothing: its own

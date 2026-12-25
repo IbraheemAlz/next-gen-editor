@@ -388,6 +388,64 @@ fn a_table_style_comes_along() {
     assert_eq!(doc.table_styles, into.table_styles);
 }
 
+/// What the text in a cell says against the table's style stays said: where it
+/// was copied, and where the style came along with it.
+#[test]
+fn text_in_a_cell_keeps_what_it_is_not() {
+    let says = |on: bool, color: [u8; 4]| SpanStyle {
+        bold: Some(on),
+        bold_cs: Some(on),
+        italic: Some(on),
+        italic_cs: Some(on),
+        color: Some(color),
+        ..SpanStyle::default()
+    };
+    let head = TableStylePart {
+        run: says(true, [255; 4]),
+        ..TableStylePart::default()
+    };
+    let loud = TableStyle {
+        id: "OfferTable".into(),
+        name: "Offer table".into(),
+        parts: std::iter::once((crate::TableRegion::FirstRow, head)).collect(),
+        ..TableStyle::default()
+    };
+    let quiet = StyleRun {
+        start: 0,
+        end: 5,
+        style: says(false, crate::text_ground::AUTOMATIC),
+    };
+    let total = Paragraph {
+        text: "Total".into(),
+        spans: std::iter::once(quiet).collect(),
+        ..Paragraph::default()
+    };
+    let cell = TableCell {
+        blocks: vec![Block::Paragraph(total.clone())],
+        ..TableCell::default()
+    };
+    let mut table = Table {
+        grid: vec![2000],
+        rows: Vector::from(vec![TableRow {
+            cells: vec![cell],
+            ..TableRow::default()
+        }]),
+        ..Table::default()
+    };
+    table.props.table_style_id = Some(loud.id.clone());
+    let mut from = DocumentTree::new_document();
+    from.table_styles.insert(loud.id.clone(), loud);
+    from.blocks = std::iter::once(Block::Table(table)).collect();
+    for into in [from.clone(), DocumentTree::new_document()] {
+        let (blocks, _) = through(&from, &into);
+        let Block::Table(t) = &blocks[0] else {
+            panic!("a table");
+        };
+        let p = t.rows[0].cells[0].blocks[0].as_paragraph().expect("text");
+        assert_eq!((&p.text, &p.spans), (&total.text, &total.spans));
+    }
+}
+
 /// The list of a style is a list more here, bound to the styles that came
 /// with it; one that stays behind takes nothing.
 #[test]

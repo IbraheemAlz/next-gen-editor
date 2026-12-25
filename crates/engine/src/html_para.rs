@@ -471,13 +471,13 @@ impl Para {
 
     /// The paragraph, its text finished; `None`: there was only white space
     /// between two elements. `block` is what the block element around it
-    /// makes of its text, `styled` as for [`finish_paragraph`], `item` the
-    /// list item it is in, `space` learns whether a space the page does not
-    /// show stood at its end.
+    /// makes of its text, `styled` as for [`finish_paragraph`], `cells` as for
+    /// [`settle`], `item` the list item it is in, `space` learns whether a
+    /// space the page does not show stood at its end.
     pub(crate) fn finish(
         mut self,
         block: &Look,
-        (para, styled): (&ParaLook, bool),
+        (para, styled, cells): (&ParaLook, bool, &[SpanStyle]),
         item: Option<(&mut ListTag, &mut ItemTag)>,
         target: &mut HtmlTarget<'_>,
         space: &mut bool,
@@ -564,12 +564,14 @@ impl Para {
         /* What is off where the paragraph's style has it off says nothing. */
         for run in &mut p.spans {
             let named = run.style.char_style.clone();
-            settle(&mut run.style, || {
+            settle(&mut run.style, cells, || {
                 target.text_base(p.style_id.as_deref(), named.as_deref())
             });
         }
         p.spans.retain(|run| run.style != SpanStyle::default());
-        settle(&mut mark, || target.text_base(p.style_id.as_deref(), None));
+        settle(&mut mark, cells, || {
+            target.text_base(p.style_id.as_deref(), None)
+        });
         if mark != SpanStyle::default() {
             p.mark_style = Some(Box::new(mark));
         }

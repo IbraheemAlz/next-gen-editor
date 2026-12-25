@@ -730,7 +730,7 @@ pub(super) struct StyleParts<'a> {
     pub based_on: Option<&'a str>,
     pub next: Option<&'a str>,
     pub link: Option<&'a str>,
-    /// Issue #1374 — where a style menu lists it.
+    /// Where a style menu lists it.
     pub gallery: engine::StyleGallery,
     pub ppr: String,
     pub ppr_children: Vec<(u16, String)>,

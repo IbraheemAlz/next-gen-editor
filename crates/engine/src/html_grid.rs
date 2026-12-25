@@ -18,8 +18,8 @@ use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
     CellTextFlow, CellWidth, DocumentTree, Paragraph, ResolvedCellMargins, RowHeight,
-    RowProperties, Table, TableCell, TableLayout, TableProperties, TableRow, TextDirection,
-    VMergeRole, VerticalAlign, html_table,
+    RowProperties, SpanStyle, Table, TableCell, TableLayout, TableProperties, TableRow,
+    TextDirection, VMergeRole, VerticalAlign, html_table,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -171,6 +171,8 @@ pub(crate) struct TableBuild {
     inherits: bool,
     /// The room its cells have when they say nothing.
     given: ResolvedCellMargins,
+    /// [`html_table::text_given`].
+    text: Rc<[SpanStyle]>,
     looks: (Rc<Look>, Rc<ParaLook>),
     /// The rows being read are in a `<thead>`.
     pub in_head: bool,
@@ -242,6 +244,7 @@ impl TableBuild {
         let ruled = raw_attr(body, "border")
             .is_some_and(|v| v.is_empty() || css_length_to_twips(v).is_some_and(|tw| tw > 0));
         TableBuild {
+            text: html_table::text_given(&props, target.styles()),
             props,
             inherits,
             given,
@@ -270,6 +273,11 @@ impl TableBuild {
     /// Whether the table gets here what its style gave it where it was copied.
     pub(crate) fn inherits(&self) -> bool {
         self.inherits
+    }
+
+    /// What its style gives text here, in one cell or another.
+    pub(crate) fn text(&self) -> Rc<[SpanStyle]> {
+        Rc::clone(&self.text)
     }
 
     /// What the rows start with.
