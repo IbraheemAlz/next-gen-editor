@@ -109,7 +109,7 @@ fn set(e: &mut Engine, i: usize, at: usize, value: ControlValue) -> Event {
     apply(
         e,
         Command::SetControlValue {
-            at: bpos_top(i as u32, at as u32),
+            at: Some(bpos_top(i as u32, at as u32)),
             value,
         },
     )
@@ -710,11 +710,11 @@ fn the_values_replay_from_the_journal() {
     let snapshot = e.snapshot_bytes().expect("snapshot");
     let tail = vec![
         Command::SetControlValue {
-            at: bpos_top(line::CHECK as u32, 8),
+            at: Some(bpos_top(line::CHECK as u32, 8)),
             value: ControlValue::Check { checked: None },
         },
         Command::SetControlValue {
-            at: bpos_top(line::LIST as u32, 9),
+            at: Some(bpos_top(line::LIST as u32, 9)),
             value: ControlValue::Item { index: 2 },
         },
     ];
@@ -735,6 +735,10 @@ fn the_values_replay_from_the_journal() {
     assert!(matches!(evt, Event::Recovered { .. }), "{evt:?}");
     assert_eq!(saved(&mut back), want);
 }
+
+/// Issue #1490 — the end of a click.
+#[path = "box_tick_tests.rs"]
+mod box_tick;
 
 /// Issues #275 / #448 — the old form fields.
 #[path = "form_field_tests.rs"]
@@ -1488,7 +1492,7 @@ fn a_review_view_names_the_control_where_the_document_has_it() {
     let chosen = apply(
         &mut e,
         Command::SetControlValue {
-            at: hidden.range.start.clone(),
+            at: Some(hidden.range.start.clone()),
             value: ControlValue::Item { index: 1 },
         },
     );

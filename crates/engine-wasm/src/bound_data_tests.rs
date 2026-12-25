@@ -157,7 +157,13 @@ fn source_with(name: &str, changes: &[(&str, &str)]) -> String {
 
 fn set(e: &mut Engine, line: u32, at: u32, value: ControlValue) {
     let at = bpos_top(line, at);
-    let evt = apply(e, Command::SetControlValue { at, value });
+    let evt = apply(
+        e,
+        Command::SetControlValue {
+            at: Some(at),
+            value,
+        },
+    );
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
 }
 

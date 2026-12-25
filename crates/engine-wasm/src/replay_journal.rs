@@ -50,6 +50,10 @@ pub(crate) struct SelectionSession {
     marked_paragraphs: bool,
     /// [`Engine::word_selection`]. `None` in an older journal.
     word_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #1490 — [`Engine::pressed_box`], for the tick that follows as
+    /// sent when the button comes up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pressed_box: Option<content_controls::PressedBox>,
     caret_affinity: CaretAffinity,
     caret_line_hint: LineHint,
     /// Issue #615 — [`Engine::placed_ends`] while they are live: the next
@@ -242,6 +246,7 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|m| m.by_paragraphs),
             word_selection: self.word_selection.clone(),
+            pressed_box: self.pressed_box.clone(),
             caret_affinity: self.caret_affinity,
             caret_line_hint: self.caret_line_hint,
             placed_ends: self.live_placed_ends().map(|p| JournalPlacedEnds {
@@ -446,6 +451,7 @@ impl Engine {
             by_paragraphs: session.marked_paragraphs,
         });
         self.word_selection = session.word_selection;
+        self.pressed_box = session.pressed_box;
         self.caret_affinity = session.caret_affinity;
         self.caret_line_hint = session.caret_line_hint;
         self.revalidate_selection_session();

@@ -110,11 +110,13 @@ paths:
   Undo). The shell calls `EngineClient.keysGo` right before the keys go. A page that goes takes both along
   (`LeftTail.missed`, `SentCommand.held`). From the press on Recover in the bar the keys are for the document that comes
   back: `recoverPreviousSession` announces it (`nextDocumentFor`, as File > Open does) until the shell holds them itself.
-- **A click is more than a place (#1465): one on a check box ticks it, once the page has the answer** (`tickOf`). So
-  `pointer.ts` tells the client which press was a click and no drag (`EngineClient.clicked`), the mark goes with the
-  command through a crash and a reload, and `pagesStand` waits for the answer to each marked one before it posts what
-  came behind it. Whatever else a page does with the answer to a press belongs there, too. Not ticked: a box whose
-  click the engine died in, or did after the page had gone with something typed right behind it.
+- **A click is more than a place (#1465 / #1490): one on a check box ticks it, and nobody waits for the answer to the
+  press.** When the button comes up, `pointer.ts` posts `SET_CONTROL_VALUE` without `at`, right behind the press and in
+  front of whatever is typed next. Only the engine knows what was hit (`Engine::pressed_box`, kept in a snapshot and in
+  the journal's `RESTORE_SELECTION`): `resolve_tick` fills the place in at the top of `apply`, or nothing happens
+  (`Pong`). So a crash and a reload find both in their order. A press that is lost takes its tick along (`without`), and
+  a tick counts neither as a lost change nor as typed elsewhere: most clicks hit no box. Whatever else a page does with
+  what a press hit goes the same way, never behind its answer. Not ticked: a box whose press the engine died in.
 - What turns out to be lost only after the report is told through `onMoreLost`, and so is `typedElsewhere`. Never call the
   `onRecovery` listeners a second time: some of them empty what they show.
 

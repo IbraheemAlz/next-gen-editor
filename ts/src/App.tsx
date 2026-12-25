@@ -499,8 +499,7 @@ export function App() {
                 new Promise<false>((tooLate) => setTimeout(tooLate, FONTS_MS, false)),
             ]);
             if (generation !== canvasGen()) return false;
-            await client.pagesStand(there ? window.devicePixelRatio * SCREEN_DPI_SCALE : undefined);
-            if (generation !== canvasGen()) return false;
+            client.pagesStand(there ? window.devicePixelRatio * SCREEN_DPI_SCALE : undefined);
         }
         client.keysGo();
         setBooting(false);

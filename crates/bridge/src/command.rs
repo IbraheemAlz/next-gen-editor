@@ -1018,8 +1018,16 @@ pub enum Command {
     /// `NoSuchTarget` (no control of that kind there), `InvalidArgument`
     /// (no such item, no such day) or `ControlContentLocked`. Body or
     /// story.
+    ///
+    /// Issue #1490 — without `at` it is what a click does to a check box:
+    /// the one the last `PlaceCaretAtPoint` hit is ticked
+    /// ([`ControlValue::Check`]), and where that hit none nothing happens
+    /// (`Pong`). So it can be sent when the button comes up, right behind the
+    /// press, before anybody knows what was hit.
     SetControlValue {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         value: ControlValue,
     },
     /// Issue #81 — insert a Table of Contents at `at` (a paragraph of the

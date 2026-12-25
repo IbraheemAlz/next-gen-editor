@@ -164,7 +164,7 @@ fn a_date_control_counts_by_the_calendar_it_names() {
         let doc = format_docx::read_docx(&package).expect("read").document;
         let mut e = Engine::new_headless(doc);
         let evt = e.apply_sync(Command::SetControlValue {
-            at: bpos_top(0, 2),
+            at: Some(bpos_top(0, 2)),
             value: bridge::ControlValue::Date {
                 year: 2025,
                 month: 3,

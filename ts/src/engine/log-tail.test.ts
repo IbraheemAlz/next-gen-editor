@@ -50,8 +50,6 @@ function typed(...texts: string[]): LogTail {
 }
 const texts = (rows: { cmd: Command }[]): string =>
     rows.map(({ cmd }) => (cmd.type === 'INSERT_TEXT' ? cmd.text : `<${cmd.type}>`)).join('');
-/** What the pages that stand are given. */
-const given = (tail: LogTail): Command[] => tail.give().map(({ cmd }) => cmd);
 
 describe('the base of an engine that was brought back (#1427)', () => {
     it('is named when that engine dies too, until there is another log', () => {
@@ -350,7 +348,7 @@ describe('the tail the page keeps', () => {
         expect(texts(resumed.commands)).toBe('ab');
         expect(resumed.lost).toBe(0);
         waiting.handedOver(resumed);
-        expect(given(waiting)).toEqual([paste, type('c')]);
+        expect(waiting.give()).toEqual([paste, type('c')]);
     });
 
     it('is the whole document where nothing can be stored', () => {
@@ -404,7 +402,7 @@ describe('what was typed behind a click', () => {
         tail.died(waiting.map((cmd) => ({ cmd })), fatal);
         const over = tail.handOver(log(1, [type('a')]));
         tail.handedOver(over);
-        return { tail, over, first: texts(over.commands), then: given(tail), lost: over.lost };
+        return { tail, over, first: texts(over.commands), then: tail.give(), lost: over.lost };
     };
 
     it('waits for the pages, and is done then in its order', () => {
@@ -416,7 +414,7 @@ describe('what was typed behind a click', () => {
         expect(tail.waits, 'the next engine is not up yet').toBe(false);
         tail.handedOver(over);
         expect(tail.waits).toBe(true);
-        expect(given(tail)).toEqual([click, type('c'), type('d')]);
+        expect(tail.give()).toEqual([click, type('c'), type('d')]);
         expect(tail.waits, 'once').toBe(false);
     });
 
@@ -509,7 +507,7 @@ describe('what was typed behind a click', () => {
         const over = tail.handOver(log(1, [type('a')]));
         expect(texts(over.commands)).toBe('ax');
         tail.handedOver(over);
-        expect(given(tail)).toEqual([click, type('b')]);
+        expect(tail.give()).toEqual([click, type('b')]);
     });
 
     it('is given up where the pages are others', () => {
@@ -527,7 +525,7 @@ describe('what was typed behind a click', () => {
         for (let round = 0; round < 3; round++) {
             page.takeUp(left);
             page.handedOver(page.handOver(log(1, [type('a')])));
-            rounds.push(given(page));
+            rounds.push(page.give());
             left = page.leave(rounds.at(-1)!.map((cmd) => ({ cmd }))) as typeof left;
             expect(missingIn(left)).toBe(round === 1 ? 1 : 0);
         }
@@ -536,7 +534,7 @@ describe('what was typed behind a click', () => {
         /* One that answers the click has done nothing wrong. */
         page.takeUp({ ...left, unrun: [{ cmd: click }, sent('b')], tries: 1 });
         page.handedOver(page.handOver(log(1, [type('a')])));
-        const [first, second] = given(page);
+        const [first, second] = page.give();
         page.answered({ cmd: first! }, 2);
         expect(page.leave([{ cmd: second! }])).toMatchObject({ tries: 0, unrun: [sent('b')] });
     });
@@ -629,66 +627,50 @@ describe('what waited in the page behind a click that is lost', () => {
     });
 });
 
-/* Issue #1465 - somebody waits for the answer to a click, and does what it says before
- * anything that came behind it. */
-describe('a click that is run again', () => {
-    const box: SentCommand = { cmd: { ...click, y: 7 } as unknown as Command, click: true };
-    /** The page whose engine died before it came to `waiting`. */
-    const page = (...waiting: SentCommand[]): LogTail => {
-        const tail = typed('a');
-        tail.died(waiting, undefined);
-        tail.handedOver(tail.handOver(log(1, [type('a')])));
-        return tail;
+/* Issues #1465 / #1490 - the press says where, and a command of its own behind it ticks the
+ * check box there. Most clicks hit none. */
+describe('the end of a click', () => {
+    const tick: SentCommand = { cmd: { type: 'SET_CONTROL_VALUE', value: { type: 'CHECK' } } };
+    /** The page left `unrun`, and the log goes on behind "a" with `ran`. */
+    const next = (unrun: SentCommand[], ...ran: Command[]) => {
+        const tail = new LogTail();
+        tail.takeUp({ newest: 1, rows: [], unrun, lost: 0, tries: 0 });
+        const over = tail.handOver(log(1 + ran.length, [type('a'), ...ran]));
+        tail.handedOver(over);
+        return { over, tail };
     };
 
-    it('is the last that is given until its answer is there', () => {
-        const tail = page(box, { cmd: click }, sent('b'), { ...box }, sent('c'));
-        expect(tail.give()).toEqual([box]);
-        expect(given(tail)).toEqual([click, type('b'), box.cmd]);
-        expect(tail.waits).toBe(true);
-        expect(given(tail)).toEqual([type('c')]);
+    it('waits for the pages as the press does, in front of what was typed', () => {
+        const { over, tail } = next([{ cmd: click }, tick, sent('b')]);
+        expect(over.resumed).toEqual([]);
+        expect(tail.give()).toEqual([click, tick.cmd, type('b')]);
+    });
+
+    it('is run by the replay where the engine had come to the press', () => {
+        const { over, tail } = next([{ cmd: click }, tick, sent('b')], went);
+        expect(texts(over.resumed)).toBe('<SET_CONTROL_VALUE>b');
         expect(tail.waits).toBe(false);
+        /* Nobody says whether there was a box: rather ask once too often. */
+        expect(next([{ cmd: click }, tick], went).over).toMatchObject({ lost: 0, unsaved: true });
+        expect(next([{ cmd: click }, tick], went, tick.cmd).over.unsaved).toBe(true);
     });
 
-    it('is asked again when the page had gone before it heard what was hit', () => {
-        const left = (...unrun: SentCommand[]): LeftTail => ({
-            newest: 1,
-            rows: [],
-            unrun,
-            lost: 0,
-            tries: 0,
-        });
-        /** The engine had come to the first two of `unrun`: their rows are in the log. */
-        const next = (...unrun: SentCommand[]): LogTail => {
-            const tail = new LogTail();
-            tail.takeUp(left(...unrun));
-            tail.handedOver(tail.handOver(log(3, [type('a'), type('b'), went])));
-            return tail;
-        };
-        expect(given(next(sent('b'), box))).toEqual([box.cmd]);
-        expect(given(next(sent('b'), box, { cmd: click }, sent('c')))).toEqual([box.cmd]);
-        /* What the page asks on its own, as the mouse moves, is nothing typed. */
-        const asks: SentCommand = { cmd: { type: 'HIT_TEST', at: { x: 1, y: 1 } } };
-        expect(given(next(sent('b'), box, asks))).toEqual([box.cmd]);
-        expect(next(sent('b'), box, sent('c')).waits, 'typed where one clicked').toBe(false);
-        expect(next(sent('b'), { cmd: click }).waits, 'no click').toBe(false);
-        /* It was followed: nobody types anywhere else. */
-        const others = next(sent('b'), box);
-        expect(others.giveUp()).toBe(0);
-        expect(others.keysGo([type('c')])).toBeUndefined();
+    it('goes with the press it belongs to, and nobody hears of it', () => {
+        const tail = typed('a');
+        tail.died([tick, sent('b')], { cmd: click });
+        expect(tail.handOver(log(1, [type('a')]))).toMatchObject({ resumed: [], later: [], lost: 1 });
+        const unrun = [{ cmd: click }, tick];
+        const left: LeftTail = { newest: 1, rows: [], unrun, lost: 0, tries: 0 };
+        expect(missingIn({ ...left, firstIsFatal: true })).toBe(0);
+        expect(typedAstray('click', [tick.cmd])).toEqual({ missed: 'click', astray: undefined });
     });
 
-    it('is still one for the next page, and what waits behind it is not used up', () => {
-        const left = page(box, sent('b')).leave([]);
-        expect(left.unrun).toEqual([box, sent('b')]);
-        const tail = new LogTail();
-        for (let round = 0; round < 2; round++) {
-            tail.takeUp(left);
-            tail.handedOver(tail.handOver(log(1, [type('a')])));
-            const [first] = tail.give();
-            expect(first).toEqual(box);
-            Object.assign(left, tail.leave([first!]));
-        }
-        expect(left.firstIsFatal, 'two engines hung in it').toBe(true);
+    it('is a change like any other where it says itself which box it ticks', () => {
+        const at = { path: { steps: [] }, offset: 0 };
+        const named: SentCommand = { cmd: { ...tick.cmd, at } as Command };
+        const left: LeftTail = { newest: 1, rows: [], unrun: [named], lost: 0, tries: 0 };
+        expect(next([named]).over).toMatchObject({ lost: 0, unsaved: true });
+        expect(typedAstray('click', [named.cmd]).astray).toBe('click');
+        expect(missingIn({ ...left, firstIsFatal: true })).toBe(1);
     });
 });

@@ -11,7 +11,7 @@
  * overlays. */
 import { bandOf, forMenu, formatPainterFor } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
-import { tickOf } from '../engine/told-selection';
+import { hitsBox } from '../engine/told-selection';
 import type { Command, Event as EngineEvent, Point, SelectionUnit } from '../engine/types';
 import {
     PAGE_GAP_PT,
@@ -164,23 +164,25 @@ export function attachPointer(
             return undefined;
         });
 
-    /* Issue #862 — a click on a check box ticks it (`tickOf`), once it completes:
-       a drag that starts on a box does not. The client is told, too: a crash or a
-       reload may come before the answer (issue #1465). */
-    let press:
-        | { cmd: Command; reply: Promise<EngineEvent | undefined>; x: number; y: number }
-        | undefined;
+    /* Issue #862 — a click on a check box ticks it, once it completes: a drag that
+       starts on a box does not. Issue #1490 — which box the press hit is for the
+       engine to know: the command names none and stands right behind the press, in
+       front of whatever is typed next, however late the engine comes to them.
+       Where the answer is there by now and says that no box was hit (`onBox`),
+       there is nothing to send. */
+    let press: { x: number; y: number; onBox?: boolean } | undefined;
     /* The last press was on a picture: its second click selects no word. */
     let pressedPicture = false;
     const tickPressedBox = (e: MouseEvent): void => {
         const p = press;
         press = undefined;
-        if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_SLOP_PX) return;
-        client.clicked(p.cmd);
-        void p.reply.then((evt) => {
-            const tick = tickOf(evt);
-            return tick && client.dispatch(tick);
-        });
+        if (!p || p.onBox === false) return;
+        if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_SLOP_PX) return;
+        client
+            .dispatch({ type: 'SET_CONTROL_VALUE', value: { type: 'CHECK' } })
+            .catch((err: unknown) => {
+                console.error('tick failed', err);
+            });
     };
 
     /* Issue #64 — drag / shift-click extension, posted SYNCHRONOUSLY
@@ -506,8 +508,11 @@ export function attachPointer(
         return true;
     };
     const pressText = (e: MouseEvent): void => {
-        const cmd = caretAt(e);
-        press = { cmd, reply: placeCaret(cmd), x: e.clientX, y: e.clientY };
+        const mine: typeof press = { x: e.clientX, y: e.clientY };
+        press = mine;
+        void placeCaret(caretAt(e)).then((told) => {
+            mine.onBox = hitsBox(told);
+        });
     };
 
     const onPointerMove = (e: PointerEvent): void => {

@@ -2910,7 +2910,9 @@ classify_variants! {
     UpdateFields => true,          // gen_field_command
     SetFieldCodeView { .. } => false,
     SetFieldInstruction { .. } => false,
-    SetControlValue { .. } => false, // #862 - the blind draw reaches it
+    // #862 / #1490 - the blind draw reaches it, with a place and without one
+    // (the click that ends on the box the last `PlaceCaretAtPoint` hit).
+    SetControlValue { .. } => false,
     InsertToc { .. } => true, // gen_field_command
     SetParagraphBorders { .. } => true, // gen_measure_command (#503 residue)
     SetPageMargins { .. } => true, // gen_measure_command (#503)

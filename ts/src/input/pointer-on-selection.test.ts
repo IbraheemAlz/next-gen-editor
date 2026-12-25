@@ -39,9 +39,11 @@ class Page extends EventTarget {
 const QUESTIONS = ['GET_TABLE_FRAMES', 'HIT_TEST_IN_PAGE'];
 
 let page: Page;
+/** What was posted, without the ticks: whatever a click hits, one is sent. */
 let sent: Command[];
-/** The presses the client was told were clicks. */
-let clicks: Command[];
+/** ... and with them. */
+let posted: Command[];
+const TICK = { type: 'SET_CONTROL_VALUE', value: { type: 'CHECK' } };
 
 const systemIs = (platform: string): void => {
     vi.stubGlobal('navigator', { platform });
@@ -51,14 +53,14 @@ const systemIs = (platform: string): void => {
     vi.stubGlobal('HTMLElement', Page);
     page = new Page();
     sent = [];
-    clicks = [];
+    posted = [];
     control = undefined;
     const client = {
         dispatch: (cmd: Command) => {
-            if (!QUESTIONS.includes(cmd.type)) sent.push(cmd);
+            if (!QUESTIONS.includes(cmd.type)) posted.push(cmd);
+            if (![...QUESTIONS, TICK.type].includes(cmd.type)) sent.push(cmd);
             return Promise.resolve({ type: 'PONG' });
         },
-        clicked: (cmd: Command) => clicks.push(cmd),
         subscribe: () => () => undefined,
     };
     attachPointer(page as never, client as unknown as EngineClient);
@@ -94,18 +96,25 @@ describe('a press on the selected text (issue #1239)', () => {
         expect(sent).toHaveLength(2);
     });
 
-    it('is a click only where it comes up again, and not for the menu (#1465)', () => {
+    /* Which one it hit the engine knows: whoever types on does not wait for it to say. */
+    it('ticks a box right behind the press that hit it (#1490)', () => {
         for (const at of [ON_IT, BESIDE]) {
             press(at);
             release(at);
         }
-        expect(clicks).toEqual(sent);
+        expect(posted).toEqual([sent[0], TICK, sent[1], TICK]);
+    });
+
+    it('ticks none where it comes up elsewhere, for the menu, or once it hit none', async () => {
         press(BESIDE);
         mouse('pointermove', ON_IT, { button: -1 });
         release(ON_IT);
         press(BESIDE, { button: 2, buttons: 2 });
         releaseMenu(BESIDE, { button: 2 });
-        expect(clicks).toHaveLength(2);
+        press(BESIDE);
+        await new Promise((answered) => setTimeout(answered));
+        release(BESIDE);
+        expect(posted).toEqual(sent);
     });
 
     it('takes the text along when it moves', () => {

@@ -1,6 +1,6 @@
-/* Issues #862 / #1464 / #1465 - what follows from a selection the engine tells. */
+/* Issues #862 / #1464 / #1490 - what follows from a selection the engine tells. */
 import { describe, expect, it } from 'vitest';
-import { behindSelection, tickOf } from './told-selection';
+import { behindSelection, hitsBox } from './told-selection';
 import type { Event } from './types';
 
 const at = (block: number, offset: number) => ({ path: { steps: [{ Block: block }] }, offset });
@@ -21,16 +21,12 @@ const control = (more: object) => ({
     },
 });
 
-describe('tickOf', () => {
-    it('ticks the box that was clicked, wherever the cursor is by then', () => {
-        expect(tickOf(told(7, 10, control({})))).toEqual({
-            type: 'SET_CONTROL_VALUE',
-            at: at(0, 7),
-            value: { type: 'CHECK' },
-        });
+describe('hitsBox', () => {
+    it('says that a press hit a check box', () => {
+        expect(hitsBox(told(7, 10, control({})))).toBe(true);
     });
 
-    it('nothing else: not a box an arrow key came to, no list, no text, no answer', () => {
+    it('and nothing else: not a box an arrow key came to, no list, no text, no answer', () => {
         for (const evt of [
             told(7, 10, control({ clicked: false })),
             told(7, 10, control({ kind: { type: 'DATE' } })),
@@ -38,7 +34,7 @@ describe('tickOf', () => {
             { type: 'ERROR', message: '' } as Event,
             undefined,
         ]) {
-            expect(tickOf(evt)).toBeUndefined();
+            expect(hitsBox(evt)).toBe(false);
         }
     });
 });
