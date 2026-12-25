@@ -1085,7 +1085,11 @@ test('row 37 residue (#728): switching the edited story while composing commits 
     await openText(page, 'Alpha beta');
     const line = await caretAt(page, 0, 0);
     const scale = line.x / 72;
-    const headerBand = await client(page, 450 * scale, 54 * scale);
+    /* Asked each time: the bar about Japanese text without a font moves the page. */
+    const pressHeader = async (): Promise<void> => {
+        const band = await client(page, 450 * scale, 54 * scale);
+        await page.mouse.dblclick(band.x, band.y);
+    };
     const bodyPara = page.locator('.a11y-mirror > p').first();
     const bandText = (role: 'banner' | 'contentinfo') =>
         page.evaluate(
@@ -1101,7 +1105,7 @@ test('row 37 residue (#728): switching the edited story while composing commits 
         ['compositionupdate', 'に'],
         ['compositionupdate', '日本'],
     ]);
-    await page.mouse.dblclick(headerBand.x, headerBand.y);
+    await pressHeader();
     await compose(page, [['compositionend', '日本']]);
     let s = await selection(page);
     expect(s.story, 'the header entered').toBe('Header');
@@ -1133,7 +1137,7 @@ test('row 37 residue (#728): switching the edited story while composing commits 
     /* Header -> footer with ONE press, in the browser's order: the press
        in the footer band re-anchors on pointerdown, then the blur's
        compositionend, then the release. */
-    await page.mouse.dblclick(headerBand.x, headerBand.y);
+    await pressHeader();
     await expect.poll(async () => (await selection(page)).story).toBe('Header');
     await compose(page, [
         ['compositionstart', ''],

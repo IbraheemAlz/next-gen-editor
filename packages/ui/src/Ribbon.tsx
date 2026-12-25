@@ -42,6 +42,7 @@
  */
 import {
     batch,
+    createComputed,
     createContext,
     createEffect,
     createMemo,
@@ -221,8 +222,11 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
     });
     /* A picture came to be selected. Where only the tabs are there, its row
      * waits for a press on one. A button of the row that goes had the focus:
-     * the picture it put in has it now. */
-    createEffect(
+     * the picture it put in has it now.
+     * Computed, no effect: a signal set in an effect reaches the effects beside
+     * it at once, and what they look at a turn later. The row was measured
+     * before it was there, and for a frame the page jumped up under it. */
+    createComputed(
         on(shown, (now, before) => {
             const came = now.find((tab) => tab.opens && before?.includes(tab) === false);
             if (!came || now.some((tab) => tab.stays && tab.id === open())) return;
