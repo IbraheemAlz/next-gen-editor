@@ -89,18 +89,20 @@ impl LanguageForms {
     /// Caladea, which stands in for Cambria, sets Turkish with the ş of
     /// Romanian: a comma where the cedilla belongs. Its usual ş is the right one.
     fn lose_the_cedilla(self, face: &Face<'_>) -> bool {
-        let comma = face.glyph_index('ș').map(|glyph| u32::from(glyph.0));
-        let romanian = matches!(LANGUAGES[usize::from(self.0)].0, "ro" | "mo");
-        if romanian || comma.is_none() || face.glyph_index('ş') == face.glyph_index('ș') {
+        let (subtag, _) = LANGUAGES[usize::from(self.0)];
+        let [cedilla, comma] = ['ş', 'ș'].map(|c| face.glyph_index(c));
+        let written = ["az", "crh", "kk", "ku", "tr", "tt"].contains(&subtag);
+        let Some(comma) = comma.filter(|_| written && cedilla != comma) else {
             return false;
-        }
+        };
         let mut letter = UnicodeBuffer::new();
         letter.push_str("ş");
         if let Some(language) = self.language() {
             letter.set_language(language);
         }
         let shaped = rustybuzz::shape(face, &[], letter);
-        shaped.glyph_infos().first().map(|glyph| glyph.glyph_id) == comma
+        let glyph = shaped.glyph_infos().first();
+        glyph.is_some_and(|glyph| glyph.glyph_id == u32::from(comma.0))
     }
 }
 

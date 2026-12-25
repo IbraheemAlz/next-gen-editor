@@ -218,7 +218,7 @@ fn a_font_with_very_many_places_stays_cheap() {
             with_places(u16::MAX, 262, |i| i32::from(i) + 200),
             2 * MAX_WEIGHTS,
         ),
-        (with_places(u16::MAX, 9_999, |i| i32::from(i)), 0),
+        (with_places(u16::MAX, 9_999, i32::from), 0),
     ] {
         let font = LoadedFont::parse("own:1".into(), places).expect("a font");
         let made = font.named_weights();

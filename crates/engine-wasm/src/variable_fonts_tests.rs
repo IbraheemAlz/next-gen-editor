@@ -107,7 +107,10 @@ fn the_shell_knows_the_font_and_not_its_styles() {
 fn the_styles_go_with_the_font_and_a_file_of_a_style_stays() {
     let mut e = in_cairo("Hamburg");
     let four = ["cairo", "cairo:bold", "cairo:bold-italic", "cairo:italic"];
-    assert_eq!(ids(&e, "cairo"), four);
+    let mut styles = ids(&e, "cairo");
+    /* Beside its weights with a name (issue #1479). */
+    styles.retain(|id| !id.contains("00"));
+    assert_eq!(styles, four);
     let resident = |e: &Engine| e.fonts.values().filter(|f| f.style_of().is_none()).count();
     let files = resident(&e);
     /* A bold file, whichever comes first. */

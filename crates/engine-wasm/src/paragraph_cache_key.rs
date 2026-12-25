@@ -61,10 +61,11 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         grab_bag: _,
         font_bindings,
         color_theme,
-        // Whose letters the text is set in (issue #1454): `w:val`, and `w:bidi`
-        // in a complex script, where it also decides the order of numbers;
-        // `w:eastAsia` the theme font of East Asian text. Hyphenation is in
-        // the key as the ranges it may cut.
+        // `w:val` decides hyphenation, which the key mixes in through the
+        // resolved hyphenatable ranges (and the hyphenator identity), and whose
+        // letters the text is set in, where fonts have some (issue #1454);
+        // `w:bidi` this and the order of the numbers in right-to-left text,
+        // `w:eastAsia` the theme font of East Asian text.
         lang,
     } = style;
     font_size.map(f32::to_bits).hash(h);
@@ -87,7 +88,11 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     advanced.hash(h);
     typography.hash(h);
     rtl.hash(h);
-    lang.hash(h);
+    let lang = lang.as_deref();
+    let letters = lang.and_then(|l| l.val.as_deref());
+    letters.and_then(text_pipeline::LanguageForms::of).hash(h);
+    lang.and_then(|l| l.bidi.as_deref()).hash(h);
+    lang.and_then(|l| l.east_asia.as_deref()).hash(h);
     raw_font_family.hash(h);
     font_theme.hash(h);
     font_bindings.hash(h);

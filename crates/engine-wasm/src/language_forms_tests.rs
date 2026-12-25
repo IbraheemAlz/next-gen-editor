@@ -1,8 +1,9 @@
 //! Issue #1454 — text a document marks as Urdu or Turkish is drawn, and exported,
 //! in the letters its font has for the language.
 
-use crate::style_faces_tests::{editor, load, ok, open};
+use crate::style_faces_tests::{editor, load, ok, open, type_text};
 use crate::*;
+use bridge::HeaderFooterArea;
 use format_docx::test_fixtures::docx_with_body;
 
 /// 4, 6 and 7 as Cairo draws them in any language, and in Urdu.
@@ -30,7 +31,8 @@ fn opened(body: &str) -> Engine {
     e
 }
 
-/// The digits 4, 6 and 7 on the first page, in reading order.
+/// The digits 4, 6 and 7 of the first page, in reading order: of its header,
+/// its text and its notes.
 fn digits(e: &Engine) -> Vec<u16> {
     fn collect(blocks: &[layout::LayoutBlock], out: &mut Vec<u16>) {
         for block in blocks {
@@ -49,7 +51,13 @@ fn digits(e: &Engine) -> Vec<u16> {
     }
     let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
     let mut out = Vec::new();
+    if let Some(header) = &pages[0].header {
+        collect(&header.blocks, &mut out);
+    }
     collect(&pages[0].blocks, &mut out);
+    for note in &pages[0].footnotes.entries {
+        collect(&note.blocks, &mut out);
+    }
     out
 }
 
@@ -64,6 +72,45 @@ fn urdu_text_has_the_digits_of_urdu() {
         );
         assert_eq!(digits(&opened(&cell)), expected, "{language} in a cell");
     }
+}
+
+/// A weight with a name (issue #1479) has them as well, and a header and a
+/// footnote are text like any other; the file keeps both.
+#[test]
+fn a_header_and_a_footnote_have_them_too() {
+    let mut e = editor(DocumentTree::from_text("body"));
+    load(&mut e, "cairo", "Cairo-Regular");
+    let write = |e: &mut Engine| {
+        let attrs = TextAttrsPatch {
+            language: Some("ur-PK".into()),
+            font_family: Some("Cairo SemiBold".into()),
+            ..Default::default()
+        };
+        let range = None;
+        ok(e, Command::ApplyFormatting { range, attrs });
+        type_text(e, DIGITS);
+        ok(e, Command::ExitHeaderFooter);
+    };
+    let enter = Command::EnterHeaderFooter {
+        page: 0,
+        area: HeaderFooterArea::Header,
+        slot: None,
+    };
+    ok(&mut e, enter);
+    write(&mut e);
+    assert_eq!(digits(&e), URDU);
+    ok(&mut e, Command::InsertFootnote { at: None });
+    write(&mut e);
+    assert_eq!(digits(&e), [URDU, URDU].concat());
+    let Event::DocumentSaved { bytes, .. } = ok(&mut e, Command::SaveDocx) else {
+        panic!("saved");
+    };
+    open(&mut e, bytes);
+    assert_eq!(digits(&e), [URDU, URDU].concat());
+    let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+    let header = pages[0].header.as_ref().expect("a header");
+    let line = &header.blocks[0].as_paragraph().expect("text").lines[0];
+    assert_eq!(line.runs[0].font, "cairo:600");
 }
 
 /// The language of a run is that of its style, of the document, or its own.
