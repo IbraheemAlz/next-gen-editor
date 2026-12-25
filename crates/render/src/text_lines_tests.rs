@@ -16,7 +16,7 @@ use text_pipeline::{Alignment, FontStack, LoadedFont, ShapingDirection};
 
 /// Device pixels per point: 100, 125, 150 and 200 % on an ordinary screen and
 /// on a fine one, then 90 and 140 % on one between them.
-const SCALES: [f32; 9] = [
+pub(crate) const SCALES: [f32; 9] = [
     4.0 / 3.0,
     5.0 / 3.0,
     2.0,
@@ -49,7 +49,7 @@ fn stack() -> FontStack {
 }
 
 /// The look of the text from `start` to `end`: 12 pt at `scale`.
-fn span(start: usize, end: usize, scale: f32) -> StyleSpan {
+pub(crate) fn span(start: usize, end: usize, scale: f32) -> StyleSpan {
     StyleSpan {
         start: start as u32,
         end: end as u32,
@@ -94,7 +94,7 @@ fn paragraph(spans: &[StyleSpan], scale: f32) -> ParagraphBox {
     })
 }
 
-fn page(blocks: Vec<LayoutBlock>, floats: Vec<FloatBox>, scale: f32) -> PageBox {
+pub(crate) fn page(blocks: Vec<LayoutBlock>, floats: Vec<FloatBox>, scale: f32) -> PageBox {
     PageBox {
         size: Size {
             width: 300.0 * scale,

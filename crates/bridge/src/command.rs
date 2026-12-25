@@ -3602,14 +3602,14 @@ pub struct BridgeStyleProperties {
     pub clear_based_on: Option<bool>,
     pub display_name: Option<String>,
     /// Issue #1348 — `run_props` for the complex-script set alone (font, size,
-    /// bold, italic), so that both sets change in one step.
+    /// bold, italic), so that both sets change in one step. In a box, like the
+    /// two below: every command is as large as the largest one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
-    pub complex_script: Option<BridgeSpanStylePatch>,
+    pub complex_script: Option<Box<BridgeSpanStylePatch>>,
     /// Issue #1348 — the settings of the Paragraph dialog, laid over
     /// `para_props`: a value the style shows already is not written, one the
-    /// style it is based on gives is left to that one. In a box, like the
-    /// lines: every command is as large as the largest one.
+    /// style it is based on gives is left to that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub paragraph: Option<Box<ParagraphPropertiesPatch>>,

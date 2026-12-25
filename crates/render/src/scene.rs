@@ -1005,7 +1005,9 @@ fn paint_line(
                 glyphs.push(RunGlyph {
                     glyph_id: glyph.id,
                     x: (line_x as f64) + (pen as f64) + (glyph.x_offset as f64),
-                    y: units.row(run_baseline - (glyph.y_offset as f64)),
+                    /* From the letters' own row: a sign is as far from its
+                    letter in every line (#900). */
+                    y: units.row(foot - (glyph.y_offset as f64)),
                 });
             }
             pen += glyph.x_advance;

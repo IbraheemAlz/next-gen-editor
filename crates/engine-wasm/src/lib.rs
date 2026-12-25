@@ -24680,7 +24680,7 @@ impl Engine {
         });
         let complex = props.complex_script.map(|r| bridge::BridgeSpanStylePatch {
             font_slot: Some(bridge::FontSlot::ComplexScript),
-            ..r
+            ..*r
         });
         let run_patch = [props.run_props, complex]
             .iter()

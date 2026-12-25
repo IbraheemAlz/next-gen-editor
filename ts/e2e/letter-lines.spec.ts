@@ -370,10 +370,12 @@ test('a copy takes them along and a paste brings them back', async ({ page, cont
     for (const said of ['dot-dash', '#38761d', 'double', 'text-emphasis']) {
         expect(html).toContain(said);
     }
-    const once = await xmlOf(page);
+    /* What the letters have; the paragraph's mark has it too. */
+    const ofRuns = async () => (await xmlOf(page)).replace(/<w:pPr>.*?<\/w:pPr>/gs, '');
+    const once = await ofRuns();
     await keys(page, 'Control+End', 'Control+v');
     await expect.poll(async () => (await spoken(page))[0]).toContain(text + text);
-    const twice = await xmlOf(page);
+    const twice = await ofRuns();
     for (const said of [
         '<w:u w:val="dotDash" w:color="38761D"/>',
         '<w:dstrike/>',

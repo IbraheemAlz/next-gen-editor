@@ -86,17 +86,17 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
         /* Issue #1375 — the lines around the paragraph; issue #1208 — the box
         around its text. */
         Command::ModifyStyle { properties: p, .. } => {
-            let of = |field: &str, set: &Option<bridge::BridgeSpanStylePatch>| {
-                stroke(field, &set.as_ref()?.effects.as_ref()?.border)
+            let of = |field: &str, set: Option<&bridge::BridgeSpanStylePatch>| {
+                stroke(field, &set?.effects.as_ref()?.border)
             };
             let lines = p.borders.as_ref();
             lines
                 .and_then(|b| borders("properties.borders.lines", &b.lines))
-                .or_else(|| of("properties.run_props.effects.border", &p.run_props))
+                .or_else(|| of("properties.run_props.effects.border", p.run_props.as_ref()))
                 .or_else(|| {
                     of(
                         "properties.complex_script.effects.border",
-                        &p.complex_script,
+                        p.complex_script.as_deref(),
                     )
                 })
         }

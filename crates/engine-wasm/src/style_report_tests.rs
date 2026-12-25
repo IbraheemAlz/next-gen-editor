@@ -178,7 +178,8 @@ fn what_a_style_says_already_changes_nothing() {
         let properties = BridgeStyleProperties {
             run_props: own.then(|| slot(&said.slot_formats.latin, bridge::FontSlot::Latin)),
             complex_script: own
-                .then(|| slot(&said.slot_formats.complex_script, bridge::FontSlot::Both)),
+                .then(|| slot(&said.slot_formats.complex_script, bridge::FontSlot::Both))
+                .map(Box::new),
             paragraph: Some(Box::new(ParagraphPropertiesPatch {
                 set: said.paragraph.expect("a paragraph style"),
                 from_style: Vec::new(),
@@ -204,11 +205,11 @@ fn both_sets_and_the_paragraph_change_in_one_step() {
             font_slot: Some(bridge::FontSlot::Latin),
             ..Default::default()
         }),
-        complex_script: Some(BridgeSpanStylePatch {
+        complex_script: Some(Box::new(BridgeSpanStylePatch {
             font_size: Some(24.0),
             bold: Some(true),
             ..Default::default()
-        }),
+        })),
         paragraph: Some(Box::new(ParagraphPropertiesPatch {
             set: ParagraphValues {
                 align: Some(BridgeAlignment::Right),
@@ -531,7 +532,7 @@ fn languages_are_told_and_changed() {
     };
     let properties = BridgeStyleProperties {
         run_props: named("en-GB"),
-        complex_script: named("ar-EG"),
+        complex_script: named("ar-EG").map(Box::new),
         ..Default::default()
     };
     change(&mut e, "Own", properties);

@@ -1126,7 +1126,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   in by what was rounded.
 - **What belongs to a text stands on whole pixels too (#1213).** The canvas cuts
   the place of a letter to a pixel row, so everything counts from that row,
-  `BorderUnits::row`: `layout::letter_paint` (above), `render/src/text_lines.rs`
+  `BorderUnits::row`: a vowel sign over the letter (`mark_row_tests.rs`, #900),
+  `layout::letter_paint` (above), `render/src/text_lines.rs`
   (leaders, the lines of a formula), the highlight, the rules of formulas,
   check boxes, the lines between columns and above notes. `span` / `line` /
   `thick` round (two that touch still do), nothing is a literal pixel. Turned
