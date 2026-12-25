@@ -38858,13 +38858,13 @@ mod lazy_nav;
 /// Epic #555 row 40 — Up and Down through the columns of a page.
 mod line_columns;
 
+/// ... and the page of the caret, which the status bar names.
+#[cfg(test)]
+mod caret_page_tests;
 /// Issue #850 — `Command::GoToPage` (the status bar's "Go to page").
 mod go_to_page;
 #[cfg(test)]
 mod go_to_page_tests;
-/// ... and the page of the caret, which the status bar names.
-#[cfg(test)]
-mod caret_page_tests;
 
 /// Issue #329 — the font substitutions the open document's layout makes.
 mod font_substitution;

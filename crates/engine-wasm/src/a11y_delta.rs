@@ -41,7 +41,9 @@ fn marker_of(node: &A11yNode) -> Option<&str> {
 /// of it than of a name).
 pub(crate) fn a11y_link(link: &engine::ParagraphLink) -> bridge::A11yLink {
     let tip = link.tooltip.as_deref().map(str::trim);
-    let tip = tip.filter(|t| !t.is_empty()).map(crate::a11y_review::told_name);
+    let tip = tip
+        .filter(|t| !t.is_empty())
+        .map(crate::a11y_review::told_name);
     match link.address.strip_prefix('#') {
         Some(name) => bridge::A11yLink::Place {
             name: name.into(),

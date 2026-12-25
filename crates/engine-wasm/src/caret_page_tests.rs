@@ -87,10 +87,7 @@ fn typing_onto_the_next_page_and_undoing_it_go_there_and_back() {
 fn an_open_header_counts_as_its_page() {
     let mut e = test_engine_with_doc(lines(400));
     assert_eq!(page(&mut e, Command::GoToPage { page: 2 }), 2);
-    for (area, on) in [
-        (HeaderFooterArea::Header, 5),
-        (HeaderFooterArea::Footer, 3),
-    ] {
+    for (area, on) in [(HeaderFooterArea::Header, 5), (HeaderFooterArea::Footer, 3)] {
         let open = Command::EnterHeaderFooter {
             page: on - 1,
             area,
