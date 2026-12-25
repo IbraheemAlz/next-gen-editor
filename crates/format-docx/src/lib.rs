@@ -67,6 +67,7 @@ mod reader_block_placement_tests;
 mod reader_hardening_tests;
 #[cfg(test)]
 mod reader_well_formed_tests;
+mod restored_looks;
 mod restored_settings;
 pub mod schema;
 #[cfg(test)]
