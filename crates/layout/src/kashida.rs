@@ -556,10 +556,14 @@ impl<'p> StrokedText<'p> {
         let (from, to) = (stroked.line.start as u32, stroked.line.end as u32);
         let moved = |at: u32| stroked.moved(at.clamp(from, to) as usize) as u32;
         let spans = cfg.spans.iter().filter(|s| s.start < to && from < s.end);
-        let spans = spans.map(|s| StyleSpan {
-            start: moved(s.start),
-            end: moved(s.end),
-            ..s.clone()
+        let spans = spans.map(|s| {
+            let mut span = s.clone();
+            (span.start, span.end) = (moved(s.start), moved(s.end));
+            /* The letters that have the room of a small text move too. */
+            if let Some(room) = &mut span.fx.guide {
+                (room.first, room.last) = (moved(room.first), moved(room.last));
+            }
+            span
         });
         let objects = cfg
             .inline_objects

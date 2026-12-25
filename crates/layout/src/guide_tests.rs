@@ -487,6 +487,38 @@ fn a_stretched_word_has_its_small_text_in_the_middle() {
     close(middle, (left + right) / 2.0, "in the middle");
 }
 
+/// The strokes that draw a line out move the word in it; the room it has for
+/// its small text goes along.
+#[test]
+fn a_word_keeps_its_room_in_a_line_drawn_out() {
+    let text = "كتاب جميل عن مكتبة قديمة في مدينة بعيدة عن البحر";
+    let word = "عن";
+    let guides = [guide(text, word, "about it", GuideAlign::Center)];
+    let start = text.find(word).expect("it") as u32;
+    let mut drawn_out = 0;
+    for width in (140..300).step_by(10) {
+        let page = Page {
+            width: width as f32,
+            dir: RTL,
+            alignment: Alignment::HighKashida,
+            ..page(text, &guides)
+        };
+        let p = page.with(layout_paragraph);
+        let (line, small) = only(&p);
+        let (left, right) = extent(line, start..start + word.len() as u32);
+        let (wide, room) = (small.line.width, right - left);
+        /* The word can have a stroke too. */
+        assert!(room > wide - 0.05, "{width}: {room} for {wide}");
+        let middle = small.line.origin.x + wide / 2.0;
+        close(middle, (left + right) / 2.0, "in the middle");
+        let glyphs = line.runs.iter().map(|run| run.glyphs.len());
+        let ends = line.runs.iter().map(|run| run.source_range.end);
+        let shown = line.source_start as usize..ends.max().unwrap_or(0) as usize;
+        drawn_out += usize::from(glyphs.sum::<usize>() > text[shown].chars().count());
+    }
+    assert!(drawn_out > 5, "{drawn_out}");
+}
+
 /// Ranges that are no words of the text are left alone.
 #[test]
 fn a_guide_that_points_nowhere_is_none() {
