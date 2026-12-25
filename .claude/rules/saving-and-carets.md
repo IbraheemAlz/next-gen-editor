@@ -74,10 +74,11 @@ paths:
   caret commits the composition BEFORE it (`Engine::behind_composition`).
 - **Every way a composition can end is said to the engine (issue #673).** Chrome on Linux ends one behind Ctrl+Z
   without an event; `ts/src/input/composing.ts` sees it by the next event that is not part of one. Undo and Redo end it
-  in the engine: it goes with the typing it belongs to, and on its own it is all that Undo takes back. After a crash the
-  engine knows of none, so an `UPDATE_COMPOSITION` without a beginning begins one (`Engine::apply`), and the shell says
-  the text again before the end. Judged by comparison: whoever has a key for every letter gets the same document, caret
-  and steps (`composed_typing_tests.rs`). e2e: `undo-composed-letters.spec.ts`.
+  in the engine: it goes with the typing it belongs to, and on its own it is all that Undo takes back (in the log that is
+  the end of a composition and no step, `CommitCarets::given_up`). After a crash the engine knows of none, so an
+  `UPDATE_COMPOSITION` without a beginning begins one (`Engine::apply`), and the shell says the text again before the
+  end. Judged by comparison: whoever has a key for every letter gets the same document, caret and steps
+  (`composed_typing_tests.rs`). e2e: `undo-composed-letters.spec.ts`.
 - **A range command reaches every paragraph of the range (issue #509).** Character
   and paragraph formatting over a logical range resolve the range ONCE, through
   `DocumentTree::range_targets` (document order, any depth: cells row by row,

@@ -3,7 +3,6 @@ import { picture, withPictures } from './helpers/arabic';
 import { goBehind } from './helpers/book-page';
 import {
     book,
-    choose,
     clickPage,
     grid,
     heading,
@@ -158,11 +157,23 @@ const word = (w: string) => (page: Page) => on(page, w);
 const hit = (...names: string[]) => (page: Page) => keys(page, ...names);
 const write = (text: string) => (page: Page) => type(page, text);
 const tool = (tab: RibbonTab, name: string | RegExp) => (page: Page) => press(page, tab, name);
-const pick = (tab: RibbonTab, name: string | RegExp, item: string | RegExp) => (page: Page) =>
-    choose(page, tab, name, item);
+const pick = (tab: RibbonTab, name: string, item: RegExp) => async (page: Page): Promise<void> => {
+    await press(page, tab, name);
+    await page
+        .getByRole('menu')
+        .last()
+        .locator('[role^="menuitem"]')
+        .filter({ hasText: item })
+        .first()
+        .click();
+    await settle(page);
+};
 const header = async (page: Page): Promise<void> => {
     await keys(page, 'Control+Home');
+    /* The top of the page may be out of view, and the ruler over it. */
+    await page.locator('.editor-page').first().evaluate((el) => el.scrollIntoView());
     await clickPage(page, 0, 300, 60, { double: true });
+    await expect(page.getByRole('tab', { name: 'Header & Footer', exact: true })).toBeVisible();
     await keys(page, 'End');
 };
 
@@ -378,21 +389,25 @@ test('sixty things, all the way back and all the way on', async ({ page }) => {
     const from: unknown[] = [];
     const to: unknown[] = [];
     const steps: number[] = [];
+    let depth = 0;
     for (const [i, act] of acts.entries()) {
         await keys(page, 'Escape');
         await act.aim(page);
         await settle(page);
         const before = await toldSelection<Selection>(page);
         if (i === 0) stops.push(await stop(page));
+        else if (before.undo_depth !== depth) wrong.push(`${i} ${act.what}: the way there is a step`);
         from.push(place(before));
+        let after = before;
         try {
             await act.act(page);
+            await settle(page);
+            after = await toldSelection<Selection>(page);
         } catch (e) {
             wrong.push(`${i} ${act.what}: ${String(e).slice(0, 300)}`);
             await keys(page, 'Escape');
         }
-        await settle(page);
-        const after = await toldSelection<Selection>(page);
+        depth = after.undo_depth;
         to.push(place(after));
         steps.push(after.undo_depth - before.undo_depth);
         stops.push(await stop(page));

@@ -282,7 +282,7 @@ fn a_step_of_the_outer_box_leaves_the_inner_one() {
     let doc = e
         .undo
         .current()
-        .with_text_box_story_edit(&[outer.clone()], nest);
+        .with_text_box_story_edit(std::slice::from_ref(&outer), nest);
     e.undo = UndoStack::new(doc.expect("the outer box"), 100);
     let story = |e: &Engine, inner: Option<u32>| {
         let inner = inner.map(|at| (EngineBlockPath::top(0), at));
