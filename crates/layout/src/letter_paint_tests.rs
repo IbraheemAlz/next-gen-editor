@@ -131,11 +131,12 @@ fn rects(ink: &[LetterInk]) -> Vec<([f64; 4], [u8; 4])> {
 }
 
 fn paths(ink: &[LetterInk]) -> Vec<&PathItem> {
-    let path = |i| match i {
-        LetterInk::Path(p) => Some(p),
-        _ => None,
-    };
-    ink.iter().filter_map(path).collect()
+    ink.iter()
+        .filter_map(|i| match i {
+            LetterInk::Path(p) => Some(p),
+            _ => None,
+        })
+        .collect()
 }
 
 /// From the first run's left edge to the last one's right edge.

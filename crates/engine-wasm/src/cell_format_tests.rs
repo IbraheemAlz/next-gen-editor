@@ -884,9 +884,9 @@ fn paragraph_formatting_reaches_cell_paragraphs_singly_and_over_a_rectangle() {
         Command::SetParagraphBorders {
             range: Some(range(at.clone(), at.clone())),
             borders: BridgeCellBorders {
-                top: Some(edge.clone()),
-                left: Some(edge.clone()),
-                bottom: Some(edge.clone()),
+                top: Some(edge),
+                left: Some(edge),
+                bottom: Some(edge),
                 right: Some(edge),
                 ..Default::default()
             },

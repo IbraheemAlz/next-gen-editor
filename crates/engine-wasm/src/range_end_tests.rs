@@ -117,7 +117,7 @@ fn tools(range: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
             Command::SetParagraphBorders {
                 range: Some(range.clone()),
                 borders: bridge::BridgeCellBorders {
-                    top: Some(side.clone()),
+                    top: Some(side),
                     bottom: Some(side),
                     ..Default::default()
                 },

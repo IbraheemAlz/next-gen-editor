@@ -88,7 +88,7 @@ pub(crate) fn borders_to_engine(
         right: asked(named.right, &b.right),
         between: asked(named.between, &b.between),
     };
-    let inside_h = b.between.clone().map(stroke_to_engine);
+    let inside_h = b.between.map(stroke_to_engine);
     let across = lines_to_engine(b.clone());
     let borders = CellBorders {
         top: b.top.map(stroke_to_engine),

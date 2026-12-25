@@ -440,7 +440,7 @@ fn borders_are_told_and_changed() {
     let bottom = line(BridgeBorderStyle::Single, 8, None, 1, true);
     let lines = BridgeCellBorders {
         top: Some(top),
-        bottom: Some(bottom.clone()),
+        bottom: Some(bottom),
         ..Default::default()
     };
     assert_eq!(report(&mut e, "Own").borders, Some(lines.clone()));
