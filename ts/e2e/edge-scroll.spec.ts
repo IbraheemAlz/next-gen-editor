@@ -230,8 +230,9 @@ test('selected text is taken from the first page to the third', async ({ page })
     await page.mouse.up();
     /* It stands where its line stood, selected, and the view stays. */
     const moved = page.locator('.selection-rect').first();
+    /* No box: the word's old place was still marked, and goes just now. */
     await expect
-        .poll(async () => Math.abs((await moved.boundingBox())!.y - there.y))
+        .poll(async () => Math.abs(((await moved.boundingBox())?.y ?? Infinity) - there.y))
         .toBeLessThan(6);
     expect(await selectedText(page)).toBe('alpha ');
     expect(await scrolled(page)).toBe(at);

@@ -90,7 +90,9 @@ test('selected text goes to where the button comes up, in one step', async ({ pa
     /* The line stands where the text would go in, the selection stays. */
     await page.mouse.move(seven.x, seven.y, { steps: 6 });
     await expect(line(page)).toBeVisible();
-    await expect.poll(async () => Math.abs((await line(page).boundingBox())!.x - seven.x)).toBeLessThan(3);
+    await expect
+        .poll(async () => Math.abs(((await line(page).boundingBox())?.x ?? Infinity) - seven.x))
+        .toBeLessThan(3);
     expect(await selectedText(page)).toBe('two ');
     await expect(page.locator('.selection-rect').first()).toBeVisible();
     /* Over the selection itself there is nowhere to go. */
