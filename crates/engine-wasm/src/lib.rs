@@ -12237,9 +12237,10 @@ impl Engine {
         /* Issue #260 — a handler builds its `SelectionChanged` reply
         before the bump above lands, so stamp the revision the command
         actually left the document at. Issue #387 — and whether the
-        shell should scroll the caret it reports into view. */
+        shell should scroll the caret it reports into view: for a pointer
+        only when the handler said so (a mark that was followed, #133). */
         if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
-            *reveal_caret = reveals_caret;
+            *reveal_caret |= reveals_caret;
         }
         self.stamp_revisions(&mut evt);
         evt
