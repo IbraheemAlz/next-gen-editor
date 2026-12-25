@@ -831,6 +831,10 @@ export const ARABIC: Words = {
     'Styles, lists or settings are missing: the document may look different':
         'أنماط أو قوائم أو إعدادات مفقودة: قد يختلف شكل المستند',
     'Other parts of the file are missing or damaged': 'أجزاء أخرى من الملف مفقودة أو تالفة',
+    'Only a part of this is shown, there is too much in it; the file keeps all of it':
+        'يظهر جزء منه فقط لكثرة ما فيه، ويحتفظ به الملف كاملًا',
+    'Some drawings or charts have more in them than can be shown. They end early here; the file keeps all of them.':
+        'في بعض الرسوم أو المخططات أكثر مما يمكن عرضه، فلا يظهر هنا إلا جزء منها، ويحتفظ بها الملف كاملة.',
     'This document was imported from the Word 97-2003 (.doc) format. Content that is not supported yet is listed below; saving writes a .docx file.':
         'استُورد هذا المستند من تنسيق Word 97-2003 (.doc). المحتوى غير المدعوم بعد مدرج أدناه؛ وعند الحفظ يُكتب ملف .docx.',
     '{n} pictures were not loaded; the text is complete.': {
@@ -2860,6 +2864,9 @@ export const ARABIC: Words = {
 /** What the engine says to screen readers, with `{places}` for what it puts
  *  in. */
 export const ENGINE_ARABIC: Words = {
+    /* What the page shows only a part of (#1408). */
+    'a drawing': 'رسم',
+    'a chart': 'مخطط',
     /* What the engine announces (crates/engine-wasm/src, `announce`) */
     'Row inserted': 'تم إدراج صف',
     'Column inserted': 'تم إدراج عمود',

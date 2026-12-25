@@ -2015,7 +2015,8 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 - `parts::chart` reads `word/charts/*.xml` into `engine::chart::ChartSpec`, held
   to `MAX_CHARTS` / `MAX_CHART_SERIES` / `MAX_CHART_POINTS` /
   `MAX_CHART_TEXT_CHARS` whatever the part claims (`c:ptCount` is never an
-  allocation); a damaged part is a chart without data, never a refused
+  allocation), and whoever opened the file is told (`ChartSpec::cut_short`,
+  `pictures.md`); a damaged part is a chart without data, never a refused
   document. The object keeps its `source_xml`, the part passes through with the
   package: a save is byte-identical, an edit elsewhere a pure insertion.
   A resized or dragged chart is patched like a shape (`drawing_patch`: its

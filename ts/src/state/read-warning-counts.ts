@@ -32,6 +32,7 @@ const KIND_RANK: Record<ReadWarningKind, number> = {
     DamagedPicture: 17,
     DamagedLook: 18,
     DamagedPart: 19,
+    CutShort: 20,
 };
 
 /** Issue #406 — `bridge::read_warning_counts`: fold an open's coalesced

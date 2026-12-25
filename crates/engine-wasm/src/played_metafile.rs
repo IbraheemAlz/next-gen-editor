@@ -286,4 +286,4 @@ pub(crate) fn one_line(
 
 #[cfg(test)]
 #[path = "played_metafile_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -4,8 +4,8 @@
 
 use super::dib::{Dib, Look};
 use super::{
-    Across, Down, MAX_BITMAPS, MAX_LETTERS, MAX_MARKS, MAX_PIXELS, MAX_SAVED, MAX_SEGMENTS,
-    MAX_WORDS, Mark, Metafile, Placed, What, Words,
+    Across, Down, MAX_BITMAP_PIXELS, MAX_BITMAPS, MAX_LETTERS, MAX_MARKS, MAX_PIXELS, MAX_SAVED,
+    MAX_SEGMENTS, MAX_WORDS, Mark, Metafile, Placed, What, Words,
 };
 use crate::boxes::{Point, Size};
 use crate::vector::{
@@ -267,6 +267,8 @@ pub(super) struct Canvas {
     words: usize,
     letters: usize,
     pixels: u64,
+    /// [`Metafile::cut_short`].
+    pub cut_short: bool,
 }
 
 impl Canvas {
@@ -285,6 +287,7 @@ impl Canvas {
             words: 0,
             letters: 0,
             pixels: 0,
+            cut_short: false,
         }
     }
 
@@ -293,6 +296,7 @@ impl Canvas {
             size: self.size,
             marks: self.marks,
             key: 0,
+            cut_short: self.cut_short,
             bitmaps: self.bitmaps,
         }
     }
@@ -424,10 +428,23 @@ impl Canvas {
             .state
             .clip
             .is_some_and(|[x0, y0, x1, y1]| !(x0 < x1 && y0 < y1));
-        if !hidden && self.state.paints && self.marks.len() < MAX_MARKS {
-            let clip = self.state.clip;
-            self.marks.push(Mark { clip, what });
+        if hidden || !self.state.paints {
+            return;
         }
+        if self.marks.len() == MAX_MARKS {
+            self.cut_short = true;
+            return;
+        }
+        let clip = self.state.clip;
+        self.marks.push(Mark { clip, what });
+    }
+
+    /// Count the segments of `path`; whether there is room for them.
+    fn has_room(&mut self, path: &VectorPath) -> bool {
+        self.segments = self.segments.saturating_add(path.segs().len());
+        let fits = self.segments <= MAX_SEGMENTS;
+        self.cut_short |= !fits;
+        fits
     }
 
     fn stroke(&self) -> Option<VectorStroke> {
@@ -445,7 +462,7 @@ impl Canvas {
     }
 
     fn paint(&mut self, path: VectorPath, fill: Option<VectorPaint>, stroke: Option<VectorStroke>) {
-        self.segments = self.segments.saturating_add(path.segs().len());
+        let fits = self.has_room(&path);
         let item = PathItem {
             path,
             fill,
@@ -453,10 +470,7 @@ impl Canvas {
             stroke,
             transform: Transform::IDENTITY,
         };
-        if self.segments <= MAX_SEGMENTS
-            && !(item.fill.is_none() && item.stroke.is_none())
-            && item.is_finite()
-        {
+        if fits && !(item.fill.is_none() && item.stroke.is_none()) && item.is_finite() {
             self.mark(What::Path(item));
         }
     }
@@ -464,7 +478,7 @@ impl Canvas {
     /// A figure is described: part of the open path, else painted. `on` says
     /// that it goes on from the current position.
     fn figure(&mut self, path: VectorPath, filled: bool, on: bool) {
-        let Some(open) = &mut self.open else {
+        if self.open.is_none() {
             let fill = self.state.fill().filter(|_| filled);
             let stroke = self.stroke();
             if on && fill.is_none() && self.goes_on(&path, stroke.as_ref()) {
@@ -472,9 +486,10 @@ impl Canvas {
             }
             self.paint(path, fill.map(VectorPaint::Solid), stroke);
             return;
-        };
-        self.segments = self.segments.saturating_add(path.segs().len());
-        if self.segments <= MAX_SEGMENTS {
+        }
+        if self.has_room(&path)
+            && let Some(open) = &mut self.open
+        {
             append(open, &path, on);
         }
     }
@@ -486,7 +501,7 @@ impl Canvas {
         let Some(Mark {
             clip: before,
             what: What::Path(last),
-        }) = self.marks.last_mut()
+        }) = self.marks.last()
         else {
             return false;
         };
@@ -499,11 +514,11 @@ impl Canvas {
             && last.path.segs().len() < MAX_JOINED
             && last.path.segs().last() != Some(&PathSeg::Close)
             && path.is_finite();
-        if more {
-            self.segments = self.segments.saturating_add(path.segs().len());
-            if self.segments <= MAX_SEGMENTS {
-                append(&mut last.path, path, true);
-            }
+        if more
+            && self.has_room(path)
+            && let Some(What::Path(last)) = self.marks.last_mut().map(|m| &mut m.what)
+        {
+            append(&mut last.path, path, true);
         }
         more
     }
@@ -807,17 +822,26 @@ impl Canvas {
     pub fn bitmap(&mut self, dib: Dib, [x, y, w, h]: [f64; 4]) {
         let (a, b) = (self.place((x, y)), self.place((x + w, y + h)));
         let rect = self.box_of([x, y, x + w, y + h]);
-        self.pixels = self.pixels.saturating_add(dib.pixels());
         let there = rect.iter().all(|v| v.is_finite()) && rect[0] < rect[2] && rect[1] < rect[3];
-        if there && self.pixels <= MAX_PIXELS && self.bitmaps.len() < MAX_BITMAPS {
-            self.mark(What::Bitmap(Placed {
-                number: self.bitmaps.len(),
-                rect,
-                flip_h: b.x < a.x,
-                flip_v: b.y < a.y,
-            }));
-            self.bitmaps.push(dib);
+        if !there {
+            return;
         }
+        let pixels = self.pixels.saturating_add(dib.pixels());
+        if dib.pixels() > MAX_BITMAP_PIXELS
+            || pixels > MAX_PIXELS
+            || self.bitmaps.len() == MAX_BITMAPS
+        {
+            self.cut_short = true;
+            return;
+        }
+        self.pixels = pixels;
+        self.mark(What::Bitmap(Placed {
+            number: self.bitmaps.len(),
+            rect,
+            flip_h: b.x < a.x,
+            flip_v: b.y < a.y,
+        }));
+        self.bitmaps.push(dib);
     }
 
     // --- text -------------------------------------------------------------
@@ -852,13 +876,14 @@ impl Canvas {
             line.at
         };
         /* Letters by number, or drawn as a path: there is no text to show. */
-        let shown = line.options & GLYPHS == 0
-            && self.open.is_none()
-            && !line.text.trim().is_empty()
-            && self.words < MAX_WORDS
-            && self.letters < MAX_LETTERS;
-        let room = MAX_LINE.min(MAX_LETTERS.saturating_sub(self.letters));
-        if shown {
+        let shown =
+            line.options & GLYPHS == 0 && self.open.is_none() && !line.text.trim().is_empty();
+        let room = match self.words < MAX_WORDS {
+            true => MAX_LINE.min(MAX_LETTERS.saturating_sub(self.letters)),
+            false => 0,
+        };
+        self.cut_short |= shown && line.text.chars().nth(room).is_some();
+        if shown && room > 0 {
             let turned = self.state.world[1].atan2(self.state.world[0]);
             let words = Words {
                 text: line.text.chars().take(room).collect(),
