@@ -97,8 +97,8 @@ file puts it, whole on one page, and the text runs around it as around a picture
   Not measured in Word: where several paragraphs of a cell go (here: all stay in the first part), heights, what the dialog
   starts with for a merged cell.
 - **A merge brings the paragraphs of the cells together, an empty cell brings none (#1460):** `brings_nothing` (one empty
-  paragraph without a mark on it) is asked by `merge_rect` and by the plan of its anchors alike; empty cells alone leave
-  one empty paragraph. Pasted cells do the same (`table_paste.rs`).
+  paragraph without a mark on it) is asked by `merge_rect` and by the plan of its anchors alike. The first cell keeps its
+  own, empty or not, so empty cells alone leave one (Word for the web, 2026-12-25). Pasted cells do the same (`table_paste.rs`).
 - **Table commands and the `TABLE_CELLS` rectangle address GRID columns (issues
   #484 / #175).** `InsertColumn`, `DeleteColumn`, `MergeCells`, `SplitCell`,
   `SetCellShading`, `SetCellBorders` and the selection rectangle take the

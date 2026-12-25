@@ -9055,11 +9055,9 @@ impl Table {
                 table_props::restate_cell_width(&self.grid, row, lo);
             }
         }
-        let owner = &mut self.rows[r0 as usize].cells[owner_col];
-        if !appended.is_empty() && is_blank_cell(owner) {
-            owner.blocks.clear();
-        }
-        owner.blocks.extend(appended);
+        self.rows[r0 as usize].cells[owner_col]
+            .blocks
+            .extend(appended);
         true
     }
 }
@@ -14047,8 +14045,8 @@ impl DocumentTree {
     /// Issue #263 - none of the content is dropped: every merged-away
     /// cell's blocks are appended into the owner, in row-major order
     /// (Word's behaviour), by [`Self::merge_cells_unmapped`]. An empty cell
-    /// (a `vMerge` placeholder too) adds no empty line to them, the owner
-    /// itself neither.
+    /// (a `vMerge` placeholder too) adds no empty line to them; the owner
+    /// keeps its own paragraph, empty or not (Word for the web, 2026-12-25).
     ///
     /// The rectangle is expected to have passed [`Table::check_merge_rect`]
     /// (the engine-wasm boundary does that): a merged region that is only
@@ -14095,11 +14093,7 @@ impl DocumentTree {
             if first_row != r0 {
                 return None;
             }
-            let owner = &t.rows[r0 as usize].cells[owner_col];
-            let mut cursor = match is_blank_cell(owner) {
-                true => 0,
-                false => owner.blocks.len() as u32,
-            };
+            let mut cursor = t.rows[r0 as usize].cells[owner_col].blocks.len() as u32;
             /* (row, col, block offset in the owner, content kept). */
             let mut absorbed: Vec<(u32, usize, u32, bool)> = Vec::new();
             for &(r, lo, hi) in &plan {
