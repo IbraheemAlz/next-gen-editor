@@ -66,6 +66,7 @@ import { FontOptions } from './FontOptions';
 import { Icon } from './icons';
 import { t } from './language';
 import { leaveOnPress } from './leaveOnPress';
+import { markOnClick } from './markOnClick';
 import { showNumber } from './numberKeys';
 import { OwnFontsDialog } from './OwnFontsDialog';
 import { protectionGate } from './protectionGate';
@@ -191,6 +192,7 @@ export const FontPickers: Component = () => {
         if (!sizeDraft.editing() && sizeEl) showNumber(sizeEl, engineSize);
     });
     leaveOnPress(() => sizeEl, sizeDraft.editing);
+    markOnClick(() => sizeEl);
     /* Enter and Escape give the focus back themselves. The `change` that
        their blur() fires must not apply the text a second time (Enter) or at
        all (Escape). */

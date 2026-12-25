@@ -17,6 +17,7 @@ import { createEffect, type Component, type JSX } from 'solid-js';
 import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { leaveOnPress } from './leaveOnPress';
+import { markOnClick } from './markOnClick';
 import { measureText, PT_PER, typedPoints, type MeasureUnit } from './measure';
 import { showNumber } from './numberKeys';
 
@@ -55,6 +56,7 @@ export const ToolbarNumber: Component<ToolbarNumberProps> = (props) => {
         if (!draft.editing() && el) showNumber(el, engine);
     });
     leaveOnPress(() => el, draft.editing);
+    markOnClick(() => el);
     /* Enter and Escape give the focus back themselves: the `change` their
        blur() fires must not apply the text again (Enter) or at all (Escape). */
     let handingBack = false;
