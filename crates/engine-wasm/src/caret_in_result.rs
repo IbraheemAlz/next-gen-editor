@@ -37,6 +37,17 @@ pub(crate) struct InResult {
     typed: std::cell::Cell<Option<u32>>,
     /// The running command put the day or the time it is into the document.
     read_clock: bool,
+    /// Where it goes back to when it is refused.
+    before_shown: Option<BeforeShown>,
+}
+
+/// The document with the text a field has stored, and what was selected in it.
+struct BeforeShown {
+    doc: DocumentTree,
+    selection: Option<SelectionState>,
+    mark: Option<MarkSelection>,
+    /// Of the document with the shown text ([`engine::UndoStack::revision`]).
+    revision: u64,
 }
 
 /// The result of a field, and the text the page shows in its place.
@@ -89,6 +100,7 @@ impl Engine {
     /// places it names in the new text.
     pub(crate) fn with_what_is_shown(&mut self, mut cmd: Command) -> Command {
         self.in_result.read_clock = false;
+        self.in_result.before_shown = None;
         let edits = cmd.meta().reach == bridge::Reach::Text
             || cmd.kind() == bridge::CommandKind::BeginComposition;
         if !edits || self.composition.is_some() || self.field_code_view {
@@ -145,11 +157,38 @@ impl Engine {
             Some((index, shown, matches!(typed, Date { .. } | Time { .. })))
         })?;
         let story = self.active_story.part().unwrap_or_default();
-        let doc = self.undo.current();
-        let doc = doc.with_stored_result((&story, &path, index), &shown.text)?;
+        let was = self.undo.current();
+        let doc = was.with_stored_result((&story, &path, index), &shown.text)?;
+        let before = match self.in_result.before_shown.take() {
+            Some(before) => before,
+            None => BeforeShown {
+                doc: was.clone(),
+                selection: self.selection.clone(),
+                mark: self.mark_selection.clone(),
+                revision: 0,
+            },
+        };
         self.undo.replace_current(doc);
+        self.in_result.before_shown = Some(BeforeShown {
+            revision: self.undo.revision(),
+            ..before
+        });
         self.in_result.read_clock |= by_clock;
         Some(shown)
+    }
+
+    /// Behind the command [`Self::with_what_is_shown`] made ready: one that was
+    /// refused (a document that is only read) leaves the stored text.
+    pub(crate) fn settle_what_is_shown(&mut self, reply: &Event) {
+        let Some(before) = self.in_result.before_shown.take() else {
+            return;
+        };
+        if self.is_refusal(reply) && self.undo.revision() == before.revision {
+            self.undo.replace_current(before.doc);
+            self.selection = before.selection;
+            self.mark_selection = before.mark;
+            self.in_result.read_clock = false;
+        }
     }
 
     /// The end of a result the caret is in, while it stands there.

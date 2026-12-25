@@ -12460,6 +12460,7 @@ impl Engine {
         }
         let revision = self.undo.revision();
         let evt = self.apply_one(cmd).await;
+        self.settle_what_is_shown(&evt);
         if let (Some(c), Some(mut shape)) = (self.composition.as_mut(), shape) {
             shape.revision = revision;
             c.origin.shape = Some(shape);
