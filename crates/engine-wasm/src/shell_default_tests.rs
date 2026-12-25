@@ -153,18 +153,38 @@ fn new_headless_lays_out_with_the_shell_default() {
 
 /// The purpose of the change: a harness page count is the shell's page
 /// count. `tests/perf/Np.docx` are calibrated to lay out to N pages in the
-/// shell (#476); `tools/perf --strict` allows +-10 %. The headless engine
-/// has only the Liberation Sans face the shell seeds, so the fixtures (which
-/// name no other font) must land inside the same band.
+/// shell (#476); `tools/perf --strict` allows +-10 %. The headless engine is
+/// given the shell's faces under the shell's names: Liberation Sans, Amiri for
+/// the Arabic words, which are boxes without it and take a line more, and
+/// Liberation Serif, whose lines those words have (#1288).
 #[cfg(feature = "fuzz-native")]
 #[test]
 fn the_perf_fixtures_lay_out_to_their_nominal_page_counts_headless() {
+    const FACES: [(&str, &[u8]); 3] = [
+        (
+            "liberation",
+            include_bytes!("../../../ts/public/fonts/LiberationSans-Regular.ttf"),
+        ),
+        (
+            "amiri",
+            include_bytes!("../../../ts/public/fonts/Amiri-Regular.ttf"),
+        ),
+        (
+            "liberation-serif",
+            include_bytes!("../../../ts/public/fonts/LiberationSerif-Regular.ttf"),
+        ),
+    ];
     let fixtures: [(&str, &[u8], usize); 2] = [
         ("50p", include_bytes!("../../../tests/perf/50p.docx"), 50),
         ("100p", include_bytes!("../../../tests/perf/100p.docx"), 100),
     ];
     for (name, bytes, nominal) in fixtures {
         let mut engine = Engine::new_headless(DocumentTree::new());
+        for (id, bytes) in FACES {
+            let (id, bytes) = (id.to_string(), bytes.to_vec());
+            let evt = engine.apply_sync(Command::LoadFont { id, bytes });
+            assert!(matches!(evt, Event::FontLoaded { .. }), "{evt:?}");
+        }
         let evt = engine.apply_sync(Command::OpenDocument {
             bytes: bytes.to_vec(),
             format: DocFormat::Docx,

@@ -38,9 +38,11 @@ use std::path::Path;
 
 /// Filler paragraphs per nominal page: a page of this ~110-character filler
 /// at the editor's boot metrics (24 px text on the Word-derived pitch, A4)
-/// holds six paragraphs of three to four lines. Issue #476 - it was 20
-/// before #329 / #475 and laid out ~3.3x the nominal pages.
-const PARAS_PER_PAGE: usize = 6;
+/// holds eight paragraphs of three lines. Issue #476 - it was 20 before
+/// #329 / #475 and laid out ~3.3x the nominal pages, and 6 until Arabic
+/// letters in a font without any (these runs are not marked `<w:rtl/>`, so
+/// they are in the Latin one) got the lines Word gives them (#1288).
+const PARAS_PER_PAGE: usize = 8;
 
 /// Mixed Latin + Arabic filler so a loaded document exercises the BiDi and
 /// shaping paths a real corpus document would.
@@ -50,11 +52,11 @@ const FILLER: &str = "The quick brown fox jumps over the lazy dog. \
 /// Issue #379 — short mixed-script cell text for the table fixture.
 const CELL_TEXT: &str = "fox مرحبا";
 
-/// Issue #379 — nested towers in the table fixture: one tower per page at
-/// the editor's boot text metrics, so 30 towers lay out to the nominal 30
-/// pages (issue #476: 22 towers laid out to 22 pages, `tools/perf` now
-/// reports and checks it like the `Np` files).
-const TABLE_TOWERS: usize = 30;
+/// Issue #379 — nested towers in the table fixture: as many as lay out to the
+/// nominal 30 pages at the editor's boot text metrics (`tools/perf` reports and
+/// checks it like the `Np` files, issue #476). 30 of them did until the Arabic
+/// words of a cell got the lines Word gives them (#1288).
+const TABLE_TOWERS: usize = 35;
 /// Nesting depth of every tower.
 const TOWER_DEPTH: usize = 3;
 

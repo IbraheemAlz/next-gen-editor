@@ -331,7 +331,7 @@ const FIXTURE_FILLER: &str = "The quick brown fox jumps over the lazy dog. \
 /// `dense-<n>` — `n` filler paragraphs, the shape the `250p` / `500p`
 /// fixtures had before issue #476 re-calibrated them to their nominal page
 /// counts (20 paragraphs a page: 5 000 and 10 000 paragraphs). Since #476
-/// the committed `500p` is 3 000 paragraphs and fits even the old 4096-entry
+/// the committed `500p` is 4 000 paragraphs and fits even the old 4096-entry
 /// cache; a real 500-page document (a dozen paragraphs a page and up) does
 /// not, so the dense documents keep that scenario measurable.
 pub(crate) fn perf_fixture(label: &str) -> DocumentTree {
