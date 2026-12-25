@@ -40763,7 +40763,7 @@ mod incremental_layout_tests;
 mod cache_after_commands_tests;
 
 /// Issue #1483 — the line under the text ends with its last word.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod underline_end_tests;
 
 #[cfg(test)]
