@@ -25,8 +25,7 @@ import {
     type StyleKind,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { restarted } from './dialogAnswer';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
 import { proposedName } from './newStyleModel';
@@ -48,7 +47,12 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
     const [kind, setKind] = createSignal<StyleKind>('Paragraph');
     const [basedOn, setBasedOn] = createSignal('');
     const [next, setNext] = createSignal('');
-    const [message, setMessage] = createSignal('');
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    /* A second click finds the first one's style there. */
+    const { problem, say, send } = createAnswer(close);
 
     const paragraphStyles = () => state.styleGallery() ?? [];
     const characterStyles = () => state.characterStyleGallery() ?? [];
@@ -66,7 +70,7 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
         choose('Paragraph');
         setName('');
         setNext('');
-        setMessage('');
+        say('');
         const evt = await cmd.getStyleGallery();
         if (evt.type !== 'STYLE_GALLERY') return;
         if (evt.part_of_paragraph && !chosen) choose('Character');
@@ -85,10 +89,6 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
         ),
     );
 
-    const close = () => {
-        props.onClose();
-        focusEditorInput();
-    };
     const ask = async () => {
         await begun;
         return cmd.newStyle({
@@ -98,24 +98,9 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
             ...(next() === '' || kind() === 'Character' ? {} : { next: next() }),
         });
     };
-    /* A second click finds the first one's style there. */
-    let asked = false;
     const create = async () => {
-        if (asked) return;
-        asked = true;
-        try {
-            const evt = await ask();
-            if (evt.type !== 'ERROR') {
-                close();
-                return;
-            }
-            setMessage(refusalText(evt));
-        } catch {
-            setMessage(restarted());
-        } finally {
-            asked = false;
-        }
-        nameBox?.focus();
+        await send(ask);
+        if (problem() !== '') nameBox?.focus();
     };
 
     const Styles = (list: { usual: string; styles: readonly StyleGalleryEntry[] }) => (
@@ -181,7 +166,7 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
                         aria-describedby={`${id}-message`}
                         onInput={(e) => {
                             setName(e.currentTarget.value);
-                            setMessage('');
+                            say('');
                         }}
                     />
                 </div>
@@ -237,7 +222,7 @@ export const NewStyleDialog: Component<NewStyleDialogProps> = (props) => {
                     </div>
                 </Show>
                 <p class="nge-form__message" id={`${id}-message`} role="alert">
-                    {message()}
+                    {problem()}
                 </p>
             </form>
         </Dialog>

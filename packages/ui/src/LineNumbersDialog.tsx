@@ -8,8 +8,7 @@
 import { createEffect, createSignal, createUniqueId, For, on, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { Dialog } from './Dialog';
-import { restarted } from './dialogAnswer';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { t } from './language';
 import {
     COUNT_BY,
@@ -40,12 +39,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
     const state = createEditorState();
     const id = createUniqueId();
     const [draft, setDraft] = createSignal<LineNumbersDraft>(lineNumbersDraft(undefined));
-    const [message, setMessage] = createSignal('');
-    const [busy, setBusy] = createSignal(false);
-    /* An entry refused by the very key or press that also means OK keeps the
-       dialog open: the user has not seen yet that the value went back. */
-    let refused = false;
-    const newPress = () => (refused = false);
+    const { problem, say, refuse, newPress, busy, send } = createAnswer(() => props.onClose());
     /** What it opened with: selected sections that differ stay as they are
      *  until the user changes something. */
     let opened = draft();
@@ -59,7 +53,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
                 if (!open) return;
                 opened = lineNumbersDraft(state.sectionGeometry());
                 setDraft(opened);
-                setMessage('');
+                say('');
                 newPress();
             },
         ),
@@ -67,11 +61,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
 
     const edit = (change: Partial<LineNumbersDraft>) => {
         setDraft({ ...draft(), ...change });
-        setMessage('');
-    };
-    const refuse = (text: string) => {
-        refused = true;
-        setMessage(text);
+        say('');
     };
 
     const onCount = (
@@ -106,23 +96,12 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
         showNumber(input, distance());
     };
 
-    const apply = async () => {
-        if (refused || busy()) return;
-        if (draft() === opened) {
-            props.onClose();
-            return;
-        }
-        setBusy(true);
-        try {
-            const evt = await cmd.setLineNumbering(lineNumbersPatch(draft(), opened));
-            if (evt.type === 'ERROR') setMessage(refusalText(evt));
-            else props.onClose();
-        } catch {
-            setMessage(restarted());
-        } finally {
-            setBusy(false);
-        }
-    };
+    const apply = () =>
+        send(() =>
+            draft() === opened
+                ? undefined
+                : cmd.setLineNumbering(lineNumbersPatch(draft(), opened)),
+        );
 
     return (
         <Dialog
@@ -249,7 +228,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
                     </div>
                 </fieldset>
                 <p class="nge-form__message" role="alert">
-                    <bdi>{message()}</bdi>
+                    <bdi>{problem()}</bdi>
                 </p>
             </form>
         </Dialog>

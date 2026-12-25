@@ -111,6 +111,23 @@ describe('createPostOrder', () => {
         expect(posted).toEqual(['x', 'y', 'paste']);
     });
 
+    it('what was typed behind a dialog that has to stay is for nobody (#1493)', () => {
+        const dialog = order.place();
+        dialog.coming();
+        void order.run(send('x'));
+        const paste = order.place();
+        void order.run(send('y'));
+        dialog.drop();
+        void paste.run(send('paste'));
+        paste.leave();
+        expect(posted).toEqual(['paste']);
+        expect(order.waiting).toBe(false);
+        void order.run(send('z'));
+        dialog.drop();
+        expect(posted).toEqual(['paste', 'z']);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('a patient place is waited for however long it takes (#259)', () => {
         void order.run(send('for the old document'));
         const document = order.patientPlace();

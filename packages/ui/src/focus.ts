@@ -16,10 +16,8 @@
  * dialog or popover handed focus back while the user looked elsewhere.
  * Revealing the caret is the caret reveal's job (issue #387).
  */
+export const EDITOR_INPUT = '#nge-hidden-input, textarea[data-nge-hidden-input]';
+
 export function focusEditorInput(): void {
-    document
-        .querySelector<HTMLTextAreaElement>(
-            '#nge-hidden-input, textarea[data-nge-hidden-input]',
-        )
-        ?.focus({ preventScroll: true });
+    document.querySelector<HTMLTextAreaElement>(EDITOR_INPUT)?.focus({ preventScroll: true });
 }

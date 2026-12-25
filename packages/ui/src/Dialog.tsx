@@ -22,6 +22,7 @@ import {
     type ParentComponent,
 } from 'solid-js';
 import { Portal } from 'solid-js/web';
+import { keysBehindFor, useEngine } from '@nge/core';
 import { choosesSomething } from './dialogEntry';
 import { createFocusTrap } from './focusTrap';
 import { t } from './language';
@@ -47,6 +48,7 @@ export interface DialogProps {
 }
 
 export const Dialog: ParentComponent<DialogProps> = (props) => {
+    const engine = useEngine();
     let dialogEl: HTMLDivElement | undefined;
 
     /* Focus trap (issues #35/#49): seed focus into the body's `autofocus`
@@ -57,6 +59,7 @@ export const Dialog: ParentComponent<DialogProps> = (props) => {
         active: () => props.open,
         container: () => dialogEl,
         preferWithin: '.nge-dialog__body',
+        behind: () => keysBehindFor(engine).lend(),
     });
 
     /* ESC handler. Bound only while the dialog is open. */

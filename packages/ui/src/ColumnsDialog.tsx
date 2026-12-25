@@ -40,8 +40,7 @@ import {
     type Limits,
 } from './columnsModel';
 import { Dialog } from './Dialog';
-import { restarted } from './dialogAnswer';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { t } from './language';
 import { ColumnsIcon } from './layoutIcons';
 import { measureLabel } from './measure';
@@ -77,13 +76,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
     const state = createEditorState();
     const id = createUniqueId();
     const [draft, setDraft] = createSignal<ColumnsDraft>(NO_SECTION);
-    const [message, setMessage] = createSignal('');
-    const [busy, setBusy] = createSignal(false);
-    /* An entry refused by the very key or press that also means OK (Enter in
-       the field, a click on OK while typing) keeps the dialog open: the
-       user has not seen yet that the value went back. */
-    let refused = false;
-    const newPress = () => (refused = false);
+    const { problem, say, refuse, newPress, busy, send } = createAnswer(() => props.onClose());
     /** What it opened with: selected sections that differ stay as they are
      *  until the user changes something. */
     let opened = NO_SECTION;
@@ -98,7 +91,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                 if (!open || !geometry) return;
                 opened = sectionColumns(geometry);
                 setDraft(opened);
-                setMessage('');
+                say('');
                 newPress();
             },
         ),
@@ -110,11 +103,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
 
     const edit = (next: ColumnsDraft) => {
         setDraft(next);
-        setMessage('');
-    };
-    const refuse = (text: string) => {
-        refused = true;
-        setMessage(text);
+        say('');
     };
 
     const onCount = (input: HTMLInputElement) => {
@@ -153,24 +142,12 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
         return rangeText(what, limits);
     };
 
-    const apply = async () => {
-        if (refused || busy()) return;
-        if (draft() === opened) {
-            props.onClose();
-            return;
-        }
-        const { count: columns, gutterPt, options } = columnsCommand(draft());
-        setBusy(true);
-        try {
-            const evt = await cmd.setColumnsAtCaret(columns, gutterPt, options);
-            if (evt.type === 'ERROR') setMessage(refusalText(evt));
-            else props.onClose();
-        } catch {
-            setMessage(restarted());
-        } finally {
-            setBusy(false);
-        }
-    };
+    const apply = () =>
+        send(() => {
+            if (draft() === opened) return undefined;
+            const { count: columns, gutterPt, options } = columnsCommand(draft());
+            return cmd.setColumnsAtCaret(columns, gutterPt, options);
+        });
 
     return (
         <Dialog
@@ -360,7 +337,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                 </div>
 
                 <p class="nge-form__message" role="alert">
-                    <bdi>{message()}</bdi>
+                    <bdi>{problem()}</bdi>
                 </p>
             </form>
         </Dialog>

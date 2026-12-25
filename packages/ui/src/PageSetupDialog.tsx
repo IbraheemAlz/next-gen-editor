@@ -31,8 +31,7 @@ import {
     type PageVerticalAlignment,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { restarted } from './dialogAnswer';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { t, tn } from './language';
 import { PageIcon } from './layoutIcons';
 import { marginsFit, sideLabel, type Margins } from './marginPresets';
@@ -112,12 +111,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         selected: false,
         inTable: false,
     });
-    const [error, setError] = createSignal('');
-    const [busy, setBusy] = createSignal(false);
-    /* An entry refused by the very key or press that also applies keeps the
-       dialog open: the user has not seen yet that the value went back. */
-    let refused = false;
-    const newPress = () => (refused = false);
+    const { problem, say, refuse, newPress, busy, send } = createAnswer(() => props.onClose());
 
     /* Seeded once per opening: a selection event that arrives while the
        dialog is open must not take the user's entries away. */
@@ -140,7 +134,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 setDraft(setup);
                 setApplyTo('Selection');
                 setUnit('in');
-                setError('');
+                say('');
                 newPress();
             },
         ),
@@ -150,7 +144,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
     const onlyRecorded = () => state.protection() === 'trackedChanges';
     const edit = (next: PageSetup) => {
         setDraft(next);
-        setError('');
+        say('');
     };
     /** What a field takes, for its tooltip and the message after a refusal. */
     const wanted = (field: keyof typeof WANTED) =>
@@ -158,11 +152,6 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
             min: measureLabel(field === 'margin' ? 0 : MIN_PAGE_PT, unit()),
             max: measureLabel(MAX_PT, unit()),
         });
-    const refuse = (text: string) => {
-        refused = true;
-        setError(text);
-    };
-
     const paperSize = () => {
         const { paper } = draft();
         return paper ? (pageSizeOf(paper) ?? 'custom') : 'mixed';
@@ -179,35 +168,21 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         return applyHint(applyTo(), place().sections, changed);
     };
 
-    const apply = async () => {
-        if (refused || busy()) return;
-        const patch = pageSetupPatch(found(), draft(), applyTo());
-        if (!patch) {
-            props.onClose();
-            return;
-        }
-        /* An exact margin of a Word file (below zero there) arrives as the
-           distance it is and stays exact while that distance goes back
-           (issue #872). */
-        const [g, page, { margins }] = [section(), shownPage(draft()), draft()];
-        const moved = patch.paper ?? patch.orientation ?? patch.margins;
-        if (g && page && moved && allMargins(margins) && !marginsFit(g, margins, page)) {
-            setError(
-                t('These margins leave no room for text on this page. Make them smaller.'),
-            );
-            return;
-        }
-        setBusy(true);
-        try {
-            const evt = await cmd.setPageSetupAtCaret(patch);
-            if (evt.type === 'ERROR') setError(refusalText(evt));
-            else props.onClose();
-        } catch {
-            setError(restarted());
-        } finally {
-            setBusy(false);
-        }
-    };
+    const apply = () =>
+        send(() => {
+            const patch = pageSetupPatch(found(), draft(), applyTo());
+            if (!patch) return undefined;
+            /* An exact margin of a Word file (below zero there) arrives as the
+               distance it is and stays exact while that distance goes back
+               (issue #872). */
+            const [g, page, { margins }] = [section(), shownPage(draft()), draft()];
+            const moved = patch.paper ?? patch.orientation ?? patch.margins;
+            if (g && page && moved && allMargins(margins) && !marginsFit(g, margins, page)) {
+                say(t('These margins leave no room for text on this page. Make them smaller.'));
+                return false;
+            }
+            return cmd.setPageSetupAtCaret(patch);
+        });
 
     return (
         <Dialog
@@ -483,7 +458,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                         value={applyTo()}
                         onChange={(e) => {
                             setApplyTo(e.currentTarget.value as PageSetupScope);
-                            setError('');
+                            say('');
                         }}
                     >
                         <For each={applyChoices(place())}>
@@ -502,7 +477,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 </Show>
 
                 <p class="nge-form__message" role="alert">
-                    <bdi>{error()}</bdi>
+                    <bdi>{problem()}</bdi>
                 </p>
             </form>
         </Dialog>

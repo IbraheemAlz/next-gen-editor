@@ -12,6 +12,7 @@ import {
     formatPainterFor,
     headingShortcut,
     moveCaret,
+    keysBehindFor,
     nextDocumentFor,
     onApple,
     onUiRequest,
@@ -91,6 +92,16 @@ export function HiddenInput(props: {
     createEffect(() => {
         if (next.coming()) onCleanup(order.patientPlace().leave);
     });
+    /* Issue #1493 — the OK of a dialog was pressed: the same for what is typed
+       behind it, until the engine has done what the dialog said. */
+    onCleanup(
+        keysBehindFor(props.client).takenBy(() => {
+            const place = order.place();
+            place.coming();
+            focus();
+            return (gone) => (gone ? place.leave() : place.drop());
+        }),
+    );
     /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
        for the next one, and its caret stands where the last one's stood. */
     const composing = new Composing();
@@ -279,6 +290,8 @@ export function HiddenInput(props: {
         postAll(composing.meanwhile(e.isComposing));
         if (e.isComposing) return loseDirectionKeys();
         directionKeys.down(e);
+        /* The dialog that still stands closes, and nothing behind it. */
+        if (e.key === 'Escape' && behindDialog()) return;
 
         /* Issue #847 — Escape puts an armed Format Painter down, before it
            means anything else (leave the picture, leave the header). */
