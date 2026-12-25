@@ -160,11 +160,9 @@ The same rule applies to Ctrl+Arrow:
 
 `[DONE]`
 
-### III.3 — Cell-paragraph direction inheritance
+### III.3 — In a table
 
-Each table cell can carry its own paragraph direction. When the caret sits in a cell, BiDi resolution uses the **cell paragraph's** resolved direction, not the body's. Switching ArrowLeft / ArrowRight orientation per cell.
-
-`[TODO]` — Cell paragraph direction is already stored; just route the lookup.
+`[DONE]` — in a cell the direction of the CELL's paragraph counts, not the body's and not the table's, also for the key that leaves the cell: on to the start of the next cell in the text, back to the end of the one before, whichever side it stands on. In a right-to-left table with English text, Right at the end of the first cell goes to the second one, which stands on its left; in a left-to-right table with Arabic text, Left does. Behind the last cell the text behind the table follows.
 
 ### III.4 — Direction-aware Home / End
 

@@ -10199,67 +10199,6 @@ impl RangeFlags {
     }
 }
 
-/// Issue #507 — Left / Right at a line's visual edge inside a table cell.
-/// `stepped` is the logical step the caret paragraph's direction chose
-/// (`visual_step_arrow`). While it stays inside the caret's innermost cell
-/// it stands (a line / paragraph wrap within the cell). When it LEAVES the
-/// cell, the TABLE's direction decides, not the paragraph's: the key that
-/// points at the table's reading direction (Right in a left-to-right
-/// table, Left in a `<w:bidiVisual>` one, whose first cell is the
-/// rightmost) moves to the START of the next cell in reading order — same
-/// row, then the next row, then the paragraph after the table — and the
-/// other key to the END of the previous one. An empty cell's paragraph, or
-/// one whose direction differs from its table's, can therefore no longer
-/// send Right to the previous cell (the old `going_right ^ para_rtl` flip
-/// did, for every empty cell while they resolved RTL — #552). Up / Down
-/// stay spatial and never come here.
-fn cell_exit_step(
-    doc: &DocumentTree,
-    caret: &BridgeLogicalPos,
-    stepped: BridgeLogicalPos,
-    going_right: bool,
-) -> BridgeLogicalPos {
-    let here = bridge_to_engine_path(caret.path.clone());
-    let Some(k) = here
-        .steps
-        .iter()
-        .rposition(|s| matches!(s, EnginePathStep::Cell { .. }))
-    else {
-        return stepped;
-    };
-    let cell = &here.steps[..=k];
-    let inside = |p: &EngineBlockPath| p.steps.starts_with(cell);
-    if inside(&bridge_to_engine_path(stepped.path.clone())) {
-        return stepped;
-    }
-    let table = EngineBlockPath {
-        steps: here.steps[..k].to_vec(),
-    };
-    let rtl_table = doc
-        .table_at_path(&table)
-        .is_some_and(|t| doc.table_is_bidi_visual(t));
-    let paths = doc_paragraph_paths(doc);
-    let Some(at) = paths.iter().position(|p| *p == here) else {
-        return stepped;
-    };
-    let walk = CaretWalk::of(doc);
-    let stops = |p: &&EngineBlockPath| !inside(p) && walk.takes_a_line(p);
-    let target = if going_right ^ rtl_table {
-        paths[at + 1..]
-            .iter()
-            .find(stops)
-            .map(|p| walk.edge_of(p, false))
-    } else {
-        paths[..at]
-            .iter()
-            .rev()
-            .find(stops)
-            .map(|p| walk.edge_of(p, true))
-    };
-    /* The table is the first / last thing in the story: pin. */
-    target.unwrap_or_else(|| caret.clone())
-}
-
 /// Issues #423 / #420 — the formatting at a caret position before it is
 /// flattened (`Engine::caret_style`).
 struct CaretStyle {
@@ -20198,11 +20137,10 @@ impl Engine {
     /// A press of Left or Right (UX_BEHAVIOR_SPEC §III.1; Word for the web and
     /// Google Docs): one place on in the TEXT with the key that points the way
     /// the paragraph is read, one place back with the other, also inside a
-    /// word that is read the other way, and into the next line or paragraph.
-    /// Out of a table cell it goes the way of the table (`cell_exit_step`,
-    /// issue #507). On a line read both ways the places are its stops
-    /// ([`visual_walk`]). It walks the tree the selection addresses, not
-    /// always the body.
+    /// word that is read the other way, into the next line or paragraph and
+    /// out of a table cell, whichever way the table runs. On a line read both
+    /// ways the places are its stops ([`visual_walk`]). It walks the tree the
+    /// selection addresses, not always the body.
     fn arrow_step(
         &self,
         caret: &BridgeLogicalPos,
@@ -20249,20 +20187,14 @@ impl Engine {
         };
         /* The edge of the line, or no geometry (before the first paint). */
         let para_rtl = self.paragraph_direction_at(&caret.path) == ShapingDirection::Rtl;
-        let stepped = self.with_selection_doc(|doc| {
-            let stepped = match going_right != para_rtl {
-                true => step_right(doc, from.clone()),
-                false => step_left(doc, from.clone()),
-            };
-            if stepped == from {
-                /* The text ends here: the caret stays where it is. */
-                return None;
-            }
-            Some(cell_exit_step(doc, caret, stepped, going_right))
+        let stepped = self.with_selection_doc(|doc| match going_right != para_rtl {
+            true => step_right(doc, from.clone()),
+            false => step_left(doc, from.clone()),
         });
-        let Some(stepped) = stepped.filter(|to| to != caret) else {
+        if stepped == from || stepped == *caret {
+            /* The text ends here: the caret stays where it is. */
             return (caret.clone(), self.caret_affinity, self.caret_line_hint);
-        };
+        }
         if stepped.path != caret.path {
             let backward = ordered(stepped.clone(), caret.clone()).0 == stepped;
             let geom = self.geometry_at_caret(&stepped).unwrap_or_default();

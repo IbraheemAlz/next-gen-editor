@@ -12,8 +12,9 @@ import { pickTableSize } from './helpers/tables';
  * Backspace at a table's edges) — row 28's Delete before a table follows
  * Word for the web (2026-12-23: the caret enters the first cell, nothing
  * is joined). Row 26 (`<w:bidiVisual>`) has no model in
- * the memo: it pins OUR intent (`cell_exit_step`: cell exits and Tab follow
- * the TABLE's reading direction) — Word unverified. Row 27's "the innermost
+ * the memo: Tab follows the order of the cells, the arrows leave a cell by its
+ * text (Word for the web and Google Docs, 2026-12-25; text and table of two
+ * directions: `text-arrows.spec.ts`). Row 27's "the innermost
  * table handles Tab" case (Tab between nested cells selects the nested cell,
  * #566; Tab in a nested table's last cell grows THAT table, #562) is pinned
  * in `nested-table-flows.spec.ts`.
@@ -416,7 +417,7 @@ async function openDocx(page: Page, bytes: Uint8Array, name: string): Promise<vo
     await settle(page);
 }
 
-test('row 26: in a bidiVisual table the cell exits and Tab follow the table direction (pinned, Word unverified)', async ({
+test('row 26: in a right-to-left table of Arabic text the arrows and Tab go from cell to cell to the left', async ({
     page,
 }) => {
     test.setTimeout(120_000);
@@ -431,10 +432,10 @@ test('row 26: in a bidiVisual table the cell exits and Tab follow the table dire
     await press(page, 'End');
     await press(page, 'ArrowRight');
 
-    /* Left — the table's reading direction — walks each RTL cell from its
-       logical start (right edge) to its end (left edge), then on to the
-       START of the next cell in reading order, which sits further LEFT;
-       after the last cell it leaves to the paragraph after the table. */
+    /* Left, which leads on in Arabic text, walks each cell from its start
+       (right edge) to its end (left edge), then on to the START of the next
+       cell, which sits further LEFT; after the last cell it leaves to the
+       paragraph after the table. */
     const forward: string[] = [];
     for (let r = 0; r < 2; r++) {
         for (let c = 0; c < 2; c++) forward.push(CELL(r, c, 0), CELL(r, c, 2), CELL(r, c, 4));
