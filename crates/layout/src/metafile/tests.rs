@@ -643,8 +643,50 @@ fn broken_files_are_played_as_far_as_they_go() {
             }
             assert!(paths(&m).iter().all(|p| p.is_finite()));
             assert!(words(&m).iter().all(|w| w.em > 0.0 && w.em.is_finite()));
+            let clips = m.marks.iter().filter_map(|mark| mark.clip);
+            assert!(clips.flatten().all(f32::is_finite));
         }
     }
+}
+
+/// Found by the nightly fuzzer: a map so large that a frame has no end and a
+/// line no length. What is drawn in the frame shows, the line is as long as its
+/// letters.
+#[test]
+fn numbers_without_an_end_stay_numbers() {
+    let map = |by: f32| [by, 0.0, 0.0, by, 0.0, 0.0].map(|v| v.to_bits() as i32);
+    let file = Emf::new(100, 100)
+        .brush(1, RED)
+        .call(35, &map(1e38))
+        .text("ab", 0, 0, 0, Some(100))
+        .call(30, &[-100, -100, 100, 100])
+        .call(35, &map(1.0))
+        .call(43, &[10, 10, 20, 20])
+        .finish();
+    let m = read(&file).expect("a picture");
+    assert_eq!(words(&m).first().map(|w| w.width), Some(None));
+    let [x0, y0, x1, y1] = m.marks.last().and_then(|mark| mark.clip).expect("a frame");
+    assert!(matches!(
+        m.marks.last(),
+        Some(Mark {
+            what: What::Path(_),
+            ..
+        })
+    ));
+    assert!(x0 < -1e9 && y0 < -1e9 && x1 > 1e9 && y1 > 1e9);
+    assert!((x1 - x0).is_finite() && (y1 - y0).is_finite());
+}
+
+/// A bitmap of which less than nothing is painted.
+#[test]
+fn a_bitmap_painted_backwards_from_its_edge_shows_nothing() {
+    let dib = bitmap::file(2, 2, 24, 0, &[], &[0; 16]);
+    let file = Emf::new(9, 9).bitmap(&dib, (-1, 2), [0, 0, 9, 9], COPY);
+    let mut file = file.finish();
+    /* `xSrc`, the seventh number of the record behind the header. */
+    let at = 88 + 8 + 4 * 6;
+    file[at..at + 4].copy_from_slice(&2i32.to_le_bytes());
+    assert!(read(&file).is_none());
 }
 
 /// A few bytes may claim any number of anything.

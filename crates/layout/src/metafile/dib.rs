@@ -142,7 +142,7 @@ impl Dib {
         let cut = |at: f64, len: f64, all: u32| {
             let from = at.clamp(0.0, f64::from(all)) as u32;
             let to = (at + len).clamp(0.0, f64::from(all)) as u32;
-            (to > from).then_some((from, to - from))
+            (to > from).then(|| (from, to - from))
         };
         let (x, w) = cut(x, w, self.width)?;
         let (y, h) = cut(y, h, self.height)?;

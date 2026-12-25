@@ -109,7 +109,9 @@ paths:
     original) and filing is capped at 3 new issues per target per run, with
     all `timeout-*` artifacts folded into ONE issue (deduped on the smallest
     reproducer's sha256) and the overflow listed in the last issue's body.
-    A finding never turns the job red; only infrastructure errors do.
+    A finding never turns the job red; only infrastructure errors do. A job
+    cut off by its own limit uploads and files nothing, so `timeout-minutes`
+    holds a cold build + the fuzzing + the minimizing (90, issue #1507).
 - **A gate that ran nothing is red (issue #699).** `tools/lib/gated-tests.mjs` finds the `fuzz-native` tests in the
   source and fails when one did not run; a corpus summary that is missing or empty is an error, not "no finding". A
   red nightly is a broken harness (findings are filed); a flaky e2e test is a warning with a table. `pages.yml`

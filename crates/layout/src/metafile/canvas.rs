@@ -399,7 +399,11 @@ impl Canvas {
         self.clip_within(rect);
     }
 
-    fn clip_within(&mut self, [x0, y0, x1, y1]: [f32; 4]) {
+    /// A side without an end (a map of a broken file) is one further away than a
+    /// number of a file reaches: the painters write the sides and their distance.
+    fn clip_within(&mut self, rect: [f32; 4]) {
+        const FAR: f32 = 4e9;
+        let [x0, y0, x1, y1] = rect.map(|v| v.clamp(-FAR, FAR));
         self.state.clip = Some(match self.state.clip {
             Some(c) => [c[0].max(x0), c[1].max(y0), c[2].min(x1), c[3].min(y1)],
             None => [x0, y0, x1, y1],
@@ -905,7 +909,7 @@ impl Canvas {
                 } else {
                     1.0
                 },
-                width: kept.map(|w| (w * across) as f32),
+                width: kept.map(|w| (w * across) as f32).filter(|w| w.is_finite()),
                 family: font.family.clone(),
                 bold: font.bold,
                 italic: font.italic,

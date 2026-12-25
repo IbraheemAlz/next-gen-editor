@@ -57,8 +57,10 @@ jobs:
   fuzz:
     name: cargo fuzz (${{ matrix.target }})
     runs-on: ubuntu-24.04
-    # 30 min fuzz budget (default) + build + 15 min minimize budget + upload.
-    timeout-minutes: 50
+    # A cold build (15 to 20 min) + 30 min fuzz budget (default) + 15 min
+    # minimize budget + upload and filing. With 50, a night that had to build
+    # first was cut off while minimizing, and its findings were lost (#1507).
+    timeout-minutes: 90
     permissions:
       issues: write
       contents: read
