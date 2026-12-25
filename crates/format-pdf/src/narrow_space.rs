@@ -72,7 +72,8 @@ impl Object {
         blank: bool,
         (fo, face, slots): (&FontObj, &LoadedFont, Option<&FaceSlots>),
     ) -> bool {
-        if !blank && !(self.blank && up == self.up) {
+        let first_letter = self.blank && up == self.up;
+        if !(blank || first_letter) {
             return false;
         }
         let end = self.at + fo.moved.borrow().room(self.id, face, slots) * self.em;
