@@ -15316,19 +15316,15 @@ impl Engine {
         telemetry note, not pixels that disagree with the next scroll. */
         let mismatch = {
             let snap = self.layout_snapshot.borrow();
-            snap.as_ref()
-                .filter(|s| same_layout_inputs(s) && !s.info.is_full_layout)
-                .and_then(|prev| {
-                    /* Issue #93 — the shorter band's provisional pages
-                    (a pending column balance) are not part of the
-                    prediction. */
-                    let (shorter, longer, open_from) = if prev.pages.len() <= pages.len() {
-                        (&prev.pages[..], &pages[..], prev.info.open_from_page)
-                    } else {
-                        (&pages[..], &prev.pages[..], info.open_from_page)
-                    };
-                    layout::verify_prefix_open(shorter, longer, open_from).err()
-                })
+            let prev = snap
+                .as_ref()
+                .filter(|s| same_layout_inputs(s) && !s.info.is_full_layout);
+            /* Issue #93 — the shorter band's provisional pages (a pending
+            column balance) are not part of the prediction. */
+            prev.and_then(|prev| {
+                let prev = incremental_layout::Band::of(&prev.pages, &prev.info);
+                prev.mismatch(&incremental_layout::Band::of(&pages, &info))
+            })
         };
         if let Some(m) = mismatch {
             let (full_pages, _f, full_paths, mut full_info) =
@@ -40758,6 +40754,10 @@ mod incremental_layout_tests;
 /// Issue #1319 — what the layout caches hand out behind any command.
 #[cfg(test)]
 mod cache_after_commands_tests;
+
+/// Issue #87 — how deep the text is laid out behind a zoom.
+#[cfg(test)]
+mod zoom_band_tests;
 
 #[cfg(test)]
 mod float_cache_tests;
