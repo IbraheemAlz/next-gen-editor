@@ -23,6 +23,19 @@ it('knows the pictures no page can read', () => {
     }
 });
 
+it('reads a text of a million characters once', () => {
+    const begins = performance.now();
+    for (const html of [
+        '<img '.repeat(200_000),
+        `<img src=${' '.repeat(1_000_000)}`,
+        `<img${' src='.repeat(200_000)}`,
+    ]) {
+        expect(namesFiles(html)).toBe(false);
+    }
+    /* A few milliseconds; once for each beginning, that was minutes. */
+    expect(performance.now() - begins).toBeLessThan(2_000);
+});
+
 it('hands the text over in pieces', () => {
     const fed: number[] = [];
     let text = '';

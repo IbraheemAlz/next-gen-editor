@@ -11,11 +11,15 @@ export interface RtfReader {
     pictures(html: string): unknown;
 }
 
-/** An `<img>` whose file is on another computer, or in an e-mail. */
-const FILE = /<img\b[^>]*\ssrc\s*=\s*["']?\s*(?:file|cid):/i;
-
-/** Whether the RTF of a paste may hold what its HTML does not. */
-export const namesFiles = (html: string): boolean => FILE.test(html);
+/** Whether the RTF of a paste may hold what its HTML does not: an `<img>` whose
+ *  file is on another computer, or in an e-mail. The HTML is anybody's, so it is
+ *  read once, however many tags begin in it and never end (`paste-plan.ts`). */
+export function namesFiles(html: string): boolean {
+    for (const [tag] of html.matchAll(/<img\b[^>]*/gi)) {
+        if (/\ssrc\s*=\s*(?:["']\s*)?(?:file|cid):/i.test(tag)) return true;
+    }
+    return false;
+}
 
 /** So much of an RTF is in the engine's memory at once. */
 const PIECE = 1024 * 1024;
