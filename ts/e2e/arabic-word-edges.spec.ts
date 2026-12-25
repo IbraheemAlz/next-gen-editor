@@ -28,6 +28,8 @@ test('the caret comes to the edge that is clicked, and the next letter lands the
 }) => {
     await blank(page);
     for (const [line, word, front] of LINES) {
+        /* The paragraph stays right-to-left when its Arabic is gone. */
+        if (front === 'left') await blank(page);
         await type(page, line);
         const box = await place(page, 0, line, word);
         const origin = await sheet(page);
