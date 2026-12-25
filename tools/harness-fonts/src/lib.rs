@@ -42,6 +42,12 @@ pub const DEFAULTS_BY_SCRIPT: &[(Script, &[&str])] = &[
 
 const LIBERATION_SANS: &[u8] = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf");
 const AMIRI: &[u8] = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf");
+/// The Arabic of a new document (`engine::word_defaults::
+/// NEW_DOCUMENT_ARABIC_FONT`): the third of `fonts.json`'s `defaults`.
+const CAIRO: (&str, &[u8]) = (
+    "cairo",
+    include_bytes!("../../../ts/public/fonts/Cairo-Regular.ttf"),
+);
 
 /// Parse `faces` and build the stack: [`LATIN_ID`] is the fallback root and
 /// [`DEFAULTS_BY_SCRIPT`] the per-script priority.
@@ -115,14 +121,14 @@ pub fn harness_stack_with_substitutes() -> FontStack {
 }
 
 /// Issue #476 - every face the shell loads at boot (`fonts.json` `defaults`
-/// and `substitutes`) as `(manifest id, TTF bytes)`: the two defaults, then
-/// the substitutes. [`harness_stack_with_substitutes`] is built from exactly
+/// and `substitutes`) as `(manifest id, TTF bytes)`: the defaults, then the
+/// substitutes. [`harness_stack_with_substitutes`] is built from exactly
 /// this list; a harness that drives a real `Engine` (`corpus-native`'s production
 /// layout) registers the same faces with `Command::LoadFont` and then sends
 /// [`DEFAULTS_BY_SCRIPT`] as `Command::SetFontPriority`, so it lays out with
 /// the stack the editor boots with instead of a lone Liberation Sans.
 pub fn editor_faces() -> Vec<(&'static str, &'static [u8])> {
-    [(LATIN_ID, LIBERATION_SANS), (ARABIC_ID, AMIRI)]
+    [(LATIN_ID, LIBERATION_SANS), (ARABIC_ID, AMIRI), CAIRO]
         .into_iter()
         .chain(SUBSTITUTES.iter().copied())
         .collect()

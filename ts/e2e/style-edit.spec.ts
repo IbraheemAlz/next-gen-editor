@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect, type Locator, type Page } from '@playwright/test';
+import { cairoComesLater } from './helpers/cairo';
 import { documentState, watchDocument } from './helpers/dialogs';
 import { documentXml, storedDocx, stylesXml } from './helpers/docx';
 import { boot, settle, styleTool } from './helpers/editor';
@@ -626,7 +627,8 @@ test('the box names a style as Undo and Redo leave it', async ({ page }) => {
 /* Issue #1349 - the style has it at once, as text from the ribbon does; the bar
  * under the ribbon names it. */
 test('a style takes a font whose file does not come', async ({ page }) => {
-    await page.route('**/Cairo-Regular.ttf', (route) => route.abort());
+    await cairoComesLater(page, (route) => route.abort());
+    await boot(page);
     await openThroughFileMenu(page, BOOK);
     await expect(mirror(page)).toContainText('The first chapter');
     await editStyle(page, 'Chapter', async (dialog) => {

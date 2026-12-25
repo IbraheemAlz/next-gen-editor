@@ -15,7 +15,7 @@
      * ruler frame (Google Docs / Word). */
     overflow: hidden;
     user-select: none;
-    font-family: var(--nge-font-system, system-ui, sans-serif);
+    font-family: var(--nge-font-ui);
     font-size: 10px;
     color: var(--nge-color-text-muted, #666);
 }

@@ -32,9 +32,10 @@ paths:
   left to right. A date typed in Arabic turns around its slashes as in Word (`24/12/2026` reads from the right).
 - **A document that says little gets Word's look, ONE table, `engine/src/word_defaults.rs` (#932, #1016).** Silent
   `<w:docDefaults>` = Times New Roman 10 pt, single lines, no gaps; no `styles.xml` = 12 pt, 278/240 lines, 8 pt after. It
-  fills the defaults below every style at read time. A document made here says the same in Arial in its own `styles.xml`,
-  never on paragraphs or runs. Arial is drawn with Liberation Sans (`fonts.json` `document_font`) and never reported as
-  replaced. The built-in styles are added when used (`builtin_styles`).
+  fills the defaults below every style at read time. A document made here says the same in Arial, its Arabic in Cairo (the
+  owner's choice, 2026-12-25: loaded at the start, `fonts.json` `defaults`), in its own `styles.xml`, never on paragraphs or
+  runs. Arial is drawn with Liberation Sans (`fonts.json` `document_font`) and never reported as replaced. The built-in styles
+  are added when used (`builtin_styles`).
 - A list button puts a paragraph of the default style into List Paragraph and takes it out again. A line that holds only a
   picture is not stretched by the line spacing.
 - **The colour of text that names none (#1019)** is black on a light ground, white on a dark one:

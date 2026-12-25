@@ -118,6 +118,19 @@ fn the_shell_knows_the_font_of_a_new_document() {
         .nth(1)
         .expect("a face of the shell");
     assert_eq!(quoted_after(face, "\"label\":"), drawn.substitutes[0]);
+
+    /* Its Arabic is in a font of the shell's own, there from the start. */
+    let arabic = engine::word_defaults::NEW_DOCUMENT_ARABIC_FONT;
+    let row = fonts
+        .lines()
+        .find(|row| row.contains(&format!("\"label\": \"{arabic}\"")))
+        .expect("a face of the shell");
+    let id = quoted_after(row, "\"id\":");
+    let loaded = fonts
+        .lines()
+        .find(|row| row.contains("\"defaults\":"))
+        .expect("the faces of the start");
+    assert!(loaded.contains(&format!("\"{id}\"")), "{loaded}");
 }
 
 #[cfg(feature = "fuzz-native")]
