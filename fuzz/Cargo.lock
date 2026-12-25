@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "bridge"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "arbitrary",
  "serde",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "icu_properties",
  "icu_segmenter",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "engine-wasm"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "bridge",
  "console_error_panic_hook",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "format-doc"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
  "flate2",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "format-docx"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "aes",
  "engine",
@@ -481,14 +481,14 @@ dependencies = [
 
 [[package]]
 name = "format-html"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
 ]
 
 [[package]]
 name = "format-pdf"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
  "flate2",
@@ -938,7 +938,7 @@ dependencies = [
 
 [[package]]
 name = "layout"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
  "text-pipeline",
@@ -1385,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "render"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
  "js-sys",
@@ -1711,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "text-pipeline"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "icu_properties",
  "icu_segmenter",

@@ -7,33 +7,23 @@ No `iframe`s, no vendored binary blobs — the engine is built from source.
 [![pages](https://github.com/IbraheemAlz/next-gen-editor/actions/workflows/pages.yml/badge.svg)](https://github.com/IbraheemAlz/next-gen-editor/actions/workflows/pages.yml)
 ![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
-> **Status — engineering-complete beta (`v0.6.0-beta.2`).**
-> A fully interactive editor: a Solid.js UI shell over the Rust/WASM engine —
-> click-to-place caret, drag selection, native IME (Arabic + CJK), a
-> formatting toolbar, the system clipboard, drag-drop `.docx` open, and a
-> screen-reader accessibility tree — on the Phase 1–3 engine (BiDi,
-> Kashida, multi-script font fallback, hierarchical box model).
-> Phase 5 added **PDF/A-1b export**, a **QA harness farm** (visual-diff /
-> memory / performance), a **`cargo-fuzz`** suite, **telemetry** scaffolding
-> and a tag-triggered **release pipeline**. The post-beta sprints then shipped
-> rendered **rich-text decorations** (bold / italic faces, underline styles,
-> strikethrough, highlight), **tatweel-ink Kashida**, **paragraph alignment +
-> direction**, **rich clipboard** (HTML copy / paste), the **`.docx`
-> `<w:rPr>` round-trip**, **incremental relayout + viewport-culled lazy
-> pagination**, and the **"Monaco Standard" SDK split** (`@nge/core` +
-> `@nge/ui`) with tables, images, lists, styles, zoom, page setup, track
-> changes and comments in the default UI. This is a **beta** — the external
-> security audit, operator runbook and Arabic typography sign-off are still
-> pending. Roadmap in [`MASTER_PLAN.md`](plans/MASTER_PLAN.md); deferred scope
-> and open work tracked in [GitHub Issues](../../issues).
+> **Status — beta (`v0.7.0-beta.1`).**
+> A word processor that runs in the browser: it opens, edits and saves Word
+> documents, writes PDF, and is used in English or in Arabic. Microsoft Word is
+> the reference for how it behaves and how a page looks; Google Docs comes
+> second. Typing, selecting, and Arabic and mixed-direction text are the parts
+> worked out furthest. What is missing is under
+> [Known limitations](#known-limitations) and in [GitHub Issues](../../issues).
+> It is a **beta**: the external security audit, the operator runbook and the
+> Arabic typography sign-off are still pending.
 
 ## Live demo
 
 **https://ibraheemalz.github.io/next-gen-editor/**
 
-Click to place the caret and type — Arabic and English edit in real time
-(mixed BiDi). Drag to select, format with the toolbar, `Ctrl+C` / `Ctrl+V`
-to copy-paste, or drop a `.docx` file onto the page to open it.
+Type, or open a Word document with File > Open or by dropping it on the page.
+Nothing is uploaded: the engine runs in the page, and a document stays on the
+computer it was opened on.
 
 ## Why this exists
 
@@ -44,55 +34,45 @@ as a day-one requirement rather than an afterthought.
 
 ## Features
 
-- **Rust → WASM engine** — ~6.0 MiB artifact, ~40 % of the 15 MiB budget.
-- **Native Arabic shaping** — `rustybuzz` (pure-Rust HarfBuzz); correct
-  cursive joining, initial/medial/final forms.
-- **Unicode BiDi** — `unicode-bidi`, per-line resolution for mixed
-  Arabic / English paragraphs, first-strong paragraph auto-direction with
-  a per-paragraph LTR / RTL override.
-- **Kashida as Word draws it** — "Justify Low / Medium / High" draw Arabic
-  letters out with the font's own `U+0640`, at the joints and by the measures
-  read from Word's own PDFs; plain justified text moves its spaces only.
-- **Multi-script font fallback** — a `FontStack` resolves a covering font
-  per script, so Arabic and Latin share a line on one baseline.
-- **Hierarchical box model** — `PageBox → ParagraphBox → LineBox →
-  VisualRun → PositionedGlyph`, parent-relative coordinates.
-- **Rich-text formatting** — per-character style spans rendered end-to-end:
-  font family / size / colour, bold + italic (real variant faces when
-  loaded, faux synthesis otherwise), five underline styles, strikethrough,
-  background highlight, super/subscript and caps, plus paragraph alignment
-  and direction.
-- **PDF / PDF-A export** — multi-page PDF with full `Type0`/`CIDFontType2`
-  font embedding (`pdf-writer`), `FlateDecode` compression, a `/ToUnicode`
-  CMap for real text extraction and per-CID `/W` widths; a PDF/A-1b
-  archival mode adds an embedded sRGB output intent + XMP metadata, with
-  the ICC profile synthesized at build time rather than vendored.
-- **Incremental relayout + repaint** — paragraph layout caching, a
-  `DirtyTracker` that clips Canvas2D draws to the changed region, and
-  viewport-culled lazy pagination that flows pages in on scroll.
-- **`.docx` round-trip** — read + write, sibling archive entries preserved
-  byte-identical, run formatting (`<w:rPr>`) round-trips.
-- **Interactive UI shell** — the "Monaco Standard" split: a headless
-  `@nge/core` SDK plus a `@nge/ui` default shelf (Solid.js) — caret +
-  selection overlays, formatting toolbar, styles + lists, tables, images,
-  page setup, zoom, a ruler with tab stops + indents, track changes and
-  comments.
-- **Native IME + clipboard** — a hidden-`<textarea>` input path; Arabic
-  types directly, CJK composes through the OS IME with an inline underlined
-  on-canvas preview. Async system clipboard with rich payloads (plain +
-  HTML copy / paste) and drag-drop `.docx` open.
-- **Screen-reader accessibility** — a synchronized shadow DOM mirrors the
-  document (`role="document"`, one `<p dir>` per paragraph); BiDi is handled
-  by `dir` + the browser's UAX-#9, with an `aria-live` region for
-  announcements.
-- **Headless architecture** — WASM engine in a dedicated Web Worker,
-  `OffscreenCanvas` rendering, typed RPC bridge. No `iframe`. The WebGPU /
-  Vello renderer activates at boot when a WebGPU adapter is available;
-  Canvas2D is the fallback (and the CI default — no GPU in CI).
-- **QA + release infrastructure** — a tiered Playwright visual-diff farm,
-  memory-snapshot and performance harnesses, a `cargo-fuzz` suite (`.docx`
-  reader + RPC schema), mock telemetry batching, and a tag-triggered release
-  pipeline that builds the artifact + an SBOM.
+- **Word documents** — opens and saves `.docx`, `.dotx`, `.docm` and `.dotm`,
+  also with a password, and opens the old `.doc`. What an edit does not touch is
+  written back byte for byte, and so is what the editor does not know.
+- **Arabic and mixed text** — cursive shaping (`rustybuzz`), the Unicode
+  Bidirectional Algorithm resolved per paragraph and ordered per line, a line
+  that turns right-to-left with the first Arabic letter, lists that begin with
+  `١.` and `أ.`, dates in the language of the text (Hijri ones too), and
+  "Justify Low / Medium / High" as Word draws them. The caret, the selection and
+  the mouse follow the letters as they stand on the page.
+- **An interface in English or Arabic** — the Arabic one is mirrored. Light and
+  dark, from a wide screen down to a phone.
+- **Text** — styles (one's own too), fonts and font files of one's own, text
+  effects, tab stops, borders, shading, columns, drop caps, hyphenation, line
+  numbers.
+- **Objects** — tables with styles and sorting, pictures with cropping and text
+  around them, shapes, text boxes, charts with their data sheet, equations,
+  symbols and emoji.
+- **Long documents** — headers and footers, page numbers, footnotes and endnotes,
+  tables of contents and of figures, captions, cross-references, bookmarks,
+  fields, sections, watermarks, page borders and colours.
+- **Review** — track changes and comments with replies, the views of the markup,
+  protected documents, forms and content controls.
+- **PDF** — plain, PDF/A-1b, PDF/A-2u, PDF/UA-1 and PDF/X-3, with subset fonts
+  and text that is copied out in its reading order. Also HTML and plain text,
+  and printing.
+- **Keeps the work** — every edit is logged in the browser, off the typing path;
+  after a crash or a closed tab the document is back.
+- **Fast on long documents** — an edit lays out and paints the pages it changed;
+  pages further down flow in while one scrolls.
+- **Keyboard, IME and screen reader** — Word's keys, native composition for
+  Arabic and CJK, the system clipboard with formatting, and a hidden mirror of
+  the document (`role="document"`) that a screen reader reads.
+- **Lean and built from source** — one Rust → WASM engine of 12.8 MiB (CI stops
+  at 15), in a Web Worker of its own, drawing on an `OffscreenCanvas`. No
+  `iframe`, no server.
+- **An SDK in two halves** — the headless `@nge/core` and the default interface
+  `@nge/ui`, both in Solid.js.
+- **Checked** — native, browser and fuzz tests, a farm of reference pictures,
+  veraPDF, and harnesses for memory, speed and `.docx` round trips.
 
 ## Architecture
 
@@ -103,8 +83,8 @@ TS shell + <canvas>   ◄────►  Rust WASM engine
 hidden <textarea>     RPC      ├ document model + undo + style spans
                                ├ text pipeline (BiDi, shape, break, justify, fonts)
                                ├ layout (hierarchical box model)
-                               ├ Canvas2D renderer (+ Vello on WebGPU)
-                               ├ .docx reader / writer
+                               ├ Canvas2D renderer
+                               ├ .docx reader / writer, .doc reader
                                └ PDF + HTML + plain-text export
 ```
 
@@ -132,22 +112,24 @@ wasm-pack build --target web --release crates/engine-wasm
 cd ts && pnpm install && pnpm build    # → ts/dist/
 ```
 
-The `dist/` folder is a self-contained static site. Serve it with the
-cross-origin isolation headers (`COOP: same-origin`, `COEP: require-corp`)
-that the Vite config already sets for dev + preview — `SharedArrayBuffer`
-and the engine worker depend on them.
+The `dist/` folder is a self-contained static site; every release carries it
+as `next-gen-editor-site.tar.gz`. Serve it with the cross-origin isolation
+headers (`COOP: same-origin`, `COEP: require-corp`) that the Vite config sets
+for dev and preview. Without them, as on GitHub Pages, it runs too, only
+without `SharedArrayBuffer`.
 
 ## Project structure
 
 ```
 crates/
   bridge/         RPC Command/Event types (serde + tsify-next)
-  engine/         document model (im::Vector) + undo + style spans
+  engine/         document model (immutable, shared) + undo + style spans
   engine-wasm/    #[wasm_bindgen] surface
   text-pipeline/  fonts + FontStack, shaping, BiDi, line break, justify, script
   layout/         hierarchical box model + paragraph layout
   render/         Canvas2D + Vello backends, DirtyTracker
   format-docx/    .docx reader + writer
+  format-doc/     reader for the old .doc (Word 97-2003)
   format-html/    HTML export
   format-pdf/     PDF export with font embedding
 packages/
@@ -158,7 +140,7 @@ tools/
   visual-diff/    Playwright golden farm (tiered)
   memory-profile/ engine + JS heap snapshot harness
   perf/           cold-start + insert-latency + open-doc harness
-  pdf-validate/   veraPDF PDF/A-1b validation harness
+  pdf-validate/   veraPDF harness for every PDF profile
   perf-fixtures/  generates the synthetic perf .docx load files
   shape-regression/  rustybuzz output snapshots
   roundtrip/      .docx open → edit → save → byte-diff harness
@@ -178,26 +160,25 @@ plans/            planning + design docs (roadmap, phases, specs) — open work
 | **3** ✅ | Box model, Kashida, font fallback, rich text, PDF export, dirty tracking |
 | **4** ✅ | Headless UI shell: Solid.js, pointer + caret + selection, IME, toolbar, accessibility, clipboard, drag-drop |
 | **5 — Hardening** ✅ | QA harness farm (visual-diff / memory / perf), `cargo-fuzz`, PDF/A-1b export, telemetry, release pipeline — engineering complete (`v0.5.0-beta.1`) |
-| **Post-beta sprints** 🚧 | Backlog burn-down (decorations, tatweel Kashida, incremental relayout + lazy pagination, rich clipboard, `<w:rPr>` round-trip, Vello activation) + the SDK split and UI Edition sprints (tables, images, lists, styles, ruler, zoom, track changes, comments) — cut `v0.6.0-beta.2`; external security audit, operator runbook + Arabic typography sign-off pending |
+| **Post-beta** 🚧 | Word's features and behaviour, area by area, with Word itself as the reference — cut `v0.7.0-beta.1`; the external security audit, the operator runbook and the Arabic typography sign-off are pending |
 
 See [`MASTER_PLAN.md`](plans/MASTER_PLAN.md) and the `PHASE_*.md` documents.
 
 ## Known limitations
 
-- PDF export embeds each used font whole — font subsetting is deferred
-  (tracked in GitHub Issues). PDF/A-2u and PDF/X-3 conformance are fully
-  shipped (issue #28, closed), not a fallback.
-- Vello / WebGPU activates when an adapter is available and its golden suite
-  is committed, but Canvas2D remains the fallback and the CI default until a
-  GPU CI runner can keep the Vello goldens green.
-- The inline IME preview underlines the whole composition uniformly —
-  `target_range` sub-segment styling is deferred (GitHub issue #2).
-- Accessibility paragraph identity is content-based; stable per-paragraph
-  ids (for moved paragraphs) are deferred.
-- Crash recovery replays the command log from empty snapshots —
-  `Command::Recover` awaits a real `Engine::snapshot()`.
-- The external security audit, operator runbook and Arabic typography
-  sign-off are still pending — this is a beta, not the MVP.
+- Not there: mail merge, citations and bibliographies (issue #1034). SmartArt
+  and phonetic guides are drawn but cannot be made or changed; WordArt shows as
+  plain text or not at all (issue #944). What cannot be shown stays in the file.
+- Macros stay in the file and are never run.
+- The fonts that come with the editor cover Latin, Greek, Cyrillic, Hebrew and
+  Arabic text, symbols and emoji. Text in other scripts needs a font added by
+  hand (issue #907).
+- Shapes are drawn without shadows, glow and 3-D effects; charts without a
+  second pair of axes (issues #942, #948).
+- Not planned: editing one document together, AI features and spelling
+  dictionaries.
+- The WebGPU renderer (Vello) is an experiment behind the development tools; every
+  session draws with Canvas2D (issue #1157).
 
 ## Licenses
 
@@ -208,9 +189,9 @@ Bundled fonts under `ts/public/fonts/` ship under their own licenses:
 
 | Font | License |
 | --- | --- |
-| Amiri | SIL Open Font License 1.1 |
-| Noto Naskh Arabic | SIL Open Font License 1.1 |
-| Liberation Sans | SIL Open Font License 1.1 |
+| Amiri, Cairo, Noto Naskh Arabic, Scheherazade New | SIL Open Font License 1.1 |
+| Liberation Sans, Liberation Serif, Liberation Mono | SIL Open Font License 1.1 |
+| Carlito, Caladea, Gelasio, Selawik | SIL Open Font License 1.1 |
 | Noto Sans Symbols, Noto Sans Symbols 2 | SIL Open Font License 1.1 |
 | Noto Color Emoji | SIL Open Font License 1.1 |
 | DejaVu Math TeX Gyre (formulas) | Bitstream Vera license ([text](ts/public/fonts/licenses/DejaVuMath-LICENSE.txt)) |

@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "bridge"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "arbitrary",
  "serde",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "corpus-native"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "anyhow",
  "bridge",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "differential-native"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "anyhow",
  "engine",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "icu_properties",
  "icu_segmenter",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "engine-wasm"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "bridge",
  "console_error_panic_hook",
@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "format-doc"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
  "flate2",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "format-docx"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "aes",
  "engine",
@@ -511,14 +511,14 @@ dependencies = [
 
 [[package]]
 name = "format-html"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
 ]
 
 [[package]]
 name = "format-pdf"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
  "flate2",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "harness-fonts"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
  "layout",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "layout"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
  "format-docx",
@@ -1204,7 +1204,7 @@ dependencies = [
 
 [[package]]
 name = "parity"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "bridge",
 ]
@@ -1258,7 +1258,7 @@ dependencies = [
 
 [[package]]
 name = "perf-fixtures"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
  "format-docx",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "render"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "engine",
  "js-sys",
@@ -1477,7 +1477,7 @@ dependencies = [
 
 [[package]]
 name = "roundtrip"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "anyhow",
  "engine",
@@ -1644,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "shape-regression"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "text-pipeline"
-version = "0.5.0-beta.3"
+version = "0.7.0-beta.1"
 dependencies = [
  "icu_properties",
  "icu_segmenter",

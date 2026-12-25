@@ -23,7 +23,7 @@ remaining `plans/*.md` docs (`PHASE_*.md`, `MASTER_PLAN.md`,
 `OOXML_ROADMAP.md`, `UX_BEHAVIOR_SPEC.md`, `ECMA_376_COMPLIANCE_AUDIT.md`)
 are architecture/spec/behavior references, not backlogs, and stay.
 
-**Phase status:** Phases 1 (PoC), 2 (worker bridge + memory), 3 (canvas rendering + native RTL), and 4 (headless UI shell — Solid.js, pointer + IME input, accessibility) are **complete**. Phase 5 (`PHASE_5_HARDENING_RELEASE.md`) — the **engineering** deliverables (D5.1–D5.5 QA harnesses + fuzzing, D5.7 telemetry, D5.8 release pipeline) are **complete**. Twelve post-`beta.1` backlog / tech-debt sprints then closed the bulk of the old backlog doc (since migrated to GitHub Issues) — rich-text decorations + faces (with faux bold / italic on both Canvas2D and Vello), Kashida ink, incremental relayout, typography, `.docx` interoperability, the Vello/WebGPU activation, fine-grained accessibility deltas, the inline IME preview, and the core arrow-key / multi-click / select-all navigation layer (cut `v0.5.0-beta.3`). The "Monaco Standard" SDK split (`packages/`) and the Sprint 1–14 (UI Edition) waves followed — the `@nge/ui` shelf (zoom, images, revisions, comments, page setup, ruler, Dev HUD) plus viewport-culled lazy pagination (`LazyLayoutState` + `Command::ExpandLayout`); the cut is now `v0.6.0-beta.2`. D5.6 (external security audit), D5.9 (operator runbook) and D5.10 (Arabic typography sign-off) are human / external deliverables still pending — this is a **beta**, not the final MVP.
+**Phase status:** Phases 1 (PoC), 2 (worker bridge + memory), 3 (canvas rendering + native RTL), and 4 (headless UI shell — Solid.js, pointer + IME input, accessibility) are **complete**. Phase 5 (`PHASE_5_HARDENING_RELEASE.md`) — the **engineering** deliverables (D5.1–D5.5 QA harnesses + fuzzing, D5.7 telemetry, D5.8 release pipeline) are **complete**. Twelve post-`beta.1` backlog / tech-debt sprints then closed the bulk of the old backlog doc (since migrated to GitHub Issues) — rich-text decorations + faces (with faux bold / italic on both Canvas2D and Vello), Kashida ink, incremental relayout, typography, `.docx` interoperability, the Vello/WebGPU activation, fine-grained accessibility deltas, the inline IME preview, and the core arrow-key / multi-click / select-all navigation layer (cut `v0.5.0-beta.3`). The "Monaco Standard" SDK split (`packages/`) and the Sprint 1–14 (UI Edition) waves followed — the `@nge/ui` shelf (zoom, images, revisions, comments, page setup, ruler, Dev HUD) plus viewport-culled lazy pagination (`LazyLayoutState` + `Command::ExpandLayout`), cut `v0.6.0-beta.2`; the newest cut is `v0.7.0-beta.1` (2026-12-25). D5.6 (external security audit), D5.9 (operator runbook) and D5.10 (Arabic typography sign-off) are human / external deliverables still pending — this is a **beta**, not the final MVP.
 
 ---
 
@@ -182,7 +182,8 @@ D5.10 are external/human sign-offs, not code.
   publishes a GitHub Release, but only after its `ci` job (issue #691: ci.yml
   reused through `workflow_call`, so the tagged commit runs the same blocking
   `rust-lint` / `rust-native` / `wasm` / `e2e` gates as `main`) is green. Cosign signing is a
-  commented-out stub.
+  commented-out stub. Before the tag: the version in `Cargo.toml`, the four `package.json`, both `Cargo.lock`s,
+  `README.md` and `ts/public/about.html`. After it: notes written by hand (`gh release edit <tag> --notes-file`).
 
 ## SDK architecture — the "Monaco Standard" (post-`beta.3`)
 
@@ -569,7 +570,7 @@ preview, and core keyboard navigation (arrow keys with ideal-x, Shift-extend,
 `Ctrl/Cmd+A`, triple-click paragraph selection) — cut `v0.5.0-beta.3`. The
 SDK split and the Sprint 1–14 (UI Edition) waves then shipped the `@nge/ui`
 shelf and viewport-culled lazy pagination (`LazyLayoutState` +
-`Command::ExpandLayout`). The cut is `v0.6.0-beta.2`. PDF/A-2u and PDF/X-3
+`Command::ExpandLayout`), cut `v0.6.0-beta.2`; the newest is `v0.7.0-beta.1`. PDF/A-2u and PDF/X-3
 conformance shipped after that (GitHub issue #28, closed).
 
 PDF font subsetting shipped too (issue #327: the `subsetter` crate, glyph
