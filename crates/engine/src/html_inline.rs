@@ -5,7 +5,9 @@
 
 use crate::html::push_attr;
 use crate::html_page::WrittenText;
+use crate::html_ruby;
 use crate::html_run::{WrittenRun, push_run};
+use crate::phonetic_guide::PhoneticGuide;
 use crate::{
     DocumentTree, Field, InlineObject, Paragraph, ParagraphLink, SpanStyle, TextDirection,
     UnderlineStyle,
@@ -37,6 +39,12 @@ pub trait InlineWriter {
         Vec::new()
     }
 
+    /// What the `<ruby>` around a word says beyond the small text over it, for
+    /// the guide that the markup `open` begins (issue #1189).
+    fn guide(&self, _open: &[u8]) -> String {
+        String::new()
+    }
+
     /// What is left for the runs to say, where the element of their paragraph
     /// says how its text looks (issue #1173). `None`: each says all it shows
     /// beyond the paragraph's style, and which of it is its own.
@@ -56,7 +64,7 @@ struct Around {
     lo: usize,
     hi: usize,
     open: String,
-    close: &'static str,
+    close: Cow<'static, str>,
 }
 
 /// Write the content of `p`, a paragraph of `doc`.
@@ -95,11 +103,9 @@ pub fn push_inline(
     let plain = plain.unwrap_or_default();
     let mut objects = p.inline_objects.iter().peekable();
     let mut run = 0;
-    let mut open: Vec<(usize, &'static str)> = Vec::new();
+    let mut open: Vec<(usize, Cow<'static, str>)> = Vec::new();
     for (i, &lo) in cuts.iter().enumerate() {
-        while let Some(&(hi, close)) = open.last()
-            && hi <= lo
-        {
+        while let Some((_, close)) = open.last().filter(|(hi, _)| *hi <= lo) {
             out.push_str(close);
             open.pop();
         }
@@ -108,7 +114,7 @@ pub fn push_inline(
             if e.hi > lo {
                 open.push((e.hi, e.close));
             } else {
-                out.push_str(e.close);
+                out.push_str(&e.close);
             }
         }
         let Some(&hi) = cuts.get(i + 1) else { break };
@@ -158,8 +164,22 @@ fn elements(p: &Paragraph, looks: &[Cow<'_, SpanStyle>], writer: &dyn InlineWrit
             lo,
             hi: hi.max(lo),
             open: format!("<span{attributes}>"),
-            close: "</span>",
+            close: "</span>".into(),
         });
+    }
+    for (word, markup) in p.guided_words() {
+        let (lo, hi) = (snap(word.start), snap(word.end));
+        let guide = PhoneticGuide::read(markup).filter(|_| lo < hi);
+        let written = guide.and_then(|g| html_ruby::around_word(&g, &writer.guide(markup)));
+        if let Some((open, close)) = written {
+            let close = close.into();
+            add(Around {
+                lo,
+                hi,
+                open,
+                close,
+            });
+        }
     }
     let mut behind = 0;
     let mut run = 0;
@@ -180,7 +200,7 @@ fn elements(p: &Paragraph, looks: &[Cow<'_, SpanStyle>], writer: &dyn InlineWrit
             lo,
             hi,
             open,
-            close: "</a>",
+            close: "</a>".into(),
         });
     }
     for field in &p.fields {
@@ -192,7 +212,7 @@ fn elements(p: &Paragraph, looks: &[Cow<'_, SpanStyle>], writer: &dyn InlineWrit
             lo,
             hi: hi.max(lo),
             open: format!("<span{attributes}>"),
-            close: "</span>",
+            close: "</span>".into(),
         });
     }
     for (at, markup) in writer.places(p) {
@@ -201,7 +221,7 @@ fn elements(p: &Paragraph, looks: &[Cow<'_, SpanStyle>], writer: &dyn InlineWrit
             lo: at,
             hi: at,
             open: markup,
-            close: "",
+            close: "".into(),
         });
     }
     /* Two that cross: a link goes on in a second `<a>`, a field is one or
@@ -220,7 +240,7 @@ fn elements(p: &Paragraph, looks: &[Cow<'_, SpanStyle>], writer: &dyn InlineWrit
                 lo: end,
                 hi,
                 open: e.open.clone(),
-                close: e.close,
+                close: e.close.clone(),
             };
             found.insert((end, Reverse(hi), n), rest);
             e.hi = end;

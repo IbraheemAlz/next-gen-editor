@@ -849,6 +849,8 @@ mod link_tests;
 #[cfg(test)]
 mod look_tests;
 #[cfg(test)]
+mod ruby_tests;
+#[cfg(test)]
 mod section_tests;
 
 #[cfg(test)]

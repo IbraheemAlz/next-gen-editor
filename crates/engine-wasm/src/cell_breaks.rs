@@ -106,5 +106,6 @@ fn reads_on(a: &bridge::A11yRun, b: &bridge::A11yRun) -> bool {
     let is_text = |r: &bridge::A11yRun| r.object.is_none() && r.note_ref.is_none();
     let look = |r: &bridge::A11yRun| (r.bold, r.italic, r.underline);
     let facts = |r: &bridge::A11yRun| (r.link.clone(), r.change.clone(), r.comments.clone());
-    is_text(a) && is_text(b) && look(a) == look(b) && facts(a) == facts(b)
+    let same = look(a) == look(b) && facts(a) == facts(b) && a.guide == b.guide;
+    is_text(a) && is_text(b) && same
 }

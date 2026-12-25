@@ -7,14 +7,14 @@
 //! itself (`<w:rubyBase>`), both as runs. The word is the paragraph's text;
 //! everything in front of its runs and behind them is a wrapper around that
 //! text, like a content control's (`MarkupCapture::ruby_start`). The small
-//! text is in the bytes of the opener and never in the paragraph's text; it is
-//! not drawn.
+//! text is in the bytes of the opener and never in the paragraph's text;
+//! whoever draws, copies or reads it out reads it from there
+//! (`engine::phonetic_guide`, issue #1189).
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
-/// The end of a guide and of its run.
-pub const CLOSE: &[u8] = b"</w:rubyBase></w:ruby></w:r>";
+pub use engine::phonetic_guide::CLOSE;
 
 /// The part of a guide the reader is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

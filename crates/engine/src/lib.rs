@@ -528,6 +528,8 @@ mod own_styles;
 #[cfg(test)]
 mod own_styles_tests;
 pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
+/// Issue #1189 — the small text over a word.
+pub mod phonetic_guide;
 /// What a style says, and a change of it (issue #1348).
 mod style_change;
 mod style_family;
@@ -752,6 +754,9 @@ mod html_para_look;
 mod html_picture;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;
+mod html_ruby;
+#[cfg(test)]
+mod html_ruby_tests;
 mod html_run;
 mod html_table;
 mod html_tags;
@@ -3019,6 +3024,12 @@ impl SourceMarker {
                 .xml
                 .get(4)
                 .is_some_and(|c| *c == b'>' || c.is_ascii_whitespace())
+    }
+
+    /// Issue #1189 — whether a phonetic guide begins here.
+    pub(crate) fn begins_a_guide(&self) -> bool {
+        matches!(self.role, MarkerRole::Open { .. })
+            && content_control::is_phonetic_guide(&self.xml)
     }
 
     /// Issue #450 — whether this [`MarkerRole::Inside`] is the start tag of a
@@ -15163,7 +15174,8 @@ fn strip_section_marker(mut p: Paragraph) -> Paragraph {
     p.section_end = None;
     /* Issues #120 / #199 / #106 — nor the markup of its source, its identity
     (`w14:paraId`) and rsids: a pasted copy is a new paragraph. Of all that
-    only its content controls go along (issue #1088). */
+    only its content controls (issue #1088) and the small texts over its words
+    (issue #1189) go along. */
     control_copy::keep_controls(&mut p);
     /* Issue #262 — nor a tracked change on the source paragraph's mark. */
     p.mark_revisions.clear();

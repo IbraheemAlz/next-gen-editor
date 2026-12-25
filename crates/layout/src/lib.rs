@@ -35,6 +35,8 @@ pub mod format_marks;
 #[cfg(test)]
 mod fragment_layout_tests;
 mod glyph_fallback;
+/// Issue #1189 — small text over a word.
+pub mod guide;
 mod hidden;
 pub mod hyphen;
 #[cfg(test)]
@@ -122,6 +124,7 @@ pub use drawing::{
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
 pub use format_marks::{BreakKind, BreakNames, Mark, MarkSheet, ParagraphSource};
+pub use guide::{GuideBox, WordGuide};
 pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;

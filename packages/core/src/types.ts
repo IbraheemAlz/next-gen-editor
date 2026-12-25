@@ -135,6 +135,7 @@ export type {
     A11yChangeKind,
     A11yComment,
     A11yReply,
+    A11yGuide,
     A11yNoteKind,
     A11yNoteRef,
     A11yObjectKind,

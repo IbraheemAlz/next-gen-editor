@@ -14,9 +14,9 @@ pub(crate) fn paint(
     para: &ParagraphBox,
     [para_x, para_y]: [f32; 2],
 ) {
-    for line in para.painted_lines() {
-        let baseline = para_y + line.origin.y + line.baseline;
-        let mut x = para_x + line.origin.x;
+    for (line, from) in para.painted_lines() {
+        let baseline = para_y + from.y + line.origin.y + line.baseline;
+        let mut x = para_x + from.x + line.origin.x;
         for run in &line.runs {
             if let Some(shape) = run.check_box_at(x, baseline - run.attrs.baseline_shift_px) {
                 stroke(content, page_h, &shape, run.attrs.color);

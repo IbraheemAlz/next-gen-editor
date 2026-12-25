@@ -337,6 +337,7 @@ pub(crate) fn paragraph_layout_key(
         // Bookmark anchors paint nothing and move no glyph.
         bookmarks: _,
         body_xml: _,
+        // But for the small texts over words, hashed at the end.
         source_markup: _,
         // Review-mark pilcrow tint: stamped onto the box after the cache
         // lookup (`review_mark_color`), paint-only.
@@ -699,7 +700,27 @@ pub(crate) fn paragraph_layout_key(
     let breaks = sctx.break_rules(&clearing);
     if breaks != layout::BreakRules::default() {
         0x603_u16.hash(&mut h);
-        breaks.hash(&mut h);
+        let layout::BreakRules {
+            expand_soft_break,
+            squeeze_spaces,
+            clearing,
+            // By the bytes that say them, next.
+            guides: _,
+        } = breaks;
+        (expand_soft_break, squeeze_spaces, clearing).hash(&mut h);
+    }
+    /* Issue #1189 — the small texts over words: the bytes that say them, and
+    what they look like as a run of the paragraph. Nothing for a paragraph
+    without one. */
+    for (word, bytes) in para.guided_words() {
+        0x1189_u16.hash(&mut h);
+        word.hash(&mut h);
+        bytes.hash(&mut h);
+        let guide = engine::phonetic_guide::PhoneticGuide::read(bytes);
+        for run in guide.iter().flat_map(|g| &g.runs) {
+            let own = format_docx::schema::ct_rpr::mark_rpr_style(&run.rpr);
+            hash_run(&own, &sctx, &run_base, &mut h);
+        }
     }
     h.finish()
 }

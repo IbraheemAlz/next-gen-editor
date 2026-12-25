@@ -15,6 +15,8 @@
 //! #1236).
 
 mod filter;
+#[cfg(test)]
+mod guide_tests;
 mod paste;
 #[cfg(test)]
 mod picture_tests;
@@ -31,6 +33,7 @@ use crate::opc::brought::{Brought, Row, Source};
 use crate::opc::zipped;
 use crate::parts::glossary::{GLOSSARY_PART, placeholder_text};
 use crate::schema::family::NsFamily;
+use crate::schema::ruby;
 use crate::writer::{self, push_escaped_attr};
 use engine::content_control::ContentControl;
 use engine::html_control::CopiedControl;
@@ -285,6 +288,17 @@ impl ObjectWriter for ObjectCopier<'_> {
             placeholder_text(package.entry(GLOSSARY_PART)?, &name)
         });
         Some(CopiedControl { markup, prompt })
+    }
+
+    fn guide(&self, open: &[u8]) -> Option<Vec<u8>> {
+        let runs = [open, ruby::CLOSE].concat();
+        let (markup, _) = self.leaving(
+            Markup::Guide,
+            std::str::from_utf8(&runs).ok()?,
+            Vec::new(),
+            None,
+        )?;
+        Some(markup)
     }
 
     fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_> {

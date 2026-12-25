@@ -94,6 +94,10 @@ mod column_breaks;
 #[cfg(test)]
 mod column_opening_tests;
 mod whole_results;
+/* Issue #1189 — the small text over a word. */
+mod word_guides;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod word_guides_tests;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;
 /// Issue #1163 — what is drawn over commented text.
@@ -4786,6 +4790,7 @@ impl<'a> StyleContext<'a> {
             expand_soft_break: !self.measuring && !as_typed,
             squeeze_spaces: !self.measuring && squeezes,
             clearing,
+            guides: &[],
         }
     }
 
@@ -8135,6 +8140,7 @@ fn with_paragraph_config<R>(
                 no_caps: s.do_not_hyphenate_caps,
             });
     let clearing = para.clearing_breaks();
+    let guides = word_guides::word_guides(para, sctx, cfg.px_size, scale);
     let para_cfg = ParagraphConfig {
         text: &para.text,
         fonts,
@@ -8155,7 +8161,10 @@ fn with_paragraph_config<R>(
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
-        breaks: sctx.break_rules(&clearing),
+        breaks: layout::BreakRules {
+            guides: &guides,
+            ..sctx.break_rules(&clearing)
+        },
     };
     lay_out(para_cfg)
 }
@@ -11187,6 +11196,7 @@ fn push_run(
         link: facts.link.clone(),
         change: facts.change.clone(),
         comments: facts.comments.clone(),
+        guide: facts.guide.clone(),
         languages: text_language::beyond_letters(style, theme, piece),
     };
     let reads_like = |r: &A11yRun| {
@@ -11237,6 +11247,7 @@ fn a11y_runs(
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
     let links = para.followed_links();
+    let guides = word_guides::read_aloud(para);
     let mut text_end = 0;
     let mut push = |s: u32, e: u32, style: &SpanStyle| {
         /* Issue #857 — hidden text is not read out. */
@@ -11246,12 +11257,13 @@ fn a11y_runs(
         /* Issue #892 — the pieces end where links do. */
         let mut edges = vec![s, e];
         let inside = |at: &u32| s < *at && *at < e;
-        edges.extend(a11y_review::edges(para, &links, comments).filter(inside));
+        let over = word_guides::within(&guides, s..e);
+        edges.extend(a11y_review::edges(para, &links, over, comments).filter(inside));
         edges.sort_unstable();
         edges.dedup();
         for piece in edges.windows(2) {
             let (s, e) = (piece[0], piece[1]);
-            let facts = a11y_review::RunFacts::at(para, &links, comments, s);
+            let facts = a11y_review::RunFacts::at(para, &links, &guides, comments, s);
             let mut cursor = s;
             for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
                 push_run(
@@ -11276,6 +11288,7 @@ fn a11y_runs(
                     link: facts.link.clone(),
                     change: facts.change.clone(),
                     comments: facts.comments.clone(),
+                    guide: facts.guide.clone(),
                     languages: text_language::beyond_letters(style, theme, read.unwrap_or(&m.text)),
                 });
                 let stood_for = para.text[m.at as usize..].chars().next();
@@ -27423,6 +27436,7 @@ mod tests {
                 link: None,
                 change: None,
                 comments: Vec::new(),
+                guide: None,
                 languages: Vec::new(),
             }],
         })

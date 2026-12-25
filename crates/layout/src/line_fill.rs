@@ -202,10 +202,15 @@ pub(crate) struct LineFiller<'c, 'a> {
 impl<'c, 'a> LineFiller<'c, 'a> {
     /// `number` is the one that stands on the paragraph's first line.
     pub(crate) fn new(cfg: &'c ParagraphConfig<'a>, number: Option<MarkerLead>) -> Self {
+        let notes = cfg.inline_objects.iter().filter_map(note_mark);
+        let mut breaks = line_opportunities(cfg.text, notes);
+        if !cfg.breaks.guides.is_empty() {
+            breaks.retain(|&at| !cfg.breaks.inside_a_guided_word(at));
+        }
         LineFiller {
             cfg,
             probe: Probe::new(cfg),
-            breaks: line_opportunities(cfg.text, cfg.inline_objects.iter().filter_map(note_mark)),
+            breaks,
             tabs: tabs_of(cfg.text, cfg.inline_objects),
             rules: TabRules::of(cfg, number),
             displays: displays_of(cfg),
@@ -409,6 +414,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                 width,
             )
             && at > f.start
+            && !cfg.breaks.inside_a_guided_word(at)
         {
             return Some(f.end(at, LineHyphen::Auto));
         }
@@ -435,7 +441,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         inside it so the word wraps instead of overflowing the page (CSS
         `overflow-wrap: anywhere`). */
         let room = width - f.text_from();
-        let end = char_break_fit_width(&self.probe, f.start, f.start, to, room);
+        let end = self.cut_to_fit(f.start, f.start, to, room);
         /* Issue #885 — behind a list item's number: a word that does not fit
         is cut there like one behind a tab (rule 4 of [`crate::tabs`]), and
         a number that leaves no room for one letter has the line to itself
@@ -448,6 +454,32 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             return Some(f.number_alone(lead));
         }
         Some(f.end(end, LineHyphen::None))
+    }
+
+    /// Where the text `[from..to)`, too long for `room` on the line that starts
+    /// at `line`, is cut ([`char_break_fit_width`]). Issue #1189 — in front of a
+    /// word with a small text over it, unless that is the first of it: one that
+    /// fits without the room its small text asks for stays whole, and only a
+    /// word longer than the line is cut itself.
+    fn cut_to_fit(&self, line: usize, from: usize, to: usize, room: f32) -> usize {
+        let cut = char_break_fit_width(&self.probe, line, from, to, room);
+        let Some(word) = self.cfg.breaks.guided_word_around(cut) else {
+            return cut;
+        };
+        if word.start > from {
+            return word.start;
+        }
+        let at = self.cfg.spans.partition_point(|s| s.end as usize <= from);
+        let asked = self.cfg.spans.get(at).and_then(|s| s.fx.guide);
+        let letters = self.probe.letters(word.clone());
+        let asked = asked.map_or(0.0, |r| {
+            r.left + r.right + r.gap * letters.len().saturating_sub(1) as f32
+        });
+        let wide: f32 = letters.iter().map(|(_, width)| width).sum();
+        match word.end <= to && wide - asked <= room {
+            true => word.end,
+            false => cut,
+        }
     }
 
     /// Issues #808 / #884 — the first word behind `tab`, which ends at `to`,
@@ -471,7 +503,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         any better: cut it where this one ends. Without room for a single
         cluster the tab has the line to itself. */
         let room = width - tab.text_from();
-        let cut = char_break_fit_width(&self.probe, f.start, tab.end, to, room);
+        let cut = self.cut_to_fit(f.start, tab.end, to, room);
         let end = if self.probe.advance(f.start, tab.end..cut) <= room {
             cut
         } else {

@@ -6,7 +6,7 @@ use crate::paragraph::SENTINEL_LEN;
 
 /// How the composer treats the break characters of a paragraph's text. The
 /// default is Word's own behaviour for a body paragraph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BreakRules<'a> {
     /// Issue #603 — a justified line that a soft break (Shift+Enter: U+2028,
     /// `<w:cr/>`) ends is stretched to the full width, like a line that
@@ -19,6 +19,9 @@ pub struct BreakRules<'a> {
     /// Issue #1077 — the line breaks behind which the text goes on below the
     /// floating objects ([`crate::clear_break`]), each by its byte.
     pub clearing: &'a [(u32, engine::BreakClear)],
+    /// Issue #1189 — the words with a small text over them, ascending: a line
+    /// takes such a word whole, and what stands over it ([`crate::guide`]).
+    pub guides: &'a [crate::WordGuide],
 }
 
 impl Default for BreakRules<'_> {
@@ -27,6 +30,7 @@ impl Default for BreakRules<'_> {
             expand_soft_break: true,
             squeeze_spaces: true,
             clearing: &[],
+            guides: &[],
         }
     }
 }

@@ -56,6 +56,8 @@ pub(crate) enum Markup {
     /// A main part whose only paragraph holds an empty content control: what
     /// is in one is read as the text it is (issue #1088).
     Control,
+    /// The same with a phonetic guide without its word (issue #1189).
+    Guide,
 }
 
 /// `xml` for `place`. `None`: nothing of it goes there.
@@ -297,7 +299,7 @@ impl<'p> Filter<'p> {
     fn is_top(&self, name: &Name) -> bool {
         match self.markup {
             Markup::Chart => true,
-            Markup::Control => self.depth() == 3,
+            Markup::Control | Markup::Guide => self.depth() == 3,
             Markup::Object => match self.depth() {
                 3 => name.0 == "mc",
                 4 => self.inside("w", "r"),
@@ -351,6 +353,8 @@ impl<'p> Filter<'p> {
             Markup::Object => 4,
             Markup::Chart => 1,
             Markup::Control => usize::MAX,
+            /* In a text element of a run of the small text. */
+            Markup::Guide => 8,
         };
         if self.depth() >= structure {
             push_escaped(text, &mut self.out);
@@ -367,7 +371,7 @@ impl<'p> Filter<'p> {
             (Markup::Chart, 0) => {
                 return (prefix == "c" && local == "chartSpace").then_some(Fate::Keep);
             }
-            (Markup::Object | Markup::Control, depth @ 0..=2) => {
+            (Markup::Object | Markup::Control | Markup::Guide, depth @ 0..=2) => {
                 let want = ["document", "body", "p"][depth];
                 if prefix == "w" && local == want {
                     self.paragraphs += usize::from(depth == 2);
@@ -386,6 +390,7 @@ impl<'p> Filter<'p> {
                 });
             }
             (Markup::Control, _) => return self.control_fate(name, reader, e),
+            (Markup::Guide, _) => return self.guide_fate(name, reader, e),
             _ => {}
         }
         let keep_if = |yes: bool| if yes { Fate::Keep } else { Fate::Leave };
@@ -430,13 +435,7 @@ impl<'p> Filter<'p> {
     ) -> Option<Fate> {
         let local = local.as_str();
         if self.around().any(|(p, l)| *p == "w" && l == "rPr") {
-            /* What is no run property ranks behind them all. */
-            let known = |name: String| rpr_child_rank(name.as_bytes()) < u16::MAX - 1;
-            return match *prefix {
-                "w" if known(format!("w:{local}")) => self.word_fate(local, reader, e),
-                "w14" => Some(Fate::Keep),
-                _ => Some(Fate::Leave),
-            };
+            return self.run_property_fate((prefix, local), reader, e);
         }
         let around = self.around().next().map(|(p, l)| (*p, l.as_str()))?;
         let known: &[&str] = match (around, *prefix) {
@@ -489,6 +488,51 @@ impl<'p> Filter<'p> {
             _ => &[],
         };
         Some(match known.contains(&local) {
+            true => Fate::Keep,
+            false => Fate::Leave,
+        })
+    }
+
+    /// An element in the `<w:rPr>` of a control or of a guide.
+    fn run_property_fate(
+        &mut self,
+        (prefix, local): (&str, &str),
+        reader: &NsReader<&[u8]>,
+        e: &BytesStart<'_>,
+    ) -> Option<Fate> {
+        /* What is no run property ranks behind them all. */
+        let known = |name: String| rpr_child_rank(name.as_bytes()) < u16::MAX - 1;
+        match prefix {
+            "w" if known(format!("w:{local}")) => self.word_fate(local, reader, e),
+            "w14" => Some(Fate::Keep),
+            _ => Some(Fate::Leave),
+        }
+    }
+
+    /// A guide is how it stands and the runs of its small text (ECMA-376
+    /// §17.3.3.25); what else can be in a run has no place in a line of small
+    /// letters.
+    fn guide_fate(
+        &mut self,
+        (prefix, local): &Name,
+        reader: &NsReader<&[u8]>,
+        e: &BytesStart<'_>,
+    ) -> Option<Fate> {
+        let local = local.as_str();
+        if self.around().any(|(p, l)| *p == "w" && l == "rPr") {
+            return self.run_property_fate((prefix, local), reader, e);
+        }
+        let around = self.around().next().map(|(_, l)| l.as_str())?;
+        let known: &[&str] = match (around, self.depth()) {
+            ("p", _) => &["r"],
+            ("r", 4) => &["rPr", "ruby"],
+            ("r", _) => &["rPr", "t", "tab", "br", "cr", "noBreakHyphen"],
+            ("ruby", _) => &["rubyPr", "rt", "rubyBase"],
+            ("rubyPr", _) => &["rubyAlign", "hps", "hpsRaise", "hpsBaseText", "lid"],
+            ("rt", _) => &["r"],
+            _ => &[],
+        };
+        Some(match *prefix == "w" && known.contains(&local) {
             true => Fate::Keep,
             false => Fate::Leave,
         })
@@ -604,6 +648,8 @@ impl<'p> Filter<'p> {
         reader: &NsReader<&[u8]>,
         e: &BytesStart<'_>,
     ) -> Option<()> {
+        /* What is around text has no attributes but those of the text's markup. */
+        let around_text = matches!(self.markup, Markup::Control | Markup::Guide);
         for a in e.attributes() {
             let a = a.ok()?;
             let key = a.key.as_ref();
@@ -626,7 +672,7 @@ impl<'p> Filter<'p> {
                 ResolveResult::Unknown(_) => continue,
             };
             match (prefix, local) {
-                (None, _) if self.markup == Markup::Control => {}
+                (None, _) if around_text => {}
                 /* A file, a page, a place to go to; another copy of the
                 object in a format of its own. */
                 (None, "src" | "href" | "target") => {}
@@ -649,7 +695,7 @@ impl<'p> Filter<'p> {
                     let uri = family::to_family(&uri, self.place.family());
                     self.attribute(None, local, &uri);
                 }
-                (Some("r"), _) if value.is_empty() || self.markup == Markup::Control => {}
+                (Some("r"), _) if value.is_empty() || around_text => {}
                 (Some("r"), _) => {
                     match self.place.relationship(&value) {
                         Some(there) => self.attribute(prefix, local, &there),

@@ -125,7 +125,7 @@ pub struct TextAttrs {
 /// A resolved rich-text style span — a paragraph byte range `[start, end)` with
 /// its fully-resolved style (paragraph defaults already applied).
 /// `layout_paragraph` splits shaping runs at these boundaries.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StyleSpan {
     pub start: u32,
     pub end: u32,
@@ -203,6 +203,9 @@ pub struct SpanFx {
     /// says anything about.
     pub unkerned: bool,
     pub unjoined: bool,
+    /// Issue #1189 — set by [`crate::guide`] only: small text stands over the
+    /// word the span is in.
+    pub guide: Option<crate::guide::GuideRoom>,
 }
 
 impl SpanFx {
@@ -211,6 +214,7 @@ impl SpanFx {
     pub(crate) fn only_raised(&self) -> Self {
         Self {
             raise_px: self.raise_px,
+            guide: self.guide,
             ..Self::default()
         }
     }
@@ -228,6 +232,7 @@ impl Default for SpanFx {
             automatic: false,
             unkerned: false,
             unjoined: false,
+            guide: None,
         }
     }
 }
@@ -902,6 +907,14 @@ impl LineBox {
         self.segments.get(self.segment).copied()
     }
 
+    /// Where the line starts on its baseline, in the box it stands in.
+    pub fn foot(&self) -> Point {
+        Point {
+            x: self.origin.x,
+            y: self.origin.y + self.baseline,
+        }
+    }
+
     /// What of the line must have room on a page: all of it but the extra
     /// space of its line spacing, which may hang over the end of the page.
     pub fn needs(&self) -> f32 {
@@ -1225,11 +1238,16 @@ impl ParagraphBox {
         self.lines.is_empty() && self.size.height == 0.0
     }
 
-    /// Every line of letters the paragraph paints: its number's, then its
-    /// text's.
-    pub fn painted_lines(&self) -> impl Iterator<Item = &LineBox> {
+    /// Every line of letters the paragraph paints: its number's, then those of
+    /// its text, each followed by the small texts over its words (issue #1189).
+    /// With each the point its origin counts from.
+    pub fn painted_lines(&self) -> impl Iterator<Item = (&LineBox, Point)> {
         let number = self.marker.iter().map(|m| &m.line);
-        number.chain(&self.lines)
+        number.chain(&self.lines).flat_map(|line| {
+            let over = line.runs.guides().iter();
+            let over = over.map(|guide| (&guide.line, line.foot()));
+            std::iter::once((line, Point::default())).chain(over)
+        })
     }
 
     /// Issue #885 — the lines that hold the text: all of them but the one a

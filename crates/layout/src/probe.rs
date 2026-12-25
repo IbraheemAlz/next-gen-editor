@@ -252,6 +252,30 @@ impl<'c, 'a> Probe<'c, 'a> {
         advance
     }
 
+    /// Issue #1189 — the letters of `text[word]` that have a width, on a line
+    /// with the word: the byte each begins at and how wide it is, from left to
+    /// right. Where the word is read in both directions its parts follow each
+    /// other as the paragraph reads.
+    pub(crate) fn letters(&self, word: Range<usize>) -> Vec<(usize, f32)> {
+        let rtl = |direction| matches!(direction, ShapingDirection::Rtl);
+        let mut parts: Vec<_> = self.parts(word.start, word.clone()).collect();
+        if rtl(self.cfg.base_direction) {
+            parts.reverse();
+        }
+        let mut out: Vec<(usize, f32)> = Vec::new();
+        for (part, direction, lead) in parts {
+            let mut glyphs = Vec::new();
+            measure_clusters(self.cfg, part, direction, lead, &mut glyphs);
+            if rtl(direction) {
+                glyphs.reverse();
+            }
+            let letters = glyphs.chunk_by(|a, b| a.0 == b.0);
+            let widths = letters.map(|l| (l[0].0, l.iter().map(|(_, w)| w).sum::<f32>()));
+            out.extend(widths.filter(|&(_, width)| width > 0.0));
+        }
+        out
+    }
+
     /// The advance of the U+0020s of `text[piece]` together, on a line that
     /// starts at byte `line`: what justification changes.
     pub(crate) fn spaces(&self, line: usize, piece: Range<usize>) -> f32 {

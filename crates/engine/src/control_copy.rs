@@ -10,16 +10,17 @@
 //! the paragraph or on the first and the last block it is around. Both ends
 //! are in the slice, or none.
 
-use crate::content_control::{self as cc, is_control, pairs};
+use crate::content_control::{self as cc, is_control, pairs, wrapper_pairs};
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, MarkerRole, Paragraph,
     SourceMarker, SourceMarkup, comment_copy,
 };
 use std::collections::HashSet;
 
-/// The controls of the line of `p` that lie in `lo..hi`, what its line breaks
-/// there clear (issue #1352) and the names of comments there (issue #1277), for
-/// the paragraph that is cut out there.
+/// The controls of the line of `p` that lie in `lo..hi`, the small texts over
+/// its words there (issue #1189), what its line breaks there clear (issue #1352)
+/// and the names of comments there (issue #1277), for the paragraph that is cut
+/// out there.
 pub(crate) fn of_the_line(p: &Paragraph, (lo, hi): (u32, u32)) -> Option<Box<SourceMarkup>> {
     let markup = p.source_markup.as_deref()?;
     if markup.markers.is_empty() || !markup.offsets_valid(p.text.len()) {
@@ -27,8 +28,11 @@ pub(crate) fn of_the_line(p: &Paragraph, (lo, hi): (u32, u32)) -> Option<Box<Sou
     }
     let (lo, hi) = (p.snap_offset(lo), p.snap_offset(hi));
     let all = &markup.markers;
-    let inside = |&(o, c): &(usize, usize)| lo <= all[o].at && all[c].at <= hi;
-    let kept: HashSet<usize> = pairs(all)
+    let inside = |&(o, c): &(usize, usize)| {
+        let travels = is_control(&all[o].xml) || all[o].begins_a_guide();
+        travels && lo <= all[o].at && all[c].at <= hi
+    };
+    let kept: HashSet<usize> = wrapper_pairs(all)
         .into_iter()
         .filter(inside)
         .flat_map(|(o, c)| [o, c])
@@ -209,8 +213,8 @@ pub(crate) fn written_anew(p: &mut Paragraph) {
     (p.dirty, p.source_xml) = (true, None);
 }
 
-/// What is left of a paragraph's markup where it is pasted: its controls, what
-/// its line breaks clear and the names of comments.
+/// What is left of a paragraph's markup where it is pasted
+/// ([`of_the_line`]).
 pub(crate) fn keep_controls(p: &mut Paragraph) {
     let len = p.text.len() as u32;
     p.source_markup = of_the_line(p, (0, len));
@@ -218,17 +222,17 @@ pub(crate) fn keep_controls(p: &mut Paragraph) {
 }
 
 impl Paragraph {
-    /// Whether something stands around a part of its text: in one that is
-    /// pasted, a content control.
+    /// Whether a content control stands around a part of its text.
     pub fn holds_a_control(&self) -> bool {
         let markup = self.source_markup.as_deref();
         let mut markers = markup.into_iter().flat_map(|m| &m.markers);
-        markers.any(|mk| matches!(mk.role, MarkerRole::Open { .. }))
+        markers.any(|mk| matches!(mk.role, MarkerRole::Open { .. }) && is_control(&mk.xml))
     }
 }
 
 /// `slot`, the markup of a paragraph of `len` bytes in which there is room for
-/// the text of `pasted` at `at`, gets the controls of that text.
+/// the text of `pasted` at `at`, gets the controls of that text, and the small
+/// texts over its words where no other one stands over the place (issue #1189).
 pub(crate) fn put_in(
     slot: &mut Option<Box<SourceMarkup>>,
     (at, len): (u32, u32),
@@ -238,7 +242,19 @@ pub(crate) fn put_in(
     let Some(own) = own.filter(|m| m.offsets_valid(pasted.text.len())) else {
         return;
     };
-    let markers = own.markers.iter().map(|mk| SourceMarker {
+    let (from, to) = (at, at + pasted.text.len() as u32);
+    let over = slot.as_deref().map_or(&[][..], |markup| &markup.markers);
+    let guided = wrapper_pairs(over)
+        .into_iter()
+        .any(|(o, c)| over[o].begins_a_guide() && over[o].at < from && to < over[c].at);
+    let guides: HashSet<usize> = wrapper_pairs(&own.markers)
+        .into_iter()
+        .filter(|&(o, _)| guided && own.markers[o].begins_a_guide())
+        .flat_map(|(o, c)| [o, c])
+        .collect();
+    let markers = own.markers.iter().enumerate();
+    let markers = markers.filter(|(i, _)| !guides.contains(i));
+    let markers = markers.map(|(_, mk)| SourceMarker {
         at: mk.at + at,
         ..mk.clone()
     });
