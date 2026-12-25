@@ -229,12 +229,17 @@ pub(super) fn at(home: Home, line: u32, offset: u32) -> BridgeLogicalPos {
 }
 
 pub(super) fn select(e: &mut Engine, home: Home, line: u32, (from, to): (u32, u32)) -> Command {
-    let caret = at(home, line, to);
-    let range = BridgeLogicalRange {
-        start: at(home, line, from),
-        end: caret.clone(),
+    let cmd = if (line, (from, to)) == DOUBLE_CLICKED {
+        let at = at(home, line, from + 1);
+        Command::SelectWordAt { at }
+    } else {
+        let caret = at(home, line, to);
+        let range = BridgeLogicalRange {
+            start: at(home, line, from),
+            end: caret.clone(),
+        };
+        Command::SetSelection { range, caret }
     };
-    let cmd = Command::SetSelection { range, caret };
     done(apply(e, cmd.clone()));
     cmd
 }
@@ -346,6 +351,9 @@ fn replacing() -> Vec<(Command, &'static str)> {
 /// and as it is recorded in review mode.
 type Case = (u32, (u32, u32), &'static str, &'static str);
 
+/// "Omar " of [`WORDS`], as a double click selects it.
+const DOUBLE_CLICKED: (u32, (u32, u32)) = (WORDS, (9, 14));
+
 const CASES: [Case; 11] = [
     (
         WORDS,
@@ -356,8 +364,8 @@ const CASES: [Case; 11] = [
     /* A double-clicked word: its space stays, as when one types (a break takes
     it along, [`assert_put`]). */
     (
-        WORDS,
-        (9, 14),
+        DOUBLE_CLICKED.0,
+        DOUBLE_CLICKED.1,
         "Mary and X came.",
         "Mary and <X>-Omar- came.",
     ),

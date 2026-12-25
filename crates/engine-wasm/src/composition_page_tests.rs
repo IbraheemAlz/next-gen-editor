@@ -112,14 +112,14 @@ fn blocks(of: &[LayoutBlock], out: &mut Vec<String>) {
             let shape = (l.origin, l.baseline, l.height, l.width, l.hyphen);
             out.push(format!("line {shape:?}"));
             for r in &l.runs {
-                let look = layout::TextAttrs {
+                /* Composed text is underlined, and the line under it ends
+                before the blank a line was broken at. */
+                let mut look = layout::TextAttrs {
                     underline: engine::UnderlineStyle::None,
-                    fx: layout::SpanFx {
-                        seam: false,
-                        ..r.attrs.fx
-                    },
                     ..r.attrs
                 };
+                look.fx.seam = false;
+                look.fx.letters.blank = Default::default();
                 let (font, start) = (&r.font, r.source_range.start);
                 out.extend(r.glyphs.iter().map(|g| {
                     let mut g = g.clone();

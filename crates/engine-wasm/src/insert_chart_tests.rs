@@ -239,17 +239,8 @@ fn its_numbers_are_changed_like_those_of_any_chart() {
 fn a_selection_makes_room_for_it() {
     let mut e = engine_with(document());
     let before = content(&e);
-    let (start, end) = (bpos_top(0, 0), bpos_top(0, 5));
-    ok(
-        &mut e,
-        Command::SetSelection {
-            range: BridgeLogicalRange {
-                start,
-                end: end.clone(),
-            },
-            caret: end,
-        },
-    );
+    let at = bpos_top(0, 2);
+    ok(&mut e, Command::SelectWordAt { at });
     ok(&mut e, insert(ChartKind::Bar));
     let text = |e: &Engine| {
         let path = EngineBlockPath::top(0);
@@ -259,7 +250,8 @@ fn a_selection_makes_room_for_it() {
             .text
             .to_string()
     };
-    /* The space behind the word stays, as when one types over it (#1046). */
+    /* The space behind a double-clicked word stays, as when one types over it
+    (#1046). */
     assert_eq!(text(&e), "\u{FFFC} text");
     ok(&mut e, insert(ChartKind::Pie));
     assert_eq!(text(&e), "\u{FFFC}\u{FFFC} text", "none replaces the other");
