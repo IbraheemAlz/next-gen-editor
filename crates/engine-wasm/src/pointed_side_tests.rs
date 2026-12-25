@@ -142,7 +142,7 @@ fn a_drag_over_a_number_or_a_latin_word_takes_it() {
         );
         for by in [1.0, -1.0] {
             let (a, b) = (point(&line, left + by), point(&line, right - by));
-            let taken = dragged(&mut e, text, a.clone(), b.clone());
+            let taken = dragged(&mut e, text, a, b);
             assert_eq!(taken, word, "{text}: from the left, {by} px inside");
             let taken = dragged(&mut e, text, b, a);
             assert_eq!(taken, word, "{text}: from the right, {by} px inside");
@@ -166,7 +166,7 @@ fn a_step_down_onto_a_number_stays_in_its_column() {
     for (from, direction) in [(0, MoveDirection::Down), (2, MoveDirection::Up)] {
         for stop in visual_walk::stops(&all[from]) {
             let from = point(&all[from], stop.x);
-            click(&mut e, from.clone());
+            click(&mut e, from);
             apply(
                 &mut e,
                 Command::MoveCaret {
