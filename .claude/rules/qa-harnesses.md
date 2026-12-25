@@ -23,7 +23,7 @@ paths:
   LAY OUT to N pages in the shell: the run prints each fixture's page count
   and `--budgets` fails when one is > 10 % off nominal.
   `tools/perf-fixtures` (a workspace crate) generates those `.docx` files with
-  `build_minimal_docx`; `PARAS_PER_PAGE` (6) is a calibration against the line
+  `build_minimal_docx`; `PARAS_PER_PAGE` (8) is a calibration against the line
   pitch + font stack, not a property of the text — re-calibrate it (module
   docs) when a pitch change moves the page counts (it had drifted to 3.3x
   after #329 / #475). It also emits

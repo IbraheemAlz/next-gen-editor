@@ -312,8 +312,8 @@ fn profile_text_counts() {
                 \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} and it's well-known. "
         .repeat(5);
     let mut d = DocumentTree::from_text("");
-    /* 3 000 paragraphs are the 500-page fixture (`tools/perf-fixtures`). */
-    d.blocks = (0..3_000).map(|_| para(&line)).collect();
+    /* 4 000 paragraphs are the 500-page fixture (`tools/perf-fixtures`). */
+    d.blocks = (0..4_000).map(|_| para(&line)).collect();
     let all = d.range_targets(&LogicalPos::new(BlockPath::top(0), 0), &d.end_of_document());
     for _ in 0..3 {
         let t = std::time::Instant::now();

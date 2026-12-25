@@ -16,6 +16,7 @@ const LINES = [{ value: 'None', label: 'None' }, ...UNDERLINE_STYLES];
 
 export const LinesAndMarks: Component<{
     id: string;
+    /** A literal where the section is used, `tools/parity` reads it there. */
     'data-nge-command': 'APPLY_FORMATTING_PATCHES' | 'MODIFY_STYLE';
     underline: UnderlineStyle | undefined;
     onUnderline: (line: UnderlineStyle | undefined) => void;
@@ -31,7 +32,7 @@ export const LinesAndMarks: Component<{
             <OpenSelect
                 id={`${props.id}-underline`}
                 label={t('Underline')}
-                data-nge-command={props['data-nge-command']}
+                {...{ 'data-nge-command': props['data-nge-command'] }}
                 field="underline"
                 options={LINES}
                 unset={props.unset}
@@ -41,7 +42,7 @@ export const LinesAndMarks: Component<{
             <OpenSelect
                 id={`${props.id}-mark`}
                 label={t('Emphasis mark')}
-                data-nge-command={props['data-nge-command']}
+                {...{ 'data-nge-command': props['data-nge-command'] }}
                 field="emphasis"
                 options={EMPHASIS_MARKS}
                 unset={props.unset}
@@ -53,7 +54,7 @@ export const LinesAndMarks: Component<{
         <Swatches
             id={`${props.id}-line-color`}
             label={t('Underline colour')}
-            data-nge-command={props['data-nge-command']}
+            {...{ 'data-nge-command': props['data-nge-command'] }}
             none={{ value: AUTOMATIC_LINE, label: t('Automatic') }}
             colors={TEXT_SWATCHES}
             opened={props.opened}
