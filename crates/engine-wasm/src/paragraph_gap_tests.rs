@@ -974,6 +974,7 @@ fn the_fixture_lays_out_by_words_rules() {
         14.0, 14.0, // one automatic gap between two web paragraphs
         6.0,  // the automatic gap below switched off
         8.0, 8.0, 8.0,
+        0.0, // the empty line behind the table the file ends with (issue #1452)
     ];
     assert_eq!(gaps.len(), want.len());
     for (i, (got, want)) in gaps.iter().zip(want).enumerate() {

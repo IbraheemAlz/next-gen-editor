@@ -52,7 +52,8 @@ paths:
 - **Where the text of a page stands (#1080, `<w:vAlign>`): `layout/src/paginate/page_valign.rs`.** `turn_page` moves
   the finished page's blocks (`align_text`), before columns, footnotes or endnotes read where they stand. "Justified"
   (`both`) puts the same room between any two blocks of a page the text fills; one that a break or the end of the
-  document cuts short stays at the top. Sections that share a page and differ leave it at the top ([MS-OI29500]
+  document cuts short stays at the top. The space below the last paragraph counts for all three (#1452, measured: a
+  text with 6 pt behind it stands 3 pt above the middle). Sections that share a page and differ leave it at the top ([MS-OI29500]
   2.1.561), but one "Justified" among them spreads all of its text as one, full or not (#1327, measured; with columns
   or endnotes it stays, not measured). An object placed on the PAGE goes down with centred text (#1327, measured):
   `PageDecor::text_down`, read where a float gets its place. A page that is not full yet is provisional

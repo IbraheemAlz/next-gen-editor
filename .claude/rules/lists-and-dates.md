@@ -39,8 +39,8 @@ paths:
 - **What a list looks like is chosen in ONE place, `engine/src/list_format.rs` (#1221, #1223).** A bare caret changes the
   whole list, a selection its items alone: they leave into a list of their own (Word for the web, measured 2026-12-24).
   A whole list goes to a fresh num over the SAME definition, the changed levels its own: other lists and the count
-  stay. Only bullets that become numbers get a definition of their own: all lists of them share one, and the first number
-  would go on from another list's. What the menus offer is `packages/ui/src/listFormats.ts`; every sign is drawn by a face
+  stay. Only bullets that become numbers leave a definition they share: the lists made here share one, and the first
+  number would go on from another list's. What the menus offer is `packages/ui/src/listFormats.ts`; every sign is drawn by a face
   the editor ships (`ts/src/list-formats.test.ts`), `١.` is the file's `w:format="١, ٢, ٣, ..."` (`ARABIC_DIGITS`).
 - **Below the first level of a list its button changes that level (#1478, `list_button_changes_list`),** as if `1.` or `•`
   were chosen from the menu beside it, with the same reach: one level out is then the item above again, not the start of

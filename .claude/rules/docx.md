@@ -996,6 +996,16 @@ the writer replays:
   last section is kept and makes no page. `emit_trailing_sect_pr` writes
   `body_section`, never the last of `effective_sections()`. Comments and
   processing instructions around `</w:body>` belong to the tail (#1315).
+- **A story or a cell that ends with a table (issue #1452)** gets the empty
+  paragraph Word puts behind it, in the default style
+  (`engine/src/behind_tables.rs`, a last step of `read_docx`: body, bands,
+  notes, text boxes, cells at any depth). Its source bytes are NONE
+  (`Paragraph::is_added`), and the rules of a clean paragraph do the rest: a
+  save writes nothing for it until something is typed into it or changed on it,
+  through undo, a snapshot and review mode alike. `emit_blocks` leaves it out as
+  the last block directly behind a table and nowhere else: moved, without the
+  table, or copied (`range_slice`) it is a paragraph like any other. Only the
+  reader adds one; a command that leaves a table last mints its own.
 
 ## Attribute-level grab bag + in-paragraph source markup (issues #199 / #106)
 

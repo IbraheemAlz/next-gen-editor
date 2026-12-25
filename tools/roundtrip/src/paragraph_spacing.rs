@@ -72,6 +72,8 @@ fn want() -> Facts {
         ((0, 160), None, (0, 360, 0)),
         ((0, 160), None, (720, 0, 0)),
         ((280, 280), None, NONE),
+        /* Behind the table the file ends with (issue #1452). */
+        ((0, 160), None, NONE),
     ]
 }
 

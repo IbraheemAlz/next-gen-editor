@@ -73,6 +73,10 @@ pub(super) fn check_paragraph(
     src: &str,
     hyperlink_rel_map: &HashMap<String, String>,
 ) {
+    /* Issue #1452 — the file has no such paragraph. */
+    if para.is_added() {
+        return;
+    }
     /* Taken out for the probe's own regeneration: a text-box story it
     writes must not be probed again from inside. */
     let Some(mut report) = REGEN_CHECK.with(|c| c.borrow_mut().take()) else {

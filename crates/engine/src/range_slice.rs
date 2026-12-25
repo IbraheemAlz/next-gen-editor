@@ -100,6 +100,10 @@ fn push_clipped(
         }
     };
     clip.body_xml = control_copy::ends_at(&p.body_xml, (target.lo == 0, target.hi >= len));
+    /* Issue #1452 — the file it goes to has it. */
+    if clip.is_added() {
+        control_copy::written_anew(&mut clip);
+    }
     if takes.marks.any_in(&target.path) {
         let ranges = match hidden.is_shown() {
             true => Vec::new(),

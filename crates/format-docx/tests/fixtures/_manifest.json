@@ -609,7 +609,7 @@
       "generator": "handcrafted",
       "phase_introduced": 12,
       "asserts": {
-        "paragraph_count": 12,
+        "paragraph_count": 13,
         "paragraph_texts": [
           "Body text",
           "Heading",
@@ -622,7 +622,8 @@
           "Web three",
           "Indented",
           "Flush",
-          "No first line"
+          "No first line",
+          ""
         ]
       },
       "roundtrip": {
@@ -888,9 +889,10 @@
       "generator": "handcrafted",
       "phase_introduced": 5,
       "asserts": {
-        "paragraph_count": 1,
+        "paragraph_count": 2,
         "paragraph_texts": [
-          "intro"
+          "intro",
+          ""
         ]
       },
       "roundtrip": {
@@ -929,9 +931,10 @@
       "generator": "handcrafted",
       "phase_introduced": 5,
       "asserts": {
-        "paragraph_count": 1,
+        "paragraph_count": 2,
         "paragraph_texts": [
-          "intro"
+          "intro",
+          ""
         ]
       },
       "roundtrip": {
@@ -942,9 +945,10 @@
       "generator": "handcrafted",
       "phase_introduced": 5,
       "asserts": {
-        "paragraph_count": 1,
+        "paragraph_count": 2,
         "paragraph_texts": [
-          "مقدمة"
+          "مقدمة",
+          ""
         ]
       },
       "roundtrip": {
@@ -990,9 +994,10 @@
       "generator": "handcrafted",
       "phase_introduced": 12,
       "asserts": {
-        "paragraph_count": 1,
+        "paragraph_count": 2,
         "paragraph_texts": [
-          "intro"
+          "intro",
+          ""
         ]
       },
       "roundtrip": {
@@ -1003,9 +1008,10 @@
       "generator": "handcrafted",
       "phase_introduced": 10,
       "asserts": {
-        "paragraph_count": 1,
+        "paragraph_count": 2,
         "paragraph_texts": [
-          "intro"
+          "intro",
+          ""
         ]
       },
       "roundtrip": {
@@ -1016,9 +1022,10 @@
       "generator": "handcrafted",
       "phase_introduced": 5,
       "asserts": {
-        "paragraph_count": 1,
+        "paragraph_count": 2,
         "paragraph_texts": [
-          "intro"
+          "intro",
+          ""
         ]
       },
       "roundtrip": {
@@ -1043,9 +1050,10 @@
       "generator": "handcrafted",
       "phase_introduced": 5,
       "asserts": {
-        "paragraph_count": 1,
+        "paragraph_count": 2,
         "paragraph_texts": [
-          "intro"
+          "intro",
+          ""
         ]
       },
       "roundtrip": {

@@ -457,15 +457,19 @@ impl NumberingDefinitions {
     /// an unknown num.
     ///
     /// Issue #1478 — bullets have no count to go on with, and all lists of them
-    /// share one definition: numbers in it would follow those of another list.
-    /// So the first ones get a definition of their own, and start at 1.
+    /// that are made here share one definition: numbers in it would follow those
+    /// of another list. So the first ones get a definition of their own there, and
+    /// start at 1.
     fn list_showing(&mut self, num_id: u32, levels: Vec<LvlDef>) -> Option<u32> {
         let mut num = self.num_instances.get(&num_id)?.clone();
         let counts = |l: &LvlDef| l.kind() == Some(ListSynthesisKind::Number);
+        let mut others = self.num_instances.values().filter(|n| n.num_id != num_id);
+        let shared = others.any(|n| n.abstract_num_id == num.abstract_num_id);
         let mut all: Vec<LvlDef> = (0..=MAX_LEVEL)
             .filter_map(|ilvl| self.level_for(num_id, ilvl).cloned())
             .collect();
-        if levels.iter().any(counts) && !all.iter().any(|l| counts(l) || l.style.is_some()) {
+        let bullets = !all.iter().any(|l| counts(l) || l.style.is_some());
+        if shared && bullets && levels.iter().any(counts) {
             all.retain(|had| levels.iter().all(|l| l.ilvl != had.ilvl));
             all.extend(levels.into_iter().map(|l| LvlDef { start: 1, ..l }));
             all.sort_by_key(|l| l.ilvl);
