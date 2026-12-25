@@ -151,13 +151,13 @@ fn an_arrow_leaves_a_cell_by_the_text() {
             let at = EnginePos::new(paths[n].clone(), offset as u32);
             to_bridge_pos(at)
         };
-        for n in 0..words.len() - 1 {
-            let what = format!("{} of a table, rtl {rtl_table}", words[n]);
-            caret_at(&mut e, at(n, words[n].len()));
+        for (n, word) in words[..7].iter().enumerate() {
+            let what = format!("{word} of a table, rtl {rtl_table}");
+            caret_at(&mut e, at(n, word.len()));
             press(&mut e, on, false, 1);
             assert_eq!(place(&mut e).at, at(n + 1, 0), "on from {what}");
             press(&mut e, back, false, 1);
-            assert_eq!(place(&mut e).at, at(n, words[n].len()), "back to {what}");
+            assert_eq!(place(&mut e).at, at(n, word.len()), "back to {what}");
         }
         /* The ends of the text: the caret rests. */
         caret_at(&mut e, at(0, 0));

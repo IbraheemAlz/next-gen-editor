@@ -1085,7 +1085,9 @@ test('row 37 residue (#728): switching the edited story while composing commits 
     await openText(page, 'Alpha beta');
     const line = await caretAt(page, 0, 0);
     const scale = line.x / 72;
-    const headerBand = await client(page, 450 * scale, 54 * scale);
+    /* Asked for when it is clicked: the bar about text without a font comes
+       while one composes and moves the page down. */
+    const headerBand = () => client(page, 450 * scale, 54 * scale);
     const bodyPara = page.locator('.a11y-mirror > p').first();
     const bandText = (role: 'banner' | 'contentinfo') =>
         page.evaluate(
@@ -1101,7 +1103,8 @@ test('row 37 residue (#728): switching the edited story while composing commits 
         ['compositionupdate', 'に'],
         ['compositionupdate', '日本'],
     ]);
-    await page.mouse.dblclick(headerBand.x, headerBand.y);
+    let header = await headerBand();
+    await page.mouse.dblclick(header.x, header.y);
     await compose(page, [['compositionend', '日本']]);
     let s = await selection(page);
     expect(s.story, 'the header entered').toBe('Header');
@@ -1133,7 +1136,8 @@ test('row 37 residue (#728): switching the edited story while composing commits 
     /* Header -> footer with ONE press, in the browser's order: the press
        in the footer band re-anchors on pointerdown, then the blur's
        compositionend, then the release. */
-    await page.mouse.dblclick(headerBand.x, headerBand.y);
+    header = await headerBand();
+    await page.mouse.dblclick(header.x, header.y);
     await expect.poll(async () => (await selection(page)).story).toBe('Header');
     await compose(page, [
         ['compositionstart', ''],
