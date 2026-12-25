@@ -57,11 +57,15 @@ jobs:
       - name: cargo test fuzz crate
         run: cargo test --manifest-path fuzz/Cargo.toml
 
+  # Two halves side by side: one after the other they reached the 30 minutes on
+  # 2026-12-25, and the round trip was cut off. Both keep the one cache of the job.
   rust-native:
-    name: Native (tests)
+    name: Native (tests, ${{ matrix.half }})
     runs-on: ubuntu-24.04
-    # Issue #287 — explicit cap now that the job also runs the release-
-    # profile shape-regression + roundtrip harnesses (~45 s warm).
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [workspace, engine and harnesses]
     timeout-minutes: 30
     # Issue #342 — `issues: read` lets the parity step ask `gh` whether the
     # issues the command gaps cite are still open.
@@ -78,15 +82,17 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: cargo test
+        if: matrix.half == 'workspace'
         run: cargo test --workspace --release
 
       - name: Set up Node
+        if: matrix.half != 'workspace'
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
       # Issue #321 — `engine-wasm`'s `fuzz-native` feature is off by default
-      # (and never built into the wasm artifact), so the step above
+      # (and never built into the wasm artifact), so the other half
       # collects ZERO of the tests gated on it: the only native tests that
       # drive real `Command`s through `Engine::apply` (the fuzz-surface
       # smoke test, the `OpenDocument.defaults` bridge tests). Run them
@@ -97,6 +103,7 @@ jobs:
       # unification turns it on for the `--workspace` step too — this
       # step stays the guaranteed, counted run.)
       - name: cargo test engine-wasm (fuzz-native feature)
+        if: matrix.half != 'workspace'
         run: |
           set -euo pipefail
           cargo test -p engine-wasm --release --features fuzz-native 2>&1 | tee fuzz-native-test.log
@@ -105,10 +112,10 @@ jobs:
       # Issue #287 — both harnesses are documented gates and run by every
       # local merge gate; nothing in CI ran them, so a rustybuzz shaping
       # change or a `.docx` round-trip drift would have passed. Release
-      # profile (the same one `cargo test --release` above just warmed in
-      # the cached target dir). Measured locally on a warm cache:
+      # profile, like the tests above. Measured locally on a warm cache:
       # shape-regression ~4 s, roundtrip ~40 s, `--fixtures` <1 s.
       - name: shape-regression (rustybuzz snapshots)
+        if: matrix.half != 'workspace'
         run: cargo run -p shape-regression --release
 
       # Issue #342 — the Command parity matrix: `bridge::meta` joined with
@@ -117,9 +124,10 @@ jobs:
       # Markdown report lands in this job's summary (GitHub Issues stays the
       # backlog — no committed report file); a failed floor check fails the
       # step (the same floor also runs as `parity`'s unit tests in the
-      # `cargo test` step above). `--verify-issues` checks every cited
+      # `cargo test` of the other half). `--verify-issues` checks every cited
       # issue is still OPEN; a `gh` error is only a warning.
       - name: Command parity matrix (issue #342)
+        if: matrix.half != 'workspace'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -127,6 +135,7 @@ jobs:
           cargo run -p parity --release -- --verify-issues | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: roundtrip harness (default + fixtures)
+        if: matrix.half != 'workspace'
         run: |
           set -euo pipefail
           mkdir -p roundtrip-dump
@@ -136,7 +145,7 @@ jobs:
       # The harness reports a drift as `FAIL: <step>: <inline diff>` on
       # stderr; the logs above are its full diff dump.
       - name: Upload roundtrip diff dump on failure
-        if: failure()
+        if: failure() && matrix.half != 'workspace'
         uses: actions/upload-artifact@v4
         with:
           name: roundtrip-dump

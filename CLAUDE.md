@@ -343,8 +343,9 @@ Engine backlog" references a real issue.
   fuzz crate's own unit tests, including the #186/#187 regression-seed
   checks. Both run in `ci.yml`'s blocking `rust-lint` job, behind fmt and clippy.
 - CI (`ci.yml`), blocking: `rust-lint` (fmt + clippy + the two fuzz-crate steps
-  above), `rust-native` (`cargo test --workspace` + `--features fuzz-native` +
-  shape-regression + roundtrip + parity; 30 min cap each), `wasm` (build + size
+  above), `rust-native` in two halves side by side (`cargo test --workspace`;
+  `--features fuzz-native` + shape-regression + roundtrip + parity; 30 min cap
+  each), `wasm` (build + size
   budget + `wasm-pack test` + the `engine-wasm-pkg` artifact upload),
   `e2e` (this suite, issue #230, in four parts side by side: `--shard`, about 50
   tests a minute each, 20 min cap; add a part when one comes near it).
