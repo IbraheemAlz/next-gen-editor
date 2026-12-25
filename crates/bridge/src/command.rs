@@ -1212,6 +1212,10 @@ pub enum Command {
     /// one the range's own paragraphs are in, else the one just after it)
     /// when it has that kind, otherwise a NEW list (a fresh `<w:num>` over
     /// the stock abstract definition, which repeated toggles reuse). Issue
+    /// #1478 — where every paragraph is an item below the first level, that
+    /// level of its list gets the kind instead, as from
+    /// [`Command::SetListFormat`]
+    /// (`DocumentTree::list_button_changes_list`). Issue
     /// #690 — a toggle that changes nothing (`Off` on plain text, a kind
     /// on that list's own level-0 items) takes no undo step.
     ToggleList {
@@ -2723,7 +2727,8 @@ pub enum SelectionFormat {
     SpacingSingle,
     SpacingOneAndHalf,
     SpacingDouble,
-    /// On; off when every paragraph already shows that kind of list.
+    /// On; off when every paragraph already shows that kind of list. Below the
+    /// first level of a list: that level of it (issue #1478).
     BulletList,
     NumberedList,
     /// The next / previous size of the size list, each run from its own.

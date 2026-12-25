@@ -18,6 +18,9 @@
 //!   not change;
 //! - the paragraphs name the new num, which review mode records (`pPrChange`),
 //!   and rejecting it leads back to the old one, still as it was.
+//!
+//! The list buttons themselves are such a choice below the first level of a list
+//! (issue #1478, [`DocumentTree::list_button_changes_list`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -205,6 +208,14 @@ impl ListMarker {
         match self {
             Self::Bullet { .. } => ListSynthesisKind::Bullet,
             Self::Number { .. } => ListSynthesisKind::Number,
+        }
+    }
+
+    /// What the list button of `kind` puts in front of an item: `•`, `1.`
+    pub fn of_button(kind: ListSynthesisKind) -> Self {
+        match kind {
+            ListSynthesisKind::Bullet => Self::Bullet { text: "•".into() },
+            ListSynthesisKind::Number => Self::number(NumFmt::Decimal, "."),
         }
     }
 
@@ -444,8 +455,22 @@ impl NumberingDefinitions {
     /// definition, with its start overrides — and shows `levels` instead of
     /// the ones it had. For the list whose items all go over to it. `None` for
     /// an unknown num.
+    ///
+    /// Issue #1478 — bullets have no count to go on with, and all lists of them
+    /// share one definition: numbers in it would follow those of another list.
+    /// So the first ones get a definition of their own, and start at 1.
     fn list_showing(&mut self, num_id: u32, levels: Vec<LvlDef>) -> Option<u32> {
         let mut num = self.num_instances.get(&num_id)?.clone();
+        let counts = |l: &LvlDef| l.kind() == Some(ListSynthesisKind::Number);
+        let mut all: Vec<LvlDef> = (0..=MAX_LEVEL)
+            .filter_map(|ilvl| self.level_for(num_id, ilvl).cloned())
+            .collect();
+        if levels.iter().any(counts) && !all.iter().any(|l| counts(l) || l.style.is_some()) {
+            all.retain(|had| levels.iter().all(|l| l.ilvl != had.ilvl));
+            all.extend(levels.into_iter().map(|l| LvlDef { start: 1, ..l }));
+            all.sort_by_key(|l| l.ilvl);
+            return Some(self.start_own_list(all));
+        }
         for own in num.overrides.iter_mut().filter(|o| o.lvl.is_some()) {
             own.lvl_from.get_or_insert(num_id);
         }
@@ -539,6 +564,37 @@ impl DocumentTree {
             }
         }
         changed.map(Self::with_list_markers_refreshed)
+    }
+
+    /// Issue #1478 — whether the list button of `kind` changes the list the
+    /// paragraphs `paths` are in ([`ListMarker::of_button`], chosen as from the
+    /// menu beside the button) instead of making one of them: where all of them
+    /// stand below the first level. One level out is then the item in front of
+    /// them again. Not where the levels are those of styles: one heading that
+    /// gets a bullet takes no other along. Nor behind an item of another list of
+    /// that kind: they go on with that one, as anywhere.
+    pub fn list_button_changes_list(&self, paths: &[BlockPath], kind: ListSynthesisKind) -> bool {
+        let of_a_style = |num_id| {
+            let mut levels = (0..=MAX_LEVEL).filter_map(|l| self.numbering.level_for(num_id, l));
+            levels.any(|level| level.style.is_some())
+        };
+        let below = |path| {
+            let item = self.shown_item(path);
+            item.is_some_and(|item| item.ilvl > 0 && !of_a_style(item.num_id))
+        };
+        let Some(first) = paths.first() else {
+            return false;
+        };
+        if !paths.iter().all(below) {
+            return false;
+        }
+        let items = self.rendered_list_bindings();
+        let at = items.iter().position(|(path, _)| path == first);
+        let front = at.and_then(|at| items[..at].last()?.1);
+        let own = self.shown_item(first).map(|item| item.num_id);
+        front.is_none_or(|item| {
+            Some(item.num_id) == own || self.numbering.list_kind_of(item.num_id) != Some(kind)
+        })
     }
 
     /// The item the paragraph at `path` is; `None` for one of a list nothing

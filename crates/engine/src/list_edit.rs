@@ -84,7 +84,7 @@ impl DocumentTree {
     /// Every paragraph list numbering visits, in its document order
     /// (top-level paragraphs and, depth first, table cells), with its list
     /// binding.
-    fn rendered_list_bindings(&self) -> Vec<(BlockPath, Option<ListItem>)> {
+    pub(crate) fn rendered_list_bindings(&self) -> Vec<(BlockPath, Option<ListItem>)> {
         let mut out = Vec::new();
         let mut steps = Vec::new();
         visit_rendered_paragraphs(self.blocks.iter(), &mut steps, 0, &mut |steps, p| {

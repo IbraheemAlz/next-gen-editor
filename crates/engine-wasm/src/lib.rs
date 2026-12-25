@@ -25135,7 +25135,8 @@ impl Engine {
     /// - `Bullet` / `Number` bind the range to a list
     ///   (`DocumentTree::toggle_list_on_range_joining`, issue #689: the
     ///   adjacent list of the same kind, else a new one over the stock
-    ///   abstract definition).
+    ///   abstract definition); below the first level of a list they change
+    ///   that level of it (issue #1478).
     fn do_toggle_list(&mut self, range: BridgeLogicalRange, kind: bridge::ListKind) -> Event {
         let synth = match kind {
             bridge::ListKind::Off => None,
@@ -25146,6 +25147,11 @@ impl Engine {
         nothing (Off on plain text, Bullet on items already in that list):
         no undo step, no repaint, no announcement. */
         let (start, end) = ordered(range.start, range.end);
+        if let Some(kind) = synth
+            && let Some(reply) = self.list_button_below(&(start.clone(), end.clone()), kind)
+        {
+            return reply;
+        }
         /* Issue #689 — a cell rectangle is ONE list: every piece after the
         first joins the list the first one chose. */
         let mut list = None;
@@ -39088,6 +39094,10 @@ mod list_edit_tests;
 /// list.
 #[cfg(test)]
 mod list_format_tests;
+
+/// Issue #1478 — a list button below the first level of a list.
+#[cfg(test)]
+mod list_button_level_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;

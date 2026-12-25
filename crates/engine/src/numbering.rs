@@ -193,6 +193,15 @@ impl LvlDef {
             .filter(|&limit| limit <= self.ilvl)
             .unwrap_or(self.ilvl)
     }
+
+    /// Bullets or numbers; `None` for a level that shows neither.
+    pub(crate) fn kind(&self) -> Option<ListSynthesisKind> {
+        match self.num_fmt {
+            NumFmt::Bullet => Some(ListSynthesisKind::Bullet),
+            NumFmt::None => None,
+            _ => Some(ListSynthesisKind::Number),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
