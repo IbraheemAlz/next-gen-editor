@@ -184,7 +184,7 @@ fn toc_survives_regenerate_layout_and_pdf_export() {
             let mut found: Option<(f32, f32, f32)> = None;
             for run in &line.runs {
                 for g in &run.glyphs {
-                    if g.leader == Some(layout::TabLeaderKind::Dot) {
+                    if g.leader.map(|f| f.kind) == Some(layout::TabLeaderKind::Dot) {
                         let x0 = margin_left + p.origin.x + line.origin.x + pen;
                         found = Some((x0, x0 + g.x_advance, run.attrs.px_size));
                     }

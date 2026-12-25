@@ -2734,7 +2734,7 @@ fn emit_paragraph_text(
             for glyph in &run.glyphs {
                 let x0 = line_x + pen;
                 let x1 = x0 + glyph.x_advance;
-                if let Some(kind) = glyph.leader {
+                if let Some(kind) = glyph.leader.map(|fill| fill.kind) {
                     let [r, g, b, _] = run.attrs.color;
                     content.set_fill_rgb(
                         f32::from(r) / 255.0,
@@ -2742,7 +2742,7 @@ fn emit_paragraph_text(
                         f32::from(b) / 255.0,
                     );
                     let mut drew = false;
-                    if let Some(ch) = leader_fill_char(kind)
+                    if let Some(ch) = kind.sign()
                         && let Some(face) = res.stack.face(&run.font)
                         && let Some((_, fo)) = res.fonts.iter().find(|(id, _)| id == &run.font)
                     {
@@ -3063,18 +3063,6 @@ fn show_run(
         content.set_text_rendering_mode(TextRenderingMode::Fill);
     }
     pen
-}
-
-/// Issue #144 — the Unicode character a "repeated glyph" tab leader tiles.
-/// `None` for the two kinds Word draws as a plain rule instead of a
-/// character run (`Heavy`, `MiddleDot`) — see `emit_tab_leader_rule`.
-fn leader_fill_char(kind: TabLeaderKind) -> Option<char> {
-    match kind {
-        TabLeaderKind::Dot => Some('.'),
-        TabLeaderKind::Hyphen => Some('-'),
-        TabLeaderKind::Underscore => Some('_'),
-        TabLeaderKind::Heavy | TabLeaderKind::MiddleDot => None,
-    }
 }
 
 /// The run font's face + PDF font object (resource name + glyph codes) +
@@ -5516,7 +5504,7 @@ mod tests {
     }
 
     /// `Heavy` / `MiddleDot` leaders are Word's plain-rule kinds (see
-    /// `leader_fill_char`): they must reach the content stream as fills
+    /// [`TabLeaderKind::sign`]): they must reach the content stream as fills
     /// (`re`/`f`), never as glyph shows, and must not disturb the
     /// unleadered baseline's show count.
     #[test]

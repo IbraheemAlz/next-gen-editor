@@ -11,7 +11,7 @@
 use crate::scene::{DisplayCmd, Paint};
 use kurbo::Rect;
 use layout::letter_paint::{LINE_EM, UNDER_EM};
-use layout::{BorderUnits, TabLeaderKind, pattern_tile_bound};
+use layout::{BorderUnits, TabFill, TabLeaderKind, pattern_tile_bound};
 use peniko::Color;
 
 /// How far under the letters' foot the dots under hidden text begin that has an
@@ -74,16 +74,18 @@ impl TextLines<'_> {
     /// Issue #81: the leader of a tab that takes `x0..x1` in text of `px`.
     /// Dots and hyphens count from the left edge of the page, so that those of
     /// one entry of a contents list stand under those of the one before, as in
-    /// Word; a little room keeps them off the letters beside them.
+    /// Word; a little room keeps them off the letters beside them. They stand as
+    /// far apart as the font sets them (#1488), to the next whole pixel.
     pub(crate) fn leader(
         &self,
         cmds: &mut Vec<DisplayCmd>,
-        kind: TabLeaderKind,
+        fill: TabFill,
         (x0, x1): (f64, f64),
         px: f64,
     ) {
         use TabLeaderKind as K;
         let px = px.max(1.0);
+        let apart = |em: f64| fill.pitch(px).unwrap_or(px * em);
         let pad = px * 0.15;
         if !(x0.is_finite() && x1.is_finite()) {
             return;
@@ -91,10 +93,10 @@ impl TextLines<'_> {
         let (lo, hi) = self.units.span(x0 + pad, x1 - pad);
         let dot = self.units.thick(px * 0.08);
         let at = |down: f64| self.units.at(self.foot + down);
-        let (piece, pitch, top) = match kind {
-            K::Dot => (dot, px * 0.33, self.foot - dot),
-            K::MiddleDot => (dot, px * 0.33, at(px * -0.3)),
-            K::Hyphen => (self.units.length(px * 0.25), px * 0.4, at(px * -0.28)),
+        let (piece, pitch, top) = match fill.kind {
+            K::Dot => (dot, apart(0.33), self.foot - dot),
+            K::MiddleDot => (dot, apart(0.33), at(px * -0.3)),
+            K::Hyphen => (self.units.length(px * 0.25), apart(0.4), at(px * -0.28)),
             K::Underscore => return self.fill(cmds, (lo, hi), at(px * UNDER_EM), dot),
             K::Heavy => return self.fill(cmds, (lo, hi), at(px * UNDER_EM), dot * 2.0),
         };

@@ -62,13 +62,13 @@
 //! `word_tab_wraps_docx`, compared with ours in engine-wasm's
 //! `tab_layout_tests` and `tab_detail_tests`.
 
-use crate::boxes::{LineBox, TabLeaderKind};
+use crate::boxes::{LineBox, TabFill, TabLeaderKind};
 use crate::marker::MarkerLead;
 use crate::paragraph::{
     InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SENTINEL_LEN, ink_end, line_advance,
 };
 use engine::numbering::LvlSuffix;
-use text_pipeline::ShapingDirection;
+use text_pipeline::{FontStack, ShapingDirection};
 
 /// L2.1 (#6) — geometric kind of a single custom tab stop. Mirrors
 /// `engine::TabKind` minus `Clear` and `Bar`, which are no stops (the
@@ -689,6 +689,7 @@ pub(crate) fn apply_placed_tabs(
     tabs: &[PlacedTab],
     wrapped: bool,
     base: ShapingDirection,
+    fonts: &FontStack,
 ) -> f32 {
     let mut lead = 0.0_f32;
     if tabs.is_empty() {
@@ -736,9 +737,12 @@ pub(crate) fn apply_placed_tabs(
             .iter()
             .max_by(|a, b| advance_of(line, a).total_cmp(&advance_of(line, b)));
         if let Some(g) = glyph {
-            let glyph = &mut line.runs[g.run].glyphs[g.glyph];
+            let run = &mut line.runs[g.run];
+            let fill = |kind| TabFill::new(kind, fonts.face(&run.font));
+            let leader = tab.leader.map(fill);
+            let glyph = &mut run.glyphs[g.glyph];
             glyph.x_advance = advance;
-            glyph.leader = tab.leader;
+            glyph.leader = leader;
         }
         pen += order[own..behind]
             .iter()
@@ -797,5 +801,6 @@ pub(crate) fn apply_tabs_unbounded(
             Reach::Stop(tab) | Reach::Beyond { alone: tab } => tab,
         });
     }
-    apply_placed_tabs(line, text, &placed, false, base);
+    let no_fonts = FontStack::from_faces(Default::default(), "none");
+    apply_placed_tabs(line, text, &placed, false, base, &no_fonts);
 }

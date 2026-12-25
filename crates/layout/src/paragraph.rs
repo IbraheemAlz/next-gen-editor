@@ -3628,7 +3628,8 @@ mod tests {
             plain.runs[0].glyphs[1].x_advance,
             "leader is geometry-neutral",
         );
-        assert_eq!(dotted.runs[0].glyphs[1].leader, Some(TabLeaderKind::Dot));
+        let fill = dotted.runs[0].glyphs[1].leader.map(|f| f.kind);
+        assert_eq!(fill, Some(TabLeaderKind::Dot));
         assert_eq!(plain.runs[0].glyphs[1].leader, None);
         assert_eq!(dotted.runs[0].glyphs[0].leader, None, "only the tab glyph");
     }
