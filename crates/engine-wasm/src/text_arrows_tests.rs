@@ -2,13 +2,13 @@
 //! Word for the web and in Google Docs on 2026-12-25 (their rows are named):
 //! Left and Right go by the text, inside a word that is read the other way and
 //! out of a table cell too; a click beside a line that begins with such a word
-//! stands at the edge of the word.
+//! stands at the edge of the word; the Arabic comma belongs to its word.
 
 use super::nav_cursor_tests::apply;
 use super::pointed_side_tests::{click, engine_of, lines, point};
 use super::visual_walk_tests::place;
 use super::*;
-use MoveDirection::{Left, LineEnd, LineHome, Right};
+use MoveDirection::{Left, LineEnd, LineHome, Right, WordLeft, WordRight};
 
 fn press(e: &mut Engine, direction: MoveDirection, extend: bool, times: usize) {
     for _ in 0..times {
@@ -223,5 +223,38 @@ fn a_click_beside_a_line_stands_at_the_edge_of_its_first_word() {
             apply(&mut e, Command::ExtendSelectionToPoint { page: 0, at: to });
             assert!(text.starts_with(selected(&e, text)), "{text}: a drag out");
         }
+    }
+}
+
+/// W1, D1: Ctrl+arrow does not stop in front of the comma, a double click takes
+/// the word with it.
+#[test]
+fn the_arabic_comma_goes_with_its_word() {
+    let text = "السلام عليكم، كيف الحال؟";
+    let mut e = engine_of(text, true);
+    press(&mut e, LineHome, false, 1);
+    for front in ["السلام ", "السلام عليكم، ", "السلام عليكم، كيف ", text]
+    {
+        press(&mut e, WordLeft, false, 1);
+        assert_eq!(in_front(&mut e, text), front);
+    }
+    for front in ["السلام عليكم، كيف ", "السلام عليكم، ", "السلام ", ""]
+    {
+        press(&mut e, WordRight, false, 1);
+        assert_eq!(in_front(&mut e, text), front);
+    }
+    let line = lines(&mut e).remove(0);
+    let x_of = |byte: usize| slot_x_for_byte(&line, byte as u32);
+    let comma = text.find('،').unwrap();
+    let on_the_word = (x_of(comma - 2) + x_of(comma - 4)) / 2.0;
+    let on_the_comma = (x_of(comma) + x_of(comma + 2)) / 2.0;
+    for x in [on_the_word, on_the_comma] {
+        apply(
+            &mut e,
+            Command::SelectWordAt {
+                at: point(&line, x),
+            },
+        );
+        assert_eq!(selected(&e, text), "عليكم، ");
     }
 }

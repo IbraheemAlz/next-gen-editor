@@ -122,7 +122,9 @@ test('the mouse: a click into, a drag across and a double click beside numbers a
         const { x, y } = await middle(word);
         await page.mouse.dblclick(x, y);
         const [, taken = ''] = /\[(.*)\]/.exec(await at(page, SENTENCE)) ?? [];
-        expect(taken.trim(), `a double click takes «${word}»`).toBe(word);
+        /* The Arabic comma and question mark belong to the word before them. */
+        const sign = /^[،؟]?/.exec(SENTENCE.slice(SENTENCE.indexOf(word) + word.length))![0];
+        expect(taken.trim(), `a double click takes «${word}»`).toBe(word + sign);
     }
     for (const [from, to] of [['كتاب', '2024'], ['Word', 'قرأت'], ['25', 'Word']] as const) {
         const [a, b] = [await middle(from), await middle(to)];

@@ -23,12 +23,15 @@
 //! so ours is kept by owner decision).
 //!
 //! Adjacent punctuation and adjacent separators merge into one unit each.
-//! There are no script-specific rules.
 //!
 //! A WORD is a non-separator unit plus the separators that follow it;
 //! separators at the very start of the text are a word of their own. So
 //! `word, next` holds the words `word`, `, ` and `next`, and every byte
-//! belongs to exactly one word. This is what
+//! belongs to exactly one word. The Arabic comma and question mark right
+//! behind a text unit belong to its word (epic #555; Word for the web AND
+//! Google Docs, 2026-12-25): `عليكم، كيف؟` holds `عليكم، ` and `كيف؟`
+//! ([`joins_its_word`]). They stay units of their own: "whole words only"
+//! finds `عليكم` there, and Shift+F3 leaves them alone. This is what
 //!
 //! - a double-click selects (memo §6: "a double-clicked word includes its
 //!   trailing spaces"; a double-click ON the spaces selects the word they
@@ -144,14 +147,33 @@ pub fn text_at_caret(text: &str, at: usize) -> Option<(usize, usize)> {
     Some((unit.start, unit.end))
 }
 
+/// The signs that belong to the word they stand behind (module docs).
+/// `U+061B`, the Arabic semicolon, is not measured.
+fn joins_its_word(c: char) -> bool {
+    matches!(c, '\u{060C}' | '\u{061F}')
+}
+
 /// The words of `text` — `[start, end)` each, in logical order, covering
 /// it: every non-separator unit with the separators after it (module
 /// docs).
 pub fn words(text: &str) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut behind_text = false;
     for unit in word_units(text) {
+        let mut start = unit.start;
+        if behind_text && unit.class == WordClass::Punctuation {
+            let signs = &text[unit.start..unit.end];
+            start = unit.end - signs.trim_start_matches(joins_its_word).len();
+        }
+        behind_text = unit.class == WordClass::Text;
         match out.last_mut() {
             Some(last) if unit.class == WordClass::Separator => last.1 = unit.end,
+            Some(last) if start > unit.start => {
+                last.1 = start;
+                if start < unit.end {
+                    out.push((start, unit.end));
+                }
+            }
             _ => out.push((unit.start, unit.end)),
         }
     }
@@ -300,24 +322,56 @@ mod tests {
         assert_eq!(word_at("abc", 99), (0, 3));
     }
 
-    /// No script-specific rule: an Arabic word with a tatweel and harakat
-    /// is one text unit (the marks never split it), the Arabic comma is
-    /// punctuation.
+    /// An Arabic word with a tatweel and harakat is one text unit: the marks
+    /// never split it.
     #[test]
     fn arabic_with_tatweel_and_harakat_is_one_word() {
         let w1 = "كتـــاب";
         let w2 = "جَدِّيدٌ";
-        let text = format!("{w1}، {w2} end");
-        assert_eq!(word_texts(&text), vec![w1, "، ", &format!("{w2} "), "end"]);
+        let text = format!("{w1} {w2} end");
+        let [first, second] = [w1, w2].map(|w| format!("{w} "));
+        assert_eq!(word_texts(&text), vec![&first, &second, "end"]);
         /* Every byte offset inside the first word (on a char boundary)
         selects the whole word: a tatweel or a mark is never a seam. */
         for (i, _) in w1.char_indices() {
-            assert_eq!(selected(&text, i), w1, "at {i}");
+            assert_eq!(selected(&text, i), first, "at {i}");
         }
         let w2_at = text.find(w2).expect("w2");
         for (i, _) in w2.char_indices() {
             assert_eq!(selected(&text, w2_at + i), format!("{w2} "), "at {i}");
         }
+    }
+
+    /// Word for the web and Google Docs, 2026-12-25 (rows W1 and D1): no stop
+    /// in front of the Arabic comma and question mark, a double click takes
+    /// them; the Latin signs and the brackets are words of their own.
+    #[test]
+    fn the_arabic_comma_and_question_mark_belong_to_their_word() {
+        let text = "السلام عليكم، كيف (الحال)؟ نعم؟";
+        let all = vec!["السلام ", "عليكم، ", "كيف ", "(", "الحال", ")؟ ", "نعم؟"];
+        assert_eq!(word_texts(text), all);
+        let word = text.find("عليكم").unwrap();
+        let comma = text.find('،').unwrap();
+        for off in [word, comma - 2, comma, comma + 2] {
+            assert_eq!(selected(text, off), "عليكم، ", "at {off}");
+        }
+        assert_eq!(word_stop_forward(text, word), text.find("كيف").unwrap());
+        assert_eq!(word_stop_backward(text, comma + 3), word);
+        assert_eq!(word_stop_backward(text, comma), word);
+
+        /* What stands behind them is a word of its own, and so are they where
+        they stand behind no letter. */
+        assert_eq!(word_texts("حقا؟! نعم"), vec!["حقا؟", "! ", "نعم"]);
+        assert_eq!(word_texts("حقا؟؟"), vec!["حقا؟؟"]);
+        assert_eq!(word_texts("قال ، ثم"), vec!["قال ", "، ", "ثم"]);
+        assert_eq!(word_texts("،ثم"), vec!["،", "ثم"]);
+        assert_eq!(word_texts("عام ٢٠٢٦، ثم"), vec!["عام ", "٢٠٢٦، ", "ثم"]);
+        assert_eq!(word_texts("نعم, نعم."), vec!["نعم", ", ", "نعم", "."]);
+        assert_eq!(word_texts("نعم؛ لا"), vec!["نعم", "؛ ", "لا"]);
+
+        /* Whole words, Shift+F3 and the Format Painter: the letters alone. */
+        assert_eq!(bare_word_at(text, word), Some((word, comma)));
+        assert_eq!(text_at_caret(text, comma), Some((word, comma)));
     }
 
     /// Issue #743 — Word for the web and Google Docs end a word at a full

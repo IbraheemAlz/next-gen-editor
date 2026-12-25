@@ -247,8 +247,8 @@ fn contractions_numbers_and_objects() {
     assert_eq!(backward_stops(obj), vec![7, 4, 1, 0]);
 }
 
-/// No Arabic-specific rule: a tatweel and harakat are part of their word,
-/// the Arabic comma is punctuation.
+/// A tatweel and harakat are part of their word, and so is the Arabic comma
+/// behind it (Word for the web and Google Docs, 2026-12-25).
 #[test]
 fn arabic_tatweel_and_harakat_stay_inside_their_word() {
     let w1 = "كتـــاب";
@@ -259,7 +259,6 @@ fn arabic_tatweel_and_harakat_stay_inside_their_word() {
         forward_stops(&text),
         vec![
             b("go "),
-            b(&format!("go {w1}")),
             b(&format!("go {w1}، ")),
             b(&format!("go {w1}، {w2} ")),
             text.len(),
@@ -270,7 +269,6 @@ fn arabic_tatweel_and_harakat_stay_inside_their_word() {
         vec![
             b(&format!("go {w1}، {w2} ")),
             b(&format!("go {w1}، ")),
-            b(&format!("go {w1}")),
             b("go "),
             0,
         ]

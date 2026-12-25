@@ -775,9 +775,10 @@ test('row 14 residue: the caret enters a field result — Right steps inside, a 
 /* ------------------------------------------------------------------ */
 /* Row 20 — memo §5: Ctrl+Left/Right are logical, flip in RTL paragraphs,
  * and use three classes — text, punctuation (a class of its own),
- * separators — with no Arabic-specific rule. Ctrl+Right skips a run of
- * one class, then the separators after it; Ctrl+Left skips separators,
- * then a run of one class. */
+ * separators. Ctrl+Right skips a run of one class, then the separators
+ * after it; Ctrl+Left skips separators, then a run of one class. The
+ * Arabic comma goes with its word (Word for the web and Google Docs,
+ * 2026-12-25). */
 test('row 20: Ctrl+Left/Right stop at text / punctuation / separator classes, Arabic tatweel included', async ({
     page,
 }) => {
@@ -797,7 +798,7 @@ test('row 20: Ctrl+Left/Right stop at text / punctuation / separator classes, Ar
     expect(await walk('Control+ArrowLeft', 3)).toEqual([6, 4, 0]);
 
     /* Arabic words with a tatweel (and a shadda) inside an LTR paragraph:
-       the tatweel is part of its word; the Arabic comma is punctuation. */
+       the tatweel is part of its word, and so is the Arabic comma. */
     const W1 = 'كتـــاب';
     const W2 = 'جدّيد';
     const LTR = `go ${W1}، ${W2} end`;
@@ -805,7 +806,6 @@ test('row 20: Ctrl+Left/Right stop at text / punctuation / separator classes, Ar
     const b = (s: string) => utf8(s);
     const ltrStops = [
         b('go '),
-        b(`go ${W1}`),
         b(`go ${W1}، `),
         b(`go ${W1}، ${W2} `),
         b(LTR),

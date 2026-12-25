@@ -143,10 +143,10 @@ test('an Arabic word with a tatweel and harakat is one word', async ({ page }) =
     const targets: [string, { x: number; y: number }][] = [
         /* On a tatweel: the whole word, with its space. */
         [`${tatweelWord} `, await cell(page, 0, tatweel, tatweel + utf8('ـ'))],
-        /* On a letter carrying a haraka: the whole marked word. */
-        [markedWord, await cell(page, 0, marked, marked + utf8('دِ'))],
-        /* The Arabic comma is punctuation, its own word. */
-        ['، ', await cell(page, 0, comma, comma + utf8('،'))],
+        /* On a letter carrying a haraka: the whole marked word, with the comma
+           that belongs to it (Word for the web and Google Docs, 2026-12-25). */
+        [`${markedWord}، `, await cell(page, 0, marked, marked + utf8('دِ'))],
+        [`${markedWord}، `, await cell(page, 0, comma, comma + utf8('،'))],
     ];
     for (const [expected, p] of targets) {
         await page.mouse.dblclick(p.x, p.y);
