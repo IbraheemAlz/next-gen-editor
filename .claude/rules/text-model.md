@@ -36,7 +36,8 @@ paths:
   owner's choice, 2026-12-25: loaded at the start, `fonts.json` `defaults`), in its own `styles.xml`, never on paragraphs or
   runs. Arial is drawn with Liberation Sans (`fonts.json` `document_font`) and never reported as replaced. The built-in styles
   are added when used (`builtin_styles`). Without a `styles.xml` the look is only ASSUMED (`look_is_assumed`): a font, a size
-  or a spacing chosen by hand is written also where it equals it (#1480, `Look::said_of`, `ParagraphPatch::say_assumed`).
+  or a spacing chosen by hand is written also where it equals it (#1480, `Look::said_of`, `ParagraphPatch::say_assumed`,
+  the format painter's `fonts_and_sizes`).
 - A list button puts a paragraph of the default style into List Paragraph and takes it out again. A line that holds only a
   picture is not stretched by the line spacing.
 - **The colour of text that names none (#1019)** is black on a light ground, white on a dark one:

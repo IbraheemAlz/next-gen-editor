@@ -40826,7 +40826,7 @@ mod cache_after_commands_tests;
 mod zoom_band_tests;
 
 /// Issue #1483 — the line under the text ends with its last word.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod underline_end_tests;
 
 /// Letters in every look, in both directions, through all of the engine.
