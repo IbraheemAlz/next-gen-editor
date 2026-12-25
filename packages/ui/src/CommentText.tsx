@@ -15,13 +15,12 @@
 import { createEffect, createMemo, onCleanup, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
-    onApple,
-    shortcutChord,
     useEngine,
     type CommentSnapshot,
     type EditorState,
 } from '@nge/core';
 import { answerOf, commentDraftsFor, correctionOf } from './commentDrafts';
+import { isSendKey, sendTitle } from './commentSendKey';
 import { placeNote } from './commentPlace';
 import { createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
@@ -162,7 +161,7 @@ export const CommentText: Component<{ comment: CommentSnapshot; edit: CommentEdi
                         onInput={(e) => props.edit.write(props.comment.id, e.currentTarget.value)}
                         onKeyDown={(e) => {
                             if (e.isComposing) return;
-                            const kept = e.key === 'Enter' && shortcutChord(e) === 'ctrl';
+                            const kept = isSendKey(e);
                             if (!kept && e.key !== 'Escape') return;
                             e.preventDefault();
                             e.stopPropagation();
@@ -182,9 +181,7 @@ export const CommentText: Component<{ comment: CommentSnapshot; edit: CommentEdi
                         <button
                             class="nge-btn nge-btn--primary nge-cm__action"
                             type="button"
-                            title={props.edit.gate.title(
-                                t('Save ({keys})', { keys: onApple() ? '⌘Enter' : 'Ctrl+Enter' }),
-                            )}
+                            title={props.edit.gate.title(sendTitle('Save ({keys})'))}
                             disabled={(draft() ?? '').trim() === '' || props.edit.gate.locked()}
                             onClick={keep}
                         >
