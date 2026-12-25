@@ -136,38 +136,29 @@ Target rule (UAX #29 with carve-outs for ergonomic Word/Google Docs behaviour):
 
 ## III. BiDi (RTL/LTR) Navigation — UAX #9
 
-The hardest part of the spec. The current engine treats ArrowLeft as logical-Left (lower byte offset) and ArrowRight as logical-Right (higher byte offset) regardless of paragraph direction. This is WRONG by Word's convention and confuses bilingual users.
+The hardest part of the spec. Measured in Word for the web and in Google Docs on 2026-12-25 (epic #555): both go by the TEXT, not by the picture.
 
-### III.1 — Target rule (Word-compatible visual navigation)
+### III.1 — Left and Right go by the text
 
-ArrowLeft and ArrowRight are **visual** motions, not logical. They follow the screen direction the user sees.
+The direction of the PARAGRAPH says which key leads on in the text, never the direction of the word the caret is in:
 
-| Paragraph base direction | ArrowLeft maps to | ArrowRight maps to |
+| Paragraph base direction | ArrowLeft | ArrowRight |
 | --- | --- | --- |
-| LTR (English-led) | logical Backward (offset−) | logical Forward (offset+) |
-| RTL (Arabic-led) | logical Forward (offset+) | logical Backward (offset−) |
+| LTR (English-led) | one place back in the text (offset−) | one place on (offset+) |
+| RTL (Arabic-led) | one place on (offset+) | one place back (offset−) |
 
-`[DONE]` — a press never moves the caret against its key and never rests before the end of the text; from one end of a line to the other every place of the text is met once (issue #1227, `visual_walk.rs`).
-
-**Inside a BiDi-mixed line** — at the seam between a logical-LTR run and a logical-RTL run, ArrowLeft / ArrowRight follow **visual continuity**: the caret moves one visual position left/right, even if that means jumping discontinuously in logical byte order.
-
-Concrete example. Text `"abc ABC"` (lowercase = LTR; uppercase = logical RTL letters with strong-RTL char property). Logical bytes `[a, b, c, _, A, B, C]` at offsets 0..7. After UAX #9 reorder, visual order is `a b c C B A` (the RTL run "ABC" reorders to "CBA"). With caret between `c` and `C` (logical offset 4, between the space and `A`):
-
-- ArrowRight (visual) → caret moves visually right, landing logically AFTER `A` (offset 5), because in the visual order `C B A` the next visual position right of `C` (which sits at logical 6) is `B` at logical 5.
-- ArrowLeft (visual) → caret moves visually left, landing logically back at offset 4 (between space and `A`).
-
-This is the "caret follows the cursor key the user pressed, in screen direction" guarantee. UAX #9 / W3C call it the **visual** caret model; Word and Google Docs both implement it.
+`[DONE]` — so inside a word that is read the other way the caret moves against its key. `hello مرحبا`, End, Left, Left: the caret stands between `مرح` and `با`; Home, Right eight times in `hello مرحبا world`: behind the second Arabic letter. From one end of a line to the other every place of the text is met once, there and back, with Shift too (issue #1227, `visual_walk.rs`). A selection is left to its end by the key that leads on, to its start by the other one; so is a selected picture or placeholder. Until 2026-12-25 the arrows went by the picture here (a press never moved the caret against its key), which neither program does.
 
 ### III.2 — Word jump in BiDi
 
-Same visual-mapping rule applies to Ctrl+Arrow:
+The same rule applies to Ctrl+Arrow:
 
 | Paragraph base direction | Ctrl+ArrowLeft | Ctrl+ArrowRight |
 | --- | --- | --- |
 | LTR | `step_word_left` (logical backward) | `step_word_right` (logical forward) |
 | RTL | `step_word_right` (logical forward) | `step_word_left` (logical backward) |
 
-`[TODO]` — Same plumbing as III.1.
+`[DONE]`
 
 ### III.3 — Cell-paragraph direction inheritance
 
@@ -186,7 +177,7 @@ Both Home and End are logical — they refer to the **start** and **end** of the
 
 ### III.5 — Caret rect orientation at the BiDi seam
 
-A caret at the boundary between an LTR run and an RTL run has TWO valid visual positions — one at the trailing edge of the LTR run, one at the trailing edge of the RTL run (which visually point in opposite directions). `[DONE]` — the caret stays where the press led it (`CaretAffinity`): next to the stop it came from, never at the byte's other place, so the next press goes on from there.
+A caret at the boundary between an LTR run and an RTL run has TWO valid visual positions — one at the trailing edge of the LTR run, one at the trailing edge of the RTL run (which visually point in opposite directions). `[DONE]` — an arrow draws the caret beside the word that is read the way of the paragraph, unless the other word's end has no place of its own left (`visual_walk::stops`), so that each place of the text has one place on the page; a click, Up and Down draw it on the side one pointed at (`CaretAffinity`).
 
 The bar is drawn on the side of the next letter: to the right of the caret's place in left-to-right text, to the left of it in right-to-left text, so it never lies over the letter typed last (issue #1233).
 

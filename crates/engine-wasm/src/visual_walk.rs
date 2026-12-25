@@ -1,22 +1,28 @@
-//! Issue #1227 — Left and Right along a line that is read both ways.
+//! Issue #1227 — where the caret stands on a line that is read both ways, and
+//! where Left and Right lead along it.
 //!
 //! Where Arabic text meets a number or a Latin word, two stretches of the
 //! line stand edge to edge. The ONE place on the page between them is two
 //! places of the text (where the word ends and where the number ends), and
-//! each of those stands at two places on the page. A step to "the nearest
-//! place on that side" therefore passes over some letters for ever and comes
-//! back to others. So such a line is walked by its [`stops`]: every place on
-//! the page once and, with it, every place of the text once.
+//! each of those stands at two places on the page. The [`stops`] of such a
+//! line are every place on the page once and, with it, every place of the
+//! text once.
 //!
 //! What a place between two stretches stands for: as long as only one of the
 //! two is free, that one (another place has the other). Where both are, the
 //! end of the stretch that is read the way of the paragraph: beside `25` in an
 //! Arabic line the caret is in front of the number on its right side and
-//! behind it on its left side, the Arabic letter typed there stands at the
-//! caret, and Shift takes the number as a whole.
+//! behind it on its left side, and the Arabic letter typed there stands at the
+//! caret.
+//!
+//! Left and Right go from stop to stop in the order of the TEXT (epic #555;
+//! Word for the web and Google Docs, 2026-12-25): the key that points the way
+//! the paragraph is read leads on, the other one back, also inside a word that
+//! is read the other way, where the caret then moves against the key. A click,
+//! Up and Down lead to the stop that is [`nearest`] on the page.
 //!
 //! A line read the way of its paragraph has one place for each place of its
-//! text; `Engine::visual_step_arrow` goes along it slot by slot.
+//! text; `Engine::arrow_step` goes along it slot by slot.
 //!
 //! What has no width (a direction mark, a soft hyphen) leaves two places of the
 //! text at one place on the page. The caret there is behind it, whichever side
@@ -296,33 +302,53 @@ fn choose(places: &[[Option<Claim>; 2]], seams: usize, rtl: bool) -> Vec<Option<
     choice.chosen
 }
 
-/// The stops of the `i`-th of a paragraph's lines. Where the next one goes on
-/// with the very same place of the text (no break somebody typed stands
-/// between them), that place belongs to the next one.
-fn stops_of(lines: &[&LineGeom], i: usize) -> Vec<Stop> {
-    let line = lines[i];
+/// Whether nothing a reader sees lies between two places of the paragraph: they
+/// are one place, or the two sides of hidden text or of a floating object.
+pub(super) type Same<'a> = &'a dyn Fn(u32, u32) -> bool;
+
+/// The [`stops`] of `line` in the order of the text. A place of the text that
+/// lost its own to another one (the page of `25abc` in [`choose`] has fewer)
+/// shares that one's.
+fn in_text(line: &LineGeom) -> Vec<Stop> {
     let mut all = stops(line);
-    let goes_on = |s: &Stop| s.closes && lines.get(i + 1).is_some_and(|n| n.start_byte == s.byte);
-    if all.len() > 1 {
-        let last = if line.rtl { 0 } else { all.len() - 1 };
-        if goes_on(&all[last]) {
-            all.remove(last);
+    let claims = stretches(&line.runs);
+    for claim in claims.iter().flat_map(Stretch::claims).flatten() {
+        let CaretSlot { x, byte } = claim.slot;
+        let next = all.iter().filter(|s| s.byte >= byte).min_by_key(|s| s.byte);
+        if next.is_none_or(|s| s.byte > byte && (s.x - x).abs() > ONE_PLACE) {
+            let closes = claim.seam == line.runs.len();
+            all.push(Stop { x, byte, closes });
+        }
+    }
+    engine::sort::by_key(&mut all, |s| s.byte);
+    all.dedup_by_key(|s| s.byte);
+    all
+}
+
+/// Those of the `i`-th of a paragraph's lines. Where the next line goes on with
+/// the very same place of the text (no break somebody typed stands between
+/// them), that place belongs to the next one.
+fn of_line(lines: &[&LineGeom], i: usize, same: Same<'_>) -> Vec<Stop> {
+    let mut all = in_text(lines[i]);
+    if let Some(next) = lines.get(i + 1) {
+        let goes_on = |s: &Stop| same(s.byte, next.start_byte);
+        if !all.iter().all(goes_on) {
+            all.retain(|s| !goes_on(s));
         }
     }
     all
 }
 
-/// The first of `stops` a step meets, coming from `x`.
-fn beyond(stops: &[Stop], x: f32, going_right: bool) -> Option<Stop> {
-    let past = |s: &&Stop| match going_right {
-        true => s.x > x + ONE_PLACE,
-        false => s.x < x - ONE_PLACE,
-    };
-    match going_right {
-        true => stops.iter().find(past),
-        false => stops.iter().rev().find(past),
-    }
-    .copied()
+/// The first of `stops`, those of a line in the order of the text, that a step
+/// meets, on or back from `byte`. Of the two sides of what does not show it is
+/// the one in front, wherever the step comes from.
+fn beyond(stops: &[Stop], byte: u32, forward: bool, same: Same<'_>) -> Option<Stop> {
+    let elsewhere = |s: &&Stop| !same(s.byte, byte);
+    let met = match forward {
+        true => stops.iter().find(|s| s.byte > byte && elsewhere(s)),
+        false => stops.iter().rfind(|s| s.byte < byte && elsewhere(s)),
+    }?;
+    stops.iter().find(|s| same(s.byte, met.byte)).copied()
 }
 
 /// Where the caret goes for a pointer at `x` over `line`, and for a step up or
@@ -411,14 +437,14 @@ fn paragraph<'g>(
     Some((lines, i))
 }
 
-/// A press of Left or Right from `caret`, drawn where `affinity` and `hint`
-/// say. `None`: neither its line nor one beside it is read both ways.
+/// A press of Left or Right from `caret`, on the line `hint` says. `None`:
+/// neither that line nor one beside it is read both ways.
 pub(super) fn step(
     geom: &[LineGeom],
     caret: &BridgeLogicalPos,
-    affinity: CaretAffinity,
     hint: LineHint,
     going_right: bool,
+    same: Same<'_>,
 ) -> Option<Step> {
     let (lines, i) = paragraph(geom, caret, hint)?;
     let near = &lines[i.saturating_sub(1)..(i + 2).min(lines.len())];
@@ -426,11 +452,19 @@ pub(super) fn step(
         return None;
     }
     let here = lines[i];
-    let x = slot_x_for_byte_with_affinity(here, caret.offset, affinity);
-    if let Some(stop) = beyond(&stops_of(&lines, i), x, going_right) {
+    let forward = going_right != here.rtl;
+    /* What has no width has no stop of its own: the caret stands at the one
+    behind it. */
+    let of_its_own = in_text(here).iter().any(|s| s.byte == caret.offset);
+    let slot = here.slots.iter().find(|s| s.byte == caret.offset);
+    let from = match slot.filter(|_| forward && !of_its_own) {
+        Some(slot) => last_there(here, *slot),
+        None => caret.offset,
+    };
+    let met_on = |j: usize| beyond(&of_line(&lines, j, same), from, forward, same);
+    if let Some(stop) = met_on(i) {
         return Some(to(&lines, i, stop));
     }
-    let forward = going_right != here.rtl;
     let next = match forward {
         true => Some(i + 1).filter(|&j| j < lines.len()),
         false => i.checked_sub(1),
@@ -445,76 +479,20 @@ pub(super) fn step(
             false => here.start_byte,
         })));
     };
-    let stops = stops_of(&lines, j);
-    let comes_in = entry(&stops, going_right);
-    /* A caret kept at the end of its line stands where the next one starts. */
-    let stop = match comes_in {
-        Some(s) if s.byte == caret.offset => beyond(&stops, s.x, going_right).or(comes_in),
-        _ => comes_in,
-    };
-    Some(match stop {
+    Some(match met_on(j) {
         Some(stop) => to(&lines, j, stop),
         None => Step::To(place(lines[j].start_byte), None, LineHint::Following),
     })
 }
 
-/// A press while `start..end`, one thing to the caret (a placeholder, a check
-/// box), is selected: the first stop behind it on that side. In a line read
-/// against it neither of its ends has to be there, and a step to one of them
-/// led straight back into it. `None`: the end the paragraph is read towards is.
-pub(super) fn out_of(
-    geom: &[LineGeom],
-    (start, end): (&BridgeLogicalPos, &BridgeLogicalPos),
-    going_right: bool,
-) -> Option<Step> {
-    let rtl = line_holding(geom, start, LineHint::Following)?.rtl;
-    let (lines, i) = match going_right != rtl {
-        true => paragraph(geom, end, LineHint::Preceding)?,
-        false => paragraph(geom, start, LineHint::Following)?,
-    };
-    if start.path != end.path || reads_on(lines[i]) {
-        return None;
-    }
-    let its_runs = lines[i]
-        .runs
-        .iter()
-        .filter(|r| r.src_start < end.offset && start.offset < r.src_end);
-    let its_places = its_runs
-        .flat_map(|r| &r.slots)
-        .filter(|s| (start.offset..=end.offset).contains(&s.byte))
-        .map(|s| s.x);
-    let edge = match going_right {
-        true => its_places.reduce(f32::max)?,
-        false => its_places.reduce(f32::min)?,
-    };
-    let there = |s: &Stop| (s.x - edge).abs() <= ONE_PLACE;
-    let stop = stops(lines[i]).into_iter().find(there)?;
-    let mut led = to(&lines, i, stop);
-    /* It goes on in another line. */
-    for _ in 0..=lines.len() {
-        match &led {
-            Step::To(at, affinity, hint) if start.offset < at.offset && at.offset < end.offset => {
-                led = step(geom, at, affinity.unwrap_or_default(), *hint, going_right)?;
-            }
-            _ => return Some(led),
-        }
-    }
-    None
-}
-
-/// The stop a step that goes on to the right, or to the left, meets first.
-fn entry(stops: &[Stop], going_right: bool) -> Option<Stop> {
-    match going_right {
-        true => stops.first(),
-        false => stops.last(),
-    }
-    .copied()
-}
-
 /// Where a step that came into a paragraph at `pos`, its start or its `end`,
-/// puts the caret: at the side of the line the text begins or ends at. `None`:
-/// that is where `pos` stands anyway.
-pub(super) fn come_in(geom: &[LineGeom], pos: &BridgeLogicalPos, end: bool) -> Option<Step> {
+/// puts the caret. `None`: that line is read one way, `pos` has one place.
+pub(super) fn come_in(
+    geom: &[LineGeom],
+    pos: &BridgeLogicalPos,
+    end: bool,
+    same: Same<'_>,
+) -> Option<Step> {
     let hint = if end {
         LineHint::Preceding
     } else {
@@ -524,25 +502,21 @@ pub(super) fn come_in(geom: &[LineGeom], pos: &BridgeLogicalPos, end: bool) -> O
     if reads_on(lines[i]) {
         return None;
     }
-    let stop = entry(&stops_of(&lines, i), end == lines[i].rtl)?;
-    Some(to(&lines, i, stop))
+    let stops = of_line(&lines, i, same);
+    let stop = if end { stops.last() } else { stops.first() }?;
+    Some(to(&lines, i, *stop))
 }
 
-/// The stop at `x` of `line`, where it is read both ways.
-pub(super) fn stop_at(
-    line: &LineGeom,
-    x: f32,
-) -> Option<(BridgeLogicalPos, Option<CaretAffinity>)> {
-    if reads_on(line) {
-        return None;
-    }
-    let mut stops = stops(line).into_iter();
-    let stop = stops.find(|s| (s.x - x).abs() <= ONE_PLACE)?;
-    let pos = BridgeLogicalPos {
-        path: line.path.clone(),
-        offset: stop.byte,
-    };
-    Some((pos, affinity_at(line, stop.byte, stop.x)))
+/// Which of its two places the caret at `pos` is drawn at when an arrow leads
+/// there; `None` when it has one.
+pub(super) fn side_of(
+    geom: &[LineGeom],
+    pos: &BridgeLogicalPos,
+    hint: LineHint,
+) -> Option<CaretAffinity> {
+    let line = line_holding(geom, pos, hint).filter(|l| !reads_on(l))?;
+    let stop = in_text(line).into_iter().find(|s| s.byte == pos.offset)?;
+    affinity_at(line, stop.byte, stop.x)
 }
 
 /// The way the objects of a line are read. A picture, a formula or a note

@@ -194,25 +194,6 @@ impl Engine {
         })
     }
 
-    /// Whether Right (else Left) leads from in front of an object over it. An
-    /// object of a right-to-left run lies the other way round than its
-    /// paragraph may say; one that floats stands in no line.
-    pub(super) fn leads_over(
-        &self,
-        front: &BridgeLogicalPos,
-        behind: &BridgeLogicalPos,
-        going_right: bool,
-    ) -> bool {
-        let geom = self.geometry_at_caret(front).unwrap_or_default();
-        let (affinity, hint) = (CaretAffinity::default(), LineHint::Following);
-        let over = |right| {
-            let step = visual_walk::step(&geom, front, affinity, hint, right);
-            self.end_of_step(front, &geom, step, right).0 == *behind
-        };
-        let rtl = self.paragraph_direction_at(&front.path) == ShapingDirection::Rtl;
-        over(going_right) || !over(!going_right) && going_right != rtl
-    }
-
     /// Issue #1388 — the ends of `sel`, a selected object, for a key that moves
     /// the caret. With Shift an object that was marked from the text keeps
     /// them, as marked text does. One taken as a whole has no moving end yet:
@@ -233,8 +214,9 @@ impl Engine {
         let (front, behind) = ordered(sel.anchor.clone(), sel.caret.clone());
         let rtl = self.paragraph_direction_at(&front.path) == ShapingDirection::Rtl;
         let ahead = match direction {
-            D::Left | D::Right => self.leads_over(&front, &behind, direction == D::Right),
-            D::WordLeft | D::WordRight => (direction == D::WordRight) != rtl,
+            D::Left | D::Right | D::WordLeft | D::WordRight => {
+                matches!(direction, D::Right | D::WordRight) != rtl
+            }
             D::Down | D::PageDown | D::ParagraphDown | D::DocEnd => true,
             D::LineEnd => extend,
             _ => false,

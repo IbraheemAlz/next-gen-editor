@@ -621,40 +621,6 @@ impl Engine {
             .then_some((lo, hi))
     }
 
-    /// An arrow while exactly a placeholder or a check box is selected, in a
-    /// line that is read both ways (`visual_walk::out_of`).
-    pub(crate) fn step_out_of_control(
-        &self,
-        start: &BridgeLogicalPos,
-        end: &BridgeLogicalPos,
-        going_right: bool,
-    ) -> Option<(BridgeLogicalPos, CaretAffinity, LineHint)> {
-        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        if self.check_box_between(start, end).is_none()
-            && self
-                .with_selection_doc(|d| d.placeholder_at(&s, &e))
-                .is_none()
-        {
-            return None;
-        }
-        let geom = self.geometry_at_caret(end).ok()?;
-        let step = visual_walk::out_of(&geom, (start, end), going_right)?;
-        Some(self.end_of_step(end, &geom, Some(step), going_right))
-    }
-
-    /// Where an arrow goes that led into a placeholder, to `pos`: out of it on
-    /// the side of the key. `None`: `pos` is in none, or its lines are read the
-    /// way of their paragraph ([`over_placeholder`]).
-    pub(crate) fn step_over_placeholder(
-        &self,
-        pos: &BridgeLogicalPos,
-        going_right: bool,
-    ) -> Option<(BridgeLogicalPos, CaretAffinity, LineHint)> {
-        let at = to_engine_pos(pos.clone());
-        let (start, end) = self.with_selection_doc(|d| d.widen_over_placeholders(&at, &at))?;
-        self.step_out_of_control(&to_bridge_pos(start), &to_bridge_pos(end), going_right)
-    }
-
     /// Whether Space ticks `[start, end)`.
     pub(crate) fn space_ticks(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
         self.check_box_at(start, end).is_some()
