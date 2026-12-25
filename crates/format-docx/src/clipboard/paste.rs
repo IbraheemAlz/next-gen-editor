@@ -243,6 +243,14 @@ impl ObjectReader for ObjectPaster<'_> {
         let end = std::str::from_utf8(ruby::CLOSE).ok()?;
         self.empty_wrapper(bytes, Markup::Guide, ["<w:r", "<w:rubyBase>", end])
     }
+
+    fn styles(&self, bytes: &[u8]) -> Option<DocumentTree> {
+        let doc = styles::pasted(self, bytes, self.family)?;
+        let ids = doc.styles.keys().chain(doc.char_styles.keys());
+        let ids = ids.chain(doc.table_styles.keys()).cloned();
+        let _ = self.styles.set(ids.collect());
+        Some(doc)
+    }
 }
 
 impl ObjectPaster<'_> {
@@ -273,14 +281,6 @@ impl ObjectPaster<'_> {
         let (open, rest) = wrapper.split_at(wrapper.find(text)? + text.len());
         let nothing_else = rest.strip_prefix(end)? == "</w:p></w:body></w:document>";
         nothing_else.then(|| open.as_bytes().to_vec())
-    }
-
-    fn styles(&self, bytes: &[u8]) -> Option<DocumentTree> {
-        let doc = styles::pasted(self, bytes, self.family)?;
-        let ids = doc.styles.keys().chain(doc.char_styles.keys());
-        let ids = ids.chain(doc.table_styles.keys()).cloned();
-        let _ = self.styles.set(ids.collect());
-        Some(doc)
     }
 }
 
