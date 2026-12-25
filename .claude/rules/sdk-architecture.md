@@ -99,6 +99,10 @@ discipline.
     answered before its cards exist, and every card in between rounds), and
     the reveal is repeated after each paint until it is not
     (`ts/e2e/find-replace.spec.ts`, the slowed-down "far below" case).
+    Issue #1451: text that an EDIT leaves selected (`revealsSelection`: an
+    Undo after Ctrl+A and Bold, a sort) is shown as a selection, not by its
+    far end: a view that shows a line of it stays (`selectionBox`). A key
+    that selects goes to the caret.
   - `src/createZoomAnchor.ts` + `src/zoomAnchor.ts` — issue #312: a zoom
     keeps the caret (when its centre is in view, else the viewport centre)
     where it is. ONE trigger: `createEditorCommands().setZoom` calls

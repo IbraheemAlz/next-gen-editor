@@ -918,6 +918,12 @@ struct LazyLayoutState {
     min_target_y: f32,
     /// Issue #1032 — the run of `PageDown` / `PageUp` presses under way.
     page_run: Option<lazy_nav::PageRun>,
+    /// Issue #1451 — the command at hand goes to the end of the selection it
+    /// leaves ([`lazy_nav::goes_to_end`]).
+    goes_to_end: bool,
+    /// The end of the selection was behind the pages laid out so far when the
+    /// last answer was made.
+    ends_off_pages: bool,
 }
 
 impl Default for LazyLayoutState {
@@ -927,6 +933,8 @@ impl Default for LazyLayoutState {
             viewport_h: INITIAL_COLD_OPEN_BUDGET_PT,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
             page_run: None,
+            goes_to_end: false,
+            ends_off_pages: false,
         }
     }
 }
@@ -1643,6 +1651,28 @@ impl StoryTarget {
                     .map_or_else(engine::StoryRef::body, band_boxes::BandPart::story_ref)
             },
         })
+    }
+
+    /// Whether the story stands on `page`, whose blocks are at `paths`. The
+    /// body stands on all of them.
+    fn is_on(&self, page: &PageBox, paths: &[EngineBlockPath]) -> bool {
+        match self {
+            StoryTarget::Body => true,
+            StoryTarget::Header { rid, .. } => band_boxes::shows_part(page, true, rid),
+            StoryTarget::Footer { rid, .. } => band_boxes::shows_part(page, false, rid),
+            StoryTarget::Note { kind, id, .. } => {
+                let mut entries = page.footnotes.entries.iter().chain(&page.endnotes.entries);
+                entries.any(|e| e.kind == *kind && i32::try_from(e.id) == Ok(*id))
+            }
+            StoryTarget::TextBox {
+                band: Some(part), ..
+            } => part.is_on(page),
+            StoryTarget::TextBox { host, at, .. } => page.floats.iter().any(|f| {
+                f.text_box.is_some()
+                    && f.at == *at
+                    && float_host_path(paths, f).as_ref() == Some(host)
+            }),
+        }
     }
 }
 
@@ -2525,6 +2555,13 @@ impl Engine {
     pub fn selection_event(&mut self) -> Result<JsValue, JsValue> {
         serde_wasm_bindgen::to_value(&self.selection_changed())
             .map_err(|e| JsValue::from_str(&format!("encode selection: {e}")))
+    }
+
+    /// Issue #1451 — whether the selection went on behind the pages laid out so
+    /// far when it was last told (Ctrl+A in a long document): the worker tells it
+    /// again once there are more pages to show it on.
+    pub fn selection_goes_on(&self) -> bool {
+        self.lazy_layout.ends_off_pages
     }
 
     /// Issue #445 — whether the open document's file has a password, as the
@@ -10680,6 +10717,17 @@ fn selection_rects_geom(
     start: &BridgeLogicalPos,
     end: &BridgeLogicalPos,
 ) -> Vec<BridgeRect> {
+    covered_rects(geom, start, end, |_| false)
+}
+
+/// [`selection_rects_geom`]; `marked`: which of the lines that are covered whole
+/// show their mark too ([`LineGeom::add_mark`]).
+fn covered_rects(
+    geom: &[LineGeom],
+    start: &BridgeLogicalPos,
+    end: &BridgeLogicalPos,
+    marked: impl Fn(&LineGeom) -> bool,
+) -> Vec<BridgeRect> {
     use core::cmp::Ordering;
     /* Cross-container selection (Backlog table-trap bug; issue #615). A
     linear range that brackets a table (body text before it to body text
@@ -10706,6 +10754,7 @@ fn selection_rects_geom(
     };
     let mut cells = CellBoxes::default();
     let mut rects: Vec<BridgeRect> = Vec::new();
+    let mut spans: Vec<(f32, f32)> = Vec::new();
     /* Issue #255 — text that is cut away is not marked over what stands in
     its place. */
     for line in geom.iter().filter(|l| l.cut_by.is_none()) {
@@ -10732,9 +10781,6 @@ fn selection_rects_geom(
         } else {
             line.end_byte
         };
-        if lo >= hi {
-            continue;
-        }
         for run in &line.runs {
             /* Clip the selected byte range to this run's source span. Runs
             partition the line's bytes, so the clips are disjoint. */
@@ -10745,14 +10791,19 @@ fn selection_rects_geom(
             }
             let xa = nearest_slot_x(&run.slots, clip_lo, line.start_x);
             let xb = nearest_slot_x(&run.slots, clip_hi, line.start_x);
-            let (x0, x1) = if xa <= xb { (xa, xb) } else { (xb, xa) };
-            rects.push(line.on_page(BridgeRect {
+            spans.push((xa.min(xb), xa.max(xb)));
+        }
+        if whole_line && marked(line) {
+            line.add_mark(&mut spans);
+        }
+        rects.extend(spans.drain(..).map(|(x0, x1)| {
+            line.on_page(BridgeRect {
                 x: x0,
                 y: line.y_top,
                 w: x1 - x0,
                 h: line.height,
-            }));
-        }
+            })
+        }));
     }
     rects
 }
@@ -12361,6 +12412,8 @@ impl Engine {
         /* Issue #387 — classified once, in `bridge::meta`. */
         let reveals_caret = cmd.meta().reveals_caret && !table_commands::deletes_columns(&cmd);
         let cmd_kind = cmd.kind();
+        let was_off = self.lazy_layout.ends_off_pages;
+        self.lazy_layout.goes_to_end = lazy_nav::goes_to_end(cmd_kind, was_off);
         /* Epic #555 (memo §1) — a selection move drops the line hint;
         `MoveCaret` resolves the caret's line with it and then sets it
         itself, as do the pointer placements (from the line they hit). */
@@ -12443,6 +12496,7 @@ impl Engine {
         if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
             *reveal_caret = reveals_caret;
         }
+        self.lazy_layout.goes_to_end = false;
         self.stamp_revisions(&mut evt);
         evt
     }
@@ -12987,7 +13041,7 @@ impl Engine {
                 look,
                 story,
             } => self.do_set_shape_look(path, at, look, &story),
-            Command::SetSelection { range, caret } => self.go_to_selection(range, caret),
+            Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
             Command::MoveCaret {
@@ -18815,14 +18869,6 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// `Command::SetSelection`. The caret may be on a page nobody has laid out
-    /// yet: its line is there when the reply says where it is (issue #1282).
-    fn go_to_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
-        let laid_out = self.lazy_layout.min_target_y;
-        let reply = self.do_set_selection(range, caret);
-        self.caret_arrived(laid_out, reply)
-    }
-
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.
     fn do_extend_selection(&mut self, to: BridgeLogicalPos) -> Event {
         self.extend_selection(to);
@@ -19639,6 +19685,9 @@ impl Engine {
                 "selection_changed: no active selection",
             );
         };
+        if let Err(e) = self.lay_out_to_selection(&sel) {
+            return *e;
+        }
         let geom = match self.geometry_of_selection(&sel) {
             Ok(g) => g,
             Err(e) => return *e,
@@ -19646,6 +19695,12 @@ impl Engine {
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
         let scale = self.scale();
         let fallback = self.caret_fallback_rect();
+        /* Issue #1451 — a selection that ends behind the pages laid out so far
+        (Ctrl+A) is told with the place where it begins. */
+        let placed = match self.lazy_layout.ends_off_pages {
+            true => &start,
+            false => &sel.caret,
+        };
         let rects = match &sel.kind {
             SelectionKind::TableCells {
                 table_path,
@@ -19666,7 +19721,7 @@ impl Engine {
                 if start == end {
                     Vec::new()
                 } else {
-                    selection_rects_geom(&geom, &start, &end)
+                    self.selected_rects(&geom, &start, &end)
                 }
             }
             /* The handles show it. */
@@ -19707,7 +19762,7 @@ impl Engine {
                 caret_rect_geom(
                     &geom,
                     &self.with_selection_doc(|d| {
-                        CaretWalk::of(d).drawn(&geom, &sel.caret, self.caret_line_hint)
+                        CaretWalk::of(d).drawn(&geom, placed, self.caret_line_hint)
                     }),
                     fallback,
                     CARET_WIDTH * scale,
@@ -20825,23 +20880,20 @@ impl Engine {
     /// of `doc`, the tree the selection is in (the body, or the open story's),
     /// and `caret` where the caret goes.
     /// Issue #1446 — in review mode all of it can be struck already: then
-    /// `new` is `doc` itself and the caret goes over it. It may go far: struck
-    /// text stays, and the page behind a long passage is not laid out yet.
+    /// `new` is `doc` itself and the caret goes over it.
     fn commit_deletion(
         &mut self,
         doc: &DocumentTree,
         new: DocumentTree,
         caret: BridgeLogicalPos,
     ) -> Event {
-        let laid_out = self.lazy_layout.min_target_y;
-        let reply = if new.blocks.ptr_eq(&doc.blocks) {
+        if new.blocks.ptr_eq(&doc.blocks) {
             self.caret_goes_over(caret)
         } else if self.story_active() {
             self.commit_story_edit(&new, caret)
         } else {
             self.commit_edit(new, caret)
-        };
-        self.caret_arrived(laid_out, reply)
+        }
     }
 
     /* ===========================================================
@@ -25083,18 +25135,12 @@ impl Engine {
     /// again).
     fn commit_page_setup(&mut self, new_doc: Option<DocumentTree>) -> Event {
         let story = self.story_history();
-        let caret = self.laid_out_caret();
         if !self.push_sections(new_doc) {
             return self.selection_changed();
         }
         /* Issue #1113 — the open header may stand on another page now. */
         self.story_validity_guard(story.as_ref());
         self.dirty.invalidate(full_page_rect(self.scale()));
-        /* Issue #1332 — on the new paper the caret's line can stand below the
-        pages laid out so far, and the answer says where it is. */
-        if let Some(Err(e)) = caret.map(|at| self.lazy_nav_reach_pos(&at)) {
-            return *e;
-        }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
@@ -25150,10 +25196,9 @@ impl Engine {
         self.install_undo_stack(UndoStack::new(doc, UNDO_CAP));
         self.selection = Some(object_selection::caret_at(caret));
         self.lazy_layout = LazyLayoutState {
-            viewport_y: 0.0,
             viewport_h: self.lazy_layout.viewport_h,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT.max(self.lazy_layout.viewport_h),
-            page_run: None,
+            ..LazyLayoutState::default()
         };
         self.composition = None;
         self.composition_flushed = false;
@@ -40224,6 +40269,10 @@ mod mixed_formatting_tests;
 /// Issue #643 — where a step of the caret starts and ends.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod caret_step_tests;
+
+/// Issue #1451 — an edit lays out down to the caret it leaves.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod caret_reach_tests;
 
 /// Issue #508 — a full stop stands beside its word, on its line and baseline.
 #[cfg(all(test, not(target_arch = "wasm32")))]

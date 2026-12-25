@@ -455,11 +455,7 @@ impl Engine {
         next below it, else the last above. */
         let here = self.selection_page_hint();
         let page = self.lazy_nav_reach_shown(|s| {
-            let shows = |k: &usize| {
-                let page = &s.pages[*k];
-                let band = if header { &page.header } else { &page.footer };
-                band.as_ref().and_then(|b| b.source_rid.as_deref()) == Some(rid)
-            };
+            let shows = |k: &usize| band_boxes::shows_part(&s.pages[*k], header, rid);
             let n = s.pages.len();
             let here = here.min(n);
             (here..n)

@@ -22,7 +22,7 @@ pub(super) struct PageFacts {
     pub(super) lines: u32,
     pub(super) glyphs: u32,
     /// The first and the last top-level block on the page.
-    blocks: Option<(u32, u32)>,
+    pub(super) blocks: Option<(u32, u32)>,
     /// What of the text in front goes on here.
     goes_on: GoesOn,
     /// The page's body lines, and the space they answer a click in, lie

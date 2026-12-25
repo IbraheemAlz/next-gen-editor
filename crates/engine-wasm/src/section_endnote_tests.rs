@@ -168,6 +168,8 @@ fn a_page_in_columns_with_endnotes_to_come_is_provisional() {
     let columns = [depth(0.0), depth(252.0)];
     assert_eq!(columns[0] + columns[1], last.blocks.len());
     assert!(columns[0] - columns[1] <= 1, "{columns:?}");
+    /* The caret is in the note, and its page was laid out (#1451). */
+    e.invalidate_layout_snapshot();
     for step in 1..4 {
         e.ensure_layout_snapshot(1.0, false, Some(step as f32 * 700.0))
             .expect("band");
