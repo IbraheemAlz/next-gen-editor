@@ -155,11 +155,13 @@ impl<'d> CaretWalk<'d> {
     /// The end of the hidden text the caret `pos` stands at that its line
     /// (`geom`, `hint`) has a caret stop for: the one before it, where the
     /// character stands whose formatting typing there takes, else — at the
-    /// start of a line — the one after it.
+    /// start of a line — the one after it. Between words read in opposite
+    /// directions the two ends are two places: the caret stays at its own.
     pub(super) fn drawn(
         &self,
         geom: &[LineGeom],
         pos: &BridgeLogicalPos,
+        affinity: CaretAffinity,
         hint: LineHint,
     ) -> BridgeLogicalPos {
         let path = bridge_to_engine_path(pos.path.clone());
@@ -167,11 +169,17 @@ impl<'d> CaretWalk<'d> {
         let (Some(seen), Some(line)) = (seen, caret_line(geom, pos, hint)) else {
             return pos.clone();
         };
+        let stop = |o: u32| {
+            let stands = line.slots.iter().any(|s| s.byte == o);
+            stands.then(|| slot_x_for_byte_with_affinity(line, o, affinity))
+        };
+        let own = stop(pos.offset);
+        let is_there = |x: f32| own.is_none_or(|own| visual_walk::is_one_place(x, own));
         let at = seen.to_visible(pos.offset);
         let offset = [SeamSide::Before, SeamSide::After]
             .map(|side| seen.to_stored(at, side))
             .into_iter()
-            .find(|o| line.slots.iter().any(|s| s.byte == *o))
+            .find(|o| stop(*o).is_some_and(is_there))
             .unwrap_or(pos.offset);
         BridgeLogicalPos {
             path: pos.path.clone(),
