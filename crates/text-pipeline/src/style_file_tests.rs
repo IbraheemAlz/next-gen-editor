@@ -113,3 +113,40 @@ fn a_family_is_known_by_its_regular_face() {
         assert_eq!(bold.regular_face(id), "liberation-serif:bold", "nearest");
     }
 }
+
+/// Caladea's italic file has no "ș" (Romanian), its regular one does: the
+/// letter stays in the family, slanted, and is not taken from Liberation Sans.
+#[test]
+fn what_a_style_file_lacks_its_regular_face_draws() {
+    let face = |id: &str, file: &str| {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ts/public/fonts");
+        let bytes = std::fs::read(format!("{dir}/{file}.ttf")).expect("a shipped font");
+        let face = LoadedFont::parse(id.to_string(), bytes).expect("parse");
+        (id.to_string(), Arc::new(face))
+    };
+    let faces: HashMap<FontId, Arc<LoadedFont>> = [
+        face("caladea", "Caladea-Regular"),
+        face("caladea:italic", "Caladea-Italic"),
+        face("sans", "LiberationSans-Regular"),
+    ]
+    .into();
+    let fonts = FontStack::from_faces(faces, "sans").with_priority(Script::Latin, &["sans"]);
+    let own = |family: &str, italic: bool| {
+        let r = fonts.resolve_detailed(Script::Latin, Some(family), false, italic);
+        r.expect("a face")
+    };
+    let italic = own("Cambria", true);
+    assert_eq!(italic.id, "caladea:italic");
+    assert!(!italic.face.covers('ș') && fonts.face("sans").expect("it").covers('ș'));
+    let drawn = fonts
+        .resolve_cluster_for(italic.face, "ș", false, true)
+        .expect("a face");
+    let slanted = Synthesis {
+        faux_bold: false,
+        faux_italic: true,
+    };
+    assert_eq!((drawn.id.as_str(), drawn.synthesis), ("caladea", slanted));
+    /* A letter the whole family lacks is another's. */
+    let hebrew = fonts.resolve_cluster_for(italic.face, "ש", false, true);
+    assert_eq!(hebrew.expect("a face").id, "sans");
+}

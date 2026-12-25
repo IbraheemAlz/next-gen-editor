@@ -18,6 +18,8 @@ const AMIRI: &[u8] = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf");
 const NASKH: &[u8] = include_bytes!("../../../ts/public/fonts/NotoNaskhArabic-Regular.ttf");
 const CAIRO: &[u8] = include_bytes!("../../../ts/public/fonts/Cairo-Regular.ttf");
 const CARLITO: &[u8] = include_bytes!("../../../ts/public/fonts/Carlito-Regular.ttf");
+const CALADEA: &[u8] = include_bytes!("../../../ts/public/fonts/Caladea-Regular.ttf");
+const CALADEA_ITALIC: &[u8] = include_bytes!("../../../ts/public/fonts/Caladea-Italic.ttf");
 
 /// An emoji family: one grapheme cluster of three people and two joiners.
 const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
@@ -66,6 +68,7 @@ struct Lay<'a> {
     max_width: f32,
     caps: bool,
     bold: bool,
+    italic: bool,
     family: Option<&'a str>,
 }
 
@@ -78,6 +81,7 @@ impl<'a> Lay<'a> {
             max_width: 10_000.0,
             caps: false,
             bold: false,
+            italic: false,
             family: None,
         }
     }
@@ -96,6 +100,7 @@ impl<'a> Lay<'a> {
         let spans = [StyleSpan {
             caps_transform: self.caps,
             bold: self.bold,
+            italic: self.italic,
             font_family: self.family.map(str::to_string),
             ..span(text.len())
         }];
@@ -562,6 +567,41 @@ fn a_borrowed_glyph_keeps_the_weight_and_the_declared_order() {
     assert_eq!(arrow.font, "liberation");
     assert_eq!(arrow.glyphs[0].id, glyph(&fonts, "liberation", '\u{2192}'));
     assert!(arrow.attrs.faux_bold);
+}
+
+/// Issue #474 — the italic file of Caladea has no `ș`. The letter is the
+/// regular file's, slanted like the word around it, and nothing is asked for:
+/// both files are there, and a page that asks again is painted again.
+#[test]
+fn a_letter_the_italic_file_lacks_comes_from_its_own_family() {
+    let fonts = stack(&[
+        ("liberation", LIBERATION),
+        ("caladea", CALADEA),
+        ("caladea:italic", CALADEA_ITALIC),
+    ]);
+    crate::missing_text::take_missing_text();
+    let mut lay = Lay::new(&fonts).family("Cambria");
+    lay.italic = true;
+    let para = lay.lay("a\u{0219}a");
+    let drawn: Vec<_> = para.lines[0]
+        .runs
+        .iter()
+        .map(|r| (r.font.as_str(), r.source_range.clone(), r.attrs.faux_italic))
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            ("caladea:italic", 0..1, false),
+            ("caladea", 1..3, true),
+            ("caladea:italic", 3..4, false),
+        ]
+    );
+    assert_eq!(
+        run_at(&para, 1).glyphs[0].id,
+        glyph(&fonts, "caladea", '\u{0219}')
+    );
+    let asked = crate::missing_text::take_missing_text().styles;
+    assert!(asked.is_empty(), "{asked:?}");
 }
 
 /// `<w:caps/>`: the capital is looked up, and its bytes are the source's.

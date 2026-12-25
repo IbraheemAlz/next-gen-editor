@@ -239,6 +239,23 @@ its text beside it in `ts/public/fonts/licenses/`:
   <https://github.com/notofonts/arabic>. Copyright 2019-2020 Google LLC. Taken
   from Ubuntu's package `fonts-noto-core` 20201225-2build1.
   License: `NotoNaskhArabic-OFL.txt`.
+- `ts/public/fonts/Amiri-{Bold,Italic,BoldItalic}.ttf`: Amiri, version 1.002,
+  <https://github.com/aliftype/amiri/releases/tag/1.002>. Copyright 2010-2022
+  The Amiri Project Authors. License: `Amiri-OFL.txt`.
+- `ts/public/fonts/ScheherazadeNew-Bold.ttf`: Scheherazade New, version 4.500,
+  <https://github.com/silnrsi/font-scheherazade/releases/tag/v4.500>. Copyright
+  (c) 1994-2026 SIL Global, with Reserved Font Names "Scheherazade" and "SIL".
+  License: `ScheherazadeNew-OFL.txt`.
+- `ts/public/fonts/Caladea-{Bold,Italic,BoldItalic}.ttf`: Caladea, version
+  1.001, <https://github.com/huertatipografica/Caladea> (`fonts/ttf`).
+  Copyright 2012 The Caladea Project Authors. License: `Caladea-OFL.txt`.
+- `ts/public/fonts/Gelasio-{Bold,Italic,BoldItalic}.ttf`: Gelasio, version
+  1.008, <https://github.com/SorkinType/Gelasio> (`fonts/ttf`). Copyright 2022
+  The Gelasio Project Authors. License: `Gelasio-OFL.txt`.
+- `ts/public/fonts/selawkb.ttf`: Selawik Bold, version 1.01,
+  <https://github.com/microsoft/Selawik/releases/tag/1.01>. Copyright 2015
+  Microsoft Corporation, with Reserved Font Name Selawik. License:
+  `Selawik-OFL.txt`.
 
 ## Symbols fonts
 

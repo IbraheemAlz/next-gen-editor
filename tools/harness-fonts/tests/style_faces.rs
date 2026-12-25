@@ -4,7 +4,9 @@
 //! character. The engine finds them by the name in the file, never by the id.
 
 use harness_fonts::editor_faces;
-use text_pipeline::LoadedFont;
+use std::collections::HashMap;
+use std::sync::Arc;
+use text_pipeline::{FontStack, LoadedFont};
 
 const PUBLIC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ts/public");
 
@@ -37,7 +39,7 @@ fn styles() -> Vec<(String, LoadedFont, String, LoadedFont)> {
 #[test]
 fn a_style_file_is_what_its_row_says() {
     let all = styles();
-    assert!(all.len() >= 13, "Liberation, Carlito: 3 each; Noto Naskh");
+    assert!(all.len() >= 24, "only {} files", all.len());
     for (id, regular, style, file) in &all {
         let declared = match style.as_str() {
             "bold" => (true, false),
@@ -57,16 +59,39 @@ fn a_style_file_is_what_its_row_says() {
     }
 }
 
-/// Text made bold keeps its lines' height and every character it has.
+/// Text made bold keeps its lines' height and every character it has: the few
+/// rare ones a file lacks come from its family's regular face. What only the
+/// style file has is drawn in text of its own style alone, or a page would
+/// depend on which files other text has loaded.
 #[test]
-fn a_style_file_draws_what_its_regular_face_draws() {
-    let private = |ch: char| matches!(u32::from(ch), 0xE000..=0xF8FF | 0xF_0000..);
+fn a_style_file_stands_beside_its_regular_face() {
     for (id, regular, style, file) in styles() {
-        assert_eq!(file.line_metrics(), regular.line_metrics(), "{id} {style}");
-        let differs: Vec<char> = ('\0'..=char::MAX)
-            .filter(|&ch| !private(ch) && file.covers(ch) != regular.covers(ch))
-            .collect();
-        assert!(differs.is_empty(), "{id} {style}: {differs:?}");
+        let name = format!("{id}:{style}");
+        assert_eq!(file.line_metrics(), regular.line_metrics(), "{name}");
+        let (bold, italic) = (file.is_bold(), file.is_italic());
+        let differ = |has: &LoadedFont, lacks: &LoadedFont| -> Vec<char> {
+            let all = '\0'..=char::MAX;
+            all.filter(|&c| has.covers(c) && !lacks.covers(c)).collect()
+        };
+        let lacks = differ(&regular, &file);
+        let common = |c: &&char| matches!(**c, '\0'..='\u{ff}' | '\u{600}'..='\u{6ff}');
+        assert_eq!(lacks.iter().find(common), None, "{name}: another font?");
+        let more = differ(&file, &regular);
+        let faces = [(id.clone(), regular), (name.clone(), file)];
+        let faces: HashMap<_, _> = faces.map(|(id, f)| (id, Arc::new(f))).into();
+        let fonts = FontStack::from_faces(faces, id.as_str());
+        let own = fonts.face(&name).expect("loaded");
+        for c in lacks {
+            let r = fonts.resolve_cluster_for(own, &c.to_string(), bold, italic);
+            let r = r.unwrap_or_else(|| panic!("{name}: nothing draws {c:?}"));
+            assert_eq!(r.id, &id, "{name}: {c:?}");
+            let made_up = (r.synthesis.faux_bold, r.synthesis.faux_italic);
+            assert_eq!(made_up, (bold, italic), "{name}: {c:?}");
+        }
+        for c in more {
+            let other = fonts.resolve_cluster(&c.to_string(), bold, italic);
+            assert!(other.is_none_or(|r| r.id != &name), "{name}: {c:?}");
+        }
     }
 }
 
