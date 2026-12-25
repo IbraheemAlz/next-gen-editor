@@ -83,6 +83,7 @@ fn both_signs_of_a_pair_come_from_the_font_of_their_run() {
 
 /// Only an Arabic font stands in for these: the signs of Arabic text are its
 /// own where it has them, else those of the numbers.
+/// Quotation marks typed into a left-to-right line of theirs: #1499.
 #[test]
 fn a_pair_in_an_arabic_font_is_of_one_font() {
     let fonts = stack();
