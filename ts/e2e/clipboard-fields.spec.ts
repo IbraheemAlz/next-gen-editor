@@ -28,7 +28,8 @@ test('fields copied with the keyboard count on, here and in another document', a
     await a.locator('textarea').first().focus();
     await a.keyboard.press('Control+a');
     const copied = await copyKeys(a, 'Figure');
-    expect(copied['text/plain']).toBe('Figure 8 of 9');
+    /* The number of pages is the page's, not the file's (issue #854). */
+    expect(copied['text/plain']).toBe('Figure 8 of 1');
 
     await a.keyboard.press('Control+End');
     await a.keyboard.press('Enter');
@@ -69,5 +70,6 @@ test("Word's fields come as fields; what would reach out of the document as text
     expect(count(xml, /<w:instrText[^>]*>\s*PAGE\s*</)).toBe(1);
     expect(xml).not.toContain('INCLUDETEXT');
     expect(xml).not.toContain('private');
-    expect(await documentText(page)).toBe('on 3 and shown');
+    /* It stands on page 1 here, and says so. */
+    expect(await documentText(page)).toBe('on 1 and shown');
 });

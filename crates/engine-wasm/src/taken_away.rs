@@ -104,6 +104,18 @@ impl Engine {
         }
     }
 
+    /// [`Self::taken_whole`] for a file: its fields say what the page shows
+    /// (issue #854).
+    pub(crate) fn taken_as_file(&self) -> DocumentTree {
+        let Some(shown) = self.as_shown(self.undo.current(), None, None) else {
+            return self.taken_whole().0;
+        };
+        match self.accepted(&shown) {
+            Some(lens) => DocumentTree::clone(lens.shown()),
+            None => shown,
+        }
+    }
+
     /// The number of every note of [`Self::taken_whole`]: as the page shows it,
     /// or, where a struck note is left out, as the rest are counted then.
     pub(super) fn taken_note_numbers(&self) -> Rc<NoteNumbers> {

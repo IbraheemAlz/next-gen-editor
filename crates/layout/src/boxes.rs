@@ -937,7 +937,21 @@ impl LayoutField {
     /// (issue #782), a number in that of the text (#1123, `\* Ordinal`).
     /// `None`: nothing `env` knows, the stored result stands.
     pub fn value(&self, env: &engine::FieldEnv) -> Option<String> {
-        /* The field codes are the model's to read. */
+        match self.typed() {
+            typed @ (engine::TypedField::Date { .. } | engine::TypedField::Time { .. }) => {
+                typed.evaluate_in(&env.with_language(self.language))
+            }
+            typed => typed.evaluate_in(env),
+        }
+    }
+
+    /// Whether it says something else on every page.
+    pub fn is_of_the_page(&self) -> bool {
+        self.typed().is_of_the_page()
+    }
+
+    /// The field codes are the model's to read.
+    fn typed(&self) -> engine::TypedField {
         let field = engine::Field {
             start: self.byte_range.start,
             end: self.byte_range.end,
@@ -945,12 +959,7 @@ impl LayoutField {
             span: None,
             source: None,
         };
-        match field.typed() {
-            typed @ (engine::TypedField::Date { .. } | engine::TypedField::Time { .. }) => {
-                typed.evaluate_in(&env.with_language(self.language))
-            }
-            typed => typed.evaluate_in(env),
-        }
+        field.typed()
     }
 }
 

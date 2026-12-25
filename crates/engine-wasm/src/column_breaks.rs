@@ -61,11 +61,23 @@ pub(crate) fn push(
     let lines = lines_ended(&para.text, seen.hidden(), &para_box);
     let pieces = cut_behind(para_box, &lines);
     let last = pieces.len() - 1;
+    /* Issue #1275 — a paragraph that begins with the break has its first text
+    behind it. */
+    let first_text = para.text.find(|c| c != COLUMN_BREAK).unwrap_or(0) as u32;
+    let mut opening = Some(pag.space_behind_column_break(before));
     for (i, piece) in pieces.into_iter().enumerate() {
         if i > 0 {
             pag.force_column_break();
         }
-        let before = if i == 0 { before } else { 0.0 };
+        let begins = i > 0
+            && piece
+                .lines
+                .first()
+                .is_some_and(|l| l.source_start <= first_text);
+        let before = match i {
+            0 => before,
+            _ => opening.take_if(|_| begins).unwrap_or(0.0),
+        };
         let after = if i == last { after } else { 0.0 };
         pag.push_block(LayoutBlock::Paragraph(piece), before, after);
     }

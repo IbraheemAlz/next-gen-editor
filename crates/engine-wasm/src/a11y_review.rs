@@ -107,6 +107,18 @@ pub(crate) struct Commented {
     begins: bool,
 }
 
+impl Commented {
+    /// Paragraph `was` reads as `is`, with other results in its fields: the
+    /// thread stays on what it is on, on a letter of it at least.
+    pub(crate) fn follow(&mut self, was: &engine::Paragraph, is: &engine::Paragraph) {
+        self.lo = was.offset_after_update(is, self.lo);
+        self.hi = was.offset_after_update(is, self.hi);
+        if self.lo >= self.hi {
+            self.lo = is.snap_offset(self.hi.saturating_sub(1));
+        }
+    }
+}
+
 /// The threads met while a story is read from its first paragraph on.
 #[derive(Default)]
 pub(crate) struct StoryThreads {
@@ -134,7 +146,7 @@ fn block_of(pos: &engine::LogicalPos) -> u32 {
 }
 
 /// The path `push_a11y_block` spells as text.
-fn body_path(spelled: &str) -> EngineBlockPath {
+pub(crate) fn body_path(spelled: &str) -> EngineBlockPath {
     let number = |s: &str| s.parse().unwrap_or(0);
     let step = |s: &str| match s.split_once('x') {
         Some((row, col)) => EnginePathStep::Cell {

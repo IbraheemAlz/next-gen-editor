@@ -48,6 +48,10 @@ paths:
   or endnotes it stays, not measured). An object placed on the PAGE goes down with centred text (#1327, measured):
   `PageDecor::text_down`, read where a float gets its place. A page that is not full yet is provisional
   (`Paginator::text_can_move` -> `open_from_page`).
+- **The space above a paragraph that opens a further column (#1275, measured).** Nothing is left of it on top of a page.
+  In columns that begin below other text it stands as it would under the paragraph in front of it: less that one's space
+  below (`GapRule::added_before`). One place says so, `Paginator::opening_space`, for the flow, for balanced columns
+  (`ColumnText::lower`) and behind a column break (`space_behind_column_break`).
 - **Balanced columns are a trial flow (#1056), `column_balance.rs`:** the same paginator in columns of the
   least height that holds the text. A rule of the flow (widows, keep-with-next, header rows) is never written
   a second time for it.
@@ -139,7 +143,7 @@ paths:
 - **Where a header or a footer refers to a note, or footnotes count anew on each page, only the pages say the numbers**
   (`engine-wasm/src/note_numbers.rs`): the layout is made with those of the last pages and checked, so typing costs one
   (#236). Notes on pages not laid out yet have the number the text says; laying these out is no edit, so the worker asks
-  `note_numbers_moved` after a repaint and the screen reader's mirror follows (#237).
+  `mirror_is_behind` after a repaint and the screen reader's mirror follows (#237).
 - **How notes are numbered (#1339): `engine/src/note_options.rs`, one command, `SetNoteNumbering`.** A section's own
   `NoteProps` stand before the document's, and what neither says is Word's; a choice writes only what differs from what
   shows. The whole document says it in every section AND in `settings.xml`; in review mode in the sections alone, since

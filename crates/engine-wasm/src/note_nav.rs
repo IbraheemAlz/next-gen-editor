@@ -49,7 +49,9 @@ impl Engine {
             section_block: 0,
         };
         let active = std::mem::replace(&mut self.active_story, note);
-        let text = self.with_selection_doc(DocumentTree::to_plain_text);
+        let doc = self.selection_doc();
+        let shown = self.as_shown(&doc, self.active_story.part().as_ref(), None);
+        let text = shown.unwrap_or(doc).to_plain_text();
         self.active_story = active;
         let text = text.trim();
         match text.char_indices().nth(TIP_CHARS) {

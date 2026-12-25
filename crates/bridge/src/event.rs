@@ -2426,6 +2426,8 @@ pub struct BridgeSectionGeometry {
     #[tsify(optional)]
     pub mixed: Vec<SectionPart>,
     /// Issue #1142 — the text area the caret stands in: what the ruler shows.
+    /// It is measured on the caret's own page, one with mirrored margins too
+    /// (issue #611), where the margins above are those of an odd page.
     #[serde(default)]
     #[tsify(optional)]
     pub caret_area: Option<BridgeTextArea>,
