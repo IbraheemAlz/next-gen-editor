@@ -16,7 +16,8 @@ use crate::html_css::declarations;
 use crate::html_text::push_text_clearing;
 use crate::text_ground::{AUTOMATIC, highlight_color, highlight_name};
 use crate::{
-    DocumentTheme, FontFamily, SpanStyle, UnderlineStyle, VertAlign, html_char_style, html_letters,
+    DocumentTheme, FontFamily, Ligatures, SpanStyle, UnderlineStyle, VertAlign, html_char_style,
+    html_letters,
 };
 
 /* ---- writing ----------------------------------------------------------- */
@@ -261,6 +262,9 @@ fn markup(run: WrittenRun<'_>, text: &str) -> (String, Vec<(&'static str, String
         (_, None) => {}
     }
     html_letters::push(&s.letters, run.theme, &mut css);
+    if !run.page {
+        html_letters::push_typography(&s.typography, &mut css);
+    }
     if let Some(caps) = s.caps {
         css.push("text-transform", if caps { "uppercase" } else { "none" });
     }
@@ -791,13 +795,15 @@ pub(crate) fn settle(s: &mut SpanStyle, cells: &[SpanStyle], base: impl FnOnce()
         s.caps,
         s.small_caps,
     ];
-    let advanced = &s.advanced;
+    let (advanced, typography) = (&s.advanced, &s.typography);
     if !off.contains(&Some(false))
         && s.color != Some(AUTOMATIC)
         && s.underline != Some(UnderlineStyle::None)
         && advanced.spacing_twips != Some(0)
         && advanced.position_half_pt != Some(0)
         && advanced.scale_pct != Some(100)
+        && typography.kern_from_half_pt != Some(0)
+        && typography.ligatures != Some(Ligatures::NONE)
     {
         return;
     }
@@ -835,6 +841,22 @@ pub(crate) fn settle(s: &mut SpanStyle, cells: &[SpanStyle], base: impl FnOnce()
     let full = |b: &SpanStyle| b.advanced.scale_pct.unwrap_or(100) == 100;
     if s.advanced.scale_pct == Some(100) && below().all(full) {
         s.advanced.scale_pct = None;
+    }
+    /* Text of which nothing says it has both (`typography`). */
+    let (own, all) = (&mut s.typography, base.typography.spelled_out());
+    let cells = || cells.iter().map(|cell| cell.typography);
+    if own.kern_from_half_pt == Some(0)
+        && all.kern_from_half_pt == Some(0)
+        && cells().all(|c| c.kern_from_half_pt.unwrap_or(0) == 0)
+    {
+        own.kern_from_half_pt = None;
+    }
+    let unjoined = |kinds: Option<Ligatures>| kinds.is_none_or(|k| k == Ligatures::NONE);
+    if own.ligatures == Some(Ligatures::NONE)
+        && unjoined(all.ligatures)
+        && cells().all(|c| unjoined(c.ligatures))
+    {
+        own.ligatures = None;
     }
 }
 

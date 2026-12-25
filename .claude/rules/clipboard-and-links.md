@@ -107,6 +107,9 @@ paths:
   has marks between blocks, rows and cells too: `Marks::drop_in` is the one walk that takes them away (#1401).
 - **A line break says what it clears** as `<br clear>`, in sides of the page (#1352). What a run says itself beside its
   character style is `html_char_style::own_words`, an exhaustive destructuring of `SpanStyle` (#1284).
+- **Kerning and ligatures have Word's words only** (#1485, `html_letters::push_typography`): `mso-font-kerning`,
+  `mso-ligatures`, written where the run says them. `0pt` and `none` switch them off: `html_run::settle` drops these where
+  the place has neither.
 - **An object without HTML of its own** (shape, group, text box, chart, check box, form list) is a small `.docx`
   package in `data-nge-object`, beside the text other programs show. `format_docx::ObjectCopier` / `ObjectPaster`
   write and read it; `clipboard/filter.rs` says what markup may come in. Pasted markup names PART names, never

@@ -6,8 +6,8 @@ use crate::char_advanced::CharAdvanced;
 use crate::html::{HtmlTarget, from_html_blocks_into, to_clipboard_html};
 use crate::text_ground::{AUTOMATIC, NO_COLOR};
 use crate::{
-    Block, CharacterStyle, DocumentTree, FontFamily, Paragraph, SpanStyle, StyleRun,
-    UnderlineStyle, VertAlign,
+    Block, CharacterStyle, DocumentTree, FontFamily, Ligatures, Paragraph, SpanStyle, StyleRun,
+    Typography, UnderlineStyle, VertAlign,
 };
 
 /// A document with the character style "Loud", which gives `given`.
@@ -47,6 +47,17 @@ fn loud() -> SpanStyle {
     SpanStyle {
         char_style: Some("Loud".into()),
         ..SpanStyle::default()
+    }
+}
+
+fn typography((kern_from_half_pt, ligatures): (Option<u16>, Option<Ligatures>)) -> SpanStyle {
+    SpanStyle {
+        typography: Typography {
+            kern_from_half_pt,
+            ligatures,
+            ..Typography::default()
+        },
+        ..loud()
     }
 }
 
@@ -132,6 +143,7 @@ fn on() -> Vec<SpanStyle> {
             ..CharAdvanced::default()
         }),
     ];
+    out.extend([(Some(28), None), (None, Some(Ligatures::ALL))].map(typography));
     out.extend(
         [VertAlign::Superscript, VertAlign::Subscript].map(|to| SpanStyle {
             vert_align: Some(to),
@@ -245,6 +257,8 @@ fn what_the_text_takes_back_of_its_style_stays_back() {
             },
             ..loud()
         },
+        typography((Some(0), None)),
+        typography((None, Some(Ligatures::NONE))),
     ];
     for text in ["Latin text", "\u{646}\u{635}"] {
         for own in &off {

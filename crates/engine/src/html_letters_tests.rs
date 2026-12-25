@@ -83,11 +83,75 @@ fn every_look_of_letters_comes_back() {
         s.letters.outline = Some(true);
         s.letters.shadow = Some(true);
     }));
+    for (half, kinds) in [
+        (28, Ligatures::HISTORICAL),
+        (29, Ligatures::USUAL),
+        (2, Ligatures::ALL),
+        (3276, Ligatures::USUAL.with(Ligatures::DISCRETIONAL, true)),
+        (0, Ligatures::NONE),
+    ] {
+        looks.push(with(|s| {
+            s.typography.kern_from_half_pt = Some(half);
+            s.typography.ligatures = Some(kinds);
+        }));
+    }
+    looks.push(with(|s| s.typography.kern_from_half_pt = Some(24)));
     looks.push(with(|s| s.letters.emboss = Some(true)));
     looks.push(with(|s| s.letters.imprint = Some(true)));
     for look in looks {
         let html = written(&look);
         assert_eq!(read_back(&html), look, "{html}");
+    }
+}
+
+/// Issue #1485 — in the names Word has for them, and from its own copies.
+#[test]
+fn the_kerning_and_the_ligatures_are_said_as_word_says_them() {
+    let look = with(|s| {
+        s.typography.kern_from_half_pt = Some(28);
+        s.typography.ligatures = Some(Ligatures::USUAL);
+    });
+    let html = written(&look);
+    assert!(html.contains("mso-font-kerning:14pt;"), "{html}");
+    let ligatures = "mso-ligatures:standardcontextual;";
+    assert!(html.contains(ligatures), "{html}");
+    assert_eq!(written(&SpanStyle::default()), "word");
+
+    let word = "<span style='mso-font-kerning:14.0pt;mso-ligatures:standardcontextual;'>";
+    assert_eq!(read_back(word), look);
+    for nonsense in [
+        "mso-font-kerning:1639pt;",
+        "mso-font-kerning:-14pt;",
+        "mso-font-kerning:auto;",
+        "mso-ligatures:fancy;",
+        "mso-ligatures:nonstandard;",
+        "mso-ligatures:;",
+    ] {
+        let html = format!("<span style='{nonsense}'>");
+        assert_eq!(read_back(&html), SpanStyle::default(), "{nonsense}");
+    }
+}
+
+/// "Off" says something where the place has it on, and nothing else.
+#[test]
+fn text_without_kerning_stays_so_only_where_the_place_has_it() {
+    let html = "<p>a <span style='mso-font-kerning:0pt;mso-ligatures:none'>b</span></p>";
+    let pasted = |of: Typography| {
+        let mut doc = crate::DocumentTree::from_text("");
+        doc.style_run_defaults.typography = of;
+        let mut target = crate::html::HtmlTarget::new(&doc);
+        let blocks = crate::html::from_html_blocks_into(html, &mut target);
+        let p = blocks[0].as_paragraph().expect("text");
+        p.spans.iter().map(|run| run.style.typography).next()
+    };
+    assert_eq!(pasted(Typography::OF_SILENCE), None);
+    let on = Typography {
+        kern_from_half_pt: Some(2),
+        ligatures: Some(Ligatures::USUAL),
+        ..Typography::default()
+    };
+    for place in [on, Typography::default()] {
+        assert_eq!(pasted(place), Some(Typography::OF_SILENCE));
     }
 }
 
