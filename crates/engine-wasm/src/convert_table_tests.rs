@@ -332,7 +332,15 @@ fn what_is_typed_behind_a_conversion_is_the_same_behind_a_crash() {
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
         log_tail.push(e.journal_entry_for(&command, true));
     }
-    let back = crate::clipboard_object_tests::recovered(snapshot, log_tail);
+    let mut back = assemble_engine(None, None);
+    let recover = Command::Recover {
+        snapshot,
+        log_tail,
+        renderer_downgrade: None,
+        package: None,
+    };
+    let evt = apply(&mut back, recover);
+    assert!(matches!(evt, Event::Recovered { .. }), "{evt:?}");
     assert_eq!(shown(&back), shown(&e));
     assert_eq!(back.selection, e.selection);
 }
