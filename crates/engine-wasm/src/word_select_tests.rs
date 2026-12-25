@@ -755,10 +755,9 @@ fn punctuation_is_its_own_word_and_a_word_takes_its_trailing_space() {
     });
 }
 
-/// No Arabic-specific rule: in an RTL paragraph a word with a tatweel and
-/// harakat is selected whole from ANY of its cells (every grapheme of it,
-/// the tatweels and the marked letters included), with its trailing
-/// space; the Arabic comma is punctuation, its own word.
+/// In an RTL paragraph a word with a tatweel and harakat is selected whole
+/// from ANY of its cells (every grapheme of it, the tatweels and the marked
+/// letters included), with its trailing space and the Arabic comma behind it.
 #[test]
 fn an_arabic_word_with_tatweel_and_harakat_is_selected_whole() {
     const TATWEEL_WORD: &str = "كتـــاب";
@@ -770,10 +769,8 @@ fn an_arabic_word_with_tatweel_and_harakat_is_selected_whole() {
     assert_word_under_every_cell(&mut e, &text, |rest| {
         if rest.len() > tail_of_marked.len() {
             format!("{TATWEEL_WORD} ")
-        } else if rest.len() > "، نص".len() {
-            MARKED_WORD.to_string()
         } else if rest.len() > "نص".len() {
-            "، ".to_string()
+            format!("{MARKED_WORD}، ")
         } else {
             "نص".to_string()
         }

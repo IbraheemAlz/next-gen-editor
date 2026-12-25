@@ -9645,6 +9645,24 @@ enum LineEdge {
     End,
 }
 
+/// Where a press at a point puts the caret: [`hit_test_geom_hinted`], but
+/// beside a line that begins with a word read the other way, on that side, it
+/// is the edge of the word one pressed at (epic #555; Word for the web and
+/// Google Docs). The end of a drag there is the start of the line all the
+/// same: it goes over all of it.
+fn pressed_place(geom: &[LineGeom], x: f32, y: f32) -> PointedPlace {
+    let (mut pos, hint, side) = hit_test_geom_hinted(geom, x, y);
+    let line = nearest_line(geom, x, y).filter(|line| {
+        let (x, _) = line.local(x, y);
+        line_edge_at(line, x) == Some(LineEdge::Start)
+    });
+    let Some((line, (offset, at))) = line.and_then(|l| Some((l, visual_walk::opening(l)?))) else {
+        return (pos, hint, side);
+    };
+    pos.offset = offset;
+    (pos, LineHint::for_line(line, offset), at)
+}
+
 /// Issue #553 — which logical end of `line` a pointer at `x` is beyond, or
 /// `None` when it is over the line's ink (`x` strictly between the
 /// outermost caret stops).
@@ -10257,67 +10275,6 @@ impl RangeFlags {
             small_caps: s.small_caps == Some(true),
         }
     }
-}
-
-/// Issue #507 — Left / Right at a line's visual edge inside a table cell.
-/// `stepped` is the logical step the caret paragraph's direction chose
-/// (`visual_step_arrow`). While it stays inside the caret's innermost cell
-/// it stands (a line / paragraph wrap within the cell). When it LEAVES the
-/// cell, the TABLE's direction decides, not the paragraph's: the key that
-/// points at the table's reading direction (Right in a left-to-right
-/// table, Left in a `<w:bidiVisual>` one, whose first cell is the
-/// rightmost) moves to the START of the next cell in reading order — same
-/// row, then the next row, then the paragraph after the table — and the
-/// other key to the END of the previous one. An empty cell's paragraph, or
-/// one whose direction differs from its table's, can therefore no longer
-/// send Right to the previous cell (the old `going_right ^ para_rtl` flip
-/// did, for every empty cell while they resolved RTL — #552). Up / Down
-/// stay spatial and never come here.
-fn cell_exit_step(
-    doc: &DocumentTree,
-    caret: &BridgeLogicalPos,
-    stepped: BridgeLogicalPos,
-    going_right: bool,
-) -> BridgeLogicalPos {
-    let here = bridge_to_engine_path(caret.path.clone());
-    let Some(k) = here
-        .steps
-        .iter()
-        .rposition(|s| matches!(s, EnginePathStep::Cell { .. }))
-    else {
-        return stepped;
-    };
-    let cell = &here.steps[..=k];
-    let inside = |p: &EngineBlockPath| p.steps.starts_with(cell);
-    if inside(&bridge_to_engine_path(stepped.path.clone())) {
-        return stepped;
-    }
-    let table = EngineBlockPath {
-        steps: here.steps[..k].to_vec(),
-    };
-    let rtl_table = doc
-        .table_at_path(&table)
-        .is_some_and(|t| doc.table_is_bidi_visual(t));
-    let paths = doc_paragraph_paths(doc);
-    let Some(at) = paths.iter().position(|p| *p == here) else {
-        return stepped;
-    };
-    let walk = CaretWalk::of(doc);
-    let stops = |p: &&EngineBlockPath| !inside(p) && walk.takes_a_line(p);
-    let target = if going_right ^ rtl_table {
-        paths[at + 1..]
-            .iter()
-            .find(stops)
-            .map(|p| walk.edge_of(p, false))
-    } else {
-        paths[..at]
-            .iter()
-            .rev()
-            .find(stops)
-            .map(|p| walk.edge_of(p, true))
-    };
-    /* The table is the first / last thing in the story: pin. */
-    target.unwrap_or_else(|| caret.clone())
 }
 
 /// Issues #423 / #420 — the formatting at a caret position before it is
@@ -18643,7 +18600,7 @@ impl Engine {
     ) -> Result<PointedPlace, Box<Event>> {
         let at = self.page_point_to_document(page_idx, at)?;
         let geom = self.geometry_at_point(at)?;
-        let (pos, hint, side) = hit_test_geom_hinted(&geom, at.x, at.y);
+        let (pos, hint, side) = pressed_place(&geom, at.x, at.y);
         Ok(self.rest_at(&geom, pos, hint, side))
     }
 
@@ -19247,17 +19204,9 @@ impl Engine {
         /* Phase 3 (#39) — story-aware document view; word-steps + doc-end
         must walk the story's paragraphs, not the body's. */
         let doc = self.selection_doc();
-        /* UAX #9 visual-arrow mapping (UX_BEHAVIOR_SPEC §III.1).
-        Plain Left/Right are SPATIAL — they consult LineGeom slot x's
-        to find the visual neighbour, so a caret inside an Arabic word
-        in an LTR paragraph still moves visually right when the user
-        presses Right (the paragraph-direction flip would step
-        logical-forward, which is visually LEFT inside the RTL run —
-        the very bug §III.1 calls out).
-        Word-jump (WordLeft/WordRight) keeps the paragraph-direction
-        flip — Word's observed Ctrl+Arrow behaviour in mixed text is
-        paragraph-level, not run-level (jumps logical word boundaries
-        regardless of the caret's current run direction). */
+        /* UX_BEHAVIOR_SPEC §III.1 / §III.2 — Left and Right, by letters and by
+        words, go through the TEXT: the way the paragraph is read decides which
+        key leads on, never the direction of the word the caret is in. */
         let para_rtl = self.paragraph_direction_at(&sel.caret.path) == ShapingDirection::Rtl;
         /* Epic #555 row 13 (cursor memo §3) — with a selection and no
         Shift, Left / Right only COLLAPSE it: to its logical start when
@@ -19270,25 +19219,9 @@ impl Engine {
         {
             let going_right = direction == MoveDirection::Right;
             let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
-            let forward = match sel.kind {
-                SelectionKind::Object { .. } => self.leads_over(&start, &end, going_right),
-                _ => going_right != para_rtl,
-            };
-            if let Some((to, affinity, hint)) = self.step_out_of_control(&start, &end, going_right)
-            {
-                self.pending_format = None;
-                self.caret_affinity = affinity;
-                self.caret_line_hint = hint;
-                self.store_selection(to.clone(), to, None);
-                return self.selection_changed();
-            }
+            let forward = going_right != para_rtl;
             let to = self.settled_pos(if forward { &end } else { &start });
             self.pending_format = None;
-            self.caret_affinity = if direction == MoveDirection::Right {
-                CaretAffinity::TrailingX
-            } else {
-                CaretAffinity::LeadingX
-            };
             /* The later end of a selection is drawn on the line it
             closes, the earlier one on the line it opens (memo §1). */
             self.caret_line_hint = if forward {
@@ -19296,6 +19229,12 @@ impl Engine {
             } else {
                 LineHint::Following
             };
+            let side = self.side_for_arrows(&to, self.caret_line_hint);
+            self.caret_affinity = side.unwrap_or(if going_right {
+                CaretAffinity::TrailingX
+            } else {
+                CaretAffinity::LeadingX
+            });
             self.selection = Some(SelectionState {
                 anchor: to.clone(),
                 caret: to,
@@ -19325,7 +19264,7 @@ impl Engine {
         let (new_caret, new_ideal) = match direction {
             MoveDirection::Left | MoveDirection::Right => {
                 let going_right = direction == MoveDirection::Right;
-                let mut step = self.visual_step_arrow(&sel.caret, going_right);
+                let mut step = self.arrow_step(&sel.caret, going_right);
                 if extend {
                     /* What does not show (a floating object where a line ends)
                     takes no press of its own. */
@@ -19333,12 +19272,8 @@ impl Engine {
                         |d: &DocumentTree| CaretWalk::of(d).nothing_between(&sel.caret, &step.0);
                     if self.with_selection_doc(between) {
                         (self.caret_affinity, self.caret_line_hint) = (step.1, step.2);
-                        step = self.visual_step_arrow(&step.0, going_right);
+                        step = self.arrow_step(&step.0, going_right);
                     }
-                    /* The end of the selection goes over a placeholder in one
-                    press; without Shift, the placeholder is selected. */
-                    let over = self.step_over_placeholder(&step.0, going_right);
-                    step = over.unwrap_or(step);
                 }
                 (new_affinity, new_hint) = (step.1, step.2);
                 (step.0, None)
@@ -20296,71 +20231,34 @@ impl Engine {
         bridge_align(stored.unwrap_or(default))
     }
 
-    /// SPATIAL visual-arrow step (UX_BEHAVIOR_SPEC §III.1): the place next to
-    /// the caret on the right (`going_right`) or on the left of where it is
-    /// drawn, never a step in the text, which goes the other way inside a
-    /// word that is read against its paragraph. A line read both ways is
-    /// walked by its stops (issue #1227, [`visual_walk`]).
-    ///
-    /// At the edge of a line the step goes on in the text, the way the
-    /// paragraph is read: to the next line or paragraph, or, out of a table
-    /// cell, the way of the table (`cell_exit_step`, issue #507). It walks
-    /// the tree the selection addresses, not always the body.
-    fn visual_step_arrow(
+    /// A press of Left or Right (UX_BEHAVIOR_SPEC §III.1; Word for the web and
+    /// Google Docs): one place on in the TEXT with the key that points the way
+    /// the paragraph is read, one place back with the other, also inside a
+    /// word that is read the other way, into the next line or paragraph and
+    /// out of a table cell, whichever way the table runs. On a line read both
+    /// ways the places are its stops ([`visual_walk`]). It walks the tree the
+    /// selection addresses, not always the body.
+    fn arrow_step(
         &self,
         caret: &BridgeLogicalPos,
-        going_right: bool,
-    ) -> (BridgeLogicalPos, CaretAffinity, LineHint) {
-        let geom = self.geometry_at_caret(caret).unwrap_or_default();
-        let step = visual_walk::step(
-            &geom,
-            caret,
-            self.caret_affinity,
-            self.caret_line_hint,
-            going_right,
-        );
-        self.end_of_step(caret, &geom, step, going_right)
-    }
-
-    /// The caret at `stop`, drawn as `hint` and `side` say, in front of the
-    /// floating objects there, unless it is drawn somewhere else then (their
-    /// two sides may be read two ways, or stand on two lines).
-    fn rest_at(
-        &self,
-        geom: &[LineGeom],
-        stop: BridgeLogicalPos,
-        hint: LineHint,
-        side: CaretAffinity,
-    ) -> PointedPlace {
-        let at = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop.clone()));
-        match visual_walk::drawn_there(geom, (&stop, side, hint), &at) {
-            Some(there) => (at, hint, there.unwrap_or(side)),
-            None => (stop, hint, side),
-        }
-    }
-
-    /// Where `step` puts the caret, over the end of its line and out of its
-    /// paragraph too.
-    fn end_of_step(
-        &self,
-        caret: &BridgeLogicalPos,
-        geom: &[LineGeom],
-        step: Option<visual_walk::Step>,
         going_right: bool,
     ) -> (BridgeLogicalPos, CaretAffinity, LineHint) {
         use visual_walk::Step;
+        let geom = self.geometry_at_caret(caret).unwrap_or_default();
+        let step = self.where_one_place(&caret.path, |same| {
+            visual_walk::step(&geom, caret, self.caret_line_hint, going_right, same)
+        });
         let key = if going_right {
             CaretAffinity::TrailingX
         } else {
             CaretAffinity::LeadingX
         };
-        let before = |stop| self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
         let rest = |geom: &[LineGeom], stop, affinity: Option<_>, hint| {
             let (at, hint, side) = self.rest_at(geom, stop, hint, affinity.unwrap_or(key));
             (at, side, hint)
         };
         let from = match step {
-            Some(Step::To(stop, affinity, hint)) => return rest(geom, stop, affinity, hint),
+            Some(Step::To(stop, affinity, hint)) => return rest(&geom, stop, affinity, hint),
             Some(Step::Leaves(edge)) => edge,
             None => {
                 let line = geom.iter().find(|l| {
@@ -20378,38 +20276,73 @@ impl Engine {
                         path: caret.path.clone(),
                         offset,
                     };
-                    return (before(stop), key, LineHint::Following);
+                    let at = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
+                    return (at, key, LineHint::Following);
                 }
                 caret.clone()
             }
         };
         /* The edge of the line, or no geometry (before the first paint). */
         let para_rtl = self.paragraph_direction_at(&caret.path) == ShapingDirection::Rtl;
-        let stepped = self.with_selection_doc(|doc| {
-            let stepped = if going_right ^ para_rtl {
-                step_right(doc, from.clone())
-            } else {
-                step_left(doc, from.clone())
-            };
-            if stepped == from {
-                /* The text ends here: the caret stays where it is. */
-                return None;
-            }
-            Some(cell_exit_step(doc, caret, stepped, going_right))
+        let stepped = self.with_selection_doc(|doc| match going_right != para_rtl {
+            true => step_right(doc, from.clone()),
+            false => step_left(doc, from.clone()),
         });
-        let Some(stepped) = stepped.filter(|to| to != caret) else {
+        if stepped == from || stepped == *caret {
+            /* The text ends here: the caret stays where it is. */
             return (caret.clone(), self.caret_affinity, self.caret_line_hint);
-        };
+        }
         if stepped.path != caret.path {
             let backward = ordered(stepped.clone(), caret.clone()).0 == stepped;
             let geom = self.geometry_at_caret(&stepped).unwrap_or_default();
-            if let Some(Step::To(stop, affinity, hint)) =
-                visual_walk::come_in(&geom, &stepped, backward)
-            {
+            let come_in = self.where_one_place(&stepped.path, |same| {
+                visual_walk::come_in(&geom, &stepped, backward, same)
+            });
+            if let Some(Step::To(stop, affinity, hint)) = come_in {
                 return rest(&geom, stop, affinity, hint);
             }
         }
         (stepped, key, LineHint::Following)
+    }
+
+    /// `f`, told of any two places of the paragraph at `path` whether a reader
+    /// sees nothing between them.
+    fn where_one_place<R>(
+        &self,
+        path: &BridgeBlockPath,
+        f: impl FnOnce(visual_walk::Same<'_>) -> R,
+    ) -> R {
+        self.with_selection_doc(|d| {
+            let seen = CaretWalk::of(d).steps(&bridge_to_engine_path(path.clone()));
+            f(&|a, b| {
+                let shown = |t: &engine::VisibleText<'_>| t.to_visible(a) == t.to_visible(b);
+                a == b || seen.as_ref().is_some_and(shown)
+            })
+        })
+    }
+
+    /// Which of its two places the caret at `pos` is drawn at when an arrow
+    /// leads there ([`visual_walk::side_of`]).
+    fn side_for_arrows(&self, pos: &BridgeLogicalPos, hint: LineHint) -> Option<CaretAffinity> {
+        let geom = self.geometry_at_caret(pos).ok()?;
+        visual_walk::side_of(&geom, pos, hint)
+    }
+
+    /// The caret at `stop`, drawn as `hint` and `side` say, in front of the
+    /// floating objects there, unless it is drawn somewhere else then (their
+    /// two sides may be read two ways, or stand on two lines).
+    fn rest_at(
+        &self,
+        geom: &[LineGeom],
+        stop: BridgeLogicalPos,
+        hint: LineHint,
+        side: CaretAffinity,
+    ) -> PointedPlace {
+        let at = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop.clone()));
+        match visual_walk::drawn_there(geom, (&stop, side, hint), &at) {
+            Some(there) => (at, hint, there.unwrap_or(side)),
+            None => (stop, hint, side),
+        }
     }
 
     /// Where the caret at `offset` of `line` is DRAWN: the column a first
@@ -28220,51 +28153,22 @@ mod tests {
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 6);
     }
 
-    /* ---- Roadmap Phase 2: run-level visual step (§III.1) -------- */
+    /* ---- A line read one way: slot by slot (§III.1) ------------- */
 
-    /// Audit gap B.H3 — spatial visual arrow stepping is byte-order-agnostic.
-    /// Build a synthetic mixed-direction slot list where the LTR run
-    /// covers bytes 0..4 left-to-right (x: 0,10,20,30,40) and the RTL
-    /// run covers bytes 4..8 right-to-left (x: 90,80,70,60,50). The
-    /// directional seam sits at byte 4 / x≈45. ArrowRight from byte 3
-    /// (x=30) must land at x=40 (byte 4) — the visually next slot —
-    /// **not** stride into the Arabic run logically. Successive
-    /// ArrowRight presses then climb x=50,60,70,80,90, which step
-    /// **logically backward** through the RTL bytes (8,7,6,5,4) — the
-    /// hallmark of correct BiDi visual stepping.
+    /// The slot beside the caret, whichever way the line is read; `None` at
+    /// its edges, where the step goes on in the text.
     #[test]
-    fn spatial_visual_step_crosses_bidi_seam_by_x_alone() {
-        let slots = vec![
-            CaretSlot { x: 0.0, byte: 0 },
-            CaretSlot { x: 10.0, byte: 1 },
-            CaretSlot { x: 20.0, byte: 2 },
-            CaretSlot { x: 30.0, byte: 3 },
-            CaretSlot { x: 40.0, byte: 4 }, // LTR trailing edge
-            CaretSlot { x: 50.0, byte: 8 }, // RTL trailing (logical end)
-            CaretSlot { x: 60.0, byte: 7 },
-            CaretSlot { x: 70.0, byte: 6 },
-            CaretSlot { x: 80.0, byte: 5 },
-            CaretSlot { x: 90.0, byte: 4 }, // RTL leading edge (logical start)
-        ];
+    fn a_line_read_one_way_is_walked_slot_by_slot() {
+        let rtl = [(40.0, 0), (30.0, 2), (20.0, 4), (10.0, 6)];
+        let slots = rtl.map(|(x, byte)| CaretSlot { x, byte });
         let next = |x, going_right| neighbor_slot_by_x(&slots, x, going_right).map(|s| s.byte);
-        /* Right from x=30 → x=40, byte 4 (LTR side of the seam). */
-        assert_eq!(next(30.0, true), Some(4));
-        /* Right from x=40 → x=50, byte 8 (RTL trailing, logical END
-        of the Arabic word — the scan crossed the seam by x). */
-        assert_eq!(next(40.0, true), Some(8));
-        /* Right from x=50 → x=60, byte 7 (logical step BACKWARD inside
-        the RTL run; the spatial scan doesn't care). */
-        assert_eq!(next(50.0, true), Some(7));
-        /* Right at the visual edge (x=90) returns None — caller falls
-        back to logical step to wrap onto the next line. */
-        assert_eq!(next(90.0, true), None);
-        /* Symmetric: Left from x=60 → x=50 (byte 8). */
-        assert_eq!(next(60.0, false), Some(8));
-        /* Left from x=50 → x=40 (byte 4 LTR side); the scan re-crosses
-        the seam in the opposite direction with no special-case. */
-        assert_eq!(next(50.0, false), Some(4));
-        /* Left at the visual edge (x=0) returns None. */
-        assert_eq!(next(0.0, false), None);
+        assert_eq!(next(40.0, false), Some(2));
+        assert_eq!(next(30.0, false), Some(4));
+        assert_eq!(next(20.0, false), Some(6));
+        assert_eq!(next(10.0, false), None);
+        assert_eq!(next(10.0, true), Some(4));
+        assert_eq!(next(30.0, true), Some(0));
+        assert_eq!(next(40.0, true), None);
     }
 
     /// `slot_x_for_byte_with_affinity` resolves a BiDi-seam byte that
@@ -40338,6 +40242,9 @@ mod nav_cursor_tests;
 /// A click, a drag, Up and Down in such lines.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod pointed_side_tests;
+/// Epic #555 — the same, and out of table cells, as Word does it.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod text_arrows_tests;
 /// Issue #1227 — Left and Right along lines read both ways.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod visual_walk_tests;
@@ -40638,8 +40545,9 @@ mod style_off_tests;
 #[cfg(test)]
 mod set_by_hand_tests;
 
-/// ... with what is drawn at letters, in every place a look goes (#1208).
-#[cfg(test)]
+/// ... with what is drawn at letters, in every place a look goes (#1208), the
+/// clipboard too (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
 mod letter_look_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

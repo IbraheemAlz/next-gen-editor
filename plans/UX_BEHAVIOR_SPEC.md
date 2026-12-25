@@ -72,6 +72,7 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 | Gesture | Behaviour |
 | --- | --- |
 | Single click | Hit-test → place caret at nearest slot. Anchor + caret collapse to same position. Reset `ideal_x`. `[DONE]` |
+| Click beside a line, on the side it begins at | The start of the line. Where the line begins with a word that is read the other way (`مرحبا hello` left to right, a click left of it; `hello مرحبا` right to left, a click right of it), the END of that word: the edge one clicked at (epic #555; Word for the web and Google Docs, 2026-12-25). A drag that goes out there takes the line to its start all the same (not measured). On the other side it is the end of the line (#553). `[DONE]` |
 | Click behind the letters of a line that a page break ends | The caret stands in FRONT of the break, so that Delete takes it (#1261); End, Up and Down do the same. A drag out of the letters and Shift+End take the break in. Not measured in Word for the web. `[DONE]` |
 | Drag | `pointermove` during drag → extend selection (anchor pinned at down position, caret follows). Cross-page drags continue to resolve via document-absolute coords. A drag over a whole paragraph that ends behind its text takes the paragraph's mark along, as do Shift+End and Ctrl+Shift+End (#608). `[DONE]` |
 | Double-click | Selects the WORD under the pointer — the word model of §II (the same one word motion uses): a text / punctuation / object unit **with the separators after it** (cursor memo §6), chosen from the logical character under the pointer, or the line's logical last word past its end (#553). A double-click on a space selects the word that space trails. Issue #598: the second PRESS selects (`SELECT_UNITS_IN_PAGE { unit: Word, from = to }`, so a key typed right after it replaces the word); the `dblclick` event only selects (`SELECT_WORD_AT`, same resolution) when no press did. Typing over the selection keeps its trailing separators when a word follows (`engine::words::typing_replace_end`): `one two three`, double-click `two`, type `X` → `one X three` — Google Docs does the same; the owner kept it over Word for the web's `Gdelta` (#723 not planned, 2026-12-23). The SAME rule covers an IME commit (and its preview, #571), and every paste since #605: a single- or multi-line plain paste (`a\nb` → `one a` / `b three`) and an HTML paste (its last paragraph's text decides); a paste ending in a space of its own replaces the whole selection. `[DONE]` |
@@ -88,7 +89,9 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 
 The target word boundary algorithm is UAX #29's `WB1`–`WB14`.
 
-**Word motion** `[DONE]` (epic #555 row 20, cursor memo §5) — `step_word_left` / `step_word_right` and `DELETE_AT_CARET { by_word: true }` share `word_units` (`crates/engine/src/words.rs` since issue #598): UAX #29 word segments (`split_word_bounds`: `isn't`, one ideograph, a letter with its marks stay whole; issue #743 — a FULL STOP inside a segment ends the word and is punctuation of its own, so `3.14` is `3` `.` `14` and `www.example.org` is `www` `.` `example` `.` `org`) classified as **text**, **punctuation** (a class of its own; adjacent punctuation is one unit), **separators** (horizontal white space — space, tab, no-break space; adjacent ones are one unit) and **objects** (an inline object's `U+FFFC`, and since #598 a line / page break — any UAX #29 newline — a word by itself). Ctrl+Right skips a run of one class, then the separators after it; Ctrl+Left skips separators, then a run of one class. So Ctrl+Right over `word, next` stops at `,` then at `next`. No script-specific rule: a tatweel or harakat stays inside its Arabic word, the Arabic comma is punctuation.
+**Word motion** `[DONE]` (epic #555 row 20, cursor memo §5) — `step_word_left` / `step_word_right` and `DELETE_AT_CARET { by_word: true }` share `word_units` (`crates/engine/src/words.rs` since issue #598): UAX #29 word segments (`split_word_bounds`: `isn't`, one ideograph, a letter with its marks stay whole; issue #743 — a FULL STOP inside a segment ends the word and is punctuation of its own, so `3.14` is `3` `.` `14` and `www.example.org` is `www` `.` `example` `.` `org`) classified as **text**, **punctuation** (a class of its own; adjacent punctuation is one unit), **separators** (horizontal white space — space, tab, no-break space; adjacent ones are one unit) and **objects** (an inline object's `U+FFFC`, and since #598 a line / page break — any UAX #29 newline — a word by itself). Ctrl+Right skips a run of one class, then the separators after it; Ctrl+Left skips separators, then a run of one class. So Ctrl+Right over `word, next` stops at `,` then at `next`. A tatweel or harakat stays inside its Arabic word.
+
+**The Arabic comma and question mark belong to their word** `[DONE]` (epic #555 rows W1 and D1: Word for the web AND Google Docs, 2026-12-25) — `،` and `؟` right behind a letter or a digit: Ctrl+arrow does not stop in front of them, a double-click takes `عليكم،` with its comma, Ctrl+Backspace behind the comma takes both. The Latin `.` `,` and the brackets stay words of their own, and so does what follows the sign (`حقا؟!` is `حقا؟` and `!`). `؛` is not measured and stays punctuation. Find with "whole words only", Shift+F3 and the Format Painter go by the letters alone.
 
 **Word selection** `[DONE]` (epic #555 row 22, issue #598) — the SAME model: `engine::words` owns the classifier, and a WORD is one unit plus the separators after it (separators at the start of a paragraph are a word of their own; a line / page break, like an inline object, is a word by itself). Double-click (`Paragraph::word_bounds`), the drag after it, Ctrl+Right (the end of the word = the start of the next), Ctrl+Left (the start of the word before the caret) and Ctrl+Backspace / Delete all read it — so `word, next` holds the words `word`, `, `, `next`.
 
@@ -124,7 +127,7 @@ Target rule (UAX #29 with carve-outs for ergonomic Word/Google Docs behaviour):
 1. **Letter run** — any consecutive `Letter` or `Mark` chars (UAX #29 ALetter / Hebrew_Letter / Katakana / etc.).
 2. **Number run** — `Numeric` chars, with `MidNum` (`,`) joining adjacent number runs (`1,000` is a single word). A full stop does NOT join (issue #743: `3.14` is `3` `.` `14`, as Word for the web and Google Docs select it).
 3. **Whitespace run** — `White_Space`-property chars.
-4. **Other run** — punctuation, symbols, control chars; adjacent ones form ONE run (cursor memo §5).
+4. **Other run** — punctuation, symbols, control chars; adjacent ones form ONE run (cursor memo §5). `،` and `؟` at its start, right behind a letter or number run, belong to that run (epic #555).
 
 `WordLeft` / `WordRight` jump from the start of one Letter/Number run to the start of the next, skipping intermediate whitespace and treating each "other" run as a word of its own.
 
@@ -136,44 +139,33 @@ Target rule (UAX #29 with carve-outs for ergonomic Word/Google Docs behaviour):
 
 ## III. BiDi (RTL/LTR) Navigation — UAX #9
 
-The hardest part of the spec. The current engine treats ArrowLeft as logical-Left (lower byte offset) and ArrowRight as logical-Right (higher byte offset) regardless of paragraph direction. This is WRONG by Word's convention and confuses bilingual users.
+The hardest part of the spec. Measured in Word for the web and in Google Docs on 2026-12-25 (epic #555): both go by the TEXT, not by the picture.
 
-### III.1 — Target rule (Word-compatible visual navigation)
+### III.1 — Left and Right go by the text
 
-ArrowLeft and ArrowRight are **visual** motions, not logical. They follow the screen direction the user sees.
+The direction of the PARAGRAPH says which key leads on in the text, never the direction of the word the caret is in:
 
-| Paragraph base direction | ArrowLeft maps to | ArrowRight maps to |
+| Paragraph base direction | ArrowLeft | ArrowRight |
 | --- | --- | --- |
-| LTR (English-led) | logical Backward (offset−) | logical Forward (offset+) |
-| RTL (Arabic-led) | logical Forward (offset+) | logical Backward (offset−) |
+| LTR (English-led) | one place back in the text (offset−) | one place on (offset+) |
+| RTL (Arabic-led) | one place on (offset+) | one place back (offset−) |
 
-`[DONE]` — a press never moves the caret against its key and never rests before the end of the text; from one end of a line to the other every place of the text is met once (issue #1227, `visual_walk.rs`).
-
-**Inside a BiDi-mixed line** — at the seam between a logical-LTR run and a logical-RTL run, ArrowLeft / ArrowRight follow **visual continuity**: the caret moves one visual position left/right, even if that means jumping discontinuously in logical byte order.
-
-Concrete example. Text `"abc ABC"` (lowercase = LTR; uppercase = logical RTL letters with strong-RTL char property). Logical bytes `[a, b, c, _, A, B, C]` at offsets 0..7. After UAX #9 reorder, visual order is `a b c C B A` (the RTL run "ABC" reorders to "CBA"). With caret between `c` and `C` (logical offset 4, between the space and `A`):
-
-- ArrowRight (visual) → caret moves visually right, landing logically AFTER `A` (offset 5), because in the visual order `C B A` the next visual position right of `C` (which sits at logical 6) is `B` at logical 5.
-- ArrowLeft (visual) → caret moves visually left, landing logically back at offset 4 (between space and `A`).
-
-This is the "caret follows the cursor key the user pressed, in screen direction" guarantee. UAX #9 / W3C call it the **visual** caret model; Word and Google Docs both implement it.
+`[DONE]` — so inside a word that is read the other way the caret moves against its key. `hello مرحبا`, End, Left, Left: the caret stands between `مرح` and `با`; Home, Right eight times in `hello مرحبا world`: behind the second Arabic letter. From one end of a line to the other every place of the text is met once, there and back, with Shift too (issue #1227, `visual_walk.rs`). A selection is left to its end by the key that leads on, to its start by the other one; so is a selected picture or placeholder. Until 2026-12-25 the arrows went by the picture here (a press never moved the caret against its key), which neither program does.
 
 ### III.2 — Word jump in BiDi
 
-Same visual-mapping rule applies to Ctrl+Arrow:
+The same rule applies to Ctrl+Arrow:
 
 | Paragraph base direction | Ctrl+ArrowLeft | Ctrl+ArrowRight |
 | --- | --- | --- |
 | LTR | `step_word_left` (logical backward) | `step_word_right` (logical forward) |
 | RTL | `step_word_right` (logical forward) | `step_word_left` (logical backward) |
 
-`[TODO]` — Same plumbing as III.1.
+`[DONE]`
 
-### III.3 — Cell-paragraph direction inheritance
+### III.3 — In a table
 
-Each table cell can carry its own paragraph direction. When the caret sits in a cell, BiDi resolution uses the **cell paragraph's** resolved direction, not the body's. Switching ArrowLeft / ArrowRight orientation per cell.
-
-`[TODO]` — Cell paragraph direction is already stored; just route the lookup.
+`[DONE]` — in a cell the direction of the CELL's paragraph counts, not the body's and not the table's, also for the key that leaves the cell: on to the start of the next cell in the text, back to the end of the one before, whichever side it stands on. In a right-to-left table with English text, Right at the end of the first cell goes to the second one, which stands on its left; in a left-to-right table with Arabic text, Left does. Behind the last cell the text behind the table follows.
 
 ### III.4 — Direction-aware Home / End
 
@@ -186,7 +178,7 @@ Both Home and End are logical — they refer to the **start** and **end** of the
 
 ### III.5 — Caret rect orientation at the BiDi seam
 
-A caret at the boundary between an LTR run and an RTL run has TWO valid visual positions — one at the trailing edge of the LTR run, one at the trailing edge of the RTL run (which visually point in opposite directions). `[DONE]` — the caret stays where the press led it (`CaretAffinity`): next to the stop it came from, never at the byte's other place, so the next press goes on from there.
+A caret at the boundary between an LTR run and an RTL run has TWO valid visual positions — one at the trailing edge of the LTR run, one at the trailing edge of the RTL run (which visually point in opposite directions). `[DONE]` — an arrow draws the caret beside the word that is read the way of the paragraph, unless the other word's end has no place of its own left (`visual_walk::stops`), so that each place of the text has one place on the page; a click, Up and Down draw it on the side one pointed at (`CaretAffinity`).
 
 The bar is drawn on the side of the next letter: to the right of the caret's place in left-to-right text, to the left of it in right-to-left text, so it never lies over the letter typed last (issue #1233).
 

@@ -4,6 +4,7 @@
 
 use super::picture_command_tests::send;
 use super::picture_wrap_tests::saved;
+use super::replay_journal_tests::point_at;
 use super::review_record_tests as review;
 use super::story_tab_tests::engine_with;
 use super::text_box_object_tests::{
@@ -239,7 +240,7 @@ fn its_numbers_are_changed_like_those_of_any_chart() {
 fn a_selection_makes_room_for_it() {
     let mut e = engine_with(document());
     let before = content(&e);
-    let at = bpos_top(0, 2);
+    let at = point_at(&e, &BridgeBlockPath::top(0), 2);
     ok(&mut e, Command::SelectWordAt { at });
     ok(&mut e, insert(ChartKind::Bar));
     let text = |e: &Engine| {

@@ -4,6 +4,7 @@
 //! mode, live and when the event log is replayed.
 
 use super::object_selection_tests::{inserts, state};
+use super::replay_journal_tests::point_at;
 use super::review_record_tests::{A4, check, done, open, p, parts, save, track};
 use super::story_tab_tests::apply;
 use super::text_box_history_tests::point_in_box;
@@ -228,9 +229,11 @@ pub(super) fn at(home: Home, line: u32, offset: u32) -> BridgeLogicalPos {
     pos
 }
 
+/// Selects it, and what the event log keeps of that: what a double click takes
+/// depends on the page, which a replay does not have.
 pub(super) fn select(e: &mut Engine, home: Home, line: u32, (from, to): (u32, u32)) -> Command {
     let cmd = if (line, (from, to)) == DOUBLE_CLICKED {
-        let at = at(home, line, from + 1);
+        let at = point_at(e, &at(home, line, from).path, from + 1);
         Command::SelectWordAt { at }
     } else {
         let caret = at(home, line, to);
@@ -241,7 +244,7 @@ pub(super) fn select(e: &mut Engine, home: Home, line: u32, (from, to): (u32, u3
         Command::SetSelection { range, caret }
     };
     done(apply(e, cmd.clone()));
-    cmd
+    e.journal_entry_for(&cmd, true)
 }
 
 /// The lines of the saved story: `[ ]` a content control, `{code:result}` a

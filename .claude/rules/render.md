@@ -265,9 +265,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `Engine::document_direction()` (`document_base_direction`: an unstyled
   paragraph's answer) is the DOCUMENT's direction
   (`SelectionChanged.direction`). Never hard-code a fallback direction or
-  read `layout_cfg.base_direction` raw for a paragraph. Left / Right
-  leaving a table cell follow the TABLE's direction (`cell_exit_step`,
-  `<w:bidiVisual>`), not the cell paragraph's.
+  read `layout_cfg.base_direction` raw for a paragraph. It says which of
+  Left and Right leads on in the text too, out of a table cell as well,
+  whichever way the TABLE runs (`Engine::arrow_step`, epic #555).
 - **Auto-direction is a WRITE-time decision (issue #731; owner decision
   2026-12-23: Google Docs' behaviour for Arabic typists — Word for the
   web leaves such a paragraph LTR — stored as `<w:bidi/>` so Word shows

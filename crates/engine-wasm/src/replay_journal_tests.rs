@@ -146,7 +146,7 @@ fn type_text(text: &str) -> Command {
 /// The document-absolute device-px point of the caret slot at `offset` of
 /// the paragraph at `path` (page 0 of a one-page document: page-local and
 /// document coordinates coincide), on the middle of its line.
-fn point_at(e: &Engine, path: &BridgeBlockPath, offset: u32) -> BridgePoint {
+pub(super) fn point_at(e: &Engine, path: &BridgeBlockPath, offset: u32) -> BridgePoint {
     let geom = e.document_geometry().expect("live layout");
     let line = geom
         .iter()
