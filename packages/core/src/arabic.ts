@@ -3152,6 +3152,7 @@ export const ENGINE_ARABIC: Words = {
     'Footnote Reference': 'مرجع حاشية سفلية',
     'Endnote Reference': 'مرجع تعليق ختامي',
     'Comment Reference': 'مرجع تعليق',
+    Hyperlink: 'ارتباط تشعبي',
     'Default Paragraph Font': 'الخط الافتراضي للفقرة',
     'Subtle Emphasis': 'تأكيد بسيط',
     Emphasis: 'تأكيد',
