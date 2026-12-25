@@ -4,7 +4,7 @@
 use super::font_program::{be16, be32, sfnt_table};
 use super::letter_slots_tests::{assert_widths_agree, codes};
 use super::test_support::{content_streams, inflated_streams, text_blocks, to_unicode_cmaps};
-use super::text_map_tests::{Para, export, page, stack};
+use super::text_map_tests::{Para, export, page, page_with, span, stack};
 use super::*;
 use rustybuzz::ttf_parser::{Face, GlyphId, OutlineBuilder};
 use std::sync::Arc;
@@ -359,6 +359,43 @@ fn a_letter_has_the_room_the_line_gives_it() {
         assert_ink(&pdf, &wanted, about);
         assert_widths_agree(&pdf);
     }
+}
+
+/// Condensed text takes the room off the leftmost glyph of a letter, which can be
+/// one without any: a vowel sign, or the alef of a لا. No letter stands to the
+/// right of the one that comes behind it then: PDFium read السلام as الس الم.
+#[test]
+fn the_letters_of_condensed_text_stand_in_their_order() {
+    let stack = stack();
+    let mut compared = 0;
+    for (face, text) in [
+        ("noto-naskh", "السلام على أهل الإسلام"),
+        ("noto-naskh", VERSE),
+        ("amiri", VERSE),
+    ] {
+        let paras = [in_face(face, text)];
+        let page = page_with(&stack, &paras, |p| {
+            let mut span = span(p.text, p.face);
+            span.fx.spacing_px = -0.5;
+            vec![span]
+        });
+        let own = stack.face(face).expect("the face").face_rustybuzz();
+        let glyphs = laid_out(&page, own);
+        let pdf = export(&page, &stack, &paras, PdfProfile::A2u);
+        let codes = codes(&pdf);
+        let read: String = codes.iter().rev().map(|c| c.2.as_str()).collect();
+        assert_eq!(letters(&read), letters(text), "{face}");
+        for pair in codes.windows(2) {
+            assert!(pair[1].0 > pair[0].0 - 0.01, "{face}: {pair:?}");
+        }
+        assert_widths_agree(&pdf);
+        let wanted: Vec<_> = glyphs.into_iter().map(|w| w.1).collect();
+        if wanted.len() == codes.len() {
+            assert_ink(&pdf, &wanted, face);
+            compared += 1;
+        }
+    }
+    assert!(compared > 0, "the ink of one line at least");
 }
 
 /// The advances the file says for the moved glyphs are the program's.

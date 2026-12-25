@@ -2983,8 +2983,11 @@ fn show_run(
                 pen += glyph.x_advance;
                 continue;
             }
-            let start = run_x + pen;
-            let mut gx = start + glyph.x_offset;
+            /* Condensed text can leave a sign, or the alef of a لا, less than
+            no room: the letter behind it starts further left, and no code
+            stands to the right of the next one. */
+            let start = run_x + pen + glyph.x_advance.min(0.0);
+            let mut gx = run_x + pen + glyph.x_offset;
             /* Invert the y axis: PDF origin is bottom-left. `<w:vertAlign>`
             baseline shift lifts (positive) / drops (negative) the run. */
             let mut gy = page_h - (baseline - glyph.y_offset - run.attrs.baseline_shift_px);
