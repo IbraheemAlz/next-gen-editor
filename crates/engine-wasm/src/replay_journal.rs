@@ -255,7 +255,8 @@ impl Engine {
     ///   reads no layout ([`replays_as_sent`]: a cell step, which may
     ///   append a row);
     /// * `Named` — `cmd` with the font it picks by name (issue #430);
-    /// * `Step` — `cmd` when there was a step to take, else the selection
+    /// * `Step` — `cmd` when there was a step to take, the end of the
+    ///   composition it only took back (issue #1230), else the selection
     ///   (issue #1428);
     /// * `Resolved` — what the command resolved against the layout: a
     ///   band entry that succeeded is journalled with the band it entered
@@ -274,6 +275,9 @@ impl Engine {
             bridge::JournalForm::AsSent => return cmd.clone(),
             bridge::JournalForm::Named => return self.with_named_font(cmd.clone()),
             bridge::JournalForm::Resolved if replays_as_sent(cmd) => return cmd.clone(),
+            bridge::JournalForm::Step if self.commit_carets.given_up => {
+                return Command::EndComposition { commit: false };
+            }
             bridge::JournalForm::Step if self.undo.stepped() => return cmd.clone(),
             bridge::JournalForm::Resolved | bridge::JournalForm::Step => {}
         }

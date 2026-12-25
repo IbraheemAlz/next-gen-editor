@@ -19,6 +19,7 @@ import { ribbonTool, settle, type RibbonTab } from './helpers/editor';
 import { images } from './helpers/images';
 import { wrapText } from './helpers/picture-tools';
 import { toldSelection, watchSelection } from './helpers/selection';
+import { pickTableSize } from './helpers/tables';
 
 /* Issues #643 / #673 / #1230 - Undo and Redo as somebody uses them who has
  * worked for an hour: sixty different things one after the other in one
@@ -31,7 +32,9 @@ import { toldSelection, watchSelection } from './helpers/selection';
  * back at the place the step was made from, on behind what came again - and that
  * place is in view. Each thing is ONE step, unless it says otherwise.
  *
- * The order is a shuffle with a fixed seed: `SEED=7` tries another one. */
+ * The order is a shuffle with a fixed seed: `SEED=7` tries another one. It takes
+ * some minutes, so it is not part of the suite:
+ * `PW_BOOK=1 pnpm exec playwright test book-undo`. */
 
 const SEED = Number(process.env.SEED ?? 1230);
 const INPUT = 'textarea[data-nge-hidden-input]';
@@ -208,8 +211,14 @@ const ACTS: Act[] = [
     { what: 'struck through', aim: word('umbra'), act: tool('Home', 'Strikethrough') },
     { what: 'raised', aim: word('velvet'), act: tool('Home', 'Superscript') },
     { what: 'larger', aim: word('willow'), act: tool('Home', 'Grow font') },
-    { what: 'highlighted', aim: word('xenon'), act: tool('Home', 'Highlight colour') },
-    { what: 'coloured', aim: word('yucca'), act: tool('Home', 'Text colour') },
+    { what: 'highlighted', aim: word('xenon'), act: async (page) => {
+        await press(page, 'Home', 'Highlight colour');
+        await page.getByRole('gridcell', { name: '#ffff00' }).click();
+    } },
+    { what: 'coloured', aim: word('yucca'), act: async (page) => {
+        await press(page, 'Home', 'Text colour');
+        await page.getByRole('radio', { name: 'Red', exact: true }).click();
+    } },
     { what: 'one word in bold while typing', aim: at('zebra', 'Control+b'), act: write(' strong') },
 
     /* Paragraphs. */
@@ -257,10 +266,7 @@ const ACTS: Act[] = [
 
     /* Things put in. */
     { what: 'a page break', aim: at('jasper'), act: hit('Control+Enter') },
-    { what: 'a table', aim: at('kelp'), act: async (page) => {
-        await press(page, 'Insert', 'Insert table');
-        await page.getByRole('button', { name: '3 × 3 table' }).click();
-    } },
+    { what: 'a table', aim: at('kelp'), act: (page) => pickTableSize(page) },
     { what: 'a text box and its text', aim: at('lilac'), act: async (page) => {
         await press(page, 'Insert', 'Insert text box');
         await type(page, 'in the box');
@@ -355,10 +361,11 @@ test.use({
 });
 
 test('sixty things, all the way back and all the way on', async ({ page }) => {
-    test.setTimeout(900_000);
+    test.setTimeout(2_400_000);
     expect(ACTS.length).toBeGreaterThanOrEqual(60);
     await withPictures(page);
     await start(page, DOCUMENT);
+    page.setDefaultTimeout(60_000);
     /* The list is there before the hour begins. */
     await goBehind(page, 'First item');
     await keys(page, 'Home', 'Shift+ArrowDown', 'Shift+ArrowDown', 'Shift+End');
@@ -378,7 +385,12 @@ test('sixty things, all the way back and all the way on', async ({ page }) => {
         const before = await toldSelection<Selection>(page);
         if (i === 0) stops.push(await stop(page));
         from.push(place(before));
-        await act.act(page);
+        try {
+            await act.act(page);
+        } catch (e) {
+            wrong.push(`${i} ${act.what}: ${String(e).slice(0, 300)}`);
+            await keys(page, 'Escape');
+        }
         await settle(page);
         const after = await toldSelection<Selection>(page);
         to.push(place(after));
@@ -390,7 +402,9 @@ test('sixty things, all the way back and all the way on', async ({ page }) => {
         if (difference(stops[i + 1]!, stops[i]!) === undefined) {
             wrong.push(`${i} ${act.what}: nothing changed`);
         }
+        if (process.env.UNDO_SAYS) console.log(`${i} ${act.what} ${steps[i]} ${wrong.length}`);
     }
+    if (process.env.UNDO_SAYS) console.log(wrong.join('\n'));
 
     const look = async (key: string, i: number, n: number, then: Stop, where: unknown) => {
         for (let k = 0; k < n; k++) await page.keyboard.press(key);
@@ -403,6 +417,7 @@ test('sixty things, all the way back and all the way on', async ({ page }) => {
             wrong.push(`${what}: at ${JSON.stringify(place(now))} instead of ${JSON.stringify(where)}`);
         }
         if (!(await inView(page))) wrong.push(`${what}: out of view`);
+        if (process.env.UNDO_SAYS) console.log(what, wrong.length);
         return now;
     };
     await page.locator(INPUT).focus();

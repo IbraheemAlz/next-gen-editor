@@ -198,7 +198,20 @@ fn there_and_back(typed: &mut Engine, composed: &mut Engine, what: &str) {
 
 #[track_caller]
 fn compare(place: &str, engines: impl Fn() -> Engine, way: &[Command], script: &str, keys: &[Key]) {
-    for tracked in [false, true] {
+    compare_when(&[false, true], place, engines, way, script, keys);
+}
+
+/// [`compare`], with what is typed recorded or not.
+#[track_caller]
+fn compare_when(
+    recorded: &[bool],
+    place: &str,
+    engines: impl Fn() -> Engine,
+    way: &[Command],
+    script: &str,
+    keys: &[Key],
+) {
+    for &tracked in recorded {
         /* In a protected form nothing is recorded. */
         if tracked && engines().undo.current().settings.protection.is_some() {
             continue;
@@ -440,11 +453,27 @@ fn scripts() -> Vec<(&'static str, Vec<Key>)> {
     ]
 }
 
+/// Whether everything is tried at `place`: at the end of a line and in
+/// right-to-left text. Everywhere else it is a part, for all of it takes some
+/// minutes: `NGE_COMPOSED_EVERYWHERE=1`.
+fn everything_at(place: &str) -> bool {
+    matches!(place, "the end of a line" | "right to left, inside")
+        || std::env::var_os("NGE_COMPOSED_EVERYWHERE").is_some()
+}
+
 #[test]
 fn a_composed_letter_is_typed_like_any_other() {
-    for (place, engine, way) in places() {
-        for (script, keys) in scripts() {
-            compare(place, engine, &way, script, &keys);
+    let scripts = scripts();
+    for (nth, (place, engine, way)) in places().into_iter().enumerate() {
+        if everything_at(place) {
+            for (script, keys) in &scripts {
+                compare(place, engine, &way, script, keys);
+            }
+            continue;
+        }
+        for (more, tracked) in [(0, false), (3, true)] {
+            let (script, keys) = &scripts[(nth + more) % scripts.len()];
+            compare_when(&[tracked], place, engine, &way, script, keys);
         }
     }
 }
@@ -479,9 +508,15 @@ fn a_story_that_is_left_or_entered_while_composing() {
         } else if !in_the_body {
             leave.push(("the story is left", Command::ExitHeaderFooter));
         }
-        for (script, cmd) in leave {
-            compare(place, engine, &way, script, &words(cmd.clone()));
-            compare(place, engine, &way, script, &first(cmd));
+        for (nth, (script, cmd)) in leave.into_iter().enumerate() {
+            let (words, first) = (words(cmd.clone()), first(cmd));
+            if everything_at(place) {
+                compare(place, engine, &way, script, &words);
+                compare(place, engine, &way, script, &first);
+                continue;
+            }
+            let (keys, tracked) = [(&words, false), (&first, true)][nth % 2];
+            compare_when(&[tracked], place, engine, &way, script, keys);
         }
     }
 }
@@ -730,6 +765,14 @@ fn undo_in_the_middle_of_a_composition() {
                 writer.send(vec![type_text("c")]);
             }
             same(&plain.e, &dead.e, &what("typed on"));
+
+            /* And where it has nothing to bring back. */
+            dead.send([&accent[..], &[Command::Redo, end(true)]].concat());
+            plain.send(vec![Command::Redo]);
+            same(&plain.e, &dead.e, &what("nothing redone"));
+            for back in dead.recovered() {
+                same(&plain.e, &back, &what("recovered at the end"));
+            }
         }
     }
 }

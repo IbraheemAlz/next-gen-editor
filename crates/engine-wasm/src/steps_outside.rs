@@ -109,6 +109,14 @@ impl StepsOutside {
 }
 
 impl Engine {
+    /// [`Step::Out`]: where the live Undo of `left` led (issue #1354), of which
+    /// the replay may have nothing to take back.
+    pub(crate) fn went_out_of(&mut self, left: Option<u64>) {
+        if self.undo.current_step() == left {
+            self.go_to_place_of(left, false);
+        }
+    }
+
     /// [`Step::Back`]: what the live Redo did when it came to `left`, the step
     /// that [`Step::Out`] had left.
     pub(crate) fn come_back_to(&mut self, left: Option<u64>) {
@@ -116,7 +124,11 @@ impl Engine {
         if self.undo.current_step() != left {
             self.undo.redo();
         }
-        self.restore_undo_caret(left, true);
+        self.go_to_place_of(left, true);
+    }
+
+    fn go_to_place_of(&mut self, step: Option<u64>, redo: bool) {
+        self.restore_undo_caret(step, redo);
         self.story_validity_guard(None);
         self.reclamp_selection();
     }

@@ -790,6 +790,9 @@ struct CommitCarets {
     /// The session behind a composition that was committed on the way into
     /// another story: what the command that goes there found.
     before: Option<BeforeStep>,
+    /// An Undo or a Redo ended a composition and took no step: what the log says
+    /// of it ([`Engine::journal_entry_for`]).
+    given_up: bool,
 }
 
 /// An in-progress IME composition (PHASE_4_HEADLESS_UI.md §6). Tracked
@@ -13935,8 +13938,10 @@ impl Engine {
         /* Issue #673 — in the middle of a composition (Ctrl+Z behind a dead
         key): it is in no step yet. It goes with the typing it belongs to; on
         its own it is what there was to take back. */
+        let composed = self.composition.is_some();
         let alone = !self.commits_in_its_run();
-        if self.give_up_composition() && alone {
+        self.commit_carets.given_up = self.give_up_composition() && alone;
+        if self.commit_carets.given_up {
             let _ = self.render_document(None);
             return self.selection_changed();
         }
@@ -13946,7 +13951,9 @@ impl Engine {
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
-        if self.undo.undo() && self.restore_undo_caret(step, false) {
+        let taken = self.undo.undo();
+        self.commit_carets.given_up = composed && !taken;
+        if taken && self.restore_undo_caret(step, false) {
             history = None;
         }
         /* Issue #346 — no `layout_cache.clear()` here, on purpose: the
@@ -14340,10 +14347,12 @@ impl Engine {
             hold: there is nothing to apply. */
             let (undoes, redoes) = (!self.undo.undoes_less(), self.undo.can_redo());
             let step = outside.step(&cmd, undoes, redoes);
+            if step != Step::Inside {
+                self.give_up_composition();
+            }
             match step {
                 Step::Inside => {}
-                /* This one takes back what there is of it, and notes where the
-                user is (#1259). */
+                /* This one takes back what there is of it. */
                 Step::Out => left = self.undo.current_step(),
                 Step::Outside => continue,
                 Step::Back => {
@@ -14359,6 +14368,9 @@ impl Engine {
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
             let reply = Box::pin(self.apply(cmd)).await;
+            if step == Step::Out {
+                self.went_out_of(left);
+            }
             let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
             live command (finiteness #407, text #467, EMU #459, font size
@@ -14832,12 +14844,15 @@ impl Engine {
     }
 
     fn do_redo(&mut self) -> Event {
+        let composed = self.composition.is_some();
         self.give_up_composition();
         /* Issues #715 / #787 — see `do_undo`. */
         let mut history = self.story_history();
         /* Epic #555 row 35 — Redo restores the caret the step left, in the
         story it left it in (issue #1259). */
-        if self.undo.redo() && self.restore_undo_caret(self.undo.current_step(), true) {
+        let taken = self.undo.redo();
+        self.commit_carets.given_up = composed && !taken;
+        if taken && self.restore_undo_caret(self.undo.current_step(), true) {
             history = None;
         }
         /* Issue #346 — no cache clear: see `do_undo`. */
