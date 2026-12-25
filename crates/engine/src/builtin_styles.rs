@@ -182,11 +182,14 @@ fn quoted(before_twips: i32, after_twips: Option<i32>, side_twips: i32) -> ParaP
     p
 }
 
-/// The tab stops of Word's "Header" and "Footer": the middle and the end of the
-/// text of Word's own blank page on this paper, upright and with margins of an
-/// inch. 4680 and 9360 twips on Letter, 4513 and 9026 on A4: the stops for
-/// Letter put the middle of an A4 header 3 mm to the side, and Word sets its
-/// right part into the margin.
+/// The tab stops of "Header" and "Footer": the middle and the end of the text
+/// of this paper, upright and with margins of an inch. 4680 and 9360 twips on
+/// Letter, 4513 and 9026 on A4.
+///
+/// Word for the web writes those for Letter on A4 too (measured), but its new
+/// header is a table of three cells and does not use them. Ours has no table:
+/// with them its middle part stands 3 mm to the side, and Word sets the right
+/// one into the margin.
 fn band_stops(page: &PageGeometry) -> Vec<TabStop> {
     let stop = |position_pt, kind| TabStop {
         position_pt,
