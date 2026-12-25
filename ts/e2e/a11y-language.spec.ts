@@ -39,6 +39,8 @@ test('each paragraph and each stretch of another language is marked', async ({ p
         [null],
         ['ar'],
         ['en'],
+        /* The empty line behind the table (issue #1452). */
+        [null],
     ]);
     /* A key in the paragraph keeps it. */
     await page.locator('textarea[data-nge-hidden-input]').focus();
