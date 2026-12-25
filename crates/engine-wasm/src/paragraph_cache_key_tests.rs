@@ -609,7 +609,7 @@ fn set_tab(e: &mut Engine, kind: bridge::BridgeTabKind, leader: Option<bridge::B
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Painted {
     geometry: u64,
-    leaders: Vec<Option<layout::TabLeaderKind>>,
+    leaders: Vec<Option<layout::TabFill>>,
 }
 
 /// The engine's current layout, through its own (warm) layout cache. Any
@@ -727,7 +727,11 @@ fn undo_of_a_tab_leader_change_lays_out_like_a_cold_engine() {
     );
     let dotted = warm_layout(&e);
     assert!(
-        dotted.leaders.contains(&Some(layout::TabLeaderKind::Dot)),
+        dotted
+            .leaders
+            .iter()
+            .flatten()
+            .any(|fill| fill.kind == layout::TabLeaderKind::Dot),
         "the fixture must discriminate: the tab glyph carries the dot leader"
     );
     assert_eq!(dotted, cold_layout(&e));
