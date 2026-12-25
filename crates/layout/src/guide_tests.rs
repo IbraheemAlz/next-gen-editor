@@ -471,21 +471,21 @@ fn a_stretched_word_has_its_small_text_in_the_middle() {
 #[test]
 fn a_guide_that_points_nowhere_is_none() {
     let text = "aé b";
-    let at = |word: Range<u32>, small: &str| WordGuide {
-        word,
+    let at = |(from, to): (u32, u32), small: &str| WordGuide {
+        word: from..to,
         ..guide("x", "x", small, GuideAlign::Center)
     };
     let plain = lay(text, &[]);
     for guides in [
-        vec![at(2..4, "x")],
-        vec![at(3..9, "x")],
-        vec![at(4..4, "x")],
-        vec![at(0..1, "")],
-        vec![at(3..1, "x")],
+        vec![at((2, 4), "x")],
+        vec![at((3, 9), "x")],
+        vec![at((4, 4), "x")],
+        vec![at((0, 1), "")],
+        vec![at((3, 1), "x")],
     ] {
         assert_eq!(lay(text, &guides), plain, "{guides:?}");
     }
     /* Of two that overlap the first counts. */
-    let p = lay(text, &[at(0..3, "x"), at(1..5, "y")]);
+    let p = lay(text, &[at((0, 3), "x"), at((1, 5), "y")]);
     assert_eq!(only(&p).1.text, "x");
 }

@@ -172,7 +172,7 @@ fn a_paragraph_knows_its_guided_words() {
 fn a_guide_in_the_word_of_another_is_none_and_so_is_one_without_a_word() {
     let p = guided("one two six", &[(0, 7), (4, 7), (8, 8)]);
     let words: Vec<_> = p.guided_words().into_iter().map(|(w, _)| w).collect();
-    assert_eq!(words, [0..7]);
+    assert!(matches!(&words[..], [only] if *only == (0..7)), "{words:?}");
 }
 
 #[test]

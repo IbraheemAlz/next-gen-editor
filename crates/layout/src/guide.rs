@@ -353,7 +353,7 @@ impl BreakRules<'_> {
     pub(crate) fn guided_word_around(&self, at: usize) -> Option<Range<usize>> {
         let k = self.guides.partition_point(|g| g.word.end as usize <= at);
         let word = &self.guides.get(k)?.word;
-        ((word.start as usize) < at).then(|| word.start as usize..word.end as usize)
+        ((word.start as usize) < at).then_some(word.start as usize..word.end as usize)
     }
 }
 

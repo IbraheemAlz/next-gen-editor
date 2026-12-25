@@ -101,7 +101,8 @@ impl<'a, T, F: Fn(&T) -> Range<u32>> Around<'a, T, F> {
 
     fn the(&mut self, word: &Range<u32>) -> &[&'a T] {
         let bytes = &self.bytes;
-        while let Some(next) = self.rest.pop_if(|x| bytes(x).start <= word.start) {
+        while let Some(&next) = self.rest.last().filter(|x| bytes(x).start <= word.start) {
+            self.rest.pop();
             self.here.push(next);
         }
         self.here.retain(|x| word.end <= bytes(x).end);
