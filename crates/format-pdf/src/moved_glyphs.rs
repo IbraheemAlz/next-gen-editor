@@ -181,10 +181,47 @@ pub(crate) fn at_the_pen(
     all.id_of(moved, face)
 }
 
+/// The `strokes` in front of a letter of a right-to-left `run`, in the order of
+/// the text, as one glyph that reads as `letter`: they begin `room` to the right
+/// of where it starts, and it reaches over them.
+pub(crate) fn strokes(
+    run: &VisualRun,
+    strokes: &[&PositionedGlyph],
+    room: f32,
+    letter: char,
+    from: &Lender<'_>,
+) -> Option<Piece> {
+    let mut pen = room;
+    let mut parts = Vec::with_capacity(strokes.len());
+    for stroke in strokes.iter().rev() {
+        let at = [pen + stroke.x_offset, stroke.y_offset];
+        parts.push((stroke.id, way(run, from.face, at)?));
+        pen += stroke.x_advance;
+    }
+    let moved = Moved {
+        parts,
+        room: room_of(run, from.face, pen)?,
+        reads: Some(letter),
+    };
+    let id = from.fo.moved.borrow_mut().id_of(moved, from.face)?;
+    let glyph = PositionedGlyph {
+        x_advance: pen,
+        x_offset: 0.0,
+        y_offset: 0.0,
+        ..(*strokes.first()?).clone()
+    };
+    Some(Piece {
+        id: Some(id),
+        ..Piece::of(glyph)
+    })
+}
+
 /// Cluster `c` of a right-to-left `run`, whose glyphs do not spell it, as glyphs
 /// that do, from left to right: its vowel signs, then one that draws all the
-/// rest and reads as the letter. `None` where that cannot be: it is more than one
-/// letter, or `face` cannot have such a glyph.
+/// rest and reads as the letter. Of several letters each behind the first that
+/// has a glyph of its own keeps it: the alef of a لا with a stroke in front.
+/// `None` where that cannot be: more than one letter is left, or `face` cannot
+/// have such a glyph.
 pub(crate) fn joined(
     run: &VisualRun,
     c: &Cluster<'_>,
@@ -208,6 +245,21 @@ pub(crate) fn joined(
             .and_then(|map| map.get(&glyph.id))
             .filter(|read| glyph.x_advance == 0.0 && read.iter().all(|&c| is_vowel_sign(c)));
         let Some(sign) = sign else {
+            let reads = decodes.and_then(|map| map.get(&glyph.id));
+            let mut last = (0..letters.len())
+                .rev()
+                .filter(|&i| !is_vowel_sign(letters[i]));
+            let last = last.next().filter(|_| last.next().is_some());
+            let own = last.filter(|&i| reads.is_some_and(|read| read == &[letters[i]]));
+            if let Some(own) = own.filter(|_| parts.is_empty() && !glyph.synthetic) {
+                letters.remove(own);
+                pieces.push(Piece {
+                    id: at_the_pen(run, glyph, face, fo),
+                    ..Piece::of(glyph.clone())
+                });
+                pen = 0.0;
+                continue;
+            }
             parts.push((glyph.id, way(run, face, [at, glyph.y_offset])?));
             stands_for.get_or_insert(glyph);
             continue;

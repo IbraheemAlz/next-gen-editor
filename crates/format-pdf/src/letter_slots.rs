@@ -23,6 +23,7 @@
 //! their own.
 
 use crate::font_program::{Outlines, sfnt_range};
+use crate::moved_glyphs::{self, Lender};
 use crate::text_map::{Cluster, Piece, UnicodeMap, is_vowel_sign, logical, shows};
 use layout::{PositionedGlyph, VisualRun};
 use rustybuzz::ttf_parser::GlyphId;
@@ -161,16 +162,25 @@ pub(crate) fn share(slots: Option<&FaceSlots>, gid: u16) -> Option<u16> {
 
 /// Cluster `c` of `run`, cut up: its codes from left to right, each letter
 /// behind its vowel signs. The first letter shows the glyph; every other is
-/// invisible, and so many times narrower than its own glyph. `None` for a
-/// cluster that is not exactly one such glyph and its signs.
+/// invisible, and so many times narrower than its own glyph. The strokes that
+/// draw a justified line out in front of the glyph are shown by a code that
+/// reads as the letter they lead to. `None` for a cluster that is not exactly
+/// one such glyph, its strokes and its signs.
 pub(crate) fn of(
     run: &VisualRun,
     c: &Cluster<'_>,
     slots: Option<&FaceSlots>,
-    decodes: Option<&UnicodeMap>,
+    from: Option<&Lender<'_>>,
 ) -> Option<Vec<Piece>> {
     let slots = slots.filter(|_| run.direction == ShapingDirection::Rtl)?;
-    let mut shown = logical(run, c.glyphs.clone()).filter(|g| shows(g));
+    let decodes = from.and_then(|from| from.decodes);
+    let mut shown = logical(run, c.glyphs.clone())
+        .filter(|g| shows(g))
+        .peekable();
+    let mut strokes = Vec::new();
+    while let Some(stroke) = shown.next_if(|g| g.synthetic) {
+        strokes.push(stroke);
+    }
     let whole = shown.next()?;
     let cut = slots.get(&whole.id)?;
     let (mut letters, mut signs) = (Vec::new(), Vec::new());
@@ -210,8 +220,16 @@ pub(crate) fn of(
                 ..sign.clone()
             }));
         }
+        let first = at + 1 == letters.len();
+        if first && !strokes.is_empty() {
+            let room = whole.x_advance - left;
+            out.push(moved_glyphs::strokes(
+                run, &strokes, room, letters[0], from?,
+            )?);
+            break;
+        }
         let mut letter = whole.clone();
-        letter.x_advance = match at + 1 == letters.len() {
+        letter.x_advance = match first {
             true => whole.x_advance - left,
             false => share,
         };

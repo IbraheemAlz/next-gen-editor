@@ -2944,7 +2944,8 @@ fn show_run(
     });
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
-        let cut_up = letter_slots::of(run, &cluster, res.slots.get(&run.font), decodes);
+        let slots = res.slots.get(&run.font);
+        let cut_up = letter_slots::of(run, &cluster, slots, lender.as_ref());
         let mut actual = None;
         if cut_up.is_none() {
             actual = text_map::actual_text(run, &cluster, decodes);

@@ -97,6 +97,72 @@ fn every_letter_of_a_shared_glyph_has_a_code_of_its_own() {
     }
 }
 
+/// The faces of [`stack`], and Cairo, the Arabic of a new document: one glyph of
+/// it draws لا.
+fn with_cairo() -> FontStack {
+    let faces = ["liberation", "amiri", "noto-naskh"].map(|id| {
+        let bytes = stack().face(id).expect(id).data().to_vec();
+        (id, bytes)
+    });
+    let cairo = include_bytes!("../../../ts/public/fonts/Cairo-Regular.ttf");
+    let faces = faces.into_iter().chain([("cairo", cairo.to_vec())]);
+    let faces = faces.map(|(id, bytes)| {
+        let face = LoadedFont::parse(id.into(), bytes).expect("a face");
+        (id.to_string(), std::sync::Arc::new(face))
+    });
+    FontStack::from_faces(faces.collect(), "liberation")
+}
+
+/// A stroke that draws a justified line out in front of a لا is part of its lam,
+/// whether the face draws the two letters with one glyph (Cairo) or with two.
+#[test]
+fn a_stroke_in_front_of_a_lam_alef_is_part_of_the_lam() {
+    let stack = with_cairo();
+    let text = "السلام على أهل الإسلام في بلاد السلام وكلام الإسلام عن خلاف كلا السلامين";
+    for face in ["cairo", "noto-naskh", "amiri"] {
+        let mut strokes = 0;
+        for width in (160..400).step_by(24) {
+            let paras = [Para {
+                face,
+                drawn_out: true,
+                width: width as f32,
+                ..Para::arabic(text)
+            }];
+            let page = page(&stack, &paras);
+            let LayoutBlock::Paragraph(p) = &page.blocks[0] else {
+                unreachable!("one paragraph")
+            };
+            /* The text object holds the lines one behind the other, each from
+            its left end. */
+            let mut lines = String::new();
+            for line in p.lines.iter().rev() {
+                let ranges = line.runs.iter().map(|r| r.source_range.clone());
+                let end = ranges.map(|r| r.end).max().expect("a run") as usize;
+                lines.push_str(&text[line.source_start as usize..end]);
+                for run in &line.runs {
+                    let at =
+                        |g: &layout::PositionedGlyph| (run.source_range.start + g.cluster) as usize;
+                    let in_front = |g: &&layout::PositionedGlyph| text[at(g)..].starts_with("لا");
+                    strokes += run
+                        .glyphs
+                        .iter()
+                        .filter(|g| g.synthetic)
+                        .filter(in_front)
+                        .count();
+                }
+            }
+            for profile in [PdfProfile::Plain, PdfProfile::A1b] {
+                let pdf = export(&page, &stack, &paras, profile);
+                let codes = codes(&pdf);
+                assert_eq!(turned_round(&codes), lines, "{face} {width} {profile:?}");
+                assert_eq!(spans(&pdf), 0, "{face} {width} {profile:?}");
+                assert_widths_agree(&pdf);
+            }
+        }
+        assert!(strokes > 0, "{face}: a stroke in front of a lam-alef");
+    }
+}
+
 /// PDF/A compares the advances of the file with those of the embedded program.
 #[test]
 fn the_embedded_program_says_the_same_widths() {

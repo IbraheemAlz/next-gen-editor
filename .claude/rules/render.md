@@ -1594,8 +1594,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
   left to right, turn a right-to-left line round letter by letter, and PDFium
   (Chrome, Edge) begins a new line where a code leaves the baseline. So (1) no
   code stands for several right-to-left letters: a glyph they share (لله in Noto
-  Naskh) keeps its last letter, the others follow as invisible text, each behind
-  its own vowel signs (`letter_slots.rs`); (2) every code stands at the pen on the
+  Naskh, لا in Cairo) keeps its last letter, the others follow as invisible text,
+  each behind its own vowel signs (`letter_slots.rs`), and the strokes of a drawn-out
+  line in front of it are the code of the first one; (2) every code stands at the pen on the
   baseline: what is drawn beside it (a vowel sign, a lifted letter, the alef of
   لا) is a composite glyph with the way in it (`moved_glyphs.rs`, TrueType only),
   with a thousandth of an em of room (pdf.js) and one point down among the letters
