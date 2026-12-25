@@ -1,9 +1,11 @@
 //! Issue #1329 — bold and italic text of a variable font in a PDF: the letters,
 //! widths and weight are those of the axes, in a file that has none.
 
+use super::line_font_tests::{assert_ink, assert_widths_agree, laid_out, pieces};
 use super::test_support::{embedded_font_names, extracted_text, inflated_streams};
-use super::text_map_tests::{Para, export, page};
+use super::text_map_tests::{Para, export, page, page_with, span};
 use super::*;
+use layout::StyleSpan;
 use rustybuzz::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 use std::sync::Arc;
 use text_pipeline::test_fonts::patched;
@@ -133,6 +135,43 @@ fn arabic_text_is_found_in_its_order() {
             let wanted = extracted_text(&export(&regular, &stack, &plain, profile)).concat();
             assert_eq!(found, wanted, "{style:?} {profile:?}: like plain text");
         }
+    }
+}
+
+/// A right-to-left line is written with one font (issue #1361), so the letters of
+/// its bold word are taken into that of the plain ones: as the axis draws them.
+#[test]
+fn a_bold_word_in_an_arabic_line_keeps_its_letters() {
+    const TEXT: &str = "المادة 25 من العقد الموقع";
+    const WORD: &str = "العقد";
+    let stack = stack(CAIRO.to_vec());
+    let paras = [Para {
+        face: "cairo",
+        ..Para::arabic(TEXT)
+    }];
+    let word = TEXT.find(WORD).expect("the word");
+    let cuts = [0, word, word + WORD.len(), TEXT.len()].map(|at| at as u32);
+    let laid = page_with(&stack, &paras, |p| {
+        let part = |i: usize| StyleSpan {
+            start: cuts[i],
+            end: cuts[i + 1],
+            bold: i == 1,
+            ..span(p.text, p.face)
+        };
+        [0, 1, 2].map(part).to_vec()
+    });
+    let line = &laid.blocks[0].as_paragraph().expect("a paragraph").lines[0];
+    let fonts: BTreeSet<&str> = line.runs.iter().map(|run| run.font.as_str()).collect();
+    assert_eq!(
+        fonts.into_iter().collect::<Vec<_>>(),
+        ["cairo", "cairo:bold"]
+    );
+    for profile in PROFILES {
+        let pdf = export(&laid, &stack, &paras, profile);
+        let about = format!("{profile:?}");
+        assert_eq!(pieces(&pdf).len(), 1, "{about}: one font");
+        assert_ink(&pdf, &laid_out(&laid, &stack), &about);
+        assert_widths_agree(&pdf, &about);
     }
 }
 
