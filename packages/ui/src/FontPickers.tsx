@@ -60,7 +60,12 @@ import {
 import { choiceList } from './choiceList';
 import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
-import { slotFromTheme, substituteMarker, substituteMarkerTitle } from './fontSourceMarkers';
+import {
+    slotFromTheme,
+    standInOf,
+    substituteMarker,
+    substituteMarkerTitle,
+} from './fontSourceMarkers';
 import { FontDialog } from './FontDialog';
 import { FontOptions } from './FontOptions';
 import { Icon } from './icons';
@@ -115,15 +120,7 @@ export const FontPickers: Component = () => {
     const fromTheme = () => slotFromTheme(state.fontSource(), slotKey());
     /* Issue #329 — the face standing in for the resolved family, when the
        engine substitutes it (`undefined` otherwise). */
-    const standIn = createMemo(() => {
-        if (state.fontSource()?.[slotKey()] !== 'Substituted') return undefined;
-        const slot = slotKey() === 'complex_script' ? 'ComplexScript' : 'Latin';
-        const key = (n: string) => n.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
-        const found = state
-            .fontSubstitutions()
-            .find((s) => s.slot === slot && key(s.family) === key(resolvedName()));
-        return found?.substitute ?? 'substituted';
-    });
+    const standIn = createMemo(() => standInOf(state.fontSource(), slotKey()));
     /* Issue #932 — the font of the program's own new documents is not called
        replaced: its letters are as wide here as in Word. The tooltip says
        what draws it. (A theme that names it is somebody else's document.) */

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { BridgeFontSources } from '@nge/core';
-import { slotFromTheme, substituteMarker, substituteMarkerTitle } from './fontSourceMarkers';
+import {
+    slotFromTheme,
+    standInOf,
+    substituteMarker,
+    substituteMarkerTitle,
+} from './fontSourceMarkers';
 
 const sources = (extra: Partial<BridgeFontSources>): BridgeFontSources => ({
     latin: 'Default',
@@ -39,6 +44,20 @@ describe('slotFromTheme (issue #474)', () => {
         expect(slotFromTheme(sources({ latin: 'Explicit' }), 'latin')).toBe(false);
         expect(slotFromTheme(sources({ latin: 'Style' }), 'latin')).toBe(false);
         expect(slotFromTheme(sources({ latin: 'Substituted' }), 'latin')).toBe(false);
+    });
+});
+
+describe('standInOf (issue #474)', () => {
+    it('is the family the engine draws the text of the slot with', () => {
+        const s = sources({
+            latin: 'Substituted',
+            latin_stand_in: 'Liberation Serif',
+            complex_script: 'Explicit',
+        });
+        expect(standInOf(s, 'latin')).toBe('Liberation Serif');
+        expect(standInOf(s, 'complex_script')).toBeUndefined();
+        expect(standInOf({ ...s, complex_script_stand_in: 'Amiri' }, 'complex_script')).toBe('Amiri');
+        expect(standInOf(undefined, 'latin')).toBeUndefined();
     });
 });
 

@@ -273,6 +273,16 @@ impl MovedGlyphs {
         self.in_order.clear();
     }
 
+    /// The glyphs of the face that the moved ones draw. One taken of another face
+    /// has its outline with it.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = u16> {
+        let moved = self.in_order.iter().filter_map(|(_, added)| match added {
+            Added::Moved(moved) => Some(&moved.parts),
+            Added::Taken(_) => None,
+        });
+        moved.flatten().map(|&(glyph, _)| glyph)
+    }
+
     /// Whether the program can take glyphs, and give its own to another.
     pub(crate) fn can_change(&self) -> bool {
         !self.off

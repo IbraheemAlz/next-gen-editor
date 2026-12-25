@@ -39,19 +39,16 @@ pub(crate) fn document_font_substitutions(
 ) -> Vec<bridge::FontSubstitution> {
     let mut found: BTreeMap<(u8, String), bridge::FontSubstitution> = BTreeMap::new();
     visit_document_faces(doc, &mut |script, face| {
-        let Some(family) = face.font_family else {
-            return;
-        };
-        let Some(r) = stack.resolve_family(family, script, face.bold, face.italic) else {
-            return;
-        };
-        let FamilyMatch::Substituted(row) = r.matched else {
-            return;
-        };
-        let slot_order = matches!(row.class, ScriptClass::ComplexScript) as u8;
-        found
-            .entry((slot_order, row.family.to_string()))
-            .or_insert_with(|| substitution_entry(row, stack.regular_face(r.id), r.face));
+        let style = (face.bold, face.italic);
+        let entry = face
+            .font_family
+            .and_then(|family| stand_in(stack, family, script, style));
+        if let Some(entry) = entry {
+            let slot_order = (entry.slot == bridge::FontSlot::ComplexScript) as u8;
+            found
+                .entry((slot_order, entry.family.clone()))
+                .or_insert(entry);
+        }
     });
     found.into_values().collect()
 }
@@ -117,6 +114,22 @@ fn visit_document(
     {
         visit_blocks(story.body.iter(), 0, styles, None, visit);
     }
+}
+
+/// What `stack` draws `script` text named `family` with, bold and italic as
+/// `style` says; `None` for a family that is there, and for one nothing stands
+/// in for.
+pub(crate) fn stand_in(
+    stack: &FontStack,
+    family: &str,
+    script: Script,
+    (bold, italic): (bool, bool),
+) -> Option<bridge::FontSubstitution> {
+    let r = stack.resolve_family(family, script, bold, italic)?;
+    let FamilyMatch::Substituted(row) = r.matched else {
+        return None;
+    };
+    Some(substitution_entry(row, stack.regular_face(r.id), r.face))
 }
 
 /// The wire entry for a substitution `row` served by the family of the
