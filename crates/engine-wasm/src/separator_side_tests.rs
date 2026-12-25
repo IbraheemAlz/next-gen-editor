@@ -148,7 +148,13 @@ fn a_pasted_first_note_decides_as_well() {
     };
     let (_, mut to) = typed("x");
     apply(&mut to, Command::SelectAll);
-    apply(&mut to, Command::PasteHtml { html });
+    apply(
+        &mut to,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let doc = to.undo.current();
     assert_eq!(doc.note_references().len(), 1);
     near(line(doc, kind).0, RIGHT - RULE, "pasted");

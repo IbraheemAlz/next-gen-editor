@@ -128,7 +128,8 @@ impl ReviewLens {
         };
         let parts = || {
             let doc = &self.shown;
-            let notes = doc.note_references().into_iter().filter_map(|r| {
+            let notes = doc.note_references_under(doc.hidden_on_screen());
+            let notes = notes.into_iter().filter_map(|r| {
                 let id = i32::try_from(r.anchor.id).ok()?;
                 Some(StoryRoot::Note(r.anchor.kind, id))
             });

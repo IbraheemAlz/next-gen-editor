@@ -196,11 +196,14 @@ fn bagless(run: &SpanStyle) -> SpanStyle {
     }
 }
 
-/// `style` without the `<w:rPrChange>` it was read with: its record says it.
+/// `style` without the `<w:rPrChange>` it was read with, which its record says,
+/// and the `<w:kern>`, which its typography says (issue #912).
 fn unrecorded(style: &SpanStyle) -> SpanStyle {
     let mut style = style.clone();
     if let Some(bag) = &mut style.grab_bag {
-        bag.fragments.retain(|f| !f.starts_with(b"<w:rPrChange"));
+        let said = [&b"<w:rPrChange"[..], b"<w:kern"];
+        bag.fragments
+            .retain(|f| !said.iter().any(|name| f.starts_with(name)));
         if bag.fragments.is_empty() {
             style.grab_bag = None;
         }

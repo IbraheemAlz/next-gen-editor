@@ -247,8 +247,8 @@ fn contractions_numbers_and_objects() {
     assert_eq!(backward_stops(obj), vec![7, 4, 1, 0]);
 }
 
-/// No Arabic-specific rule: a tatweel and harakat are part of their word,
-/// the Arabic comma is punctuation.
+/// A tatweel and harakat are part of their word, and so is the Arabic comma
+/// behind it (Word for the web and Google Docs, 2026-12-25).
 #[test]
 fn arabic_tatweel_and_harakat_stay_inside_their_word() {
     let w1 = "كتـــاب";
@@ -259,7 +259,6 @@ fn arabic_tatweel_and_harakat_stay_inside_their_word() {
         forward_stops(&text),
         vec![
             b("go "),
-            b(&format!("go {w1}")),
             b(&format!("go {w1}، ")),
             b(&format!("go {w1}، {w2} ")),
             text.len(),
@@ -270,7 +269,6 @@ fn arabic_tatweel_and_harakat_stay_inside_their_word() {
         vec![
             b(&format!("go {w1}، {w2} ")),
             b(&format!("go {w1}، ")),
-            b(&format!("go {w1}")),
             b("go "),
             0,
         ]
@@ -557,6 +555,7 @@ fn utf8_len(s: &str) -> u32 {
 fn a_composition_over_a_double_clicked_word_keeps_its_trailing_space() {
     let mut e = engine_for("one two three");
     select(&mut e, 4, 8);
+    e.note_words();
     apply(&mut e, Command::BeginComposition { at: None });
     compose(&mut e, "X");
     assert_eq!(preview_len(&e), utf8_len("one X three"));
@@ -667,7 +666,8 @@ fn two_paragraph_engine() -> Engine {
 /// `EndComposition` the browser's `compositionend` posts. The composed
 /// text still lands where it was composed, as ONE undo step; the caret
 /// stays at the click. Undo puts back the text and the caret the
-/// composition started from; Redo the click's caret.
+/// composition started from; Redo ends behind the text it brings back
+/// (issue #1230).
 #[test]
 fn a_click_while_composing_commits_where_it_was_composed() {
     let mut e = two_paragraph_engine();
@@ -710,7 +710,8 @@ fn a_click_while_composing_commits_where_it_was_composed() {
     );
     let redone = apply(&mut e, Command::Redo);
     assert_eq!(para_text(&e, 0), "Alpha日本 beta");
-    assert_eq!(range_ends(&redone), ((1, 3), (1, 3)));
+    let behind = 5 + utf8_len("日本");
+    assert_eq!(range_ends(&redone), ((0, behind), (0, behind)));
 }
 
 /// Issue #663 — the click lands in the composition's own paragraph: after
@@ -923,7 +924,7 @@ fn leaving_the_header_while_composing_commits_in_the_header_first() {
         ((0, 2), (0, 2)),
         "the body caret restored"
     );
-    assert_eq!(e.undo.depth(), depth + 1, "one undo step");
+    assert_eq!(e.undo.depth(), depth, "in the step of `Head` (issue #1230)");
     assert_trailing_end_is_inert(&mut e, "日本");
     assert_eq!(band_texts(&e, false), ["Head日本"]);
 

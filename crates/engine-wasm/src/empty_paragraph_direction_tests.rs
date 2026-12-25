@@ -2,8 +2,9 @@
 //! direction from what the document DECLARES (its own / its style's
 //! `<w:bidi>`, then `<w:docDefaults>`, then the layout config's base, which
 //! the editor boots LTR), never from a hard-coded RTL; and Left / Right
-//! that leave a table cell follow the TABLE's direction (`<w:bidiVisual>`),
-//! whatever the cell paragraph resolved to.
+//! that leave a table cell go on in the text, the way that paragraph is read
+//! (epic #555: Word for the web and Google Docs, 2026-12-25), whichever way
+//! the table runs.
 //!
 //! These run on `Engine::new_headless`, i.e. on `RenderConfig::
 //! shell_default` — the editor's own boot config — so they measure what
@@ -279,11 +280,11 @@ fn right_and_left_walk_an_inserted_tables_empty_cells_in_reading_order() {
     );
 }
 
-/// Issue #507 — leaving a cell follows the TABLE's direction, not the
-/// direction the cell's paragraph resolved to: an RTL empty paragraph in
-/// an LTR table still hands Right to the next cell.
+/// Epic #555 — leaving a cell goes by its text, not by the table: in a cell
+/// whose paragraph is right-to-left, Left leads on, in a left-to-right table
+/// too.
 #[test]
-fn leaving_a_cell_follows_the_table_direction_not_the_paragraphs() {
+fn leaving_a_cell_follows_the_direction_of_its_text() {
     let mut e = hello_and_table();
     place(&mut e, pos(cell(1, 0, 1), 0));
     let evt = e.apply_sync(Command::SetParagraphDirection {
@@ -298,18 +299,18 @@ fn leaving_a_cell_follows_the_table_direction_not_the_paragraphs() {
         e.paragraph_direction_at(&cell(1, 0, 1)),
         ShapingDirection::Rtl
     );
-    let (got, _) = press(&mut e, MoveDirection::Right);
-    assert_eq!(got, pos(cell(1, 0, 2), 0), "Right in an LTR table");
-    place(&mut e, pos(cell(1, 0, 1), 0));
     let (got, _) = press(&mut e, MoveDirection::Left);
-    assert_eq!(got, pos(cell(1, 0, 0), 0), "Left in an LTR table");
+    assert_eq!(got, pos(cell(1, 0, 2), 0), "Left leads on");
+    place(&mut e, pos(cell(1, 0, 1), 0));
+    let (got, _) = press(&mut e, MoveDirection::Right);
+    assert_eq!(got, pos(cell(1, 0, 0), 0), "Right leads back");
 }
 
-/// A right-to-left table (`<w:bidiVisual>`: logical column 0 rightmost)
-/// mirrors the mapping: Left is the next cell in reading order, Right the
-/// previous one.
+/// A right-to-left table (`<w:bidiVisual>`: logical column 0 rightmost) with
+/// left-to-right text: Right leads to the next cell, although it stands on the
+/// left.
 #[test]
-fn a_right_to_left_table_mirrors_the_cell_exit() {
+fn a_right_to_left_table_leaves_the_arrows_to_its_text() {
     let mut e = hello_and_table();
     let evt = e.apply_sync(Command::SetTableProperties {
         table_path: top(1),
@@ -320,11 +321,11 @@ fn a_right_to_left_table_mirrors_the_cell_exit() {
     });
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     place(&mut e, pos(cell(1, 0, 1), 0));
+    let (got, _) = press(&mut e, MoveDirection::Right);
+    assert_eq!(got, pos(cell(1, 0, 2), 0), "Right: the next cell");
     let (got, _) = press(&mut e, MoveDirection::Left);
-    assert_eq!(got, pos(cell(1, 0, 2), 0), "Left: next cell, visually left");
-    let (got, _) = press(&mut e, MoveDirection::Right);
-    assert_eq!(got, pos(cell(1, 0, 1), 0), "Right: previous cell");
-    let (got, _) = press(&mut e, MoveDirection::Right);
+    assert_eq!(got, pos(cell(1, 0, 1), 0), "Left: the cell before");
+    let (got, _) = press(&mut e, MoveDirection::Left);
     assert_eq!(got, pos(cell(1, 0, 0), 0));
 }
 

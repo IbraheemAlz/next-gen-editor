@@ -151,6 +151,17 @@ export async function engineWorker(page: Page): Promise<Worker> {
     return page.workers().find(isEngine) ?? page.waitForEvent('worker', isEngine);
 }
 
+/** The engine is busy from now on, as with a very long document: it hears nothing and
+ *  stores nothing, for `ms`, or until its worker is stopped. In a task of its own: a
+ *  worker that hangs in a command of the debugger, as `evaluate` is, Chrome never
+ *  stops, and what it had begun to write keeps the log locked. */
+export async function engineIsBusy(page: Page, ms?: number): Promise<void> {
+    const worker = await engineWorker(page);
+    await worker.evaluate((ms) => {
+        setTimeout(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
+    }, ms);
+}
+
 /**
  * Makes the worker's timers run 20 times as fast until `stop`. What they wait
  * for, the idle snapshot and the retries of a failed write, then comes in

@@ -65,13 +65,7 @@ fn shell_default_is_the_ts_boot_config() {
         f64::from(cfg.line_height),
         number_after(boot, "line_height:")
     );
-    let align = match cfg.alignment {
-        Alignment::Start => "START",
-        Alignment::End => "END",
-        Alignment::Center => "CENTER",
-        Alignment::Justify => "JUSTIFY",
-    };
-    assert_eq!(align, quoted_after(boot, "align:"));
+    assert_eq!(align_name(cfg.alignment), quoted_after(boot, "align:"));
     let direction = match cfg.base_direction {
         ShapingDirection::Rtl => "RTL",
         ShapingDirection::Ltr => "LTR",
@@ -124,6 +118,19 @@ fn the_shell_knows_the_font_of_a_new_document() {
         .nth(1)
         .expect("a face of the shell");
     assert_eq!(quoted_after(face, "\"label\":"), drawn.substitutes[0]);
+
+    /* Its Arabic is in a font of the shell's own, there from the start. */
+    let arabic = engine::word_defaults::NEW_DOCUMENT_ARABIC_FONT;
+    let row = fonts
+        .lines()
+        .find(|row| row.contains(&format!("\"label\": \"{arabic}\"")))
+        .expect("a face of the shell");
+    let id = quoted_after(row, "\"id\":");
+    let loaded = fonts
+        .lines()
+        .find(|row| row.contains("\"defaults\":"))
+        .expect("the faces of the start");
+    assert!(loaded.contains(&format!("\"{id}\"")), "{loaded}");
 }
 
 #[cfg(feature = "fuzz-native")]

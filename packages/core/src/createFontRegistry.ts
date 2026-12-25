@@ -132,7 +132,8 @@ export interface DocumentFont {
 
 /** The parsed `fonts.json`. */
 export interface FontManifest {
-    /** Font ids loaded at boot (kept minimal — one Latin + one Arabic). */
+    /** Font ids loaded at boot (kept minimal — one Latin, one Arabic, and the
+     *  Arabic of a new document). */
     defaults: string[];
     /** Issue #329 — substitute faces loaded at boot next to `defaults`
      *  (optional: a manifest without the key loads none). */

@@ -4,6 +4,7 @@
 //! text of every page its header stands on, the line is as wide as its text
 //! line.
 
+use crate::put_in_place::OBJECT;
 use crate::{Engine, StoryTarget, full_page_rect, to_bridge_pos, to_engine_pos};
 use bridge::{Event, LogicalPos as BridgeLogicalPos};
 use engine::DocumentTree;
@@ -416,8 +417,9 @@ impl Engine {
         };
         let doc = self.with_selection_doc(Clone::clone);
         let (start, end) = crate::ordered(sel.anchor, sel.caret);
-        let (base, at) = match self.replace_base("InsertHorizontalLine", &doc, &start, end) {
-            Ok(d) => d,
+        let taken = self.cleared_place("InsertHorizontalLine", &doc, (&start, end), OBJECT);
+        let place = match taken {
+            Ok(place) => place,
             Err(e) => return *e,
         };
         let review = self
@@ -425,18 +427,20 @@ impl Engine {
             .then(|| (self.review_author.clone(), self.current_review_date()));
         let review = review.as_ref().map(|(a, d)| (a.as_str(), d.as_str()));
         let line = HorizontalLine::default();
-        let Some((doc, caret)) = base.insert_horizontal_line_at(&to_engine_pos(at), line, review)
-        else {
+        let at = to_engine_pos(place.at.clone());
+        let Some((tree, caret)) = place.base.insert_horizontal_line_at(&at, line, review) else {
             return Event::error_kind(
                 bridge::ErrorKind::InvalidArgument,
                 "InsertHorizontalLine: the caret is in no paragraph",
             );
         };
+        let armed = self.pending_format.clone();
+        let tree = self.settled_in_place(tree, &doc, place, OBJECT.len(), armed);
         let caret = to_bridge_pos(caret);
         if self.story_active() {
-            return self.commit_story_edit(&doc, caret);
+            return self.commit_story_edit(&tree, caret);
         }
-        self.commit_edit(doc, caret)
+        self.commit_edit(tree, caret)
     }
 }
 

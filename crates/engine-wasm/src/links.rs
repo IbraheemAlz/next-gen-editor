@@ -634,27 +634,7 @@ impl Engine {
     /// the jump). A hidden paragraph is on none (issue #857): the caret rests in
     /// the next one that shows.
     pub(crate) fn arrived(&mut self, at: &BridgeLogicalPos, laid_out: f32, reply: Event) -> Event {
-        let reached = self.lazy_nav_reach_pos(&self.settled_pos(at));
-        self.arrived_there(reached, laid_out, reply)
-    }
-
-    /// [`Self::arrived`] where the caret is now. An edit leaves it in the stored
-    /// document, and the page may show another one (`review_view.rs`).
-    pub(crate) fn caret_arrived(&mut self, laid_out: f32, reply: Event) -> Event {
-        let reached = self.in_view(|e| match e.selection.as_ref().map(|s| s.caret.clone()) {
-            Some(caret) => e.lazy_nav_reach_pos(&e.settled_pos(&caret)),
-            None => Ok(false),
-        });
-        self.arrived_there(reached, laid_out, reply)
-    }
-
-    fn arrived_there(
-        &mut self,
-        reached: Result<bool, Box<Event>>,
-        laid_out: f32,
-        reply: Event,
-    ) -> Event {
-        match reached {
+        match self.lazy_nav_reach_pos(&self.settled_pos(at)) {
             Ok(false) if self.lazy_layout.min_target_y == laid_out => reply,
             Ok(_) => match self.maybe_repaint_result() {
                 Ok(_) => self.selection_changed(),

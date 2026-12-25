@@ -619,6 +619,31 @@ pub(crate) fn emit_shade(
     }
 }
 
+/// Issue #1342 — a line or a shape at letters, placed on the page already and
+/// opaque.
+pub(crate) fn emit_line_art(content: &mut Content, page_h: f32, item: &PathItem) {
+    if !item.is_finite() {
+        return;
+    }
+    let solid = |p: &VectorPaint| p.as_solid().map(|c| c.map(|v| f32::from(v) / 255.0));
+    content.save_state();
+    content.transform(flip(page_h).0);
+    if let Some([r, g, b, _]) = item.visible_fill().and_then(solid) {
+        content.set_fill_rgb(r, g, b);
+        trace(content, &item.path);
+        content.fill_nonzero();
+    }
+    if let Some(s) = item.visible_stroke()
+        && let Some([r, g, b, _]) = solid(&s.paint)
+    {
+        content.set_stroke_rgb(r, g, b);
+        set_pen(content, item, s);
+        trace(content, &item.path);
+        content.stroke();
+    }
+    content.restore_state();
+}
+
 fn trace(content: &mut Content, path: &VectorPath) {
     let mut pen = Point::default();
     let mut start = pen;

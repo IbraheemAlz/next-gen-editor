@@ -26,8 +26,8 @@ pub enum LineDistance {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(default)]
 pub struct ParagraphValues {
-    /// The side of the page (`Left` / `Right` / `Center` / `Justify`) in a
-    /// report; a patch may also say `Start` / `End`.
+    /// The side of the page (`Left` / `Right` / `Center`, or one of the
+    /// justified ones) in a report; a patch may also say `Start` / `End`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub align: Option<Alignment>,

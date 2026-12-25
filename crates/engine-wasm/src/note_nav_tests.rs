@@ -118,6 +118,35 @@ fn the_command_leads_to_the_note_and_back_behind_the_reference() {
     }
 }
 
+/// The view goes along to the other end, which is seldom where one clicks: a
+/// note stands at the foot of its page, an endnote behind the text. A word that
+/// is selected is in view.
+#[test]
+fn a_double_click_on_a_mark_is_followed_by_the_view() {
+    let shown = |evt: Event| match evt {
+        Event::SelectionChanged { reveal_caret, .. } => reveal_caret,
+        other => panic!("no selection: {other:?}"),
+    };
+    for kind in KINDS {
+        let (mut e, marks) = with_notes(kind, "one two", false);
+        for mark in &marks {
+            caret_at(&mut e, &body(0, 0));
+            let mut at = mark_point(&e, mark);
+            assert!(shown(ok(&mut e, Command::SelectWordAt { at })), "there");
+            assert!(note(&e).is_some());
+            let own = body(0, 0);
+            at = mark_point(&e, &own);
+            let word = BridgePoint {
+                x: at.x + 14.0,
+                ..at
+            };
+            assert!(!shown(ok(&mut e, Command::SelectWordAt { at: word })));
+            assert!(shown(ok(&mut e, Command::SelectWordAt { at })), "back");
+            assert_eq!(note(&e), None);
+        }
+    }
+}
+
 #[test]
 fn a_double_click_follows_either_mark_and_selects_any_other_word() {
     for kind in KINDS {

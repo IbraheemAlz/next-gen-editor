@@ -36,10 +36,11 @@ use crate::text_ground::NO_COLOR;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
     CellTextFlow, CellWidth, DocumentTheme, DocumentTree, GrabBag, ResolvedCellMargins, RowHeight,
-    RowProperties, Table, TableLayout, TableLook, TableProperties, VerticalAlign,
+    RowProperties, SpanStyle, Table, TableLayout, TableLook, TableProperties, VerticalAlign,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The lines a cell paints, by name: its four edges and (issue #988) the two
@@ -535,6 +536,10 @@ pub(crate) fn align_token(a: Alignment) -> &'static str {
         Alignment::End => "end",
         Alignment::Center => "center",
         Alignment::Justify => "justify",
+        Alignment::Distribute => "distribute",
+        Alignment::LowKashida => "low-kashida",
+        Alignment::MediumKashida => "medium-kashida",
+        Alignment::HighKashida => "high-kashida",
     }
 }
 
@@ -544,6 +549,10 @@ pub(crate) fn read_align(v: &str) -> Option<Alignment> {
         "end" => Some(Alignment::End),
         "center" => Some(Alignment::Center),
         "justify" => Some(Alignment::Justify),
+        "distribute" => Some(Alignment::Distribute),
+        "low-kashida" => Some(Alignment::LowKashida),
+        "medium-kashida" => Some(Alignment::MediumKashida),
+        "high-kashida" => Some(Alignment::HighKashida),
         _ => None,
     }
 }
@@ -850,23 +859,19 @@ fn painted_cell<'p>(
 
 /* ---- reading ----------------------------------------------------------- */
 
-/// Read a pasted table's own attributes (`style` its
-/// `data-nge-table-style`, `list` its `data-nge-table`) into `props`, which
-/// hold what its CSS says. `true` when the table inherits in `target` what
-/// it inherited where it was copied: its style is defined there, or it names
-/// none.
+/// Read a pasted table's own attributes (`style` what `target` calls the one
+/// it names, `Some(None)` where it knows none; `list` its `data-nge-table`)
+/// into `props`, which hold what its CSS says. `true` when the table inherits
+/// in `target` what it inherited where it was copied: its style is defined
+/// there, or it names none.
 pub(crate) fn read_table_attrs(
-    style: Option<String>,
+    style: Option<Option<String>>,
     list: Option<&str>,
     target: Option<&DocumentTree>,
     props: &mut TableProperties,
 ) -> bool {
-    let known = style
-        .as_ref()
-        .is_none_or(|id| target.is_some_and(|d| d.table_styles.contains_key(id)));
-    if known {
-        props.table_style_id = style;
-    }
+    let known = !matches!(style, Some(None));
+    props.table_style_id = style.flatten();
     /* The CSS of our own table shows what it has, from whomever; the list
     tells its own values from its style's. */
     let mut own = match list {
@@ -922,6 +927,19 @@ pub(crate) fn read_table_attrs(
         state_cell_margins(props, styles);
     }
     known
+}
+
+/// What the style of a table with `props` gives text in `target`, in one cell
+/// or another.
+pub(crate) fn text_given(
+    props: &TableProperties,
+    target: Option<&DocumentTree>,
+) -> Rc<[SpanStyle]> {
+    let name = props.table_style_id.as_deref();
+    let style = target.and_then(|d| fold_table_style(&d.table_styles, name));
+    let parts = style.into_iter().flat_map(|s| s.parts.into_values());
+    let says = |run: &SpanStyle| *run != SpanStyle::default();
+    parts.map(|part| part.run).filter(says).collect()
 }
 
 /// The room the cells of a pasted table have where they say nothing: its own

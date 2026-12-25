@@ -56,7 +56,7 @@ export type {
     LogicalPos,
     LogicalRange,
     MoveDirection,
-    ParagraphId,
+    PastedPicture,
     PathStep,
     PdfConformance,
     Point,

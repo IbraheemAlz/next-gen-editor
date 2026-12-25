@@ -40,8 +40,9 @@ fn an_empty_cell_brings_no_line_along() {
         (["", "", "", ""], vec![""]),
         (["A", "", "", ""], vec!["A"]),
         (["A", "", "C", ""], vec!["A", "C"]),
-        (["", "B", "", "D"], vec!["B", "D"]),
-        (["", "", "", "D"], vec!["D"]),
+        /* The first cell keeps its own line (Word for the web, 2026-12-25). */
+        (["", "B", "", "D"], vec!["", "B", "D"]),
+        (["", "", "", "D"], vec!["", "D"]),
         (["A", "B", "C", "D"], vec!["A", "B", "C", "D"]),
     ] {
         let doc = doc(&[row, ["x", "", "", ""]]).merge_cells(path(), 0, 0, 0, 3);
@@ -50,7 +51,7 @@ fn an_empty_cell_brings_no_line_along() {
     }
     /* Over rows as well as columns. */
     let doc = doc(&[["", ""], ["", "deep"], ["", ""]]).merge_cells(path(), 0, 0, 2, 1);
-    assert_eq!(merged(&doc), ["deep"]);
+    assert_eq!(merged(&doc), ["", "deep"]);
 }
 
 /// What stands on the text of a merged cell stays on it, and a bookmark on an
@@ -63,9 +64,9 @@ fn marks_stay_on_their_text() {
         doc.expect("a bookmark").merge_cells(path(), 0, 0, 0, 2)
     };
     let on_words = marked(at(0, 2, 0, 0), at(0, 2, 0, 5));
-    assert_eq!(merged(&on_words), ["words"]);
+    assert_eq!(merged(&on_words), ["", "words"]);
     let (_, found) = on_words.bookmark("m").expect("the bookmark");
-    assert_eq!((found.start, found.end), (at(0, 0, 0, 0), at(0, 0, 0, 5)));
+    assert_eq!((found.start, found.end), (at(0, 0, 1, 0), at(0, 0, 1, 5)));
 
     let on_nothing = marked(at(0, 1, 0, 0), at(0, 1, 0, 0));
     assert!(on_nothing.bookmark("m").is_some());

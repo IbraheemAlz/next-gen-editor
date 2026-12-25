@@ -274,6 +274,7 @@ fn an_alignment_does_not_move_the_letter_and_an_indent_does() {
         engine::Alignment::Center,
         engine::Alignment::End,
         engine::Alignment::Justify,
+        engine::Alignment::HighKashida,
     ] {
         for indent in [0, 720] {
             let mut e = engine(LATIN, |p| {

@@ -15,13 +15,15 @@ use super::*;
 
 impl Engine {
     /// The font stack layout resolves faces with: the loaded faces,
-    /// `primary` as the fallback root, and the shell's declared per-script
-    /// default faces consulted before the id-sorted fallback. EVERY stack
+    /// `primary` as the fallback root, the document's font table (what stands
+    /// in for a font nobody has, issue #1288), and the shell's declared
+    /// per-script default faces consulted before the id-sorted fallback. EVERY stack
     /// built from the engine's font map goes through here, so the
     /// substitution report, the toolbar read-backs and layout agree on
     /// which face a bare run gets.
     pub(crate) fn font_stack(&self, primary: &str) -> FontStack {
-        let mut stack = FontStack::from_faces(self.fonts.clone(), primary);
+        let mut stack = FontStack::from_faces(self.fonts.clone(), primary)
+            .with_font_table(self.document_fonts.table.clone());
         for (script, ids) in &self.font_priority {
             stack.set_priority(*script, ids);
         }

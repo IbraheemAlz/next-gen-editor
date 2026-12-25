@@ -5,9 +5,10 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, ChartData, Color,
-    ControlValue, Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode,
-    LogicalPos, LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
-    RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
+    ControlValue, Direction, DocFormat, EmphasisMark, FontPriority, FormattingMarkNames,
+    ImageWrapMode, Ligatures, LogicalPos, LogicalRange, PaperSize, PictureFraming, PictureOffset,
+    PictureSize, Point, Rect, RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle,
+    VerticalScript,
 };
 use crate::event::ProtectionMode;
 use crate::paragraph::ParagraphPropertiesPatch;
@@ -321,10 +322,6 @@ pub enum Command {
     /// callers); `None` with no selection at all replies `Event::Error`.
     SplitParagraph {
         at: Option<LogicalPos>,
-    },
-    MergeParagraph {
-        left: ParagraphId,
-        right: ParagraphId,
     },
     /// Insert a picture (`fit`: its natural size, or shrunk to the text
     /// column / page) in the story being edited, one undo step. Issue #897 —
@@ -654,9 +651,15 @@ pub enum Command {
     /// Paste HTML at the caret, replacing any non-empty selection. The engine
     /// parses the markup into styled paragraphs (`engine::html`) and splices
     /// them in, in the story being edited too (issue #1084) — the rich
-    /// counterpart of [`Command::PastePlain`].
+    /// counterpart of [`Command::PastePlain`]. Issue #1125 — `media` are
+    /// pictures the HTML shows and does not hold; one it does not show, or
+    /// whose bytes are none, is left out and said
+    /// ([`crate::PictureNotPasted`]).
     PasteHtml {
         html: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        media: Vec<PastedPicture>,
     },
 
     // ===================================================================
@@ -1808,12 +1811,14 @@ pub enum Command {
         to: MatchTarget,
     },
 
-    /// Issue #845 — replace the match the selection covers exactly; the
-    /// caret is then behind the new text, so `GoToMatch { to: Next }` goes
-    /// on from it. Changes nothing when the selection is no match. The new
-    /// text takes the formatting of the first character it replaces and,
-    /// unless `query.match_case`, its capitals; review mode records it.
-    /// One undo step of its own. Replies `SelectionChanged` with `replaced`.
+    /// Issue #845 — replace the current match: the one `GoToMatch` went to,
+    /// for as long as its selection stands (issue #1040), else the one the
+    /// selection covers. The caret is then behind the new text, so
+    /// `GoToMatch { to: Next }` goes on from it. Changes nothing when the
+    /// selection is no match. The new text takes the formatting of the first
+    /// character it replaces and, unless `query.match_case`, its capitals;
+    /// review mode records it. One undo step of its own. Replies
+    /// `SelectionChanged` with `replaced`.
     ReplaceMatch {
         query: FindQuery,
         replacement: String,
@@ -2218,6 +2223,12 @@ pub enum Command {
         /// What the page calls the breaks, in the language of the shell.
         #[serde(default)]
         names: FormattingMarkNames,
+        /// Issue #910 — hidden text shows without the marks too, with a dotted
+        /// line under it; with them it always does, as in Word. It is laid out
+        /// and edited like all other text, and printed, exported and copied as
+        /// if it were off.
+        #[serde(default)]
+        hidden_text: bool,
     },
     /// Issue #920 — Word's Convert Text to Table: the paragraphs the live
     /// selection reaches become the table Insert Table makes, with `columns`
@@ -2903,7 +2914,7 @@ pub struct ParagraphBordersPatch {
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
 /// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` is the
 /// automatic colour.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
@@ -3604,14 +3615,14 @@ pub struct BridgeStyleProperties {
     pub clear_based_on: Option<bool>,
     pub display_name: Option<String>,
     /// Issue #1348 — `run_props` for the complex-script set alone (font, size,
-    /// bold, italic), so that both sets change in one step.
+    /// bold, italic), so that both sets change in one step. In a box, like the
+    /// two below: every command is as large as the largest one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
-    pub complex_script: Option<BridgeSpanStylePatch>,
+    pub complex_script: Option<Box<BridgeSpanStylePatch>>,
     /// Issue #1348 — the settings of the Paragraph dialog, laid over
     /// `para_props`: a value the style shows already is not written, one the
-    /// style it is based on gives is left to that one. In a box, like the
-    /// lines: every command is as large as the largest one.
+    /// style it is based on gives is left to that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub paragraph: Option<Box<ParagraphPropertiesPatch>>,
@@ -3726,13 +3737,31 @@ pub struct TextEffectsPatch {
     pub scale_pct: Option<f32>,
     #[tsify(optional)]
     pub position_pt: Option<f32>,
-}
-
-/// Stable identifier for a paragraph in the document model.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-pub struct ParagraphId {
-    pub id: u32,
+    /// Issue #1208 — a double line through the text and a single one
+    /// (`strike`) take each other's place.
+    #[tsify(optional)]
+    pub double_strike: Option<bool>,
+    /// A transparent colour is "Automatic": that of the text.
+    #[tsify(optional)]
+    pub underline_color: Option<Color>,
+    #[tsify(optional)]
+    pub outline: Option<bool>,
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
+    #[tsify(optional)]
+    pub emboss: Option<bool>,
+    #[tsify(optional)]
+    pub imprint: Option<bool>,
+    /// The style `None` takes the box away.
+    #[tsify(optional)]
+    pub border: Option<BridgeBorderStroke>,
+    /// Issue #912.
+    #[tsify(optional)]
+    pub emphasis: Option<EmphasisMark>,
+    #[tsify(optional)]
+    pub kerning_from_pt: Option<f32>,
+    #[tsify(optional)]
+    pub ligatures: Option<Ligatures>,
 }
 
 /// How an inserted image is sized relative to the text area it lands in
@@ -3763,6 +3792,30 @@ pub struct ImageBlob {
     pub mime: String,
     pub width: u32,
     pub height: u32,
+}
+
+/// Issue #1125 — a picture beside the HTML of a paste
+/// ([`Command::PasteHtml::media`]): one a copy of ours only names
+/// (`data-nge-media`), or the file a page cannot read whose name stands in the
+/// HTML of another program (issue #806). What kind of picture it is, its bytes
+/// say.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct PastedPicture {
+    /// The key its `<img>` has for it (with a `fingerprint`), else the `src`.
+    pub name: String,
+    /// The `data-nge-media-fp` beside the key: every document has the same
+    /// keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub fingerprint: Option<String>,
+    /// How it sits in its frame, where the HTML cannot say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub framing: Option<PictureFraming>,
+    #[serde(with = "serde_bytes")]
+    #[tsify(type = "Uint8Array")]
+    pub bytes: Vec<u8>,
 }
 
 /// Keyboard modifier accompanying a selection-extend gesture.

@@ -26,14 +26,12 @@ export interface FormatKeyEvent extends ChordKeyEvent {
     readonly shiftKey: boolean;
 }
 
-/** `ctrl` is Cmd on a Mac too (`shortcutChord`). `cmd-shift` and `cmd-alt`
- *  are Mac bindings only; `alt` and `alt-shift` are none there (Option types
- *  a character). */
+/** `ctrl` is Cmd on a Mac too (`shortcutChord`). `cmd-alt` is a Mac binding
+ *  only; `alt` and `alt-shift` are none there (Option types a character). */
 type Mods =
     | 'ctrl'
     | 'ctrl-shift'
     | 'ctrl-alt'
-    | 'cmd-shift'
     | 'cmd-alt'
     | 'alt'
     | 'alt-shift'
@@ -53,10 +51,11 @@ const TABLE = {
     bold: { keys: [['ctrl', 'KeyB']], run: toggle('Bold') },
     italic: { keys: [['ctrl', 'KeyI']], run: toggle('Italic') },
     underline: { keys: [['ctrl', 'KeyU']], run: toggle('Underline') },
+    /* Word for the web's key, then Google Docs' (issue #905). */
     strike: {
         keys: [
+            ['ctrl-shift', 'KeyX'],
             ['alt-shift', 'Digit5'],
-            ['cmd-shift', 'KeyX'],
         ],
         run: toggle('Strike'),
     },
@@ -166,8 +165,6 @@ function holds(mods: Mods, e: FormatKeyEvent, apple: boolean): boolean {
             return chord === 'ctrl' && e.shiftKey;
         case 'ctrl-alt':
             return chord === 'ctrl-alt' && !e.shiftKey;
-        case 'cmd-shift':
-            return chord === 'ctrl' && e.metaKey && e.shiftKey;
         case 'cmd-alt':
             return chord === 'ctrl-alt' && e.metaKey && !e.shiftKey;
         case 'alt':

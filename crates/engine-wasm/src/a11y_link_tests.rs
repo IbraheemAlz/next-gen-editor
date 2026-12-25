@@ -35,12 +35,15 @@ fn runs(p: &engine::Paragraph) -> Vec<(String, bool, Option<A11yLink>)> {
 fn the_runs_of_a_link_say_where_it_leads() {
     let url = Some(A11yLink::Url {
         url: "https://example.com/m".into(),
+        tip: None,
     });
     let place = Some(A11yLink::Place {
         name: "Budget".into(),
+        tip: None,
     });
     let blocked = Some(A11yLink::Blocked {
         address: "javascript:alert(1)".into(),
+        tip: None,
     });
     let run = |text: &str, link: &Option<A11yLink>| (text.to_owned(), false, link.clone());
     let p = paragraph();
@@ -96,4 +99,35 @@ fn typing_beside_a_link_is_one_update() {
     assert_eq!(diff_a11y(&was, &was), []);
     let patches = diff_a11y(&was, &now);
     assert!(matches!(patches[..], [A11yPatch::Update { index: 1, .. }]));
+}
+
+/// Issue #1092 — no pointer brings up the tip of a link any more, so the
+/// mirror says it: of every kind of link, trimmed, and no endless one.
+#[test]
+fn a_link_says_the_tip_the_document_has_for_it() {
+    let mut p = paragraph();
+    let long = "t".repeat(5000);
+    for (link, tip) in p.hyperlinks.iter_mut().zip([" The manual ", "  ", &long]) {
+        link.attrs.push(engine::SourceAttr {
+            name: "w:tooltip".into(),
+            value: tip.into(),
+            ..Default::default()
+        });
+    }
+    let links: Vec<_> = runs(&p).into_iter().filter_map(|(_, _, l)| l).collect();
+    let want = [
+        A11yLink::Url {
+            url: "https://example.com/m".into(),
+            tip: Some("The manual".into()),
+        },
+        A11yLink::Place {
+            name: "Budget".into(),
+            tip: None,
+        },
+        A11yLink::Blocked {
+            address: "javascript:alert(1)".into(),
+            tip: Some("t".repeat(255)),
+        },
+    ];
+    assert_eq!(links, want);
 }

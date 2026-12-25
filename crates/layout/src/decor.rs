@@ -13,7 +13,9 @@ use crate::boxes::{
 };
 use crate::missing_text::text_face;
 use crate::page::Margins;
-use text_pipeline::{FontStack, Resolved, Script, ShapingDirection, shape_text};
+use text_pipeline::{
+    FontStack, Resolved, Script, ShapeContext, ShapingDirection, shape_text_in_context,
+};
 
 /// The page border box of a `size` page with `margins` (both already in
 /// layout units, i.e. multiplied by `scale`), or `None` when no edge
@@ -108,7 +110,12 @@ pub fn shape_gutter_run(
         synthesis,
         ..
     } = text_face(fonts, Script::Latin, family, bold, italic)?;
-    let shaped = shape_text(face, text, ShapingDirection::Ltr, px_size);
+    /* Issue #912 — in Word an 11 beside a line is as wide as its two digits. */
+    let context = ShapeContext {
+        no_kerning: std::slice::from_ref(&(0..u32::MAX)),
+        ..Default::default()
+    };
+    let shaped = shape_text_in_context(face, text, ShapingDirection::Ltr, px_size, context);
     let glyphs: Vec<PositionedGlyph> = shaped
         .glyphs
         .iter()

@@ -60,7 +60,13 @@ pub(super) fn copied(e: &mut Engine) -> (String, String, String) {
 /// Paste `html` at the caret; what the reply says stayed behind.
 pub(super) fn paste(e: &mut Engine, html: &str) -> Vec<bridge::PictureNotPasted> {
     let html = html.to_string();
-    let evt = ok(e, Command::PasteHtml { html });
+    let evt = ok(
+        e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let Event::SelectionChanged {
         pictures_not_pasted,
         ..
@@ -199,7 +205,10 @@ fn a_chart_is_copied_moved_and_recovered() {
             caret: range.end.clone(),
             range,
         },
-        Command::PasteHtml { html: own.clone() },
+        Command::PasteHtml {
+            html: own.clone(),
+            media: Vec::new(),
+        },
     ];
     assert_eq!(paste(&mut e, &own), []);
     assert_eq!(labels(&e), ["Chart: Sales", "Chart: Sales"]);

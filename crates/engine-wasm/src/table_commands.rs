@@ -626,12 +626,7 @@ impl Engine {
                 engine::VerticalAlign::Center => bridge::CellVerticalAlignment::Center,
                 engine::VerticalAlign::Bottom => bridge::CellVerticalAlignment::Bottom,
             }),
-            horizontal: horizontal.map(|a| match a {
-                engine::Alignment::Start => BridgeAlignment::Start,
-                engine::Alignment::Center => BridgeAlignment::Center,
-                engine::Alignment::End => BridgeAlignment::End,
-                engine::Alignment::Justify => BridgeAlignment::Justify,
-            }),
+            horizontal: horizontal.map(|a| bridge_align(layout_align(a))),
             fill: look.fill.map(wire_fill),
             borders: border_wire::shared_lines_to_bridge(&look.lines),
             margins: wire_margins(props.margins),

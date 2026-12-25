@@ -491,6 +491,10 @@ export const ARABIC: Words = {
     'Not underlined': 'غير مسطّر',
     Strikethrough: 'يتوسطه خط',
     'No strikethrough': 'لا يتوسطه خط',
+    'Double strikethrough': 'يتوسطه خط مزدوج',
+    'No double strikethrough': 'لا يتوسطه خط مزدوج',
+    'Text border': 'حد النص',
+    'Text effects': 'تأثيرات النص',
     Superscript: 'مرتفع',
     'Not superscript': 'غير مرتفع',
     Subscript: 'منخفض',
@@ -508,6 +512,10 @@ export const ARABIC: Words = {
     'Character spacing': 'تباعد الأحرف',
     Centered: 'توسيط',
     Justified: 'ضبط',
+    Distributed: 'توزيع',
+    'Justify Low': 'ضبط بكشيدة قصيرة',
+    'Justify Medium': 'ضبط بكشيدة متوسطة',
+    'Justify High': 'ضبط بكشيدة طويلة',
     'Aligned left': 'محاذاة إلى اليسار',
     'Aligned right': 'محاذاة إلى اليمين',
     Indent: 'مسافة بادئة',
@@ -679,8 +687,12 @@ export const ARABIC: Words = {
     Ruler: 'المسطرة',
     'Formatting Marks': 'علامات التنسيق',
     'Show or hide the formatting marks': 'إظهار علامات التنسيق أو إخفاؤها',
-    'Breaks, spaces, tabs and paragraph ends on the page; never printed':
-        'الفواصل والمسافات وعلامات الجدولة ونهايات الفقرات على الصفحة؛ ولا تُطبع أبدًا',
+    'Breaks, spaces, tabs, paragraph ends and hidden text on the page; never printed':
+        'الفواصل والمسافات وعلامات الجدولة ونهايات الفقرات والنص المخفي على الصفحة؛ ولا تُطبع أبدًا',
+    'Hidden Text': 'النص المخفي',
+    'Hidden text on the page, over a dotted line; never printed':
+        'النص المخفي على الصفحة فوق خط منقّط؛ ولا يُطبع أبدًا',
+    'Hidden text shows with the formatting marks': 'يظهر النص المخفي مع علامات التنسيق',
     Light: 'فاتح',
     Dark: 'داكن',
     'Same as system': 'مثل النظام',
@@ -1147,6 +1159,12 @@ export const ARABIC: Words = {
         two: 'صورتان مرتبطتان فقط بملفات لا يستطيع المحرر فتحها (لم تحمل النسخة بيانات الصور).',
         few: '{n} صور مرتبطة فقط بملفات لا يستطيع المحرر فتحها (لم تحمل النسخة بيانات الصور).',
         other: '{n} صورة مرتبطة فقط بملفات لا يستطيع المحرر فتحها (لم تحمل النسخة بيانات الصور).',
+    },
+    'The browser gives a button no access to {n} pictures of this copy. Undo, then press {keys} in the document: it brings the pictures along.': {
+        one: 'لا يتيح المتصفح للأزرار الوصول إلى صورة واحدة في هذه النسخة. تراجع، ثم اضغط {keys} في المستند لتأتي الصورة مع النص.',
+        two: 'لا يتيح المتصفح للأزرار الوصول إلى صورتين في هذه النسخة. تراجع، ثم اضغط {keys} في المستند لتأتي الصورتان مع النص.',
+        few: 'لا يتيح المتصفح للأزرار الوصول إلى {n} صور في هذه النسخة. تراجع، ثم اضغط {keys} في المستند لتأتي الصور مع النص.',
+        other: 'لا يتيح المتصفح للأزرار الوصول إلى {n} صورة في هذه النسخة. تراجع، ثم اضغط {keys} في المستند لتأتي الصور مع النص.',
     },
     '{n} pictures carried no picture data.': {
         one: 'صورة واحدة بلا بيانات صورة.',
@@ -2351,8 +2369,8 @@ export const ARABIC: Words = {
 
     /* The Font dialog: effects */
     'Effects and character spacing': 'التأثيرات وتباعد الأحرف',
-    'Hidden text stays in the document but is not shown, printed or copied. To bring it back, select the text around it and clear this box.':
-        'يبقى النص المخفي في المستند، لكنه لا يُعرض ولا يُطبع ولا يُنسخ. لإظهاره من جديد حدد النص المحيط به وألغِ تحديد هذه الخانة.',
+    'Hidden text stays in the document but is not shown, printed or copied. View > Hidden Text shows it on the page: select it there and clear this box to bring it back.':
+        'يبقى النص المخفي في المستند، لكنه لا يُعرض ولا يُطبع ولا يُنسخ. يُظهره «عرض > النص المخفي» على الصفحة: حدده هناك وألغِ تحديد هذه الخانة ليعود كما كان.',
     'Hidden text stays in the document but is not shown, printed or copied.':
         'يبقى النص المخفي في المستند، لكنه لا يُعرض ولا يُطبع ولا يُنسخ.',
     'Scale (%)': 'المقياس (%)',
@@ -2362,6 +2380,31 @@ export const ARABIC: Words = {
     Lowered: 'منخفض',
     'Spacing: by (pt)': 'التباعد: بمقدار (نقطة)',
     'Position: by (pt)': 'الموضع: بمقدار (نقطة)',
+    'Underline colour': 'لون التسطير',
+    'Words only': 'الكلمات فقط',
+    Thick: 'سميك',
+    'Thick dotted': 'منقط سميك',
+    'Thick dashed': 'متقطع سميك',
+    'Long dashes': 'شرطات طويلة',
+    'Thick long dashes': 'شرطات طويلة سميكة',
+    'Thick dash, dot': 'شرطة ونقطة سميكتان',
+    'Thick dash, dot, dot': 'شرطة ونقطتان سميكة',
+    'Thick wavy': 'متموج سميك',
+    'Double wavy': 'متموج مزدوج',
+    'Emphasis mark': 'علامة التشديد',
+    'Dot above': 'نقطة فوق الحرف',
+    'Comma above': 'فاصلة فوق الحرف',
+    'Circle above': 'دائرة فوق الحرف',
+    'Dot below': 'نقطة تحت الحرف',
+    'Kerning for fonts of': 'تقنين الأحرف للخطوط من',
+    'points and above': 'نقطة فأكبر',
+    'Kerning from (pt)': 'تقنين الأحرف من (نقطة)',
+    'Kerning must begin between {min} and {max} pt.':
+        'يجب أن يبدأ تقنين الأحرف بين {min} و{max} نقطة.',
+    Ligatures: 'الأحرف المركبة',
+    'Standard only': 'القياسية فقط',
+    'Standard and contextual': 'القياسية والسياقية',
+    'Historical and discretionary': 'التاريخية والاختيارية',
     'Scale must be between {min} and {max} %.': 'يجب أن يكون المقياس بين {min}% و{max}%.',
     'Spacing must be between 0 and {max} pt.': 'يجب أن يكون التباعد بين 0 و{max} نقطة.',
     'Position must be between 0 and {max} pt.': 'يجب أن يكون الموضع بين 0 و{max} نقطة.',
@@ -2394,7 +2437,6 @@ export const ARABIC: Words = {
     'Display name': 'الاسم المعروض',
     'Word knows its built-in styles by their names, so this one keeps its name.':
         'يتعرّف Word على أنماطه المضمنة من أسمائها، لذلك يبقى اسم هذا النمط كما هو.',
-    '{keys}+click to follow': 'اضغط {keys} وانقر لفتح الارتباط',
     'Notes inside table cells aren’t supported yet': 'لا يمكن بعد إدراج الحواشي داخل خلايا الجدول',
 
     /* A file that was changed elsewhere */
@@ -2451,6 +2493,13 @@ export const ARABIC: Words = {
         'أُغلقت الصفحة أو أُعيد تحميلها قبل أن ينفّذها المحرر، لذلك لا يحتويها المستند المسترد.',
     'Look at the place where you were working and repeat what is missing.':
         'راجع الموضع الذي كنت تعمل فيه وأعد ما ينقصه.',
+    'What you typed may be in the wrong place': 'قد يكون ما كتبته في غير موضعه',
+    'Your last click was lost when the editor restarted. What you typed meanwhile stands where the cursor was before that click.':
+        'فُقدت نقرتك الأخيرة عند إعادة تشغيل المحرر، فجاء ما كتبته أثناء ذلك حيث كان المؤشر قبل تلك النقرة.',
+    'The last move of the cursor was lost when the editor restarted. What you typed meanwhile stands where the cursor was before that.':
+        'فُقد آخر تحريك للمؤشر عند إعادة تشغيل المحرر، فجاء ما كتبته أثناء ذلك حيث كان المؤشر قبل ذلك.',
+    'Read it over, and move it if it belongs somewhere else.':
+        'راجعه، وانقله إن كان موضعه في مكان آخر.',
 
     /* Typing and pasting */
     'Only the text was pasted — the copy is too large to keep its formatting.':
@@ -2733,6 +2782,8 @@ export const ARABIC: Words = {
     Edit: 'تحرير',
     'Cancel (Esc)': 'إلغاء الأمر (Esc)',
     'Save ({keys})': 'حفظ ({keys})',
+    'Comment ({keys})': 'تعليق ({keys})',
+    'Reply ({keys})': 'رد ({keys})',
 
     /* Borders */
     '{edge}: the paragraphs differ': '{edge}: يختلف بين الفقرات',
@@ -3042,6 +3093,8 @@ export const ENGINE_ARABIC: Words = {
     'Field results shown': 'تظهر الآن نتائج الحقول',
     'Formatting marks shown': 'تظهر الآن علامات التنسيق',
     'Formatting marks hidden': 'لا تظهر الآن علامات التنسيق',
+    'Hidden text shown': 'يظهر الآن النص المخفي',
+    'Hidden text not shown': 'لا يظهر الآن النص المخفي',
     'Field code updated': 'تم تحديث رمز الحقل',
     'Fields are up to date': 'الحقول محدّثة',
     'Fields updated': 'تم تحديث الحقول',
@@ -3252,6 +3305,8 @@ export const ENGINE_ARABIC: Words = {
     'row {row}, column {column}': 'الصف {row}، العمود {column}',
     'out of the table': 'خارج الجدول',
     'out of the list': 'خارج القائمة',
+    checked: 'محدد',
+    'not checked': 'غير محدد',
     link: 'ارتباط',
     'end of link': 'نهاية الارتباط',
     inserted: 'نص مدرج',

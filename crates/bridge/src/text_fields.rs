@@ -366,7 +366,8 @@ impl TextSlots for BridgeStyleProperties {
             borders: _,
             next,
         } = self;
-        for run in [run_props, complex_script].into_iter().flatten() {
+        let sets = [run_props.as_mut(), complex_script.as_deref_mut()];
+        for run in sets.into_iter().flatten() {
             run.visit_text("properties.run_props", TextClass::Nested, f)?;
         }
         based_on.visit_text("properties.based_on", TextClass::Line, f)?;
@@ -514,6 +515,28 @@ impl TextSlots for Vec<crate::ImageBlob> {
     ) -> ControlFlow<()> {
         for image in self {
             image.visit_text(path, class, f)?;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// `PasteHtml.media`: what the HTML calls them.
+impl TextSlots for Vec<crate::PastedPicture> {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        for picture in self {
+            let crate::PastedPicture {
+                name,
+                fingerprint,
+                framing: _,
+                bytes: _,
+            } = picture;
+            name.visit_text("media.name", class, f)?;
+            fingerprint.visit_text("media.fingerprint", class, f)?;
         }
         ControlFlow::Continue(())
     }

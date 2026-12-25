@@ -570,6 +570,7 @@ fn an_html_paste_is_tracked_and_rejects_to_the_original() {
         &mut e,
         Command::PasteHtml {
             html: "<p>one</p><p>two</p>".into(),
+            media: Vec::new(),
         },
     );
     assert_eq!(texts(&e), vec!["alphaone", "two beta"]);
@@ -591,6 +592,7 @@ fn an_html_paste_over_a_selection_marks_it_deleted() {
         &mut e,
         Command::PasteHtml {
             html: "<p>A</p><p>B</p>".into(),
+            media: Vec::new(),
         },
     );
     assert_eq!(texts(&e), vec!["A", "Balpha beta"]);
@@ -617,6 +619,7 @@ fn pasting_with_review_mode_off_stays_plain() {
         &mut e,
         Command::PasteHtml {
             html: "<p>3</p><p>4</p>".into(),
+            media: Vec::new(),
         },
     );
     assert_eq!(texts(&e), vec!["alpha1", "23", "4 beta"]);

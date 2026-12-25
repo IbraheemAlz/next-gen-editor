@@ -298,12 +298,14 @@ fn html_paste_clamps_a_border_width_into_the_bound() {
             html: format!(
                 r#"<table><tr><td style="border-top:{css} solid #000;border-left:{css} dashed #f00">c</td></tr></table>"#
             ),
+            media: Vec::new(),
         });
         assert_accepted(&e, &evt, css);
     }
     let mut e = engine_over("hello");
     let evt = e.apply_sync(Command::PasteHtml {
         html: r#"<table><tr><td style="border-top:1e30px solid #000">c</td></tr></table>"#.into(),
+        media: Vec::new(),
     });
     assert_accepted(&e, &evt, "1e30px");
     let mut widths = vec![];

@@ -1,9 +1,11 @@
-/* Issue #891 — a link is followed from the keyboard, and the pointer that rests
- * on one learns where it leads: the real keys, the real mouse. No test loads a
- * real site. */
+/* Issues #891 / #1092 — a link is followed from the keyboard; a click on one
+ * shows what the document says about it and where it leads, a pointer that only
+ * rests on it shows nothing: the real keys, the real mouse. No test loads a real
+ * site. */
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
+import { replyTo } from './helpers/replies';
 import { block, caretRectAt, client, openDocx, p } from './helpers/tables';
 
 const run = (text: string): string => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -78,34 +80,29 @@ test('Alt+Enter follows the link the caret is in', async ({ page }) => {
     expect(await documentText(page)).toBe(`${TEXT}\nbetween\nXThe goal`);
 });
 
-test('resting on a link shows where it leads', async ({ page }) => {
+test('a click shows the tip of the link and its address, resting on it shows nothing', async ({
+    page,
+}) => {
     await open(page);
     const outside = await at(page, 6);
     const unsafe = await at(page, TEXT.indexOf('unsafe') + 2);
     const here = await at(page, TEXT.indexOf('here') + 2);
-    const text = await at(page, 1);
 
+    /* The rest is long enough for the engine to have been asked. */
     await page.mouse.move(outside.x, outside.y);
-    await expect(tip(page)).toContainText('The manual');
-    await expect(tip(page)).toContainText('https://example.com/x?y=1');
-    await expect(tip(page)).toContainText('click to follow');
-    /* It stays while the pointer stays on the link, and goes with it. */
-    await page.mouse.move(outside.x + 3, outside.y);
-    await expect(tip(page)).toBeVisible();
-    await page.mouse.move(text.x, text.y);
+    await replyTo(page, ['RESOLVE_LINK_AT_POINT'], () => page.mouse.move(outside.x + 3, outside.y));
+    await settle(page);
     await expect(tip(page)).toHaveCount(0);
 
-    await page.mouse.move(unsafe.x, unsafe.y);
-    await expect(tip(page)).toContainText('cannot be opened');
-    await page.keyboard.press('ArrowRight');
-    await expect(tip(page)).toHaveCount(0);
-
-    await page.mouse.move(here.x, here.y);
-    await expect(tip(page)).toContainText('The goal');
-
-    /* A click shows the card in its place; nothing was opened. */
+    await page.mouse.click(outside.x, outside.y);
+    await expect(card(page).locator('.nge-linkcard__tip')).toHaveText('The manual');
+    await expect(card(page)).toContainText('https://example.com/x?y=1');
+    /* A link the document says nothing about has only its address. */
+    await page.mouse.click(unsafe.x, unsafe.y);
+    await expect(card(page)).toContainText('cannot be opened');
+    await expect(card(page).locator('.nge-linkcard__tip')).toHaveCount(0);
     await page.mouse.click(here.x, here.y);
-    await expect(card(page)).toBeVisible();
+    await expect(card(page)).toContainText('The goal');
     await expect(tip(page)).toHaveCount(0);
     expect(await opened(page)).toEqual([]);
 });

@@ -7,11 +7,13 @@
 //! and lowers it to a linear [`DisplayList`] any backend interprets. `kurbo`
 //! is the geometry vocabulary, `peniko` the paint vocabulary.
 
-use crate::text_lines::{THROUGH_EM, TextLines, UNDER_EM};
+use crate::text_lines::TextLines;
 use kurbo::{Affine, Point, Rect};
+use layout::letter_paint::{self, LetterInk};
 use layout::{
     BorderUnits, CheckBoxShape, DrawingBox, DrawingItem, FloatLayer, InlinePicture, LayoutBlock,
     Mark, MarkSheet, NoteBand, PageBox, ParagraphBox, PathItem, PatternBudget, TableBox,
+    VectorPaint,
 };
 use peniko::{Brush, Color};
 use std::sync::Arc;
@@ -76,6 +78,8 @@ pub struct GlyphRun {
     /// filled. `put_image_data` replaces every pixel of a glyph's box, so a
     /// mask would wipe the ink the formula already has there.
     pub overlaps: bool,
+    /// Issue #1208 — only the contour of the glyphs is drawn, a line this wide.
+    pub contour: Option<f64>,
 }
 
 /// One backend-agnostic drawing command.
@@ -295,7 +299,7 @@ pub fn build_marked_scene<'a>(
         }
         /* Issue #328 — line numbers (page-relative gutter runs). */
         for n in &page.decor.line_numbers {
-            paint_line(&n.line, (0.0, top), units, &mut cmds);
+            paint_line(&n.line, (0.0, top), as_it_is, units, &mut cmds);
         }
         /* Issue #47 — the bars beside changed lines. */
         let changed = page.change_bars();
@@ -910,11 +914,12 @@ fn paint_page_borders(
 /// `base`.
 ///
 /// Issue #1213 — on a screen its letters stand on a pixel row, and everything
-/// that belongs to them ([`TextLines`], the highlight) covers whole pixels, as
-/// far from that row as in every other line.
+/// that belongs to them ([`letter_paint`], the highlight) covers whole pixels, as
+/// far from that row as in every other line. `ink` is what shows of a colour.
 fn paint_line(
     line: &layout::LineBox,
     (base_x, base_y): (f32, f32),
+    ink: Ink,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
@@ -927,10 +932,11 @@ fn paint_line(
     let mut pen = 0.0_f32;
     /* Where the line's next highlight goes: under all of the line. */
     let mut behind = cmds.len();
-    /* The underline that ends at the pen: its look, its end, its beginning. */
-    let mut underlined = None;
+    /* The dots of hidden text that end at the pen: their end and their
+    beginning. */
+    let mut hidden: Option<(f64, f64)> = None;
     for run in &line.runs {
-        let [r, g, b, a] = run.attrs.color;
+        let [r, g, b, a] = ink(run.attrs.color);
         let text_color = Color::from_rgba8(r, g, b, a);
         let lines = TextLines {
             units,
@@ -1004,7 +1010,9 @@ fn paint_line(
                 glyphs.push(RunGlyph {
                     glyph_id: glyph.id,
                     x: (line_x as f64) + (pen as f64) + (glyph.x_offset as f64),
-                    y: units.row(run_baseline - (glyph.y_offset as f64)),
+                    /* From the letters' own row: a sign is as far from its
+                    letter in every line (#900). */
+                    y: units.row(foot - (glyph.y_offset as f64)),
                 });
             }
             pen += glyph.x_advance;
@@ -1036,56 +1044,95 @@ fn paint_line(
             push_check_box(cmds, shape, text_color, units);
         }
         if !glyphs.is_empty() {
-            cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
+            let look = letter_paint::letters(&run.attrs, units);
+            let [r, g, b, a] = ink(look.color);
+            let own = GlyphRun {
                 font: run.font.clone(),
                 px_size: run.attrs.px_size,
-                paint: Paint::solid(text_color),
+                paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
                 glyphs,
                 faux_bold: run.attrs.faux_bold,
                 faux_italic: run.attrs.faux_italic,
                 x_scale: run.attrs.fx.x_scale,
                 overlaps: false,
-            }));
+                contour: look.contour,
+            };
+            for ([dx, dy], color) in look.copies {
+                let [r, g, b, a] = ink(color);
+                let mut copy = own.clone();
+                copy.paint = Paint::solid(Color::from_rgba8(r, g, b, a));
+                copy.contour = None;
+                for glyph in &mut copy.glyphs {
+                    (glyph.x, glyph.y) = (glyph.x + dx, glyph.y + dy);
+                }
+                cmds.push(DisplayCmd::DrawGlyphRun(copy));
+            }
+            cmds.push(DisplayCmd::DrawGlyphRun(own));
         }
-        /* Decoration strokes — thin `FillRect`s drawn over the glyphs.
-        Y positions are px-size-relative approximations (Backlog #1):
-        the underline sits just below the baseline, the strikethrough
-        is centred ~one quarter em above the run's own (≈ x-height / 2),
-        so it goes through raised letters too (issue #1208). */
-        let underline = run.attrs.underline;
-        let under = underline.is_visible();
-        if (under || run.attrs.strike) && run_x1 > run_x0 {
-            let own = TextLines { foot, ..lines };
-            /* Issue #899 — those of a formula follow its lines and parts. */
-            if let Some(math) = &run.math {
-                let at = |s: &layout::math::MathStroke| {
-                    (run_x0 + f64::from(s.x0), run_x0 + f64::from(s.x1))
-                };
-                for s in math.underlines().filter(|_| under) {
-                    let (x, px) = (at(&s), f64::from(s.px_size));
-                    own.under(cmds, underline, x, x.0, f64::from(s.y), px);
-                }
-                for s in math.strikes().filter(|_| run.attrs.strike) {
-                    own.through(cmds, at(&s), f64::from(s.y), f64::from(s.px_size));
-                }
-                continue;
-            }
-            let x = (run_x0, run_x1);
-            let px = run.attrs.px_size as f64;
-            if under {
-                let look = (underline, px, run_x0);
-                let from = match underlined {
-                    Some((before, from)) if before == look => from,
-                    _ => run_x0,
-                };
-                underlined = Some(((underline, px, run_x1), from));
-                lines.under(cmds, underline, x, from, px * UNDER_EM, px);
-            }
-            if run.attrs.strike {
-                own.through(cmds, x, px * -THROUGH_EM, px);
-            }
+        /* Issue #910 — hidden text that this screen shows. */
+        if run.attrs.fx.hidden_shown && run_x1 > run_x0 {
+            let from = match hidden {
+                Some((end, from)) if end == run_x0 => from,
+                _ => run_x0,
+            };
+            hidden = Some((run_x1, from));
+            let under = run.attrs.underline.is_visible();
+            let px = f64::from(run.attrs.px_size);
+            lines.under_hidden(cmds, (run_x0, run_x1), from, under, px);
         }
     }
+    letter_paint::at_letters(line, (f64::from(line_x), baseline), units, &mut |drawn| {
+        push_letter_ink(drawn, ink, cmds);
+    });
+}
+
+/// Issues #1342 / #1208 / #912 — what is drawn at the letters of a line
+/// (`layout::letter_paint`, shared with the PDF exporter), in what shows of its
+/// colours.
+fn push_letter_ink(drawn: LetterInk, ink: Ink, cmds: &mut Vec<DisplayCmd>) {
+    match drawn {
+        LetterInk::Rect([x0, y0, x1, y1], color) => {
+            let [r, g, b, a] = ink(color);
+            cmds.push(DisplayCmd::FillRect {
+                rect: Rect::new(x0, y0, x1, y1),
+                paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
+            });
+        }
+        LetterInk::Border(mut piece) => {
+            piece.color = ink(piece.color);
+            push_border_piece(piece, cmds);
+        }
+        LetterInk::Path(mut item) => {
+            let line = item.stroke.iter_mut().map(|s| &mut s.paint);
+            for paint in item.fill.iter_mut().chain(line) {
+                if let VectorPaint::Solid(color) = paint {
+                    *color = ink(*color);
+                }
+            }
+            cmds.push(DisplayCmd::DrawPath {
+                item: Arc::new(item),
+                at: Point::ORIGIN,
+            });
+        }
+    }
+}
+
+/// What shows of a letter's colour.
+type Ink = fn([u8; 4]) -> [u8; 4];
+
+fn as_it_is(color: [u8; 4]) -> [u8; 4] {
+    color
+}
+
+/// Issue #1226 — the text of a ticked item, at seven tenths of its strength as
+/// in Word for the web: on the way to white, and pale letters, which stand on
+/// a dark ground, to black.
+fn paler([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    let light = [(r, 0.30), (g, 0.59), (b, 0.11)];
+    let light: f32 = light.iter().map(|(c, share)| f32::from(*c) * share).sum();
+    let ground = if light > 160.0 { 0.0 } else { 255.0 };
+    let mix = |c: u8| (f32::from(c) * 0.7 + ground * 0.3).round() as u8;
+    [mix(r), mix(g), mix(b), a]
 }
 
 /// One paragraph's number, lines and review mark (its shading and borders are
@@ -1099,8 +1146,9 @@ fn paint_paragraph(
 ) {
     let para_x = base_x + para.origin.x;
     let para_y = base_y + para.origin.y;
+    let ink = if para.flow.ticked { paler } else { as_it_is };
     for (line, from) in para.painted_lines() {
-        paint_line(line, (para_x + from.x, para_y + from.y), units, cmds);
+        paint_line(line, (para_x + from.x, para_y + from.y), ink, units, cmds);
     }
     /* Issue #262 — a tracked change on the paragraph mark. */
     if let Some((bars, [r, g, b, a])) =
@@ -1119,7 +1167,7 @@ fn paint_paragraph(
                 item: Arc::new(item),
                 at: Point::ORIGIN,
             }),
-            Mark::Name(line, at) => paint_line(&line, at, units, cmds),
+            Mark::Name(line, at) => paint_line(&line, at, as_it_is, units, cmds),
         });
     }
 }
@@ -1152,6 +1200,7 @@ fn push_formula(
             faux_italic: run.faux_italic,
             x_scale: 1.0,
             overlaps: true,
+            contour: None,
         }));
     }
     for rule in &math.rules {

@@ -245,7 +245,13 @@ fn copy_and_paste_keep_it() {
         ideal_x: None,
         kind: SelectionKind::Linear,
     });
-    let evt = apply(&mut e, Command::PasteHtml { html });
+    let evt = apply(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     let doc = e.undo.current();
     let of = |i: usize| {

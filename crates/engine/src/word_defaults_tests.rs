@@ -59,7 +59,8 @@ fn what_a_styles_part_leaves_open_is_words_own() {
 }
 
 /// A new document says the look of Word's: 12 pt, 278/240 lines, 8 pt after,
-/// in a font Word has and we draw at its widths; its one paragraph has it.
+/// in a font Word has and we draw at its widths, its Arabic in Cairo; its one
+/// paragraph has it.
 #[test]
 fn a_new_document_says_words_new_look() {
     let d = DocumentTree::new_document();
@@ -69,11 +70,11 @@ fn a_new_document_says_words_new_look() {
     assert_eq!(p.props.line_height, Some(LineHeight::Auto { twips: 278 }));
     assert_eq!(p.props.spacing.after_twips, 160);
     let run = d.resolve_text_style(p.style_id.as_deref(), None);
-    let arial = FontFamily::from_display_name(NEW_DOCUMENT_FONT);
+    let family = FontFamily::from_display_name;
     assert_eq!((run.font_size, run.font_size_cs), (Some(12.0), Some(12.0)));
     assert_eq!(
         (run.font_family, run.font_family_cs),
-        (arial.clone(), arial)
+        (family("Arial"), family("Cairo"))
     );
     let lang = run.lang.expect("a language");
     assert_eq!(lang.val.as_deref(), Some("en-US"));

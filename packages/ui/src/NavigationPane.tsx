@@ -27,6 +27,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    historyShortcut,
     methodRefusal,
     useEngine,
     type OutlineHeading,
@@ -64,7 +65,7 @@ const TABS: readonly (readonly [NavigationTab, string])[] = [
 
 export interface NavigationPaneProps {
     /** Scroll the selection into view (the host owns the scroller): asked
-     *  for when going to a match or heading moves no caret. */
+     *  for when going to a match moves no caret. */
     onReveal?: () => void;
 }
 
@@ -188,10 +189,13 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
     };
 
     const onPaneKey = (e: KeyboardEvent): void => {
-        if (e.key !== 'Escape' || e.isComposing) return;
+        if (e.isComposing) return;
+        const history = historyShortcut(e);
+        const ours = history !== undefined && find.history(history);
+        if (!ours && e.key !== 'Escape') return;
         e.preventDefault();
         e.stopPropagation();
-        close();
+        if (!ours) close();
     };
 
     /* ---- the keyboard, from anywhere ---- */
@@ -260,8 +264,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
     );
     const goToHeading = async (h: OutlineHeading): Promise<void> => {
         try {
-            const evt = await cmd.goToPlace({ type: 'HEADING', path: h.path });
-            if (evt.type === 'SELECTION_CHANGED') props.onReveal?.();
+            await cmd.goToPlace({ type: 'HEADING', path: h.path });
         } catch {
             /* The engine stopped; the crash overlay says so. */
         }
@@ -517,7 +520,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                     <>
                                         <strong>{outcomeLines(done()).title}</strong>
                                         <For each={outcomeLines(done()).lines}>
-                                            {(line) => <p dir="auto">{line}</p>}
+                                            {(line) => <p>{line}</p>}
                                         </For>
                                     </>
                                 )}

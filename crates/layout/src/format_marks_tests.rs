@@ -260,6 +260,10 @@ fn letters_get_nothing() {
         let para = lay(text, dir, Alignment::Justify);
         assert_eq!(parts(&paint(&para)).len(), PILCROW, "{text}");
     }
+    let drawn = lay(&"مستشفى ".repeat(9), RTL, Alignment::LowKashida);
+    let mut glyphs = drawn.lines[0].runs.iter().flat_map(|r| &r.glyphs);
+    assert!(glyphs.any(|g| g.synthetic), "drawn out");
+    assert_eq!(parts(&paint(&drawn)).len(), 9 + PILCROW, "a dot a space");
 }
 
 #[test]

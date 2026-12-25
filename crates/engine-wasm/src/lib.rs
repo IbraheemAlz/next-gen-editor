@@ -105,6 +105,8 @@ mod comment_marks;
 mod content_controls;
 mod control_gate;
 mod control_text;
+/// Issue #1040 — which match of a search is the current one.
+mod current_match;
 /// Issue #255 — text a table cell has no room for.
 mod cut_lines;
 mod document_fonts;
@@ -193,6 +195,8 @@ mod picture_insert;
 /// Issue #853 — where the pictures of tables and notes stand.
 mod picture_rects;
 mod plain_paste;
+/// Issue #1046 — what is put in takes the place of what is selected.
+mod put_in_place;
 #[cfg(test)]
 mod stand_in_tests;
 #[cfg(test)]
@@ -211,6 +215,7 @@ mod replay_journal;
 mod review_nav;
 mod review_view;
 mod review_wire;
+mod rtf_reader;
 mod run_marks;
 mod save_report;
 mod section_start;
@@ -369,12 +374,7 @@ impl RenderConfig {
             },
             px_size,
             line_height,
-            alignment: match align.to_ascii_uppercase().as_str() {
-                "JUSTIFY" => Alignment::Justify,
-                "END" => Alignment::End,
-                "CENTER" => Alignment::Center,
-                _ => Alignment::Start,
-            },
+            alignment: align_named(&align.to_ascii_uppercase()),
             scale: base_scale,
             base_scale,
             zoom: 1.0,
@@ -493,13 +493,7 @@ impl LayoutCfgSnapshot {
             rtl: matches!(cfg.base_direction, ShapingDirection::Rtl),
             px_size: cfg.px_size,
             line_height: cfg.line_height,
-            align: match cfg.alignment {
-                Alignment::Start => "START",
-                Alignment::End => "END",
-                Alignment::Center => "CENTER",
-                Alignment::Justify => "JUSTIFY",
-            }
-            .to_string(),
+            align: align_name(cfg.alignment).to_string(),
             base_scale: cfg.base_scale,
             zoom: cfg.zoom,
         }
@@ -527,12 +521,7 @@ impl LayoutCfgSnapshot {
             },
             px_size: self.px_size,
             line_height: self.line_height,
-            alignment: match self.align.as_str() {
-                "JUSTIFY" => Alignment::Justify,
-                "END" => Alignment::End,
-                "CENTER" => Alignment::Center,
-                _ => Alignment::Start,
-            },
+            alignment: align_named(&self.align),
             scale: compose_paint_scale(base_scale, zoom),
             base_scale,
             zoom,
@@ -640,6 +629,9 @@ struct EngineSnapshotV1 {
     /// Issue #1195 — [`MarkSelection::by_paragraphs`] of it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     marked_paragraphs: bool,
+    /// [`Engine::word_selection`]; absent when there was none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    word_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     /// Issue #774 — the selection around each `doc_history` entry's undo
     /// step (`Engine::undo_carets`, index-aligned; `None` where none was
     /// recorded), with the typing burst the CURRENT step still collects:
@@ -655,6 +647,10 @@ struct EngineSnapshotV1 {
     /// takes the character the user saw. Absent while all are shown.
     #[serde(skip_serializing_if = "bridge::MarkupView::is_default")]
     markup_view: bridge::MarkupView,
+    /// Issue #910 — and whether it shows hidden text: a caret in the middle of
+    /// it stays there, and what is typed there is hidden with it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    shows_hidden_text: bool,
     /// Issue #445 — the document's file has a password. Which one is never
     /// written down ([`file_password`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -663,6 +659,10 @@ struct EngineSnapshotV1 {
     /// where the live one did. Absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     caret_in_result: Option<caret_in_result::CaretInResult>,
+    /// Issue #1040 — [`Engine::match_gone_to`]: a replayed `ReplaceMatch`
+    /// changes the match the live one did. Absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_gone_to: Option<current_match::MatchGoneTo>,
     /// Issue #127 — what the file says of itself ([`file_says`]). Absent while
     /// an opened file and the history say it all.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -771,21 +771,6 @@ struct UndoCarets {
     /// amends this step instead of pushing one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     burst: Option<OpenBurst>,
-    /// Issue #1259 — where the user was when undoing began with this step,
-    /// the newest one, if that was not the story it ends in (a note is
-    /// written and left again): where the Redo of it ends, for nothing is
-    /// undone any more then.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    left_at: Option<Box<UndoPlace>>,
-}
-
-/// See [`UndoCarets::left_at`]: a selection, the story it is in, and the body
-/// selection waiting behind that.
-#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
-struct UndoPlace {
-    story: StoryTarget,
-    selection: SelectionState,
-    stash: Option<SelectionState>,
 }
 
 /// See [`UndoCarets::stash`].
@@ -811,6 +796,20 @@ struct BeforeStep {
     mark: Option<bool>,
     story: StoryTarget,
     stash: Option<SelectionState>,
+}
+
+/// Issue #1230 — what the undo step around a composition is told by its commit,
+/// where the command's own beginning and end say something else.
+#[derive(Default)]
+struct CommitCarets {
+    /// The end of the composed text, for the caret is where a click put it.
+    after: Option<SelectionState>,
+    /// The session behind a composition that was committed on the way into
+    /// another story: what the command that goes there found.
+    before: Option<BeforeStep>,
+    /// An Undo or a Redo ended a composition and took no step: what the log says
+    /// of it ([`Engine::journal_entry_for`]).
+    given_up: bool,
 }
 
 /// An in-progress IME composition (PHASE_4_HEADLESS_UI.md §6). Tracked
@@ -847,6 +846,15 @@ struct CompositionOrigin {
     story: StoryTarget,
     /// The sticky formatting armed at the caret (moving away drops it).
     pending: Option<TypingFormat>,
+    /// Issue #1230 — the typing burst it was begun in, whose undo step takes
+    /// the composed text.
+    run: Option<undo_burst::TypingRun>,
+    /// Issue #1230 — a command that ends a burst (a click) came since: what is
+    /// typed behind the commit is another one.
+    left: bool,
+    /// Issue #1230 — it was begun on a selected shape, which got its text for
+    /// it: the session before that.
+    shape: Option<Box<shape_insert::ShapeWithoutText>>,
 }
 
 impl CompositionState {
@@ -901,6 +909,12 @@ struct LazyLayoutState {
     min_target_y: f32,
     /// Issue #1032 — the run of `PageDown` / `PageUp` presses under way.
     page_run: Option<lazy_nav::PageRun>,
+    /// Issue #1451 — the command at hand goes to the end of the selection it
+    /// leaves ([`lazy_nav::goes_to_end`]).
+    goes_to_end: bool,
+    /// The end of the selection was behind the pages laid out so far when the
+    /// last answer was made.
+    ends_off_pages: bool,
 }
 
 impl Default for LazyLayoutState {
@@ -910,6 +924,8 @@ impl Default for LazyLayoutState {
             viewport_h: INITIAL_COLD_OPEN_BUDGET_PT,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
             page_run: None,
+            goes_to_end: false,
+            ends_off_pages: false,
         }
     }
 }
@@ -1358,13 +1374,47 @@ struct LayoutSnapshot {
     info: LazyLayoutInfo,
 }
 
+/// Issue #1475 — how many pages the last layout that reached the end has, with
+/// what it was made from. Not the scale: a zoom lays out anew what is in view,
+/// and moves no line to another page.
+#[derive(Clone, PartialEq)]
+struct PageTotal {
+    pages: u32,
+    doc_revision: u64,
+    composition_active: bool,
+    code_view: bool,
+    active_empty_part: Option<(String, bool)>,
+}
+
+impl PageTotal {
+    fn of(snap: &LayoutSnapshot) -> Self {
+        Self {
+            pages: snap.pages.len() as u32,
+            doc_revision: snap.doc_revision,
+            composition_active: snap.composition_active,
+            code_view: snap.code_view,
+            active_empty_part: snap.active_empty_part.clone(),
+        }
+    }
+
+    /// The pages of the document `snap` shows the first of, if they are known.
+    fn known(&self, snap: &LayoutSnapshot) -> Option<u32> {
+        let same = Self {
+            pages: self.pages,
+            ..Self::of(snap)
+        };
+        (*self == same).then_some(self.pages)
+    }
+}
+
 /// Issue #505 — which header / footer parts [`Engine::build_pages_of`]
 /// lays out as bands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BandScope {
     /// The document as saved: a part with nothing to paint (no table,
     /// no text) gets no band and reserves no space (PDF export, the
-    /// field restamp) — whatever the screen is editing.
+    /// field restamp) — whatever the screen is editing. Nor does hidden
+    /// text take any, though the screen may show it (issue #910).
     Saved,
     /// The screen: as `Saved`, plus the active header / footer story's
     /// part even when it is empty — one empty line per paragraph at the
@@ -1399,6 +1449,8 @@ enum FieldMode {
 struct LastPaintDims {
     document_height: f32,
     page_count: u32,
+    /// Issue #1475 — mirrors `Event::Painted.total_pages`.
+    total_pages: Option<u32>,
     estimated_document_height: f32,
     is_full_layout: bool,
     /// Issue #26 — per-page absolute tops + heights (device px),
@@ -1626,6 +1678,28 @@ impl StoryTarget {
                     .map_or_else(engine::StoryRef::body, band_boxes::BandPart::story_ref)
             },
         })
+    }
+
+    /// Whether the story stands on `page`, whose blocks are at `paths`. The
+    /// body stands on all of them.
+    fn is_on(&self, page: &PageBox, paths: &[EngineBlockPath]) -> bool {
+        match self {
+            StoryTarget::Body => true,
+            StoryTarget::Header { rid, .. } => band_boxes::shows_part(page, true, rid),
+            StoryTarget::Footer { rid, .. } => band_boxes::shows_part(page, false, rid),
+            StoryTarget::Note { kind, id, .. } => {
+                let mut entries = page.footnotes.entries.iter().chain(&page.endnotes.entries);
+                entries.any(|e| e.kind == *kind && i32::try_from(e.id) == Ok(*id))
+            }
+            StoryTarget::TextBox {
+                band: Some(part), ..
+            } => part.is_on(page),
+            StoryTarget::TextBox { host, at, .. } => page.floats.iter().any(|f| {
+                f.text_box.is_some()
+                    && f.at == *at
+                    && float_host_path(paths, f).as_ref() == Some(host)
+            }),
+        }
     }
 }
 
@@ -1883,6 +1957,9 @@ pub struct Engine {
     /// [`LayoutSnapshot`]). `RefCell` because `document_geometry` and
     /// friends populate it behind `&self`.
     layout_snapshot: RefCell<Option<LayoutSnapshot>>,
+    /// Issue #1475 — see [`PageTotal`]; dropped with the snapshot
+    /// (`invalidate_layout_snapshot`).
+    page_total: RefCell<Option<PageTotal>>,
     /// Issue #922 — what the next layout is made from (the pages of the last
     /// one are in the snapshot while that is valid).
     layout_memory: RefCell<Option<incremental_layout::LayoutMemory>>,
@@ -1909,8 +1986,8 @@ pub struct Engine {
     /// Phase 3 (#39) — the body selection captured on
     /// `EnterHeaderFooter`, restored (clamped) on `ExitHeaderFooter`.
     stashed_body_selection: Option<SelectionState>,
-    /// Issue #845 — the last search ([`find_replace`]).
-    find_memo: RefCell<Option<find_replace::FindMemo>>,
+    /// Issues #845 / #1040 — the last search, and the match it went to.
+    find: find_replace::FindState,
     /// Issue #43 — the shell-injected `(year, month, day)` DATE fields
     /// resolve against (`Command::SetRenderDate`, dispatched by the
     /// worker right after INIT). `None` keeps cached field text — the
@@ -2106,6 +2183,12 @@ pub struct Engine {
     /// `caret_affinity`, so the many `SelectionState` literals stay
     /// untouched.
     mark_selection: Option<MarkSelection>,
+    /// The range a double click, or a drag by words, selected last. It takes
+    /// the space behind a word along, and what is typed over it leaves that
+    /// space ([`Engine::typing_replace_end`]); whoever selected the space with
+    /// the keys types over it too. Compared with a range, never cleared by a
+    /// move; persisted like [`Self::mark_selection`].
+    word_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     /// Issue #708 — counts the layout requests that could not be served
     /// (no layout config / font: a crash-recovery replay), split into a
     /// command's EFFECT and its display (paint, reply geometry), so
@@ -2131,6 +2214,8 @@ pub struct Engine {
     /// structure there ([`formula_edit`]), and how many characters of it are in
     /// the formula: built up in the next step.
     equation_builds: Option<(String, usize)>,
+    /// Issue #1230 — see [`CommitCarets`].
+    commit_carets: CommitCarets,
     /// Issue #445 — what a save protects the file with ([`file_password`]).
     file_password: file_password::FilePassword,
     /// Issue #447 — a recovery replays the journal ([`Self::do_recover`]):
@@ -2184,6 +2269,7 @@ fn assemble_engine(
         copied_format: None,
         layout_cache: new_layout_cache(),
         layout_snapshot: RefCell::new(None),
+        page_total: RefCell::new(None),
         layout_memory: RefCell::new(None),
         live_fields: RefCell::default(),
         comment_marks: comment_marks::CommentMarks::default(),
@@ -2191,7 +2277,7 @@ fn assemble_engine(
         detached_package: RefCell::new(None),
         active_story: StoryTarget::Body,
         stashed_body_selection: None,
-        find_memo: RefCell::new(None),
+        find: Default::default(),
         render_date: None,
         file_says: Default::default(),
         render_clock: None,
@@ -2223,11 +2309,13 @@ fn assemble_engine(
         paint_geometry_seq: 0,
         style_tables: Default::default(),
         mark_selection: None,
+        word_selection: None,
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
         in_result: Default::default(),
         review: Default::default(),
         equation_builds: None,
+        commit_carets: Default::default(),
         file_password: Default::default(),
         replaying: false,
         caret_reading: None,
@@ -2396,6 +2484,7 @@ impl Engine {
         serde_wasm_bindgen::to_value(&PaintDimsOut {
             document_height: dims.document_height,
             page_count: dims.page_count,
+            total_pages: dims.total_pages,
             estimated_document_height: dims.estimated_document_height,
             is_full_layout: dims.is_full_layout,
             page_tops: dims.page_tops,
@@ -2505,6 +2594,13 @@ impl Engine {
     pub fn selection_event(&mut self) -> Result<JsValue, JsValue> {
         serde_wasm_bindgen::to_value(&self.selection_changed())
             .map_err(|e| JsValue::from_str(&format!("encode selection: {e}")))
+    }
+
+    /// Issue #1451 — whether the selection went on behind the pages laid out so
+    /// far when it was last told (Ctrl+A in a long document): the worker tells it
+    /// again once there are more pages to show it on.
+    pub fn selection_goes_on(&self) -> bool {
+        self.lazy_layout.ends_off_pages
     }
 
     /// Issue #445 — whether the open document's file has a password, as the
@@ -2625,7 +2721,7 @@ fn comment_rows(doc: &engine::DocumentTree) -> Vec<CommentOut> {
     let mut rows: Vec<CommentOut> = of_body.map(|r| row(r.id, &r.start, &r.end, None)).collect();
     let elsewhere = doc.story_comments();
     if !elsewhere.is_empty() {
-        let markers = doc.note_markers();
+        let markers = doc.note_markers_under(doc.hidden_on_screen());
         rows.extend(elsewhere.iter().map(|c| {
             let story = review_story::revision_story(&c.story, &markers);
             row(c.id, &c.start, &c.end, story)
@@ -2638,6 +2734,9 @@ fn comment_rows(doc: &engine::DocumentTree) -> Vec<CommentOut> {
 struct PaintDimsOut {
     document_height: f32,
     page_count: u32,
+    /// Issue #1475 — mirrors `Event::Painted.total_pages`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_pages: Option<u32>,
     /// Audit gap C.H1 — virtual scrollbar height the TS shell should
     /// size its backing CSS to. Equal to `document_height` once
     /// `is_full_layout` is `true`.
@@ -3227,7 +3326,7 @@ fn cell_tab_step(
             .is_some_and(|cell| matches!(cell.props.v_merge, engine::VMergeRole::Continue))
     };
     /* Issue #915 — nor into a row that takes no room. */
-    let gone = doc.hidden_text().collapsed_rows(table);
+    let gone = doc.hidden_on_screen().collapsed_rows(table);
     /* A destination cell's own path. */
     let cell_path = |row: u32, col: u32| {
         let mut steps = table_path.steps.clone();
@@ -3554,26 +3653,25 @@ fn vert_align_of(script: bridge::VerticalScript) -> engine::VertAlign {
     }
 }
 
-fn bridge_to_engine_underline(b: UnderlineStyle) -> engine::UnderlineStyle {
-    match b {
-        UnderlineStyle::None => engine::UnderlineStyle::None,
-        UnderlineStyle::Single => engine::UnderlineStyle::Single,
-        UnderlineStyle::Double => engine::UnderlineStyle::Double,
-        UnderlineStyle::Dotted => engine::UnderlineStyle::Dotted,
-        UnderlineStyle::Dashed => engine::UnderlineStyle::Dashed,
-        UnderlineStyle::Wavy => engine::UnderlineStyle::Wavy,
-    }
-}
+/// The kinds of underline have one name on both sides of the wire.
+macro_rules! underline_maps {
+    ($($kind:ident)*) => {
+        fn bridge_to_engine_underline(b: UnderlineStyle) -> engine::UnderlineStyle {
+            match b {
+                $(UnderlineStyle::$kind => engine::UnderlineStyle::$kind,)*
+            }
+        }
 
-fn engine_to_bridge_underline(e: engine::UnderlineStyle) -> UnderlineStyle {
-    match e {
-        engine::UnderlineStyle::None => UnderlineStyle::None,
-        engine::UnderlineStyle::Single => UnderlineStyle::Single,
-        engine::UnderlineStyle::Double => UnderlineStyle::Double,
-        engine::UnderlineStyle::Dotted => UnderlineStyle::Dotted,
-        engine::UnderlineStyle::Dashed => UnderlineStyle::Dashed,
-        engine::UnderlineStyle::Wavy => UnderlineStyle::Wavy,
-    }
+        fn engine_to_bridge_underline(e: engine::UnderlineStyle) -> UnderlineStyle {
+            match e {
+                $(engine::UnderlineStyle::$kind => UnderlineStyle::$kind,)*
+            }
+        }
+    };
+}
+underline_maps! {
+    None Single Double Dotted Dashed Wavy Words Thick DottedHeavy DashedHeavy DashLong
+    DashLongHeavy DotDash DotDashHeavy DotDotDash DotDotDashHeavy WavyHeavy WavyDouble
 }
 
 /// Build a fully-resolved `TextAttrs` for the `FormattingChanged` reply,
@@ -3598,10 +3696,10 @@ fn resolved_attrs(patch: &TextAttrsPatch, default_size: f32) -> TextAttrs {
         language: patch.language.clone().unwrap_or_default(),
         caps: patch.caps.unwrap_or(false),
         small_caps: patch.small_caps.unwrap_or(false),
-        effects: text_effects::of(&text_effects::with_patch(
-            SpanStyle::default(),
-            patch.effects,
-        )),
+        effects: text_effects::of(
+            &text_effects::with_patch(SpanStyle::default(), patch.effects),
+            None,
+        ),
     }
 }
 
@@ -3616,6 +3714,38 @@ fn layout_align(a: EngineAlignment) -> Alignment {
         EngineAlignment::End => Alignment::End,
         EngineAlignment::Center => Alignment::Center,
         EngineAlignment::Justify => Alignment::Justify,
+        EngineAlignment::Distribute => Alignment::Distribute,
+        EngineAlignment::LowKashida => Alignment::LowKashida,
+        EngineAlignment::MediumKashida => Alignment::MediumKashida,
+        EngineAlignment::HighKashida => Alignment::HighKashida,
+    }
+}
+
+/// What a snapshot calls the alignment of a document that says none.
+fn align_name(a: Alignment) -> &'static str {
+    match a {
+        Alignment::Start => "START",
+        Alignment::End => "END",
+        Alignment::Center => "CENTER",
+        Alignment::Justify => "JUSTIFY",
+        Alignment::Distribute => "DISTRIBUTE",
+        Alignment::LowKashida => "LOW_KASHIDA",
+        Alignment::MediumKashida => "MEDIUM_KASHIDA",
+        Alignment::HighKashida => "HIGH_KASHIDA",
+    }
+}
+
+/// The alignment of that name ([`align_name`]), `Start` for any other word.
+fn align_named(name: &str) -> Alignment {
+    match name {
+        "END" => Alignment::End,
+        "CENTER" => Alignment::Center,
+        "JUSTIFY" => Alignment::Justify,
+        "DISTRIBUTE" => Alignment::Distribute,
+        "LOW_KASHIDA" => Alignment::LowKashida,
+        "MEDIUM_KASHIDA" => Alignment::MediumKashida,
+        "HIGH_KASHIDA" => Alignment::HighKashida,
+        _ => Alignment::Start,
     }
 }
 
@@ -3626,6 +3756,10 @@ fn bridge_align(a: Alignment) -> BridgeAlignment {
         Alignment::End => BridgeAlignment::End,
         Alignment::Center => BridgeAlignment::Center,
         Alignment::Justify => BridgeAlignment::Justify,
+        Alignment::Distribute => BridgeAlignment::Distribute,
+        Alignment::LowKashida => BridgeAlignment::LowKashida,
+        Alignment::MediumKashida => BridgeAlignment::MediumKashida,
+        Alignment::HighKashida => BridgeAlignment::HighKashida,
     }
 }
 
@@ -3643,6 +3777,10 @@ fn engine_side(a: BridgeAlignment) -> engine::AlignTo {
         BridgeAlignment::Justify => engine::AlignTo::Justify,
         BridgeAlignment::Left => engine::AlignTo::Left,
         BridgeAlignment::Right => engine::AlignTo::Right,
+        BridgeAlignment::Distribute => engine::AlignTo::Distribute,
+        BridgeAlignment::LowKashida => engine::AlignTo::LowKashida,
+        BridgeAlignment::MediumKashida => engine::AlignTo::MediumKashida,
+        BridgeAlignment::HighKashida => engine::AlignTo::HighKashida,
     }
 }
 
@@ -3763,6 +3901,7 @@ fn apply_revision_overlay(spans: Vec<StyleSpan>, revisions: &[engine::Revision])
                 match r.kind {
                     engine::RevisionKind::Insert => {
                         sub.underline = engine::UnderlineStyle::Single;
+                        sub.fx.letters.line_color = None;
                         tint(&mut sub, REVISION_INSERT_COLOR);
                     }
                     engine::RevisionKind::Delete => {
@@ -3779,6 +3918,7 @@ fn apply_revision_overlay(spans: Vec<StyleSpan>, revisions: &[engine::Revision])
                     }
                     engine::RevisionKind::MoveTo => {
                         sub.underline = engine::UnderlineStyle::Double;
+                        sub.fx.letters.line_color = None;
                         tint(&mut sub, REVISION_MOVE_COLOR);
                     }
                     /* Sprint 14 (#14) — FormatChange has no text-wrap
@@ -3837,7 +3977,10 @@ fn apply_hyperlink_overlay(
             };
             let linked = hyperlinks.iter().any(|h| h.start <= s && h.end >= e);
             if linked {
-                sub.underline = engine::UnderlineStyle::Single;
+                /* Issue #1208 — a line of its own stays. */
+                if !sub.underline.is_visible() {
+                    sub.underline = engine::UnderlineStyle::Single;
+                }
                 /* Only overlay the hyperlink blue when the underlying run
                 carries the plain default colour — explicit `<w:rPr>`
                 colour wins (matches Word's behaviour where a hand-tinted
@@ -4185,6 +4328,7 @@ fn build_inline_object_infos(
                 height_px: 0.0,
                 kind: layout::paragraph::InlineObjectInfoKind::Symbol {
                     text: engine::run_content::symbol_char(font, char).to_string(),
+                    font: font.clone(),
                 },
             },
             /* Issue #275 — a legacy form field: a drawn box, or the text of
@@ -4639,7 +4783,7 @@ impl<'a> StyleContext<'a> {
             table_cell: false,
             ground: page_ground(doc),
             cascade: doc.style_cascade(),
-            hidden: doc.hidden_text(),
+            hidden: doc.hidden_on_screen(),
             lists: Some(&doc.numbering),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
@@ -4824,10 +4968,19 @@ impl<'a> StyleContext<'a> {
 
     /// This context for a layout that only asks how wide its text is (a
     /// table column): a soft break stretches a justified line to whatever
-    /// width it is offered (issue #603), which says nothing about the text.
+    /// width it is offered (issue #603), and `distribute` the last one
+    /// ([`Self::alignment`]), which says nothing about the text.
     fn measuring(mut self) -> Self {
         self.measuring = true;
         self
+    }
+
+    /// How the lines of `para` stand: as it says, else as the document does.
+    fn alignment(&self, para: &engine::Paragraph, cfg: &RenderConfig) -> Alignment {
+        match para.props.alignment.map_or(cfg.alignment, layout_align) {
+            Alignment::Distribute if self.measuring => Alignment::Justify,
+            align => align,
+        }
     }
 
     /// The run baseline of a `style_id` paragraph (`docDefaults → pStyle
@@ -4946,14 +5099,16 @@ fn materialize_span(
     let std::ops::Range { start, end } = range;
     let face = sctx.run_face(style, font);
     let size = face.size.unwrap_or(default_size);
-    let raw_base_px = size * scale;
-    let vert = style.vert_align.unwrap_or(engine::VertAlign::Baseline);
-    let (px_factor, shift_factor) = match vert {
-        engine::VertAlign::Baseline => (1.0_f32, 0.0_f32),
-        engine::VertAlign::Superscript => (layout::SUPERSCRIPT_SCALE, layout::SUPERSCRIPT_RAISE),
-        engine::VertAlign::Subscript => (layout::SUPERSCRIPT_SCALE, -0.15),
+    let script = || {
+        let scale = text_pipeline::script_scale(face.family.as_deref());
+        layout::script_size(size, scale)
     };
-    let base_px = (raw_base_px * px_factor).max(1.0);
+    let (base_pt, beside) = match style.vert_align.unwrap_or(engine::VertAlign::Baseline) {
+        engine::VertAlign::Baseline => (size, 0.0),
+        engine::VertAlign::Superscript => (script(), size),
+        engine::VertAlign::Subscript => (script(), -size),
+    };
+    let base_px = (base_pt * scale).max(1.0);
     /* Issue #355 — a theme colour supersedes the cached `w:val`. Issue #1019
     — text without a colour takes the one that shows on what it stands on. */
     let named = style.resolve_color(sctx.theme);
@@ -4975,17 +5130,21 @@ fn materialize_span(
         bg_color: style.shading(sctx.theme),
         font_family: face.family,
         caps_transform: false,
-        baseline_shift_px: raw_base_px * shift_factor,
+        baseline_shift_px: beside * scale,
         cs: None,
         fx: layout::SpanFx {
             hidden: sctx.hidden.hides(style),
+            hidden_shown: sctx.hidden.shows_hidden(style),
             spacing_px: style.advanced.spacing_pt() * scale,
             x_scale: style.advanced.scale(),
             raise_px: style.advanced.raise_pt() * scale,
+            line_px: beside.abs() * scale,
             order: Some(style.run_order()),
             automatic: named.is_none(),
             unkerned: !style.typography.kerns(size),
             unjoined: !style.typography.joins(),
+            typography: style.typography,
+            letters: text_effects::letters(style, sctx.theme, scale),
             language: forms(|lang| lang.val.as_deref()),
             language_cs: forms(|lang| lang.bidi.as_deref()),
             ..Default::default()
@@ -5072,7 +5231,7 @@ fn push_run_spans(
             None => run.clone(),
         };
         let (template, base_px) = materialize_span(style, font, part, sctx, default_size, scale);
-        push_caps_spans(text, style, &template, base_px, out);
+        push_caps_spans(text, style, &template, base_px, scale, out);
     });
 }
 
@@ -5084,8 +5243,8 @@ fn push_run_spans(
 /// * `<w:smallCaps>` → walk the **original** source bytes and split at
 ///   case boundaries:
 ///     * originally-lowercase ASCII / Unicode letters → sub-span shrunk to
-///       ~80 % of the run's nominal px_size, `caps_transform` on (they
-///       upper-case at shape time);
+///       [`layout::small_caps_size`] of the run's, `caps_transform` on (they
+///       upper-case at shape time), its line as high as the large ones';
 ///     * everything else (originally-uppercase letters, digits, punctuation,
 ///       whitespace) → sub-span at full px_size, `caps_transform` on (a
 ///       no-op for non-letters and already-upper letters).
@@ -5101,6 +5260,7 @@ fn push_caps_spans(
     rstyle: &engine::SpanStyle,
     template: &StyleSpan,
     base_px: f32,
+    scale: f32,
     out: &mut Vec<StyleSpan>,
 ) {
     let caps = rstyle.caps == Some(true);
@@ -5128,13 +5288,21 @@ fn push_caps_spans(
         return;
     }
     let slice = &para_text[lo..hi];
-    let small_px = (base_px * 0.8).max(1.0);
-    let piece = |start: u32, end: u32, lower: bool| StyleSpan {
-        start,
-        end,
-        px_size: if lower { small_px } else { base_px },
-        caps_transform: true,
-        ..template.clone()
+    let small_px = (layout::small_caps_size(base_px / scale) * scale).max(1.0);
+    let piece = |start: u32, end: u32, lower: bool| {
+        let capital_px = if lower { base_px } else { 0.0 };
+        StyleSpan {
+            start,
+            end,
+            px_size: if lower { small_px } else { base_px },
+            caps_transform: true,
+            fx: layout::SpanFx {
+                line_px: template.fx.line_px.max(capital_px),
+                capital_px,
+                ..template.fx
+            },
+            ..template.clone()
+        }
     };
     let mut sub_start = lo as u32;
     let mut sub_is_lower: Option<bool> = None;
@@ -7779,19 +7947,22 @@ fn cell_natural_width(
             engine::Block::Paragraph(p) => {
                 let sctx = tl.sctx.in_cell(layer).measuring();
                 let p = sctx.cell_paragraph(p);
-                layout_paragraph_cached(
+                let probe_width = probe_width.max(1.0);
+                let line = layout_paragraph_cached(
                     &p,
                     tl.fonts,
                     tl.cfg,
                     tl.scale,
-                    probe_width.max(1.0),
+                    probe_width,
                     sctx,
                     tl.cache,
                 )
                 .lines
                 .iter()
                 .map(|l| table_widths::asked_line_width(&p, l))
-                .fold(0.0_f32, f32::max)
+                .fold(0.0_f32, f32::max);
+                let fill = sctx.alignment(&p, tl.cfg).fill();
+                line.max(table_widths::unwrapped_room(&p, line, fill).min(probe_width))
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
@@ -8204,7 +8375,7 @@ fn with_paragraph_config<R>(
         max_width,
         line_height: lh_px,
         line_height_exact: lh_exact,
-        alignment: para.props.alignment.map_or(cfg.alignment, layout_align),
+        alignment: sctx.alignment(para, cfg),
         indent_start_px: ind_s,
         indent_end_px: ind_e,
         first_line_indent_px: ind_fl,
@@ -8524,17 +8695,6 @@ fn layout_cell_blocks(
     out
 }
 
-/// Discriminant for an optional paragraph alignment (the enum has no `Hash`).
-fn engine_align_disc(a: Option<EngineAlignment>) -> u8 {
-    match a {
-        None => 0,
-        Some(EngineAlignment::Start) => 1,
-        Some(EngineAlignment::End) => 2,
-        Some(EngineAlignment::Center) => 3,
-        Some(EngineAlignment::Justify) => 4,
-    }
-}
-
 /// Discriminant for a layout-crate alignment (the enum has no `Hash`).
 fn tp_align_disc(a: Alignment) -> u8 {
     match a {
@@ -8542,6 +8702,10 @@ fn tp_align_disc(a: Alignment) -> u8 {
         Alignment::End => 1,
         Alignment::Center => 2,
         Alignment::Justify => 3,
+        Alignment::Distribute => 4,
+        Alignment::LowKashida => 5,
+        Alignment::MediumKashida => 6,
+        Alignment::HighKashida => 7,
     }
 }
 
@@ -8553,6 +8717,7 @@ fn tp_align_disc(a: Alignment) -> u8 {
 fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<RunGeom> {
     let mut runs: Vec<RunGeom> = Vec::new();
     let mut pen = 0.0_f32;
+    let line_end = line.runs.iter().map(|r| r.source_range.end).max();
     for run in &line.runs {
         let run_start_x = line_abs_x + pen;
         let run_advance: f32 = run.glyphs.iter().map(|g| g.x_advance).sum();
@@ -8564,9 +8729,10 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
         logical end (the trailing glyph of an LTR run, the leading one of an
         RTL run): the end-of-run caret stops BEFORE it, at the last
         character, not past ink that is not text. The glyphs of a note's
-        number or a list's entry are synthetic too, and are no hyphen. */
+        number or a list's entry are synthetic too, and are no hyphen; nor is
+        the stroke a letter is drawn out with where another run begins. */
         let hyphen_adv = |glyphs: &mut dyn Iterator<Item = &layout::PositionedGlyph>| -> f32 {
-            if line.hyphen.is_none() || spells_object {
+            if line.hyphen.is_none() || spells_object || line_end != Some(run.source_range.end) {
                 return 0.0;
             }
             glyphs
@@ -9529,6 +9695,24 @@ enum LineEdge {
     End,
 }
 
+/// Where a press at a point puts the caret: [`hit_test_geom_hinted`], but
+/// beside a line that begins with a word read the other way, on that side, it
+/// is the edge of the word one pressed at (epic #555; Word for the web and
+/// Google Docs). The end of a drag there is the start of the line all the
+/// same: it goes over all of it.
+fn pressed_place(geom: &[LineGeom], x: f32, y: f32) -> PointedPlace {
+    let (mut pos, hint, side) = hit_test_geom_hinted(geom, x, y);
+    let line = nearest_line(geom, x, y).filter(|line| {
+        let (x, _) = line.local(x, y);
+        line_edge_at(line, x) == Some(LineEdge::Start)
+    });
+    let Some((line, (offset, at))) = line.and_then(|l| Some((l, visual_walk::opening(l)?))) else {
+        return (pos, hint, side);
+    };
+    pos.offset = offset;
+    (pos, LineHint::for_line(line, offset), at)
+}
+
 /// Issue #553 — which logical end of `line` a pointer at `x` is beyond, or
 /// `None` when it is over the line's ink (`x` strictly between the
 /// outermost caret stops).
@@ -9800,7 +9984,7 @@ fn empty_list_item(doc: &DocumentTree, at: &BridgeLogicalPos, struck_goes: bool)
     }
     let para = accepted.as_ref().or_else(|| doc.paragraph_at_path(&path))?;
     let level = para.list_item?.ilvl;
-    let seen = || doc.hidden_text().visible_at(doc, &path, para);
+    let seen = || doc.hidden_on_screen().visible_at(doc, &path, para);
     (para.text.is_empty() || seen().text.is_empty()).then_some(level)
 }
 
@@ -10141,67 +10325,6 @@ impl RangeFlags {
             small_caps: s.small_caps == Some(true),
         }
     }
-}
-
-/// Issue #507 — Left / Right at a line's visual edge inside a table cell.
-/// `stepped` is the logical step the caret paragraph's direction chose
-/// (`visual_step_arrow`). While it stays inside the caret's innermost cell
-/// it stands (a line / paragraph wrap within the cell). When it LEAVES the
-/// cell, the TABLE's direction decides, not the paragraph's: the key that
-/// points at the table's reading direction (Right in a left-to-right
-/// table, Left in a `<w:bidiVisual>` one, whose first cell is the
-/// rightmost) moves to the START of the next cell in reading order — same
-/// row, then the next row, then the paragraph after the table — and the
-/// other key to the END of the previous one. An empty cell's paragraph, or
-/// one whose direction differs from its table's, can therefore no longer
-/// send Right to the previous cell (the old `going_right ^ para_rtl` flip
-/// did, for every empty cell while they resolved RTL — #552). Up / Down
-/// stay spatial and never come here.
-fn cell_exit_step(
-    doc: &DocumentTree,
-    caret: &BridgeLogicalPos,
-    stepped: BridgeLogicalPos,
-    going_right: bool,
-) -> BridgeLogicalPos {
-    let here = bridge_to_engine_path(caret.path.clone());
-    let Some(k) = here
-        .steps
-        .iter()
-        .rposition(|s| matches!(s, EnginePathStep::Cell { .. }))
-    else {
-        return stepped;
-    };
-    let cell = &here.steps[..=k];
-    let inside = |p: &EngineBlockPath| p.steps.starts_with(cell);
-    if inside(&bridge_to_engine_path(stepped.path.clone())) {
-        return stepped;
-    }
-    let table = EngineBlockPath {
-        steps: here.steps[..k].to_vec(),
-    };
-    let rtl_table = doc
-        .table_at_path(&table)
-        .is_some_and(|t| doc.table_is_bidi_visual(t));
-    let paths = doc_paragraph_paths(doc);
-    let Some(at) = paths.iter().position(|p| *p == here) else {
-        return stepped;
-    };
-    let walk = CaretWalk::of(doc);
-    let stops = |p: &&EngineBlockPath| !inside(p) && walk.takes_a_line(p);
-    let target = if going_right ^ rtl_table {
-        paths[at + 1..]
-            .iter()
-            .find(stops)
-            .map(|p| walk.edge_of(p, false))
-    } else {
-        paths[..at]
-            .iter()
-            .rev()
-            .find(stops)
-            .map(|p| walk.edge_of(p, true))
-    };
-    /* The table is the first / last thing in the story: pin. */
-    target.unwrap_or_else(|| caret.clone())
 }
 
 /// Issues #423 / #420 — the formatting at a caret position before it is
@@ -10667,6 +10790,17 @@ fn selection_rects_geom(
     start: &BridgeLogicalPos,
     end: &BridgeLogicalPos,
 ) -> Vec<BridgeRect> {
+    covered_rects(geom, start, end, |_| false)
+}
+
+/// [`selection_rects_geom`]; `marked`: which of the lines that are covered whole
+/// show their mark too ([`LineGeom::add_mark`]).
+fn covered_rects(
+    geom: &[LineGeom],
+    start: &BridgeLogicalPos,
+    end: &BridgeLogicalPos,
+    marked: impl Fn(&LineGeom) -> bool,
+) -> Vec<BridgeRect> {
     use core::cmp::Ordering;
     /* Cross-container selection (Backlog table-trap bug; issue #615). A
     linear range that brackets a table (body text before it to body text
@@ -10693,6 +10827,7 @@ fn selection_rects_geom(
     };
     let mut cells = CellBoxes::default();
     let mut rects: Vec<BridgeRect> = Vec::new();
+    let mut spans: Vec<(f32, f32)> = Vec::new();
     /* Issue #255 — text that is cut away is not marked over what stands in
     its place. */
     for line in geom.iter().filter(|l| l.cut_by.is_none()) {
@@ -10719,9 +10854,6 @@ fn selection_rects_geom(
         } else {
             line.end_byte
         };
-        if lo >= hi {
-            continue;
-        }
         for run in &line.runs {
             /* Clip the selected byte range to this run's source span. Runs
             partition the line's bytes, so the clips are disjoint. */
@@ -10732,14 +10864,19 @@ fn selection_rects_geom(
             }
             let xa = nearest_slot_x(&run.slots, clip_lo, line.start_x);
             let xb = nearest_slot_x(&run.slots, clip_hi, line.start_x);
-            let (x0, x1) = if xa <= xb { (xa, xb) } else { (xb, xa) };
-            rects.push(line.on_page(BridgeRect {
+            spans.push((xa.min(xb), xa.max(xb)));
+        }
+        if whole_line && marked(line) {
+            line.add_mark(&mut spans);
+        }
+        rects.extend(spans.drain(..).map(|(x0, x1)| {
+            line.on_page(BridgeRect {
                 x: x0,
                 y: line.y_top,
                 w: x1 - x0,
                 h: line.height,
-            }));
-        }
+            })
+        }));
     }
     rects
 }
@@ -10788,14 +10925,15 @@ struct ReplacedStyle {
 
 impl Engine {
     /// Issues #598 / #605 — where text typed or pasted over the selection
-    /// `[start, end)` of `doc` stops replacing: a selection that ends in the
-    /// separators after a word, right before the next word (a double-clicked
-    /// word), keeps them, so the inserted text does not glue onto the next word
-    /// (`engine::words::typing_replace_end`). `typed` is the inserted text, or
-    /// the LAST paragraph of a multi-paragraph paste. Only inside one paragraph
-    /// of the page; any other range is replaced whole. Every replace of the
-    /// selection goes through it: typing, an IME commit, a single- or
-    /// multi-line plain paste and an HTML paste, body and stories.
+    /// `[start, end)` of `doc` stops replacing: one made by words with the
+    /// mouse ([`Self::word_selection`]) that ends in the separators after a
+    /// word, right before the next word, keeps them, so the inserted text does
+    /// not glue onto the next word (`engine::words::typing_replace_end`).
+    /// `typed` is the inserted text, or the LAST paragraph of a multi-paragraph
+    /// paste. Only inside one paragraph of the page; any other range is
+    /// replaced whole. Every replace of the selection goes through it: typing,
+    /// an IME commit, a single- or multi-line plain paste and an HTML paste,
+    /// body and stories.
     fn typing_replace_end(
         &self,
         doc: &DocumentTree,
@@ -10803,6 +10941,10 @@ impl Engine {
         end: BridgeLogicalPos,
         typed: &str,
     ) -> BridgeLogicalPos {
+        let by_words = self.word_selection.as_ref();
+        if by_words.is_none_or(|(first, last)| first != start || *last != end) {
+            return end;
+        }
         let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         if from == to || doc.placeholder_at(&from, &to).is_some() {
             return end;
@@ -11227,10 +11369,10 @@ fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     near.map_or_else(|| bpos_top(0, 0), to_bridge_pos)
 }
 
-/// Append a non-empty `[s, e)` slice of `text` as an accessibility run.
-/// `text_end` is where the last one ends: text that goes on there and reads
-/// the same joins it (issue #852 — a change of direction, or of colour, is
-/// nothing to read out).
+/// Append a non-empty `[s, e)` slice of `text`, of a document with `theme`, as
+/// an accessibility run. `text_end` is where the last one ends: text that goes
+/// on there and reads the same joins it (issue #852 — a change of direction, or
+/// of colour, is nothing to read out).
 fn push_run(
     runs: &mut Vec<A11yRun>,
     text_end: &mut u32,
@@ -11247,7 +11389,7 @@ fn push_run(
         /* Issue #730 — a run in a symbol font reads as the characters
         its codes stand for (U+F0B7 in Symbol: `•`); the stored text
         is untouched. */
-        text: engine::run_content::displayed_run_text(Some(style), piece).into_owned(),
+        text: engine::run_content::displayed_run_text(style, theme, piece).into_owned(),
         bold: style.bold.unwrap_or(false),
         italic: style.italic.unwrap_or(false),
         underline: style
@@ -11978,7 +12120,8 @@ fn patch_to_span_style(
 ) -> SpanStyle {
     let style = patch_to_latin_span_style(attrs, family);
     let style = text_effects::with_patch(style, attrs.effects)
-        .with_color_behind(attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
+        .with_color_behind(attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
+        .with_one_strike();
     picked_font::into_font_slot(style, slot)
 }
 
@@ -12008,6 +12151,7 @@ fn patch_to_latin_span_style(
         small_caps: attrs.small_caps,
         vanish: None,
         advanced: Default::default(),
+        letters: Default::default(),
         typography: Default::default(),
         /* Audit gap A.M1 — `<w:vertAlign>` toggles map from the
         existing `script: Option<VerticalScript>` patch field. The
@@ -12272,6 +12416,18 @@ impl Engine {
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
         self.review.clock.begin();
+        /* Issue #1230 — the browser goes on with a composition this engine has
+        not seen the start of, after a crash above all: it starts here. */
+        if matches!(&cmd, Command::UpdateComposition { text, .. } if !text.is_empty())
+            && self.composition.is_none()
+            && !self.composition_flushed
+        {
+            let begin = Command::BeginComposition { at: None };
+            let begun = self.apply_whole(begin).await;
+            if matches!(begun, Event::Error { .. }) {
+                return begun;
+            }
+        }
         /* Issue #1322 — what the command leaves the caret at is said. */
         let heard = self.listen(&cmd);
         let evt = self.apply_whole(cmd).await;
@@ -12297,8 +12453,11 @@ impl Engine {
         let address = self.address_ended_by(&cmd);
         /* Issue #1305 — what is typed on a selected shape is its text, as in
         Word: the shape gets one first, in a step of its own. */
+        let mut shape = None;
         if self.is_typed_on_shape(&cmd) {
             let before = self.undo.revision();
+            shape = matches!(cmd, Command::BeginComposition { .. })
+                .then(|| Box::new(self.shape_without_text()));
             let evt = self.apply_one(Command::SplitParagraph { at: None }).await;
             /* Refused when nothing changed: a replayed command commits its
             edit and answers `NotReady`. */
@@ -12308,6 +12467,10 @@ impl Engine {
         }
         let revision = self.undo.revision();
         let evt = self.apply_one(cmd).await;
+        if let (Some(c), Some(mut shape)) = (self.composition.as_mut(), shape) {
+            shape.revision = revision;
+            c.origin.shape = Some(shape);
+        }
         /* Issue #898 — so does the structure that typing in a formula
         completes. */
         if let Some(typed) = self.equation_builds.take() {
@@ -12329,6 +12492,8 @@ impl Engine {
         /* Issue #387 — classified once, in `bridge::meta`. */
         let reveals_caret = cmd.meta().reveals_caret && !table_commands::deletes_columns(&cmd);
         let cmd_kind = cmd.kind();
+        let was_off = self.lazy_layout.ends_off_pages;
+        self.lazy_layout.goes_to_end = lazy_nav::goes_to_end(cmd_kind, was_off);
         /* Epic #555 (memo §1) — a selection move drops the line hint;
         `MoveCaret` resolves the caret's line with it and then sets it
         itself, as do the pointer placements (from the line they hit). */
@@ -12350,8 +12515,9 @@ impl Engine {
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
         let meta = cmd.meta();
+        let composes = undo_burst::composes(&cmd);
         let burst = self.burst_for(&cmd);
-        let continued = burst.is_some_and(|k| self.burst_continues(k));
+        let continued = self.amends_step(&cmd, burst);
         if continued {
             self.undo.coalesce_next_push();
         }
@@ -12370,6 +12536,7 @@ impl Engine {
         }
         /* An unlogged command (`Recover`) installs a whole session — the
         carets and bursts its replay recorded stay as they are. */
+        let was = self.commit_carets.before.take().unwrap_or(was);
         if meta.logged
             && !matches!(
                 cmd_kind,
@@ -12382,7 +12549,7 @@ impl Engine {
             burst,
             continued,
             step_before,
-            meta.logged && (meta.mutates_doc || meta.moves_selection),
+            meta.logged && (meta.mutates_doc || meta.moves_selection) && !composes,
         );
         if self.mutation_seq == seq_before && self.undo.revision() != revision_before {
             self.mutation_seq += 1;
@@ -12398,13 +12565,19 @@ impl Engine {
         if self.placed_ends.is_some() && self.live_placed_ends().is_none() {
             self.placed_ends = None;
         }
+        /* Issue #1040 — and the match a search went to. */
+        if self.match_gone_to().is_none() {
+            self.find.gone_to = None;
+        }
         /* Issue #260 — a handler builds its `SelectionChanged` reply
         before the bump above lands, so stamp the revision the command
         actually left the document at. Issue #387 — and whether the
-        shell should scroll the caret it reports into view. */
+        shell should scroll the caret it reports into view: for a pointer
+        only when the handler said so (a mark that was followed, #133). */
         if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
-            *reveal_caret = reveals_caret;
+            *reveal_caret |= reveals_caret;
         }
+        self.lazy_layout.goes_to_end = false;
         self.stamp_revisions(&mut evt);
         evt
     }
@@ -12436,6 +12609,11 @@ impl Engine {
                 .or_else(|| self.selection.clone()),
             _ => self.selection.clone(),
         };
+        self.found(selection)
+    }
+
+    /// The session as it is, with `selection` for its own.
+    fn found(&self, selection: Option<SelectionState>) -> BeforeStep {
         BeforeStep {
             step: self.undo.current_step(),
             revision: self.undo.revision(),
@@ -12455,15 +12633,17 @@ impl Engine {
     /// it is in and the body selection behind that; when it amended the
     /// current step in place (`replace_current`), refresh the step's `after`.
     /// A command that had no selection records nothing (Undo then clamps the
-    /// live selection, the pre-#555 behaviour), and a step that has its entry
-    /// keeps it: a composition committed on the way out of its story
-    /// ([`Self::flush_composition_for_story_switch`]).
+    /// live selection, the pre-#555 behaviour).
     fn record_undo_carets(&mut self, was: BeforeStep) {
+        /* Issue #1230 — a composition a click left: Redo shows what it brings
+        back, as for every other step, not the place of the click. */
+        let ends = self.commit_carets.after.take();
+        let ends = ends.or_else(|| self.selection.clone());
         let Some(step) = self.undo.current_step() else {
             return;
         };
         if Some(step) != was.step {
-            if let (Some(before), Some(after)) = (was.selection, self.selection.clone()) {
+            if let (Some(before), Some(after)) = (was.selection, ends) {
                 let (story, stash) = (&self.active_story, &self.stashed_body_selection);
                 self.undo_carets.entry(step).or_insert_with(|| UndoCarets {
                     before,
@@ -12478,7 +12658,6 @@ impl Engine {
                     }),
                     story: was.story,
                     burst: None,
-                    left_at: None,
                 });
             }
             let undo = &self.undo;
@@ -12486,35 +12665,10 @@ impl Engine {
         } else if self.undo.revision() != was.revision
             && let Some(entry) = self.undo_carets.get_mut(&step)
             && *entry.story_after() == self.active_story
-            && let Some(after) = self.selection.clone()
+            && let Some(after) = ends
         {
             entry.after = after;
         }
-    }
-
-    /// Issue #1259 — undoing begins with the newest step: keep where the
-    /// user is, when that is another story than the one the step ends in
-    /// ([`UndoCarets::left_at`]).
-    fn note_undo_start(&mut self) {
-        if self.undo.can_redo() {
-            return;
-        }
-        let step = self.undo.current_step();
-        let Some(entry) = step.and_then(|id| self.undo_carets.get_mut(&id)) else {
-            return;
-        };
-        let elsewhere = entry.story_after().part() != self.active_story.part();
-        entry.left_at = self
-            .selection
-            .clone()
-            .filter(|_| elsewhere)
-            .map(|selection| {
-                Box::new(UndoPlace {
-                    story: self.active_story.clone(),
-                    selection,
-                    stash: self.stashed_body_selection.clone(),
-                })
-            });
     }
 
     /// Epic #555 row 35 — put back the selection an undo step recorded:
@@ -12523,13 +12677,11 @@ impl Engine {
     /// they had in the very tree the step goes to: `true` when they did, and
     /// there is nothing left to map ([`Self::story_validity_guard`]).
     ///
-    /// Issue #1259 — a redone step leads to its own place. When another story
-    /// is open than the one it began in, that one is left as Escape leaves it:
-    /// a note opened by one redone step must not take what is typed behind the
-    /// next one. The newest step leads back to where the undoing began
-    /// ([`UndoCarets::left_at`]). Undo keeps the story that is open (issues
-    /// #715 / #787), so a step made in another one only changes that one's
-    /// text, and the caller's clamp keeps the caret.
+    /// Issues #1259 / #1354 — a step leads to its own place, both ways, as in
+    /// Word for the web and Google Docs (measured, 25 December 2026). When
+    /// another story is open than the one it was made in, that one is left as
+    /// Escape leaves it and the step's opens: what is typed next must not go
+    /// into a note or a header nobody looks at.
     fn restore_undo_caret(&mut self, step: Option<u64>, redo: bool) -> bool {
         let Some(entry) = step.and_then(|id| self.undo_carets.get(&id)) else {
             return false;
@@ -12540,36 +12692,26 @@ impl Engine {
             (entry.story_after(), &entry.story, &entry.before)
         };
         let here = from.part() == self.active_story.part();
-        let stays_in_body = *to == StoryTarget::Body && !self.story_active();
-        if !here && !redo && !stays_in_body {
-            return false;
-        }
-        let left_at = entry.left_at.as_deref().filter(|_| redo);
-        let (story, sel, stash) = if let Some(place) = left_at {
-            (&place.story, &place.selection, place.stash.clone())
+        /* What waits in the body while the step's own story is open. */
+        let waits = if here || self.story_active() {
+            self.stashed_body_selection.clone()
         } else {
-            /* What waits in the body while the step's own story is open. */
-            let waits = if here || self.story_active() {
-                self.stashed_body_selection.clone()
-            } else {
-                self.selection.clone()
-            };
-            let waits = waits.filter(|_| here || *from != StoryTarget::Body);
-            let moved = entry.stash.as_deref().map(|s| match redo {
-                true => (&s.before, &s.after),
-                false => (&s.after, &s.before),
-            });
-            let stash = match moved {
-                Some((was, now)) if *was == waits => now.clone(),
-                /* Another one was left there since: it stays, clamped. */
-                _ => waits,
-            };
-            /* The same part, entered on another page: the user stays there. */
-            let story = match entry.story_after {
-                None if here => &self.active_story,
-                _ => to,
-            };
-            (story, sel, stash)
+            self.selection.clone()
+        };
+        let waits = waits.filter(|_| here || *from != StoryTarget::Body);
+        let moved = entry.stash.as_deref().map(|s| match redo {
+            true => (&s.before, &s.after),
+            false => (&s.after, &s.before),
+        });
+        let stash = match moved {
+            Some((was, now)) if *was == waits => now.clone(),
+            /* Another one was left there since: it stays, clamped. */
+            _ => waits,
+        };
+        /* The same part, entered on another page: the user stays there. */
+        let story = match entry.story_after {
+            None if here => &self.active_story,
+            _ => to,
         };
         let story = story.clone();
         let switched = !(here && self.active_story.same_kind(&story))
@@ -12598,6 +12740,7 @@ impl Engine {
     /// document has no password until its opener says so (issue #445).
     fn install_undo_stack(&mut self, stack: UndoStack) {
         self.undo = stack;
+        self.show_hidden_as_told();
         self.mutation_seq += 1;
         self.file_password = Default::default();
         self.read_file_says();
@@ -12922,7 +13065,6 @@ impl Engine {
                 self.do_give_shape_text()
             }
             Command::SplitParagraph { at } => self.do_split_paragraph(at),
-            Command::MergeParagraph { .. } => phase3_stub("MergeParagraph"),
             Command::InsertImage {
                 at,
                 image,
@@ -12981,7 +13123,7 @@ impl Engine {
                 look,
                 story,
             } => self.do_set_shape_look(path, at, look, &story),
-            Command::SetSelection { range, caret } => self.go_to_selection(range, caret),
+            Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
             Command::MoveCaret {
@@ -13134,7 +13276,7 @@ impl Engine {
                 self.do_get_selection_as_clipboard(include_docx.unwrap_or(true))
             }
             Command::PastePlain { text } => self.do_paste_plain(text),
-            Command::PasteHtml { html } => self.do_paste_html(html),
+            Command::PasteHtml { html, media } => self.do_paste_html(html, media),
 
             // Backlog sprint 1 — paragraph alignment (Backlog #9).
             Command::SetParagraphAlign { range, align } => {
@@ -13385,9 +13527,11 @@ impl Engine {
             }),
             Command::UpdateFields => self.do_update_fields(),
             Command::SetFieldCodeView { enabled } => self.do_set_field_code_view(enabled),
-            Command::SetFormattingMarks { enabled, names } => {
-                self.do_set_formatting_marks(enabled, names)
-            }
+            Command::SetFormattingMarks {
+                enabled,
+                names,
+                hidden_text,
+            } => self.do_set_formatting_marks(enabled, names, hidden_text),
             Command::SetNoteNumbering {
                 endnotes,
                 numbering,
@@ -14098,14 +14242,25 @@ impl Engine {
     }
 
     fn do_undo(&mut self) -> Event {
+        /* Issue #673 — in the middle of a composition (Ctrl+Z behind a dead
+        key): it is in no step yet. It goes with the typing it belongs to; on
+        its own it is what there was to take back. */
+        let composed = self.composition.is_some();
+        let alone = !self.commits_in_its_run();
+        self.commit_carets.given_up = self.give_up_composition() && alone;
+        if self.commit_carets.given_up {
+            let _ = self.render_document(None);
+            return self.selection_changed();
+        }
         /* Issues #715 / #787 — where the open story is, read off the tree
         the step is taken from. */
         let mut history = self.story_history();
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
-        self.note_undo_start();
-        if self.undo.undo() && self.restore_undo_caret(step, false) {
+        let taken = self.undo.undo();
+        self.commit_carets.given_up = composed && !taken;
+        if taken && self.restore_undo_caret(step, false) {
             history = None;
         }
         /* Issue #346 — no `layout_cache.clear()` here, on purpose: the
@@ -14384,6 +14539,7 @@ impl Engine {
         snapshot sets it again). */
         self.caret_line_hint = LineHint::default();
         self.mark_selection = None;
+        self.word_selection = None;
         self.pending_announcements.clear();
         self.caret_reading = None;
         self.forget_reported_glyphs();
@@ -14499,10 +14655,12 @@ impl Engine {
             hold: there is nothing to apply. */
             let (undoes, redoes) = (!self.undo.undoes_less(), self.undo.can_redo());
             let step = outside.step(&cmd, undoes, redoes);
+            if step != Step::Inside {
+                self.give_up_composition();
+            }
             match step {
                 Step::Inside => {}
-                /* This one takes back what there is of it, and notes where the
-                user is (#1259). */
+                /* This one takes back what there is of it. */
                 Step::Out => left = self.undo.current_step(),
                 Step::Outside => continue,
                 Step::Back => {
@@ -14518,6 +14676,9 @@ impl Engine {
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
             let reply = Box::pin(self.apply(cmd)).await;
+            if step == Step::Out {
+                self.went_out_of(left);
+            }
             let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
             live command (finiteness #407, text #467, EMU #459, font size
@@ -14717,10 +14878,13 @@ impl Engine {
             theme,
             mark_selection: self.live_mark_selection().cloned(),
             marked_paragraphs: self.live_mark().is_some_and(|m| m.by_paragraphs),
+            word_selection: self.word_selection.clone(),
             undo_carets,
             markup_view: self.markup_view(),
+            shows_hidden_text: self.format_marks.shows_hidden_text(),
             file_has_password: self.file_password != file_password::FilePassword::None,
             caret_in_result: self.caret_in_result().cloned(),
+            match_gone_to: self.match_gone_to().cloned(),
             file_says: self.file_says.captured(self.mutation_seq, undo_cursor > 0),
             parts: Default::default(),
         }
@@ -14911,6 +15075,7 @@ impl Engine {
         back for every part any step of the history shows. */
         restore_charts(&mut s.doc_history);
         let window_len = s.doc_history.len();
+        self.format_marks.restore_hidden_text(s.shows_hidden_text);
         self.install_undo_stack(UndoStack::from_history(
             s.doc_history,
             s.undo_cursor as usize,
@@ -14927,6 +15092,7 @@ impl Engine {
             ends,
             by_paragraphs: s.marked_paragraphs,
         });
+        self.word_selection = s.word_selection;
         /* Issue #615 — never persisted: a restored session extends from
         its (snapped) selection ends. */
         self.placed_ends = None;
@@ -14949,6 +15115,7 @@ impl Engine {
         self.revalidate_selection_session();
         self.in_result =
             caret_in_result::InResult::restored(s.caret_in_result, self.undo.revision());
+        self.find.gone_to = s.match_gone_to;
         RestoreReport {
             package_lost,
             bounds_repaired,
@@ -14991,11 +15158,15 @@ impl Engine {
     }
 
     fn do_redo(&mut self) -> Event {
+        let composed = self.composition.is_some();
+        self.give_up_composition();
         /* Issues #715 / #787 — see `do_undo`. */
         let mut history = self.story_history();
         /* Epic #555 row 35 — Redo restores the caret the step left, in the
         story it left it in (issue #1259). */
-        if self.undo.redo() && self.restore_undo_caret(self.undo.current_step(), true) {
+        let taken = self.undo.redo();
+        self.commit_carets.given_up = composed && !taken;
+        if taken && self.restore_undo_caret(self.undo.current_step(), true) {
             history = None;
         }
         /* Issue #346 — no cache clear: see `do_undo`. */
@@ -15072,6 +15243,7 @@ impl Engine {
     /// an IME composition update (composed text lives outside the doc).
     fn invalidate_layout_snapshot(&self) {
         self.retire_layout_snapshot();
+        self.page_total.replace(None);
         /* Phase 3 (#40) — the derived-sections memo shares the layout
         snapshot's staleness model exactly: revision-keyed, plus the
         same out-of-band invalidation chokepoints (stack swap resets
@@ -15284,6 +15456,10 @@ impl Engine {
         ),
         Box<Event>,
     > {
+        let doc = match bands {
+            BandScope::Editing => doc,
+            BandScope::Saved => doc.as_printed(),
+        };
         let mut live = match mode {
             FieldMode::Codes => live_fields::LiveDoc::as_stored(doc),
             FieldMode::Resolved | FieldMode::Probe => self.live_fields.borrow().over(doc),
@@ -16615,6 +16791,9 @@ impl Engine {
             .expect("ensure_layout_snapshot populated the memo");
         let pages = &snap.pages;
         let info = snap.info.clone();
+        if info.is_full_layout {
+            self.page_total.replace(Some(PageTotal::of(snap)));
+        }
         let marks = self.shown_marks();
 
         let line_count = snap.facts.iter().map(|f| f.lines).sum();
@@ -16692,6 +16871,11 @@ impl Engine {
             is_full_layout: info.is_full_layout,
             estimated_document_height,
             page_count: pages.len() as u32,
+            total_pages: self
+                .page_total
+                .borrow()
+                .as_ref()
+                .and_then(|t| t.known(snap)),
             page_tops,
             page_heights,
             page_widths,
@@ -16733,6 +16917,7 @@ impl Engine {
             self.last_paint_dims = LastPaintDims {
                 document_height: stats.document_height,
                 page_count: stats.page_count,
+                total_pages: stats.total_pages,
                 estimated_document_height: stats.estimated_document_height,
                 is_full_layout: stats.is_full_layout,
                 page_tops: stats.page_tops.clone(),
@@ -16833,6 +17018,7 @@ impl Engine {
         self.last_paint_dims = LastPaintDims {
             document_height: stats.document_height,
             page_count: stats.page_count,
+            total_pages: stats.total_pages,
             estimated_document_height: stats.estimated_document_height,
             is_full_layout: stats.is_full_layout,
             page_tops: stats.page_tops.clone(),
@@ -17119,6 +17305,7 @@ impl Engine {
             paint_ms: dims.paint_ms,
             document_height: dims.document_height,
             page_count: dims.page_count,
+            total_pages: dims.total_pages,
             is_full_layout: dims.is_full_layout,
             estimated_document_height: dims.estimated_document_height,
             page_tops: dims.page_tops,
@@ -17206,6 +17393,7 @@ impl Engine {
             paint_ms: self.last_paint_ms,
             document_height: stats.document_height,
             page_count: stats.page_count,
+            total_pages: stats.total_pages,
             is_full_layout: stats.is_full_layout,
             estimated_document_height: stats.estimated_document_height,
             page_tops: stats.page_tops,
@@ -18476,7 +18664,7 @@ impl Engine {
     ) -> Result<PointedPlace, Box<Event>> {
         let at = self.page_point_to_document(page_idx, at)?;
         let geom = self.geometry_at_point(at)?;
-        let (pos, hint, side) = hit_test_geom_hinted(&geom, at.x, at.y);
+        let (pos, hint, side) = pressed_place(&geom, at.x, at.y);
         Ok(self.rest_at(&geom, pos, hint, side))
     }
 
@@ -18787,14 +18975,6 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// `Command::SetSelection`. The caret may be on a page nobody has laid out
-    /// yet: its line is there when the reply says where it is (issue #1282).
-    fn go_to_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
-        let laid_out = self.lazy_layout.min_target_y;
-        let reply = self.do_set_selection(range, caret);
-        self.caret_arrived(laid_out, reply)
-    }
-
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.
     fn do_extend_selection(&mut self, to: BridgeLogicalPos) -> Event {
         self.extend_selection(to);
@@ -18969,6 +19149,13 @@ impl Engine {
         )
     }
 
+    /// What is selected was selected by words with the mouse
+    /// ([`Self::word_selection`]).
+    fn note_words(&mut self) {
+        let sel = self.selection.clone();
+        self.word_selection = sel.map(|s| ordered(s.anchor, s.caret));
+    }
+
     /// Select from `anchor` to `caret` for a gesture of `unit`s — the live
     /// selection the `SetSelection` way (clamped into the selection's
     /// document, widened over fields, sticky style and caret affinity
@@ -18985,9 +19172,11 @@ impl Engine {
     ) -> Event {
         let (start, end) = ordered(anchor, caret.clone());
         let evt = self.do_set_selection(BridgeLogicalRange { start, end }, caret);
-        if matches!(unit, SelectionUnit::Paragraph) && matches!(evt, Event::SelectionChanged { .. })
-        {
-            self.note_mark(true);
+        if matches!(evt, Event::SelectionChanged { .. }) {
+            match unit {
+                SelectionUnit::Paragraph => self.note_mark(true),
+                SelectionUnit::Word => self.note_words(),
+            }
         }
         evt
     }
@@ -19079,17 +19268,9 @@ impl Engine {
         /* Phase 3 (#39) — story-aware document view; word-steps + doc-end
         must walk the story's paragraphs, not the body's. */
         let doc = self.selection_doc();
-        /* UAX #9 visual-arrow mapping (UX_BEHAVIOR_SPEC §III.1).
-        Plain Left/Right are SPATIAL — they consult LineGeom slot x's
-        to find the visual neighbour, so a caret inside an Arabic word
-        in an LTR paragraph still moves visually right when the user
-        presses Right (the paragraph-direction flip would step
-        logical-forward, which is visually LEFT inside the RTL run —
-        the very bug §III.1 calls out).
-        Word-jump (WordLeft/WordRight) keeps the paragraph-direction
-        flip — Word's observed Ctrl+Arrow behaviour in mixed text is
-        paragraph-level, not run-level (jumps logical word boundaries
-        regardless of the caret's current run direction). */
+        /* UX_BEHAVIOR_SPEC §III.1 / §III.2 — Left and Right, by letters and by
+        words, go through the TEXT: the way the paragraph is read decides which
+        key leads on, never the direction of the word the caret is in. */
         let para_rtl = self.paragraph_direction_at(&sel.caret.path) == ShapingDirection::Rtl;
         /* Epic #555 row 13 (cursor memo §3) — with a selection and no
         Shift, Left / Right only COLLAPSE it: to its logical start when
@@ -19102,25 +19283,9 @@ impl Engine {
         {
             let going_right = direction == MoveDirection::Right;
             let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
-            let forward = match sel.kind {
-                SelectionKind::Object { .. } => self.leads_over(&start, &end, going_right),
-                _ => going_right != para_rtl,
-            };
-            if let Some((to, affinity, hint)) = self.step_out_of_control(&start, &end, going_right)
-            {
-                self.pending_format = None;
-                self.caret_affinity = affinity;
-                self.caret_line_hint = hint;
-                self.store_selection(to.clone(), to, None);
-                return self.selection_changed();
-            }
+            let forward = going_right != para_rtl;
             let to = self.settled_pos(if forward { &end } else { &start });
             self.pending_format = None;
-            self.caret_affinity = if direction == MoveDirection::Right {
-                CaretAffinity::TrailingX
-            } else {
-                CaretAffinity::LeadingX
-            };
             /* The later end of a selection is drawn on the line it
             closes, the earlier one on the line it opens (memo §1). */
             self.caret_line_hint = if forward {
@@ -19128,6 +19293,12 @@ impl Engine {
             } else {
                 LineHint::Following
             };
+            let side = self.side_for_arrows(&to, self.caret_line_hint);
+            self.caret_affinity = side.unwrap_or(if going_right {
+                CaretAffinity::TrailingX
+            } else {
+                CaretAffinity::LeadingX
+            });
             self.selection = Some(SelectionState {
                 anchor: to.clone(),
                 caret: to,
@@ -19157,7 +19328,7 @@ impl Engine {
         let (new_caret, new_ideal) = match direction {
             MoveDirection::Left | MoveDirection::Right => {
                 let going_right = direction == MoveDirection::Right;
-                let mut step = self.visual_step_arrow(&sel.caret, going_right);
+                let mut step = self.arrow_step(&sel.caret, going_right);
                 if extend {
                     /* What does not show (a floating object where a line ends)
                     takes no press of its own. */
@@ -19165,12 +19336,8 @@ impl Engine {
                         |d: &DocumentTree| CaretWalk::of(d).nothing_between(&sel.caret, &step.0);
                     if self.with_selection_doc(between) {
                         (self.caret_affinity, self.caret_line_hint) = (step.1, step.2);
-                        step = self.visual_step_arrow(&step.0, going_right);
+                        step = self.arrow_step(&step.0, going_right);
                     }
-                    /* The end of the selection goes over a placeholder in one
-                    press; without Shift, the placeholder is selected. */
-                    let over = self.step_over_placeholder(&step.0, going_right);
-                    step = over.unwrap_or(step);
                 }
                 (new_affinity, new_hint) = (step.1, step.2);
                 (step.0, None)
@@ -19611,6 +19778,9 @@ impl Engine {
                 "selection_changed: no active selection",
             );
         };
+        if let Err(e) = self.lay_out_to_selection(&sel) {
+            return *e;
+        }
         let geom = match self.geometry_of_selection(&sel) {
             Ok(g) => g,
             Err(e) => return *e,
@@ -19618,6 +19788,12 @@ impl Engine {
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
         let scale = self.scale();
         let fallback = self.caret_fallback_rect();
+        /* Issue #1451 — a selection that ends behind the pages laid out so far
+        (Ctrl+A) is told with the place where it begins. */
+        let placed = match self.lazy_layout.ends_off_pages {
+            true => &start,
+            false => &sel.caret,
+        };
         let rects = match &sel.kind {
             SelectionKind::TableCells {
                 table_path,
@@ -19638,7 +19814,7 @@ impl Engine {
                 if start == end {
                     Vec::new()
                 } else {
-                    selection_rects_geom(&geom, &start, &end)
+                    self.selected_rects(&geom, &start, &end)
                 }
             }
             /* The handles show it. */
@@ -19670,24 +19846,26 @@ impl Engine {
                     .map(str::to_owned)
             })
         };
+        let caret = self.equation_caret_rect(&geom).unwrap_or_else(|| {
+            caret_rect_geom(
+                &geom,
+                &self.with_selection_doc(|d| {
+                    CaretWalk::of(d).drawn(&geom, placed, self.caret_line_hint)
+                }),
+                fallback,
+                CARET_WIDTH * scale,
+                self.caret_affinity,
+                self.caret_line_hint,
+                |path| self.caret_mark_extents(path),
+            )
+        });
         Event::SelectionChanged {
             range: BridgeLogicalRange {
                 start: start.clone(),
                 end: end.clone(),
             },
-            caret: self.equation_caret_rect(&geom).unwrap_or_else(|| {
-                caret_rect_geom(
-                    &geom,
-                    &self.with_selection_doc(|d| {
-                        CaretWalk::of(d).drawn(&geom, &sel.caret, self.caret_line_hint)
-                    }),
-                    fallback,
-                    CARET_WIDTH * scale,
-                    self.caret_affinity,
-                    self.caret_line_hint,
-                    |path| self.caret_mark_extents(path),
-                )
-            }),
+            caret_page: self.page_index_at_y(caret.y + caret.h / 2.0),
+            caret,
             direction,
             rects,
             /* A collapsed caret reflects any armed pending style; a real
@@ -20119,71 +20297,34 @@ impl Engine {
         bridge_align(stored.unwrap_or(default))
     }
 
-    /// SPATIAL visual-arrow step (UX_BEHAVIOR_SPEC §III.1): the place next to
-    /// the caret on the right (`going_right`) or on the left of where it is
-    /// drawn, never a step in the text, which goes the other way inside a
-    /// word that is read against its paragraph. A line read both ways is
-    /// walked by its stops (issue #1227, [`visual_walk`]).
-    ///
-    /// At the edge of a line the step goes on in the text, the way the
-    /// paragraph is read: to the next line or paragraph, or, out of a table
-    /// cell, the way of the table (`cell_exit_step`, issue #507). It walks
-    /// the tree the selection addresses, not always the body.
-    fn visual_step_arrow(
+    /// A press of Left or Right (UX_BEHAVIOR_SPEC §III.1; Word for the web and
+    /// Google Docs): one place on in the TEXT with the key that points the way
+    /// the paragraph is read, one place back with the other, also inside a
+    /// word that is read the other way, into the next line or paragraph and
+    /// out of a table cell, whichever way the table runs. On a line read both
+    /// ways the places are its stops ([`visual_walk`]). It walks the tree the
+    /// selection addresses, not always the body.
+    fn arrow_step(
         &self,
         caret: &BridgeLogicalPos,
-        going_right: bool,
-    ) -> (BridgeLogicalPos, CaretAffinity, LineHint) {
-        let geom = self.geometry_at_caret(caret).unwrap_or_default();
-        let step = visual_walk::step(
-            &geom,
-            caret,
-            self.caret_affinity,
-            self.caret_line_hint,
-            going_right,
-        );
-        self.end_of_step(caret, &geom, step, going_right)
-    }
-
-    /// The caret at `stop`, drawn as `hint` and `side` say, in front of the
-    /// floating objects there, unless it is drawn somewhere else then (their
-    /// two sides may be read two ways, or stand on two lines).
-    fn rest_at(
-        &self,
-        geom: &[LineGeom],
-        stop: BridgeLogicalPos,
-        hint: LineHint,
-        side: CaretAffinity,
-    ) -> PointedPlace {
-        let at = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop.clone()));
-        match visual_walk::drawn_there(geom, (&stop, side, hint), &at) {
-            Some(there) => (at, hint, there.unwrap_or(side)),
-            None => (stop, hint, side),
-        }
-    }
-
-    /// Where `step` puts the caret, over the end of its line and out of its
-    /// paragraph too.
-    fn end_of_step(
-        &self,
-        caret: &BridgeLogicalPos,
-        geom: &[LineGeom],
-        step: Option<visual_walk::Step>,
         going_right: bool,
     ) -> (BridgeLogicalPos, CaretAffinity, LineHint) {
         use visual_walk::Step;
+        let geom = self.geometry_at_caret(caret).unwrap_or_default();
+        let step = self.where_one_place(&caret.path, |same| {
+            visual_walk::step(&geom, caret, self.caret_line_hint, going_right, same)
+        });
         let key = if going_right {
             CaretAffinity::TrailingX
         } else {
             CaretAffinity::LeadingX
         };
-        let before = |stop| self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
         let rest = |geom: &[LineGeom], stop, affinity: Option<_>, hint| {
             let (at, hint, side) = self.rest_at(geom, stop, hint, affinity.unwrap_or(key));
             (at, side, hint)
         };
         let from = match step {
-            Some(Step::To(stop, affinity, hint)) => return rest(geom, stop, affinity, hint),
+            Some(Step::To(stop, affinity, hint)) => return rest(&geom, stop, affinity, hint),
             Some(Step::Leaves(edge)) => edge,
             None => {
                 let line = geom.iter().find(|l| {
@@ -20201,38 +20342,73 @@ impl Engine {
                         path: caret.path.clone(),
                         offset,
                     };
-                    return (before(stop), key, LineHint::Following);
+                    let at = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
+                    return (at, key, LineHint::Following);
                 }
                 caret.clone()
             }
         };
         /* The edge of the line, or no geometry (before the first paint). */
         let para_rtl = self.paragraph_direction_at(&caret.path) == ShapingDirection::Rtl;
-        let stepped = self.with_selection_doc(|doc| {
-            let stepped = if going_right ^ para_rtl {
-                step_right(doc, from.clone())
-            } else {
-                step_left(doc, from.clone())
-            };
-            if stepped == from {
-                /* The text ends here: the caret stays where it is. */
-                return None;
-            }
-            Some(cell_exit_step(doc, caret, stepped, going_right))
+        let stepped = self.with_selection_doc(|doc| match going_right != para_rtl {
+            true => step_right(doc, from.clone()),
+            false => step_left(doc, from.clone()),
         });
-        let Some(stepped) = stepped.filter(|to| to != caret) else {
+        if stepped == from || stepped == *caret {
+            /* The text ends here: the caret stays where it is. */
             return (caret.clone(), self.caret_affinity, self.caret_line_hint);
-        };
+        }
         if stepped.path != caret.path {
             let backward = ordered(stepped.clone(), caret.clone()).0 == stepped;
             let geom = self.geometry_at_caret(&stepped).unwrap_or_default();
-            if let Some(Step::To(stop, affinity, hint)) =
-                visual_walk::come_in(&geom, &stepped, backward)
-            {
+            let come_in = self.where_one_place(&stepped.path, |same| {
+                visual_walk::come_in(&geom, &stepped, backward, same)
+            });
+            if let Some(Step::To(stop, affinity, hint)) = come_in {
                 return rest(&geom, stop, affinity, hint);
             }
         }
         (stepped, key, LineHint::Following)
+    }
+
+    /// `f`, told of any two places of the paragraph at `path` whether a reader
+    /// sees nothing between them.
+    fn where_one_place<R>(
+        &self,
+        path: &BridgeBlockPath,
+        f: impl FnOnce(visual_walk::Same<'_>) -> R,
+    ) -> R {
+        self.with_selection_doc(|d| {
+            let seen = CaretWalk::of(d).steps(&bridge_to_engine_path(path.clone()));
+            f(&|a, b| {
+                let shown = |t: &engine::VisibleText<'_>| t.to_visible(a) == t.to_visible(b);
+                a == b || seen.as_ref().is_some_and(shown)
+            })
+        })
+    }
+
+    /// Which of its two places the caret at `pos` is drawn at when an arrow
+    /// leads there ([`visual_walk::side_of`]).
+    fn side_for_arrows(&self, pos: &BridgeLogicalPos, hint: LineHint) -> Option<CaretAffinity> {
+        let geom = self.geometry_at_caret(pos).ok()?;
+        visual_walk::side_of(&geom, pos, hint)
+    }
+
+    /// The caret at `stop`, drawn as `hint` and `side` say, in front of the
+    /// floating objects there, unless it is drawn somewhere else then (their
+    /// two sides may be read two ways, or stand on two lines).
+    fn rest_at(
+        &self,
+        geom: &[LineGeom],
+        stop: BridgeLogicalPos,
+        hint: LineHint,
+        side: CaretAffinity,
+    ) -> PointedPlace {
+        let at = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop.clone()));
+        match visual_walk::drawn_there(geom, (&stop, side, hint), &at) {
+            Some(there) => (at, hint, there.unwrap_or(side)),
+            None => (stop, hint, side),
+        }
     }
 
     /// Where the caret at `offset` of `line` is DRAWN: the column a first
@@ -20393,7 +20569,7 @@ impl Engine {
             } else {
                 p.text.len() as u32
             };
-            let shown = doc.hidden_text().visible_at(doc, &path, p);
+            let shown = doc.hidden_on_screen().visible_at(doc, &path, p);
             let pieces = engine::visible_pieces(shown.hidden(), start.offset, stop);
             pieces.first().map(|&(lo, _)| lo)
         });
@@ -20469,7 +20645,7 @@ impl Engine {
                 let mut styles = std::borrow::Cow::Borrowed(doc);
                 let direct = if collapsed {
                     let layer = doc.table_layer_at(&engine_path);
-                    let hidden = doc.hidden_text().in_table_cell(layer.as_ref());
+                    let hidden = doc.hidden_on_screen().in_table_cell(layer.as_ref());
                     let own = hidden.typing_style(p, pos.offset, &doc.char_styles);
                     match pending {
                         Some(mut armed) => {
@@ -20573,7 +20749,7 @@ impl Engine {
             language: caret.language.clone(),
             caps: style.caps.unwrap_or(false),
             small_caps: style.small_caps.unwrap_or(false),
-            effects: text_effects::of(&style),
+            effects: text_effects::of(&style, theme),
         }
     }
 
@@ -20797,23 +20973,20 @@ impl Engine {
     /// of `doc`, the tree the selection is in (the body, or the open story's),
     /// and `caret` where the caret goes.
     /// Issue #1446 — in review mode all of it can be struck already: then
-    /// `new` is `doc` itself and the caret goes over it. It may go far: struck
-    /// text stays, and the page behind a long passage is not laid out yet.
+    /// `new` is `doc` itself and the caret goes over it.
     fn commit_deletion(
         &mut self,
         doc: &DocumentTree,
         new: DocumentTree,
         caret: BridgeLogicalPos,
     ) -> Event {
-        let laid_out = self.lazy_layout.min_target_y;
-        let reply = if new.blocks.ptr_eq(&doc.blocks) {
+        if new.blocks.ptr_eq(&doc.blocks) {
             self.caret_goes_over(caret)
         } else if self.story_active() {
             self.commit_story_edit(&new, caret)
         } else {
             self.commit_edit(new, caret)
-        };
-        self.caret_arrived(laid_out, reply)
+        }
     }
 
     /* ===========================================================
@@ -21202,9 +21375,8 @@ impl Engine {
     /// Issue #80 — the top-level body block carrying the first reference
     /// to `anchor` (0 for a dangling note).
     fn note_reference_block(&self, anchor: engine::NoteAnchor) -> u32 {
-        self.undo
-            .current()
-            .note_references()
+        let doc = self.undo.current();
+        doc.note_references_under(doc.hidden_on_screen())
             .iter()
             .find(|r| r.anchor == anchor)
             .map_or(0, |r| r.top_block)
@@ -21299,9 +21471,10 @@ impl Engine {
         byte past the reference. */
         let doc = self.undo.current();
         let at = match Self::resolve_edit_pos_in(doc, &format!("Insert {what}"), at) {
-            Ok(p) => p,
+            Ok(p) => self.behind_composition(p),
             Err(e) => return *e,
         };
+        let doc = self.undo.current();
         let (new_doc, id) = doc.insert_note_at(to_engine_pos(at.clone()), kind);
         let new_doc = self.recorded_insertion(new_doc, doc, &at, OBJECT_LEN);
         let new_doc = hidden_view::shown_insertion(new_doc, &at, OBJECT_LEN);
@@ -21323,11 +21496,6 @@ impl Engine {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
-        /* Issue #728 — a live composition commits in the body before the
-        note is entered: where it was composed, so the reference follows
-        the composed text, and the caret shifts past it with the text. */
-        self.flush_composition_for_story_switch();
-        let caret = self.selection.as_ref().map_or(caret, |s| s.caret.clone());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21567,15 +21735,17 @@ impl Engine {
                 format!("Insert text box: size {width_emu}×{height_emu} EMU is out of range"),
             );
         }
-        let pos = to_engine_pos(at.clone());
-        let doc = self.undo.current();
-        if doc.paragraph_at_path(&pos.path).is_none() {
+        let host = bridge_to_engine_path(at.path.clone());
+        if self.undo.current().paragraph_at_path(&host).is_none() {
             return Event::error_kind(
                 bridge::ErrorKind::NotInParagraph,
                 "Insert text box: the caret does not address a paragraph",
             );
         }
-        let (new_doc, host, mut box_at) = doc.insert_text_box_at(pos, width_emu, height_emu);
+        let at = self.behind_composition(at);
+        let doc = self.undo.current();
+        let pos = to_engine_pos(at.clone());
+        let (new_doc, host, box_at) = doc.insert_text_box_at(pos, width_emu, height_emu);
         let anchor = BridgeLogicalPos {
             path: at.path.clone(),
             offset: box_at,
@@ -21601,30 +21771,6 @@ impl Engine {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
-        /* Issue #728 — a live composition commits in the body before the
-        box is entered (as for a note, `do_insert_note`); composed text in
-        front of the anchor moves it. */
-        if let Some(c) = &self.composition {
-            let from = self
-                .composition_commit_selection(c)
-                .map(|s| ordered(s.anchor, s.caret).0);
-            let host_len = |e: &Self| {
-                e.undo
-                    .current()
-                    .paragraph_at_path(&host)
-                    .map_or(0, |p| p.text.len() as i64)
-            };
-            let len_before = host_len(self);
-            self.flush_composition_for_story_switch();
-            if let Some(from) = from
-                && bridge_to_engine_path(from.path) == host
-                && from.offset <= box_at
-            {
-                box_at = u32::try_from(i64::from(box_at) + host_len(self) - len_before)
-                    .unwrap_or(box_at);
-            }
-        }
-        let caret = self.selection.as_ref().map_or(caret, |s| s.caret.clone());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -22300,20 +22446,19 @@ impl Engine {
         is snapped - capped at the paragraph's length, floored to a char
         boundary - so the caret below, `at.offset + cached.len()`, is never
         formed from a raw `u32::MAX` (the 24 `rpc_command` overflows). */
-        let story = if self.story_active() {
-            match self.story_doc() {
-                Some(t) => Some(t),
-                None => return self.story_vanished(),
-            }
-        } else {
-            None
-        };
-        let at = match Self::resolve_edit_pos_in(
-            story.as_ref().unwrap_or_else(|| self.undo.current()),
-            "InsertField",
-            at,
-        ) {
+        let story = self.active_story.part();
+        if story.is_some() && self.story_doc().is_none() {
+            return self.story_vanished();
+        }
+        let before = self.selection_doc();
+        let at = match Self::resolve_edit_pos_in(&before, "InsertField", at) {
             Ok(p) => p,
+            Err(e) => return *e,
+        };
+        /* Issue #1046 — over the selection, like everything that goes in. */
+        let ((start, end), at_caret) = self.replaced_at(at);
+        let place = match self.cleared_place("InsertField", &before, (&start, end), "0") {
+            Ok(place) => place,
             Err(e) => return *e,
         };
         /* Issue #77 — the cached text is the value the environment resolves
@@ -22335,37 +22480,33 @@ impl Engine {
             in every language of Word. */
             bridge::FieldKind::ChapterTitle => ("STYLEREF 1", "1"),
         };
-        let cached = story
-            .as_ref()
-            .unwrap_or_else(|| self.undo.current())
-            .inserted_field_value(&to_engine_pos(at.clone()), instruction, &self.field_env())
+        let pos = to_engine_pos(place.at.clone());
+        let look = place.look.as_ref().map(|l| &l.outside);
+        let cached = place
+            .base
+            .inserted_field_value(&pos, instruction, look, &self.field_env())
             .or_else(|| {
-                let (home, at) = (self.live_story(), to_engine_pos(at.clone()));
-                let doc = self.undo.current();
-                doc.inserted_style_ref_value(&home, &at, instruction)
+                let home = self.live_story();
+                let whole = match &story {
+                    Some(part) => write_story(self.undo.current(), part, &place.base),
+                    None => place.base.clone(),
+                };
+                whole.inserted_style_ref_value(&home, &pos, instruction)
             })
             .unwrap_or_else(|| placeholder.to_string());
-        /* `at.offset` is the snapped offset (<= the paragraph's byte
-        length), so the sums below are bounded by memory that exists and
-        cannot wrap. */
-        if let Some(temp) = story {
-            let new_doc = temp.insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
-            let new_doc = self.recorded_insertion(new_doc, &temp, &at, cached.len());
-            let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
-            let caret = BridgeLogicalPos {
-                path: at.path,
-                offset: at.offset + cached.len() as u32,
-            };
+        let new_doc = place.base.insert_field_at(pos, instruction, &cached);
+        let new_doc = self.recorded_insertion(new_doc, &place.base, &place.at, cached.len());
+        /* `place.at` was validated (<= the paragraph's byte length), so the
+        sum is bounded by memory that exists and cannot wrap. */
+        let caret = BridgeLogicalPos {
+            offset: place.at.offset + cached.len() as u32,
+            ..place.at.clone()
+        };
+        let armed = self.pending_format.clone().filter(|_| at_caret);
+        let new_doc = self.settled_in_place(new_doc, &before, place, cached.len(), armed);
+        if story.is_some() {
             return self.commit_story_edit(&new_doc, caret);
         }
-        let doc = self.undo.current();
-        let new_doc = doc.insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
-        let new_doc = self.recorded_insertion(new_doc, doc, &at, cached.len());
-        let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
-        let caret = BridgeLogicalPos {
-            path: at.path,
-            offset: at.offset + cached.len() as u32,
-        };
         self.invalidate_layout_snapshot();
         self.commit_edit(new_doc, caret)
     }
@@ -22586,44 +22727,33 @@ impl Engine {
         text: &str,
         armed: Option<TypingFormat>,
     ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
-        let end = self.typing_replace_end(doc, start, end, text);
-        let replaced = replaced_text_style(doc, start, &end);
-        let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        let (base, start) = self.replace_base("InsertText", doc, start, end)?;
-        let was_empty = paragraph_is_empty(&base, &start);
+        let place = self.cleared_place("InsertText", doc, (start, end), text)?;
+        let start = place.at.clone();
         /* Issue #731 — text typed into an empty paragraph with no
         direction of its own makes it explicitly RTL when the text's first
         strong character is (the IME commit and a one-line paste come
         through here too). Same undo step as the text. */
-        let direction = typed_direction_at(&base, &start.path, text);
+        let direction = typed_direction_at(&place.base, &start.path, text);
         let at = to_engine_pos(start.clone());
-        let replaced = replaced.or_else(|| Some(self.typing_look_on_page(&base, &at)?.into()));
         let (author, date) = (self.review_author.clone(), self.current_review_date());
         let new_doc = if self.tracking_changes {
-            base.tracked_insert_text(at.clone(), text, author.clone(), date.clone())
+            let (author, date) = (author.clone(), date.clone());
+            place
+                .base
+                .tracked_insert_text(at.clone(), text, author, date)
         } else {
-            base.insert_text(at.clone(), text)
+            place.base.insert_text(at.clone(), text)
         };
         /* Issue #1132 — a correction goes into the field's result. */
-        let new_doc = self.typed_into_result(new_doc, doc, (&from, &to), &at, text);
-        /* Issue #1120 — over a content control's first words: its text. */
-        let new_doc = doc.text_in_its_control(new_doc, (&from, &to), &at, text.len() as u32);
+        let replaced = (&place.from, &place.to);
+        let new_doc = self.typed_into_result(new_doc, doc, replaced, &at, text);
         /* Issue #662 — with review mode on the direction is recorded too. */
         let review = self.tracking_changes.then_some(engine::ReviewStamp {
             author: &author,
             date: &date,
         });
         let new_doc = with_typed_direction(new_doc, &start.path, &start.path, direction, review);
-        let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
-        /* Sticky formatting (Backlog #11, issue #296): the style armed at the
-        caret goes over the inserted run. Typing does NOT disarm it — it
-        stays armed across consecutive keystrokes so a whole typed run shares
-        the style, and is dropped only when the caret moves. */
-        new_doc = char_style::with_typing_format(new_doc, &start, text.len(), armed);
-        /* Issue #293 — text typed into an empty paragraph formats its mark. */
-        if was_empty {
-            new_doc = new_doc.mark_follows_text(&at.path, review);
-        }
+        let new_doc = self.settled_in_place(new_doc, doc, place, text.len(), armed);
         Ok((new_doc, start))
     }
 
@@ -23368,7 +23498,7 @@ impl Engine {
                 .then(|| doc.paragraph_when_accepted(&to_engine_pos(caret.clone())));
             let outdents = match accepted.flatten() {
                 Some((p, offset)) => {
-                    let seen = doc.hidden_text().visible_at(doc, &path, &p);
+                    let seen = doc.hidden_on_screen().visible_at(doc, &path, &p);
                     seen.at_start(offset) && doc.backspace_outdents(&p)
                 }
                 None => doc.backspace_outdents_at(&path),
@@ -23564,6 +23694,7 @@ impl Engine {
                 }
                 (c.at, c.replaces, c.origin)
             }
+            None if text.is_empty() => return self.selection_changed(),
             None => {
                 let (at, replaces) = self.composition_anchor();
                 (at, replaces, self.composition_origin())
@@ -23604,13 +23735,20 @@ impl Engine {
             selection: self.selection.clone(),
             story: self.active_story.clone(),
             pending: self.pending_format.clone(),
+            run: self.typing_run(),
+            left: false,
+            shape: None,
         }
     }
 
     /// Issue #663 — whether the selection moved (or the edited story
     /// changed) since the composition `c` started.
     fn composition_moved(&self, c: &CompositionState) -> bool {
-        let ends = |s: &SelectionState| (s.anchor.clone(), s.caret.clone());
+        /* Issue #1230 — in a formula the range stays, the place in it moves. */
+        let ends = |s: &SelectionState| {
+            let place = matches!(s.kind, SelectionKind::Equation { .. }).then(|| s.kind.clone());
+            (s.anchor.clone(), s.caret.clone(), place)
+        };
         c.origin.story.part() != self.active_story.part()
             || self.selection.as_ref().map(ends) != c.origin.selection.as_ref().map(ends)
     }
@@ -23688,6 +23826,18 @@ impl Engine {
         c
     }
 
+    /// The composition comes to nothing, and so does the text a shape got for
+    /// it. Whether any of it was on the page.
+    fn give_up_composition(&mut self) -> bool {
+        let Some(c) = self.take_composition() else {
+            return false;
+        };
+        if let Some(shape) = c.origin.shape {
+            self.take_shape_text_back(*shape);
+        }
+        !c.text.is_empty()
+    }
+
     /// Issue #728 (clean-room cursor memo §10: the composition works
     /// inside the run at the caret) — a command that switches the edited
     /// story while a composition is live commits it first, into ITS OWN
@@ -23712,16 +23862,40 @@ impl Engine {
     fn flush_composition(&mut self) {
         let cmd = Command::EndComposition { commit: true };
         let was = self.before_step(&cmd);
-        let _ = match self.protection_gate(&cmd) {
+        /* Issue #1230 — into the typing it was begun in, as that would. */
+        if self.commits_in_its_run() {
+            self.undo.coalesce_next_push();
+        }
+        let gate = self.protection_gate(&cmd);
+        let _ = match gate.or_else(|| self.control_gate(&cmd)) {
             Some(handled) => handled,
             None => self.do_end_composition(true),
         };
+        self.undo.end_coalesce();
         self.record_undo_carets(was);
         /* Whatever the commit answered, the composition is over. */
         if self.take_composition().is_some() {
             let _ = self.render_document(None);
         }
         self.composition_flushed = true;
+        self.commit_carets.before = Some(self.found(self.selection.clone()));
+    }
+
+    /// Issue #728 — something goes in at `at` of the body, past every refusal,
+    /// and its own story is entered: a live composition commits first, in a
+    /// step in front of that one (issue #1230). `at` as it is then: behind the
+    /// composed text, where it was the caret one composed at.
+    fn behind_composition(&mut self, at: BridgeLogicalPos) -> BridgeLogicalPos {
+        let Some(c) = &self.composition else {
+            return at;
+        };
+        let composed_at = self
+            .composition_commit_selection(c)
+            .filter(|s| s.caret == at || s.anchor == at);
+        self.selection =
+            Some(composed_at.unwrap_or_else(|| object_selection::caret_at(at.clone())));
+        self.flush_composition_for_story_switch();
+        self.selection.as_ref().map_or(at, |s| s.caret.clone())
     }
 
     /// `Command::EndComposition` — commit the tracked composed text (when
@@ -23732,18 +23906,19 @@ impl Engine {
         if std::mem::take(&mut self.composition_flushed) {
             return self.selection_changed();
         }
-        match self.take_composition() {
-            Some(c) if commit && !c.text.is_empty() => {
-                let (at, text) = (c.at.clone(), c.text.clone());
-                self.commit_composition_with(c, move |e| e.do_insert_text_interactive(at, text))
-            }
-            _ => {
-                /* Cancelled or empty — repaint the committed document so
-                the canvas no longer shows it. */
-                let _ = self.render_document(None);
-                self.selection_changed()
-            }
+        let commits = |c: &CompositionState| commit && !c.text.is_empty();
+        if self.composition.as_ref().is_some_and(commits)
+            && let Some(c) = self.take_composition()
+        {
+            let (at, text) = (c.at.clone(), c.text.clone());
+            return self
+                .commit_composition_with(c, move |e| e.do_insert_text_interactive(at, text));
         }
+        self.give_up_composition();
+        /* Cancelled or empty — repaint the committed document so the canvas no
+        longer shows it. */
+        let _ = self.render_document(None);
+        self.selection_changed()
     }
 
     /// Issue #663 (clean-room cursor memo §10: the composition works inside
@@ -23788,11 +23963,14 @@ impl Engine {
         };
         let len_before = para_len(self);
         let revision_before = self.undo.revision();
-        self.selection = Some(origin);
+        self.selection = Some(origin.clone());
         self.pending_format = c.origin.pending;
         let committed = edit(self);
-        /* The caret left the run the formatting was armed in. */
+        self.commit_carets.after = self.selection.clone();
+        /* The caret left the run the formatting was armed in, and the line of
+        a formula that would be built up in front of it. */
         self.pending_format = None;
+        self.equation_builds = None;
         let Some(live) = live else {
             return committed;
         };
@@ -23804,6 +23982,9 @@ impl Engine {
         if self.undo.revision() == revision_before {
             self.selection = Some(live);
             return committed;
+        }
+        if self.past_composed(&live, &origin) {
+            return self.selection_changed();
         }
         if start.path != end.path {
             return committed;
@@ -24130,7 +24311,7 @@ impl Engine {
     /// and splice them in at the caret, replacing any non-empty selection, in
     /// the body or in the story being edited (issue #1084).
     /// The rich counterpart of `do_paste_plain`.
-    fn do_paste_html(&mut self, html: String) -> Event {
+    fn do_paste_html(&mut self, html: String, media: Vec<bridge::PastedPicture>) -> Event {
         /* Issue #579 — a `data:` picture is registered under a key minted
         in THIS document (`engine::html::HtmlTarget`), not referenced by
         the source document's key, which names nothing here — or another
@@ -24149,17 +24330,26 @@ impl Engine {
             return self.story_vanished();
         }
         let into = self.with_selection_page(DocumentTree::clone);
+        /* Issue #1207 — a section ends in the text of the document alone. */
+        let selected = self.selection.clone();
+        let first = selected.map_or_else(|| at.clone(), |s| ordered(s.anchor, s.caret).0);
+        let in_the_text = !self.story_active() && matches!(first.path.steps[..], [_]);
         let (mut blocks_in, mut adopted) = {
             let doc = self.undo.current();
             let room = into.text_area_at(&to_engine_pos(at.clone()).path);
             let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
+            /* Issue #1125 — the pictures the HTML shows and does not hold. */
+            let pictures = picture_insert::brought(media);
+            let free = picture_insert::room_for_pictures(doc);
             let mut target = engine::html::HtmlTarget::new(doc)
+                .with_pictures(&pictures, picture_insert::MAX_PICTURE, free)
                 .with_room(room)
                 .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
                 .with_object_reader(&objects)
                 .without_controls(self.tracking_changes)
-                .taking_comments(!self.story_active());
+                .taking_comments(!self.story_active())
+                .taking_breaks(in_the_text);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
@@ -24171,7 +24361,7 @@ impl Engine {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
-        self.settle_pasted_bookmarks(&into, &mut blocks_in, &mut adopted.notes);
+        self.settle_pasted_bookmarks(&into, &mut blocks_in, &mut adopted);
         /* Issue #833 — cells over a table's cells take their places. */
         if let Some(reply) = self.paste_over_cells(&blocks_in, &mut adopted) {
             return with_pictures_not_pasted(reply, skipped);
@@ -24193,8 +24383,11 @@ impl Engine {
         let mut blocks_in = blocks_in;
         if self.live_mark().is_some_and(|m| m.by_paragraphs)
             && engine::html::ends_with_its_mark(&html)
-            && let [_, .., engine::Block::Paragraph(last)] = &blocks_in[..]
+            && let [.., before, engine::Block::Paragraph(last)] = &blocks_in[..]
             && last.text.is_empty()
+            && before
+                .as_paragraph()
+                .is_none_or(|p| p.section_end.is_none())
         {
             blocks_in.pop();
         }
@@ -24239,12 +24432,8 @@ impl Engine {
         if begins.is_some() && !one {
             base = into.with_room_in_its_control(base, over, &from);
         }
-        let (new_doc, caret) = match review {
-            Some(r) => {
-                base.tracked_insert_rich_blocks(to_engine_pos(start), &blocks_in, r.author, r.date)
-            }
-            None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
-        };
+        let at = to_engine_pos(start);
+        let (new_doc, caret) = base.paste_fragment_over(&into, at, &blocks_in, review);
         /* Issue #1277 — the comments that were on it. */
         let new_doc = match commented {
             true => new_doc.with_pasted_comments(),
@@ -24260,6 +24449,8 @@ impl Engine {
         let new_doc = hidden_view::shown_paste(new_doc, &from, &caret);
         /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
+        /* Issue #1301 — words out of a paragraph leave its style behind. */
+        let new_doc = new_doc.without_idle_styles(self.undo.current());
         let caret = to_bridge_pos(caret);
         let reply = if self.story_active() {
             self.commit_story_edit(&new_doc, caret)
@@ -24300,6 +24491,10 @@ impl Engine {
             BridgeAlignment::Justify => "Justified",
             BridgeAlignment::Left => "Aligned left",
             BridgeAlignment::Right => "Aligned right",
+            BridgeAlignment::Distribute => "Distributed",
+            BridgeAlignment::LowKashida => "Justify Low",
+            BridgeAlignment::MediumKashida => "Justify Medium",
+            BridgeAlignment::HighKashida => "Justify High",
         };
         self.announce(AnnouncementPriority::Polite, label);
         self.selection_changed()
@@ -24758,7 +24953,8 @@ impl Engine {
     fn do_modify_style(&mut self, style_id: String, props: BridgeStyleProperties) -> Event {
         /* Issue #1262 — one of Word's own that nothing is in yet is defined
         with its change, in one undo step. */
-        let (doc, style_id) = match self.undo.current().with_style_defined(&style_id) {
+        let current = self.undo.current();
+        let (doc, style_id) = match current.with_style_defined(&style_id) {
             Ok(defined) => defined,
             Err(why) => return own_style_commands::refused("ModifyStyle", why),
         };
@@ -24813,7 +25009,7 @@ impl Engine {
         });
         let complex = props.complex_script.map(|r| bridge::BridgeSpanStylePatch {
             font_slot: Some(bridge::FontSlot::ComplexScript),
-            ..r
+            ..*r
         });
         let run_patch = [props.run_props, complex]
             .iter()
@@ -25035,18 +25231,12 @@ impl Engine {
     /// again).
     fn commit_page_setup(&mut self, new_doc: Option<DocumentTree>) -> Event {
         let story = self.story_history();
-        let caret = self.laid_out_caret();
         if !self.push_sections(new_doc) {
             return self.selection_changed();
         }
         /* Issue #1113 — the open header may stand on another page now. */
         self.story_validity_guard(story.as_ref());
         self.dirty.invalidate(full_page_rect(self.scale()));
-        /* Issue #1332 — on the new paper the caret's line can stand below the
-        pages laid out so far, and the answer says where it is. */
-        if let Some(Err(e)) = caret.map(|at| self.lazy_nav_reach_pos(&at)) {
-            return *e;
-        }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
@@ -25102,10 +25292,9 @@ impl Engine {
         self.install_undo_stack(UndoStack::new(doc, UNDO_CAP));
         self.selection = Some(object_selection::caret_at(caret));
         self.lazy_layout = LazyLayoutState {
-            viewport_y: 0.0,
             viewport_h: self.lazy_layout.viewport_h,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT.max(self.lazy_layout.viewport_h),
-            page_run: None,
+            ..LazyLayoutState::default()
         };
         self.composition = None;
         self.composition_flushed = false;
@@ -26839,6 +27028,8 @@ struct RenderStats {
     /// every emitted page's height summed plus inter-page gaps.
     document_height: f32,
     page_count: u32,
+    /// Issue #1475 — see [`PageTotal`].
+    total_pages: Option<u32>,
     /// Audit gap C.H1 — `true` when every body block was consumed;
     /// `false` when the viewport-cull budget stopped the paginator early.
     is_full_layout: bool,
@@ -26923,6 +27114,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -26930,7 +27122,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -26962,11 +27154,13 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -27802,6 +27996,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -27809,7 +28004,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -27841,11 +28036,13 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -27890,6 +28087,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -27897,7 +28095,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -27929,11 +28127,13 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -27969,6 +28169,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -27976,7 +28177,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -28008,11 +28209,13 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -28022,51 +28225,22 @@ mod tests {
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 6);
     }
 
-    /* ---- Roadmap Phase 2: run-level visual step (§III.1) -------- */
+    /* ---- A line read one way: slot by slot (§III.1) ------------- */
 
-    /// Audit gap B.H3 — spatial visual arrow stepping is byte-order-agnostic.
-    /// Build a synthetic mixed-direction slot list where the LTR run
-    /// covers bytes 0..4 left-to-right (x: 0,10,20,30,40) and the RTL
-    /// run covers bytes 4..8 right-to-left (x: 90,80,70,60,50). The
-    /// directional seam sits at byte 4 / x≈45. ArrowRight from byte 3
-    /// (x=30) must land at x=40 (byte 4) — the visually next slot —
-    /// **not** stride into the Arabic run logically. Successive
-    /// ArrowRight presses then climb x=50,60,70,80,90, which step
-    /// **logically backward** through the RTL bytes (8,7,6,5,4) — the
-    /// hallmark of correct BiDi visual stepping.
+    /// The slot beside the caret, whichever way the line is read; `None` at
+    /// its edges, where the step goes on in the text.
     #[test]
-    fn spatial_visual_step_crosses_bidi_seam_by_x_alone() {
-        let slots = vec![
-            CaretSlot { x: 0.0, byte: 0 },
-            CaretSlot { x: 10.0, byte: 1 },
-            CaretSlot { x: 20.0, byte: 2 },
-            CaretSlot { x: 30.0, byte: 3 },
-            CaretSlot { x: 40.0, byte: 4 }, // LTR trailing edge
-            CaretSlot { x: 50.0, byte: 8 }, // RTL trailing (logical end)
-            CaretSlot { x: 60.0, byte: 7 },
-            CaretSlot { x: 70.0, byte: 6 },
-            CaretSlot { x: 80.0, byte: 5 },
-            CaretSlot { x: 90.0, byte: 4 }, // RTL leading edge (logical start)
-        ];
+    fn a_line_read_one_way_is_walked_slot_by_slot() {
+        let rtl = [(40.0, 0), (30.0, 2), (20.0, 4), (10.0, 6)];
+        let slots = rtl.map(|(x, byte)| CaretSlot { x, byte });
         let next = |x, going_right| neighbor_slot_by_x(&slots, x, going_right).map(|s| s.byte);
-        /* Right from x=30 → x=40, byte 4 (LTR side of the seam). */
-        assert_eq!(next(30.0, true), Some(4));
-        /* Right from x=40 → x=50, byte 8 (RTL trailing, logical END
-        of the Arabic word — the scan crossed the seam by x). */
-        assert_eq!(next(40.0, true), Some(8));
-        /* Right from x=50 → x=60, byte 7 (logical step BACKWARD inside
-        the RTL run; the spatial scan doesn't care). */
-        assert_eq!(next(50.0, true), Some(7));
-        /* Right at the visual edge (x=90) returns None — caller falls
-        back to logical step to wrap onto the next line. */
-        assert_eq!(next(90.0, true), None);
-        /* Symmetric: Left from x=60 → x=50 (byte 8). */
-        assert_eq!(next(60.0, false), Some(8));
-        /* Left from x=50 → x=40 (byte 4 LTR side); the scan re-crosses
-        the seam in the opposite direction with no special-case. */
-        assert_eq!(next(50.0, false), Some(4));
-        /* Left at the visual edge (x=0) returns None. */
-        assert_eq!(next(0.0, false), None);
+        assert_eq!(next(40.0, false), Some(2));
+        assert_eq!(next(30.0, false), Some(4));
+        assert_eq!(next(20.0, false), Some(6));
+        assert_eq!(next(10.0, false), None);
+        assert_eq!(next(10.0, true), Some(4));
+        assert_eq!(next(30.0, true), Some(0));
+        assert_eq!(next(40.0, true), None);
     }
 
     /// `slot_x_for_byte_with_affinity` resolves a BiDi-seam byte that
@@ -28136,6 +28310,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -28143,7 +28318,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -28175,11 +28350,13 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -28251,6 +28428,7 @@ mod tests {
                 link: None,
                 is_default: false,
                 gallery: engine::StyleGallery::default(),
+                source_xml: None,
             },
         );
         let run_defaults = engine::SpanStyle::default();
@@ -28891,6 +29069,7 @@ mod tests {
                 copied_format: None,
                 layout_cache: new_layout_cache(),
                 layout_snapshot: RefCell::new(None),
+                page_total: RefCell::new(None),
                 layout_memory: RefCell::new(None),
                 live_fields: RefCell::default(),
                 comment_marks: comment_marks::CommentMarks::default(),
@@ -28898,7 +29077,7 @@ mod tests {
                 detached_package: RefCell::new(None),
                 active_story: StoryTarget::Body,
                 stashed_body_selection: None,
-                find_memo: RefCell::new(None),
+                find: Default::default(),
                 render_date: None,
                 file_says: Default::default(),
                 render_clock: None,
@@ -28930,11 +29109,13 @@ mod tests {
                 paint_geometry_seq: 0,
                 style_tables: Default::default(),
                 mark_selection: None,
+                word_selection: None,
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
                 in_result: Default::default(),
                 review: Default::default(),
                 equation_builds: None,
+                commit_carets: Default::default(),
                 file_password: Default::default(),
                 replaying: false,
                 caret_reading: None,
@@ -30067,8 +30248,9 @@ mod tests {
     /// Recorded on this change via `--nocapture` (issue #130). Issue #702
     /// — a word that fits only without its trailing space no longer wraps;
     /// was `0xfb3118be9b2a6c44`. Issue #1069 — a new note is in Footnote
-    /// Text, 10 pt; was `0xa3d1b562f5270883`.
-    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0x6fc7f6cb1c2b6742;
+    /// Text, 10 pt; was `0xa3d1b562f5270883`. Issue #1288 — its number stands
+    /// where Word puts it; was `0x6fc7f6cb1c2b6742`.
+    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0xf3f7add9cbf53134;
 
     /* ================================================================
     Issue #129 — `<w:numRestart w:val="eachPage"/>` footnote numbering.
@@ -30166,8 +30348,9 @@ mod tests {
     }
 
     /// Recorded on this change via `--nocapture` (issue #129). Issue #1069
-    /// — a new note is in Footnote Text, 10 pt; was `0xa21954d2c06ba3bc`.
-    const PINNED_NOTE_EACH_PAGE: u64 = 0xb4635dba41a370a8;
+    /// — a new note is in Footnote Text, 10 pt; was `0xa21954d2c06ba3bc`. Issue
+    /// #1288 — its number stands where Word puts it; was `0xb4635dba41a370a8`.
+    const PINNED_NOTE_EACH_PAGE: u64 = 0x5f1f391fe71a7119;
 
     /// Continuous stays the default: the same document numbers 1–4, and
     /// no relabelling pass runs (the rule table is empty).
@@ -32740,6 +32923,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -32747,7 +32931,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -32781,11 +32965,13 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -35691,6 +35877,7 @@ mod tests {
                 },
                 Command::PasteHtml {
                     html: format!("<p>{text}</p>"),
+                    media: Vec::new(),
                 },
                 Command::InsertComment {
                     range: Some(range),
@@ -38039,6 +38226,7 @@ fn pictures_not_pasted(
                 PictureSkip::NoData => bridge::PictureSkipReason::NoData,
                 PictureSkip::Drawing => bridge::PictureSkipReason::Drawing,
                 PictureSkip::TextBox => bridge::PictureSkipReason::TextBox,
+                PictureSkip::NoRoom => bridge::PictureSkipReason::NoRoom,
             },
             count,
         })
@@ -38147,6 +38335,9 @@ mod paste_paragraph_look_tests;
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_reopen_tests;
+/// Issue #1301 — the styles of a copied text go along (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod pasted_styles_tests;
 /// Issue #904 — paragraph commands on the cells selected in a story
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -38270,6 +38461,10 @@ mod run_content_tests;
 /// `<w:sym>`: painted, mirrored, copied; the stored text untouched.
 #[cfg(test)]
 mod symbol_font_tests;
+
+/// Issue #766 — ... in a font only a style names, in every place.
+#[cfg(test)]
+mod symbol_cascade_tests;
 
 /// Issues #861 / #790 / #763 — no typed or opened character is blank.
 #[cfg(test)]
@@ -38493,6 +38688,14 @@ mod note_label_tests;
 /// Issue #319 — the notes count as a reader meets them.
 #[cfg(test)]
 mod note_order_tests;
+
+/// Issue #1207 — section breaks in a copy (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod section_copy_tests;
+
+/// Issues #1125 / #806 — pictures beside the HTML of a paste (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod pasted_media_tests;
 
 /// Issue #1183 — the endnotes of sections that share a page.
 #[cfg(test)]
@@ -39026,6 +39229,9 @@ mod lazy_nav;
 /// Epic #555 row 40 — Up and Down through the columns of a page.
 mod line_columns;
 
+/// ... and the page of the caret, which the status bar names.
+#[cfg(test)]
+mod caret_page_tests;
 /// Issue #850 — `Command::GoToPage` (the status bar's "Go to page").
 mod go_to_page;
 #[cfg(test)]
@@ -40080,6 +40286,10 @@ mod float_wrap_cap_tests;
 #[cfg(test)]
 mod kashida_cap_tests;
 
+/// Issue #1271 — the ways to justify, in every place and through each command.
+#[cfg(test)]
+mod justified_ways_tests;
+
 /// Issue #457 — the paragraph layout cache is weighted in bytes.
 #[cfg(test)]
 mod paragraph_cache_tests;
@@ -40118,6 +40328,9 @@ mod nav_cursor_tests;
 /// A click, a drag, Up and Down in such lines.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod pointed_side_tests;
+/// Epic #555 — the same, and out of table cells, as Word does it.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod text_arrows_tests;
 /// Issue #1227 — Left and Right along lines read both ways.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod visual_walk_tests;
@@ -40160,11 +40373,19 @@ mod mixed_formatting_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod caret_step_tests;
 
+/// Issue #1451 — an edit lays out down to the caret it leaves.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod caret_reach_tests;
+
 /// Issue #508 — a full stop stands beside its word, on its line and baseline.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod full_stop_tests;
 
-/// Epic #555 row 2 — the caret between the lam and the alef of لا.
+/// Issue #1449 — a space and a bracket between a number and a Latin word.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod bracket_order_tests;
+
+/// Issue #1471 — the caret between the lam and the alef of لا.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod lam_alef_tests;
 
@@ -40183,6 +40404,15 @@ mod a11y_link_tests;
 /// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
 #[cfg(test)]
 mod undo_burst_tests;
+
+/// Issue #1230 — a letter from a dead key or an input method is typed like any
+/// other.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod composed_typing_tests;
+
+/// Issues #643 / #673 — the small faults two readings of the code had listed.
+#[cfg(test)]
+mod small_faults_tests;
 
 /// Epic #555 — the TEXT rows of the cursor matrix (grapheme caret stops,
 /// word-move classes, the empty IME commit).
@@ -40313,6 +40543,10 @@ mod line_columns_tests;
 #[cfg(test)]
 mod page_run_tests;
 
+/* Issue #1475 - a zoom leaves the number of pages. */
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_total_tests;
+
 #[cfg(test)]
 mod header_switch_undo_tests;
 
@@ -40361,10 +40595,13 @@ mod plain_typing_tests;
 #[cfg(test)]
 mod undo_story_tests;
 
-/// Issue #1259 — a redone step leads to its own place, and the last one back
-/// to where the undoing began.
+/// Issue #1259 — a redone step leads to its own place.
 #[cfg(test)]
 mod redo_place_tests;
+
+/// Issue #1354 — and so does one that is taken back.
+#[cfg(test)]
+mod undo_place_tests;
 
 /// Issue #964 — commands that name no place, over a click and a selection.
 #[cfg(test)]
@@ -40373,6 +40610,14 @@ mod live_place_tests;
 /// Issues #1024 / #903 — what every command does with a picture selected.
 #[cfg(test)]
 mod object_selection_tests;
+
+/// Issue #1046 — ... and with text or the prompt of a control selected.
+#[cfg(test)]
+mod insert_over_selection_tests;
+
+/// Find and Replace in Arabic and mixed lines, in every place.
+#[cfg(test)]
+mod find_arabic_tests;
 
 /// Issue #1388 — a picture reached from the text by keys, and the keys from there.
 #[cfg(test)]
@@ -40389,6 +40634,11 @@ mod style_off_tests;
 /// ... and every property set and taken back by hand, in the file (#1199).
 #[cfg(test)]
 mod set_by_hand_tests;
+
+/// ... with what is drawn at letters, in every place a look goes (#1208), the
+/// clipboard too (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod letter_look_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod formula_edit_tests;
@@ -40508,6 +40758,14 @@ mod vertical_walk_tests;
 /// Issue #1261 — the switch of the formatting marks.
 #[cfg(test)]
 mod format_marks_tests;
+
+/// Issue #910 — the switch of hidden text.
+#[cfg(test)]
+mod shown_hidden_tests;
+
+/// Issue #1226 — a file with a checklist.
+#[cfg(test)]
+mod check_items_tests;
 
 #[cfg(test)]
 mod incremental_layout_tests;

@@ -15,7 +15,7 @@
 //! and so must the next document.
 
 use crate::Engine;
-use crate::font_substitution::visit_document_faces;
+use crate::font_substitution::{visit_document, visit_document_faces};
 use bridge::Event;
 use engine::InlineKind;
 use engine::math::{MathFormula, MathKind};
@@ -59,8 +59,11 @@ impl Engine {
         let primary = self.layout_cfg.as_ref().map_or("", |c| c.font_id.as_str());
         let stack = self.font_stack(primary);
         let mut seen = HashSet::new();
-        let doc = self.undo.current().without_hidden_text();
-        doc.for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
+        let doc = self.undo.current().seen_on_screen();
+        let look = doc.hidden_text();
+        visit_document(&doc, &mut |para, layer| {
+            note_paragraph(para, &look.in_table_cell(layer), &stack, &mut seen);
+        });
         /* Issues #474 / #1196 — its bold and italic text, and its fonts. */
         let mut families: HashSet<String> = HashSet::new();
         let mut lettered: HashSet<(Script, String)> = HashSet::new();
@@ -142,11 +145,16 @@ impl Engine {
     }
 }
 
-/// Name what no face of `fonts` draws of `para`. The characters its symbols
-/// and formulas show are read from the objects: in the text each is a
-/// U+FFFC, which needs no glyph.
-fn note_paragraph(para: &engine::Paragraph, fonts: &FontStack, seen: &mut HashSet<char>) {
-    let shown = para.displayed_slice(0, para.text.len());
+/// Name what no face of `fonts` draws of `para`, under the `look` of its place.
+/// The characters its symbols and formulas show are read from the objects: in
+/// the text each is a U+FFFC, which needs no glyph.
+fn note_paragraph(
+    para: &engine::Paragraph,
+    look: &engine::HiddenText<'_>,
+    fonts: &FontStack,
+    seen: &mut HashSet<char>,
+) {
+    let shown = look.displayed(para, 0, para.text.len());
     /* Issue #862 — a check box is drawn, whatever faces there are. */
     layout::note_unseen_text(&layout::without_drawn_boxes(&shown), fonts, seen);
     for object in &para.inline_objects {
@@ -160,7 +168,7 @@ fn note_paragraph(para: &engine::Paragraph, fonts: &FontStack, seen: &mut HashSe
         }
     }
     if let Some(marker) = &para.resolved_marker {
-        layout::note_unseen_text(marker, fonts, seen);
+        layout::note_unseen_text(&layout::without_drawn_boxes(marker), fonts, seen);
     }
 }
 

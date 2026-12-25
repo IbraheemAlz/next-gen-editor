@@ -1,16 +1,20 @@
-/* Issue #1261 - the switch of the formatting marks: what the browser keeps of it
- * and what the engine is told. */
+/* Issue #1261 - the switch of the formatting marks, and #910 - the one of hidden
+ * text: what the browser keeps of them and what the engine is told. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setInterfaceLanguage } from '@nge/core';
 import {
     breakNames,
     formattingMarksShown,
+    hiddenTextShown,
+    marksToTell,
     nameBreaksAgain,
     startFormattingMarks,
     turnFormattingMarks,
+    turnHiddenText,
 } from './formattingMarks';
 
 const KEY = 'nge.formatting-marks';
+const HIDDEN_KEY = 'nge.hidden-text';
 
 function storage(): Map<string, string> {
     const held = new Map<string, string>();
@@ -41,14 +45,14 @@ describe('the switch of the formatting marks', () => {
         expect(formattingMarksShown()).toBe(false);
         await turnFormattingMarks(cmd);
         expect(formattingMarksShown()).toBe(true);
-        expect(setFormattingMarks).toHaveBeenLastCalledWith(true, breakNames());
+        expect(setFormattingMarks).toHaveBeenLastCalledWith(true, breakNames(), false);
         expect([...held]).toEqual([[KEY, 'on']]);
         startFormattingMarks();
         expect(formattingMarksShown()).toBe(true);
 
         await turnFormattingMarks(cmd);
         expect(formattingMarksShown()).toBe(false);
-        expect(setFormattingMarks).toHaveBeenLastCalledWith(false, breakNames());
+        expect(setFormattingMarks).toHaveBeenLastCalledWith(false, breakNames(), false);
         expect(held.size).toBe(0);
     });
 
@@ -74,6 +78,36 @@ describe('the switch of the formatting marks', () => {
         expect(setFormattingMarks).toHaveBeenLastCalledWith(
             true,
             expect.objectContaining({ page: 'فاصل صفحات', column: 'فاصل أعمدة' }),
+            false,
         );
+    });
+
+    it('shows hidden text with the marks, and by a switch of its own (#910)', async () => {
+        expect(hiddenTextShown()).toBe(false);
+        await turnHiddenText(cmd);
+        expect(setFormattingMarks).toHaveBeenLastCalledWith(false, breakNames(), true);
+        expect([hiddenTextShown(), formattingMarksShown()]).toEqual([true, false]);
+        expect([...held]).toEqual([[HIDDEN_KEY, 'on']]);
+
+        /* The marks come and go, the choice stays. */
+        await turnFormattingMarks(cmd);
+        expect(setFormattingMarks).toHaveBeenLastCalledWith(true, breakNames(), true);
+        await turnFormattingMarks(cmd);
+        expect(setFormattingMarks).toHaveBeenLastCalledWith(false, breakNames(), true);
+        startFormattingMarks();
+        expect([hiddenTextShown(), formattingMarksShown()]).toEqual([true, false]);
+
+        await turnHiddenText(cmd);
+        expect(hiddenTextShown()).toBe(false);
+        expect(held.size).toBe(0);
+        await turnFormattingMarks(cmd);
+        expect(hiddenTextShown()).toBe(true);
+    });
+
+    it('tells a new engine of both', async () => {
+        const told = { type: 'SET_FORMATTING_MARKS', names: breakNames() };
+        expect(marksToTell()).toEqual({ ...told, enabled: false, hidden_text: false });
+        await turnHiddenText(cmd);
+        expect(marksToTell()).toEqual({ ...told, enabled: false, hidden_text: true });
     });
 });

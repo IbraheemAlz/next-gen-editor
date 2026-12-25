@@ -65,13 +65,14 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 - **Home** — caret to start of current line. **Shift+Home** — extend. **Ctrl+Home** — caret to document start.
 - **End** — caret to end of current line. **Shift+End** — extend. **Ctrl+End** — caret to document end: the end of the LAST paragraph in document order, inside a trailing table's last laid-out cell when the story ends in one (a vertically merged continuation cell is never a caret home); Select All and Shift+Down past the last line end there too (`story_edge_pos`, issues #637 / #638). `[DONE]` (issue #738, Word for the web and Google Docs, epic #733 rows A1 / A2): on a WRAPPED line (the paragraph's next line starts where it ends) a collapsed End stops BEFORE the separators the line ends in (`engine::words::trailing_separators_start`), so a letter typed there joins the line's last word on that line (`zeta |eta` → `zetaQ eta`); a wrapped line broken inside a word, and the paragraph's last line, end at the line's end. Shift+End still extends to the wrap point, through the trailing space (owner decision 2026-12-23, row B4: Google Docs and ours agree, only Word for the web differs). The line is the ONE `caret_line` resolution (epic #555).
 - **Ctrl+Up / Ctrl+Down** `[DONE]` (issue #739, epic #733 row A4) — `MoveDirection::ParagraphUp`: the caret to the start of its paragraph, or, already there, to the start of the previous paragraph; `ParagraphDown`: to the start of the next paragraph (the story's last paragraph: its end). Logical document order (`doc_paragraph_neighbor`: into and out of table cells, inside the active story), the same in an RTL paragraph. **Shift** extends paragraph-wise. Applied to the caret overlay at once, like the other vertical moves (`isVerticalMove`).
-- **PageUp / PageDown** — caret moves by one viewport-height in line geometry; `ideal_x` preserved. As many up as down end on the line they began on (issue #1032, Word for the web): a run of these keys counts its steps from the depth it began at, not from line to line; any other key, a click or an edit begins a new run. **Ctrl+PageUp / PageDown** — page-card-boundary jump (start of next/previous paginated page).
+- **PageUp / PageDown** `[DONE]` (issue #1477, measured in Word for the web, 25 Dec 2026) — caret moves by one viewport-height in line geometry; `ideal_x` preserved. **The window goes along by its whole height**: the line behind the last one stands at the upper edge, and the caret keeps its height in the window (between two pages it takes the nearest line, and the window gives way as far as it takes to see it); at the ends of the document the window goes to its end (#673). With the caret out of the window the key goes on from the CARET, not from what one sees, and brings it back into view. **Ctrl+Home** shows the upper edge of the first page (Word for the web cuts 30 px of it off). Every other key moves the view only as far as it takes to see the caret. As many up as down end on the line they began on (issue #1032, Word for the web): a run of these keys counts its steps from the depth it began at, not from line to line; any other key, a click or an edit begins a new run. **Ctrl+PageUp / PageDown** — page-card-boundary jump (start of next/previous paginated page).
 
 ### I.3 — Mouse pointer
 
 | Gesture | Behaviour |
 | --- | --- |
 | Single click | Hit-test → place caret at nearest slot. Anchor + caret collapse to same position. Reset `ideal_x`. `[DONE]` |
+| Click beside a line, on the side it begins at | The start of the line. Where the line begins with a word that is read the other way (`مرحبا hello` left to right, a click left of it; `hello مرحبا` right to left, a click right of it), the END of that word: the edge one clicked at (epic #555; Word for the web and Google Docs, 2026-12-25). A drag that goes out there takes the line to its start all the same (not measured). On the other side it is the end of the line (#553). `[DONE]` |
 | Click behind the letters of a line that a page break ends | The caret stands in FRONT of the break, so that Delete takes it (#1261); End, Up and Down do the same. A drag out of the letters and Shift+End take the break in. Not measured in Word for the web. `[DONE]` |
 | Drag | `pointermove` during drag → extend selection (anchor pinned at down position, caret follows). Cross-page drags continue to resolve via document-absolute coords. A drag over a whole paragraph that ends behind its text takes the paragraph's mark along, as do Shift+End and Ctrl+Shift+End (#608). `[DONE]` |
 | Double-click | Selects the WORD under the pointer — the word model of §II (the same one word motion uses): a text / punctuation / object unit **with the separators after it** (cursor memo §6), chosen from the logical character under the pointer, or the line's logical last word past its end (#553). A double-click on a space selects the word that space trails. Issue #598: the second PRESS selects (`SELECT_UNITS_IN_PAGE { unit: Word, from = to }`, so a key typed right after it replaces the word); the `dblclick` event only selects (`SELECT_WORD_AT`, same resolution) when no press did. Typing over the selection keeps its trailing separators when a word follows (`engine::words::typing_replace_end`): `one two three`, double-click `two`, type `X` → `one X three` — Google Docs does the same; the owner kept it over Word for the web's `Gdelta` (#723 not planned, 2026-12-23). The SAME rule covers an IME commit (and its preview, #571), and every paste since #605: a single- or multi-line plain paste (`a\nb` → `one a` / `b three`) and an HTML paste (its last paragraph's text decides); a paste ending in a space of its own replaces the whole selection. `[DONE]` |
@@ -88,7 +89,9 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 
 The target word boundary algorithm is UAX #29's `WB1`–`WB14`.
 
-**Word motion** `[DONE]` (epic #555 row 20, cursor memo §5) — `step_word_left` / `step_word_right` and `DELETE_AT_CARET { by_word: true }` share `word_units` (`crates/engine/src/words.rs` since issue #598): UAX #29 word segments (`split_word_bounds`: `isn't`, one ideograph, a letter with its marks stay whole; issue #743 — a FULL STOP inside a segment ends the word and is punctuation of its own, so `3.14` is `3` `.` `14` and `www.example.org` is `www` `.` `example` `.` `org`) classified as **text**, **punctuation** (a class of its own; adjacent punctuation is one unit), **separators** (horizontal white space — space, tab, no-break space; adjacent ones are one unit) and **objects** (an inline object's `U+FFFC`, and since #598 a line / page break — any UAX #29 newline — a word by itself). Ctrl+Right skips a run of one class, then the separators after it; Ctrl+Left skips separators, then a run of one class. So Ctrl+Right over `word, next` stops at `,` then at `next`. No script-specific rule: a tatweel or harakat stays inside its Arabic word, the Arabic comma is punctuation.
+**Word motion** `[DONE]` (epic #555 row 20, cursor memo §5) — `step_word_left` / `step_word_right` and `DELETE_AT_CARET { by_word: true }` share `word_units` (`crates/engine/src/words.rs` since issue #598): UAX #29 word segments (`split_word_bounds`: `isn't`, one ideograph, a letter with its marks stay whole; issue #743 — a FULL STOP inside a segment ends the word and is punctuation of its own, so `3.14` is `3` `.` `14` and `www.example.org` is `www` `.` `example` `.` `org`) classified as **text**, **punctuation** (a class of its own; adjacent punctuation is one unit), **separators** (horizontal white space — space, tab, no-break space; adjacent ones are one unit) and **objects** (an inline object's `U+FFFC`, and since #598 a line / page break — any UAX #29 newline — a word by itself). Ctrl+Right skips a run of one class, then the separators after it; Ctrl+Left skips separators, then a run of one class. So Ctrl+Right over `word, next` stops at `,` then at `next`. A tatweel or harakat stays inside its Arabic word.
+
+**The Arabic comma and question mark belong to their word** `[DONE]` (epic #555 rows W1 and D1: Word for the web AND Google Docs, 2026-12-25) — `،` and `؟` right behind a letter or a digit: Ctrl+arrow does not stop in front of them, a double-click takes `عليكم،` with its comma, Ctrl+Backspace behind the comma takes both. The Latin `.` `,` and the brackets stay words of their own, and so does what follows the sign (`حقا؟!` is `حقا؟` and `!`). `؛` is not measured and stays punctuation. Find with "whole words only", Shift+F3 and the Format Painter go by the letters alone.
 
 **Word selection** `[DONE]` (epic #555 row 22, issue #598) — the SAME model: `engine::words` owns the classifier, and a WORD is one unit plus the separators after it (separators at the start of a paragraph are a word of their own; a line / page break, like an inline object, is a word by itself). Double-click (`Paragraph::word_bounds`), the drag after it, Ctrl+Right (the end of the word = the start of the next), Ctrl+Left (the start of the word before the caret) and Ctrl+Backspace / Delete all read it — so `word, next` holds the words `word`, `, `, `next`.
 
@@ -124,7 +127,7 @@ Target rule (UAX #29 with carve-outs for ergonomic Word/Google Docs behaviour):
 1. **Letter run** — any consecutive `Letter` or `Mark` chars (UAX #29 ALetter / Hebrew_Letter / Katakana / etc.).
 2. **Number run** — `Numeric` chars, with `MidNum` (`,`) joining adjacent number runs (`1,000` is a single word). A full stop does NOT join (issue #743: `3.14` is `3` `.` `14`, as Word for the web and Google Docs select it).
 3. **Whitespace run** — `White_Space`-property chars.
-4. **Other run** — punctuation, symbols, control chars; adjacent ones form ONE run (cursor memo §5).
+4. **Other run** — punctuation, symbols, control chars; adjacent ones form ONE run (cursor memo §5). `،` and `؟` at its start, right behind a letter or number run, belong to that run (epic #555).
 
 `WordLeft` / `WordRight` jump from the start of one Letter/Number run to the start of the next, skipping intermediate whitespace and treating each "other" run as a word of its own.
 
@@ -136,44 +139,33 @@ Target rule (UAX #29 with carve-outs for ergonomic Word/Google Docs behaviour):
 
 ## III. BiDi (RTL/LTR) Navigation — UAX #9
 
-The hardest part of the spec. The current engine treats ArrowLeft as logical-Left (lower byte offset) and ArrowRight as logical-Right (higher byte offset) regardless of paragraph direction. This is WRONG by Word's convention and confuses bilingual users.
+The hardest part of the spec. Measured in Word for the web and in Google Docs on 2026-12-25 (epic #555): both go by the TEXT, not by the picture.
 
-### III.1 — Target rule (Word-compatible visual navigation)
+### III.1 — Left and Right go by the text
 
-ArrowLeft and ArrowRight are **visual** motions, not logical. They follow the screen direction the user sees.
+The direction of the PARAGRAPH says which key leads on in the text, never the direction of the word the caret is in:
 
-| Paragraph base direction | ArrowLeft maps to | ArrowRight maps to |
+| Paragraph base direction | ArrowLeft | ArrowRight |
 | --- | --- | --- |
-| LTR (English-led) | logical Backward (offset−) | logical Forward (offset+) |
-| RTL (Arabic-led) | logical Forward (offset+) | logical Backward (offset−) |
+| LTR (English-led) | one place back in the text (offset−) | one place on (offset+) |
+| RTL (Arabic-led) | one place on (offset+) | one place back (offset−) |
 
-`[DONE]` — a press never moves the caret against its key and never rests before the end of the text; from one end of a line to the other every place of the text is met once (issue #1227, `visual_walk.rs`).
-
-**Inside a BiDi-mixed line** — at the seam between a logical-LTR run and a logical-RTL run, ArrowLeft / ArrowRight follow **visual continuity**: the caret moves one visual position left/right, even if that means jumping discontinuously in logical byte order.
-
-Concrete example. Text `"abc ABC"` (lowercase = LTR; uppercase = logical RTL letters with strong-RTL char property). Logical bytes `[a, b, c, _, A, B, C]` at offsets 0..7. After UAX #9 reorder, visual order is `a b c C B A` (the RTL run "ABC" reorders to "CBA"). With caret between `c` and `C` (logical offset 4, between the space and `A`):
-
-- ArrowRight (visual) → caret moves visually right, landing logically AFTER `A` (offset 5), because in the visual order `C B A` the next visual position right of `C` (which sits at logical 6) is `B` at logical 5.
-- ArrowLeft (visual) → caret moves visually left, landing logically back at offset 4 (between space and `A`).
-
-This is the "caret follows the cursor key the user pressed, in screen direction" guarantee. UAX #9 / W3C call it the **visual** caret model; Word and Google Docs both implement it.
+`[DONE]` — so inside a word that is read the other way the caret moves against its key. `hello مرحبا`, End, Left, Left: the caret stands between `مرح` and `با`; Home, Right eight times in `hello مرحبا world`: behind the second Arabic letter. From one end of a line to the other every place of the text is met once, there and back, with Shift too (issue #1227, `visual_walk.rs`). A selection is left to its end by the key that leads on, to its start by the other one; so is a selected picture or placeholder. Until 2026-12-25 the arrows went by the picture here (a press never moved the caret against its key), which neither program does.
 
 ### III.2 — Word jump in BiDi
 
-Same visual-mapping rule applies to Ctrl+Arrow:
+The same rule applies to Ctrl+Arrow:
 
 | Paragraph base direction | Ctrl+ArrowLeft | Ctrl+ArrowRight |
 | --- | --- | --- |
 | LTR | `step_word_left` (logical backward) | `step_word_right` (logical forward) |
 | RTL | `step_word_right` (logical forward) | `step_word_left` (logical backward) |
 
-`[TODO]` — Same plumbing as III.1.
+`[DONE]`
 
-### III.3 — Cell-paragraph direction inheritance
+### III.3 — In a table
 
-Each table cell can carry its own paragraph direction. When the caret sits in a cell, BiDi resolution uses the **cell paragraph's** resolved direction, not the body's. Switching ArrowLeft / ArrowRight orientation per cell.
-
-`[TODO]` — Cell paragraph direction is already stored; just route the lookup.
+`[DONE]` — in a cell the direction of the CELL's paragraph counts, not the body's and not the table's, also for the key that leaves the cell: on to the start of the next cell in the text, back to the end of the one before, whichever side it stands on. In a right-to-left table with English text, Right at the end of the first cell goes to the second one, which stands on its left; in a left-to-right table with Arabic text, Left does. Behind the last cell the text behind the table follows.
 
 ### III.4 — Direction-aware Home / End
 
@@ -186,7 +178,7 @@ Both Home and End are logical — they refer to the **start** and **end** of the
 
 ### III.5 — Caret rect orientation at the BiDi seam
 
-A caret at the boundary between an LTR run and an RTL run has TWO valid visual positions — one at the trailing edge of the LTR run, one at the trailing edge of the RTL run (which visually point in opposite directions). `[DONE]` — the caret stays where the press led it (`CaretAffinity`): next to the stop it came from, never at the byte's other place, so the next press goes on from there.
+A caret at the boundary between an LTR run and an RTL run has TWO valid visual positions — one at the trailing edge of the LTR run, one at the trailing edge of the RTL run (which visually point in opposite directions). `[DONE]` — an arrow draws the caret beside the word that is read the way of the paragraph, unless the other word's end has no place of its own left (`visual_walk::stops`), so that each place of the text has one place on the page; a click, Up and Down draw it on the side one pointed at (`CaretAffinity`).
 
 The bar is drawn on the side of the next letter: to the right of the caret's place in left-to-right text, to the left of it in right-to-left text, so it never lies over the letter typed last (issue #1233).
 
@@ -363,7 +355,7 @@ One pane at the start of the document, "Navigation", with three tabs (Headings |
 
 `F3` works from the document too, with the pane closed as well (it opens on the last search). `Shift+F3` there is Word's Change Case (§IX).
 
-Under the box: "Result 2 of 5", then one row per match with its line and the match in bold, the current one outlined; a row in a header, footer, note or text box says so. A click goes there. In the document every match is highlighted and the current one is the real selection. After an edit, an undo or a replace the count, the rows and the highlights are those of the document as it is.
+Under the box: "Result 2 of 5", then one row per match with its line and the match in bold, the current one outlined; a row in a header, footer, note or text box says so. A click goes there. In the document every match is highlighted and the current one is the real selection; where the selection covers more, a whole field with two matches in it, the one meant is framed (issue #1040). After an edit, an undo or a replace the count, the rows and the highlights are those of the document as it is.
 
 **Fast typing ends where slow typing does** `[INVARIANT]`: a step first sends the text that is still waiting, and only the newest text is searched for while a search is on its way.
 
@@ -387,7 +379,7 @@ A line break inside a paragraph equals a space. A picture, a page break and a li
 
 ### VI.3 — Replacing
 
-**Replace** replaces the current match, if one is selected, and goes to the next; one undo step each. **Replace All** is ONE undo step over the whole document, every story included; then "All done!" and "'zcat' was replaced with 'zdog' in 2 places.", and nothing is highlighted any more.
+**Replace** replaces the current match, if one is selected, and goes to the next; one undo step each. **Replace All** is ONE undo step over the whole document, every story included; then "All done!" and "'zcat' was replaced with 'zdog' in 2 places.", and nothing is highlighted any more. Ctrl+Z in the pane right after either takes the replacement back and Ctrl+Y makes it again; once something is typed in a box, both keys are that box's own.
 
 1. The new text takes the formatting of the first character it replaces. A link, a comment and a form field around the text stay.
 2. With Match case off it follows the match: `zcat` → `zdog`, `ZCAT` → `ZDOG`, `Zcat` → `Zdog`.
@@ -401,7 +393,7 @@ A match in a text box inside a note or a table in a table is listed, highlighted
 
 ### VI.4 — Headings
 
-The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start, shows it and gives the document the keyboard, so one types there at once; Enter or Space on a heading leave the keyboard in the list (#1291). The search box filters the list while this tab is open. Headings inside tables are not listed (Word). "Go to page" is `[TODO]` (#850).
+The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start, shows it near the top of the view (§X.4) and gives the document the keyboard, so one types there at once; Enter or Space on a heading leave the keyboard in the list (#1291). The search box filters the list while this tab is open. Headings inside tables are not listed (Word).
 
 ---
 
@@ -455,8 +447,8 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Key | Command | Source |
 |---|---|---|
 | Ctrl+B / I / U | bold / italic / underline | web |
-| Alt+Shift+5 (Mac: Cmd+Shift+X) | strikethrough | Docs (macOS Word) |
-| Ctrl+= / Ctrl+Shift+= | subscript / superscript | Win (until 2024, see below) |
+| Ctrl+Shift+X (also Alt+Shift+5) | strikethrough | web (measured), macOS Word (Docs) |
+| Ctrl+= / Ctrl+Shift+= | subscript / superscript | Win (until 2024, see below) / web (measured) |
 | Ctrl+Shift+A / Ctrl+Shift+K | all caps / small caps | Win |
 | Ctrl+] / Ctrl+[ | font size + / - 1 pt | web, Win |
 | Ctrl+Shift+> / Ctrl+Shift+< | next / previous size of the size list | Win |
@@ -486,11 +478,12 @@ Document them here so they aren't lost; pick them up when a user requests them.
 - A key is the Latin letter the layout has there, else the physical key (#971): Ctrl+Z is Undo on a German keyboard too, Ctrl+A is Select all on a French one, and every key works on an Arabic layout. An AltGr character is always typed (#678).
 - **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.
 - **The alignment keys toggle, the buttons do not** (Word for the web, read from its saved files, 2026-12-24). When every selected paragraph is aligned so already, the key takes it back: Ctrl+E on centred, Ctrl+J on justified and Ctrl+R on right-aligned text go to the paragraph's start side; Ctrl+L makes left-aligned text justified and justified text left-aligned. Ctrl+L / Ctrl+R are the sides of the PAGE, so a right-to-left paragraph is the mirror image: Ctrl+R is its start side. Measured in a right-to-left paragraph (2026-12-24): Ctrl+L goes to the left edge and back; the second Ctrl+E goes to the LEFT edge in Word for the web, stays centred in Google Docs, and goes back to the paragraph's own side here (#905). Ctrl+R itself is by analogy.
+- **More ways to justify** (#1271). The Paragraph dialog has Distributed, Justify Low, Justify Medium and Justify High beside Justified. No alignment button is pressed for them, and Ctrl+J makes such a paragraph plainly justified (Word for the web, 2026-12-25).
 - **Tab never takes the place of whole paragraphs** (#1109; Word for the web and Google Docs, 2026-12-24). Over a selection that reaches several paragraphs, or one whole one (a triple-click; Home, Shift+End), Tab and Shift+Tab move the paragraphs one indent step, the text and the selection stay. A PART of one paragraph gives way to a tab character; a list item changes its level, a cell goes to the next one.
-- **Which of these keys Word for the web has** (tried 2026-12-24): Ctrl+M, Ctrl+Shift+M, Ctrl+Q, Shift+F3 and Ctrl+Shift+> work there too; Ctrl+1 / 2 / 5 and Ctrl+Shift+Space do nothing.
+- **Which of these keys Word for the web has** (measured 2026-12-24, #905): Ctrl+M, Ctrl+Shift+M, Ctrl+Q, Shift+F3 and Ctrl+Shift+> work there too; Ctrl+1 / 2 / 5 and Ctrl+Shift+Space do nothing. Its menu Home > "..." names three keys: Ctrl+Shift+X for strikethrough and Ctrl+Shift+= for superscript are ours too; **Ctrl+Shift+- for subscript is not**: that key types the non-breaking hyphen here, as in Word on a computer, and subscript has Ctrl+=. Not measured: Ctrl+=, Ctrl+R, Ctrl+D, Ctrl+Alt+C / V.
 - **Ctrl+Shift+N opens a private window in Chrome** before the page sees the key (an installed app's window delivers it): Ctrl+Alt+0 is the key that always works, and the one the style menu shows.
 - **Ctrl+Alt+D is the system's on Ubuntu** (it shows the desktop), and Cmd+Option+D on a Mac (the Dock): the page never sees either. On a Mac the endnote has E, as in Word there.
-- **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Windows Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
+- **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
 - Not bound here: Ctrl+F / H / K / P (find, replace, link, print), Ctrl+Shift+D (the Dev HUD).
 
 ### IX.2 — Clear All Formatting, Ctrl+Space, Ctrl+Q
@@ -551,10 +544,11 @@ Every command of this section is one undo step (none when nothing changes), work
 
 ### X.4 — Page counter and Go to page (issue #850)
 
-- The status bar shows the page in view: "Page 3 of 12", or "Page 3 of 14+" while the rest of a long document is not laid out yet.
+- The status bar names the page of the caret: "Page 3 of 12", or "Page 3 of 14+" while the rest of a long document is not laid out yet. Scrolling alone does not change it, also when that page is out of the window; in a header or footer it is the page whose header or footer is open. Measured in Word for the web, 2026-12-25. `[INVARIANT]`
 - A click opens a small box with that number selected. Enter puts the caret on the first line of the page typed and shows it from its top; focus goes back to the document. Arabic and Persian digits are read too.
 - Pages are counted from the start of the document, whatever number a section prints.
 - What is no page number, or a page the document does not have, is refused in the box and moves nothing. `[INVARIANT]`
+- **A jump to a place shows it near the top** (issue #1092): a link to a bookmark or heading, a cross-reference, a line of the table of contents, a heading in the navigation pane, a bookmark chosen in its dialog. The caret goes to the start of the place and its line stands 112 px under the upper edge of the view, going down and going up, so that one reads what comes behind it; the view moves there also when the place was in it already. Only where the document ends sooner does it stand lower. Measured in Word for the web, 2026-12-24 (110 to 115 px of 735); Google Docs has about 55 px. Typing, the arrow keys, Find and a click on a comment or a note scroll only as far as it takes to show the caret. `[INVARIANT]`
 
 ### X.4a — Insert > Page Numbers (issue #1050)
 
@@ -610,12 +604,18 @@ Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
 
 `[INVARIANT]` Text typed at the start or the end of a link is **outside** it and does not look like one, also right after Insert; text typed inside is part of it. Word joins text typed at the END to the link. This difference is deliberate: Google Docs does what this editor always did.
 
+### XI.2a — An address that is typed (issue #893)
+
+- `https://…`, `www.…` and `name@example.com` become links while one types: at the space or Enter behind them, or at once with a sign that cannot go on with the address (a closing bracket, a quotation mark, a comma behind a mail address). `www.example.com` leads to `https://www.example.com`; `example.com` alone stays text. Measured in Word for the web, 2026-12-24 (#1092): the same, at the space or Enter only.
+- The signs of the sentence around it (`( ) , ; : ! ? .` and quotation marks) stay outside the link. Measured, 2026-12-24.
+- The first Ctrl+Z takes only the link; the text and the space stay. Measured, 2026-12-24.
+
 ### XI.3 — The card and following it
 
-- A plain click on a link places the caret and shows a card under it: where it leads, the full stored address, Copy, Edit, Remove. A character that reorders the text around it is spelled out in the address (`%E2%80%AE`), so one address cannot be drawn as another. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
-- Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and scrolls to it, also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
-- Alt+Enter follows the link the caret is in (issue #891: Google Docs' key, Word for the web's is not measured). On a link that leads nowhere it shows the card, which says why; outside a link it does nothing.
-- A pointer that rests on a link for half a second gets a tip: the document's own tip for it, where it leads in full, and how to follow it. A key, a press, a scroll or leaving the link takes it away.
+- A plain click on a link places the caret and shows a card under it: where it leads, what the document itself says about it (its ScreenTip), the full stored address, Copy, Edit, Remove. A character that reorders the text around it is spelled out in the address (`%E2%80%AE`), so one address cannot be drawn as another. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
+- Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and shows it near the top of the view (§X.4), also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
+- Alt+Enter follows the link the caret is in (issue #891: Google Docs' key; in Word for the web it does nothing, measured 2026-12-24). On a link that leads nowhere it shows the card, which says why; outside a link it does nothing.
+- No tip comes up over a link, however long the pointer rests there: neither in Word for the web nor in Google Docs, not even the document's own (measured 2026-12-24, #1092). The card has it, and a screen reader hears it at the link. Over the number of a note there is one: the note's text (#133).
 - An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed. The exported PDF makes no such address clickable either.
 - Remove keeps the text and takes the link's look off.
 - A picture, a shape or a chart with a link of its own is followed the same way (issue #894); its card stands at the frame while it is selected. Of a linked picture inside linked text the text's link counts.

@@ -248,7 +248,7 @@ impl DocumentTree {
             .map(|p| (p.header, p.rid))
             .collect();
         let notes: HashSet<(NoteKind, i32)> = self
-            .note_references()
+            .note_references_under(self.hidden_on_screen())
             .into_iter()
             .filter_map(|r| Some((r.anchor.kind, i32::try_from(r.anchor.id).ok()?)))
             .collect();
@@ -345,7 +345,7 @@ impl<'a> Reader<'a> {
     pub fn new(doc: &'a DocumentTree) -> Self {
         Self {
             doc,
-            hidden: doc.hidden_text(),
+            hidden: doc.hidden_on_screen(),
         }
     }
 

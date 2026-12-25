@@ -9,6 +9,10 @@
 //! face. The probe looks the letters up, so what it measures is what the line
 //! paints.
 //!
+//! Issue #704 — a line may end behind a hyphen or a U+200B as well as behind a
+//! space, and there the text goes on: the pair is kerned, and Arabic letters
+//! join. Such a piece is as wide as the line becomes by it ([`Probe::advance`]).
+//!
 //! Issue #1160 — a line reads what it holds, not what is left of the text: of a
 //! piece that goes on for pages only the beginning is shaped, as much of it as
 //! overflows the line ([`Probe::opening`]).
@@ -19,6 +23,7 @@ use crate::paragraph::{
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
+use text_pipeline::justify_kashida::{JoinRole, join_role, joins};
 use text_pipeline::{
     ParagraphBidi, Script, ShapingDirection, grapheme_boundaries, has_script, is_complex_script,
     script_of,
@@ -34,6 +39,11 @@ const SHORT_PIECE: usize = 32;
 
 /// How many bytes an [`Opening`] starts with, before one says better.
 const FIRST_LOOK: usize = LONG_PIECE / 8;
+
+/// How many characters in front of a break say how the letters behind it look
+/// when both stand on one line. Amiri hangs a letter from the third in front
+/// of it, and between them may stand signs and a U+200B.
+const REACH: usize = 12;
 
 /// How many cluster boundaries at the end of an [`Opening`] do not count yet:
 /// what follows may still change the letters in front of them.
@@ -62,6 +72,8 @@ pub(crate) struct Probe<'c, 'a> {
     last: Cell<(usize, usize, Option<ScriptClass>, f32)>,
     /// How wide a U+0020 is: by style span, and by the script it stands in.
     spaces: RefCell<Vec<(SpaceKind, f32)>>,
+    /// [`Probe::joint`], by style span and letter.
+    joints: RefCell<Vec<((usize, char), f32)>>,
     /// The last opening, and the start of the line it was measured for.
     opening: RefCell<Option<(usize, Rc<Opening>)>>,
     /// What the last opening took to overflow its line: how many bytes for
@@ -192,6 +204,7 @@ impl<'c, 'a> Probe<'c, 'a> {
             runs: OnceCell::new(),
             last: Cell::new((0, 0, None, 0.0)),
             spaces: RefCell::default(),
+            joints: RefCell::default(),
             opening: RefCell::new(None),
             pace: Cell::new(None),
             #[cfg(test)]
@@ -225,8 +238,79 @@ impl<'c, 'a> Probe<'c, 'a> {
             })
     }
 
-    /// The advance of `text[piece]` on a line that starts at byte `line`.
+    /// The advance of `text[piece]` on a line that starts at byte `line`: how
+    /// much wider the line becomes by it.
     pub(crate) fn advance(&self, line: usize, piece: Range<usize>) -> f32 {
+        let from = self.hangs_on(line, piece.start);
+        if from == piece.start {
+            return self.joint(line, piece.start) + self.alone(line, piece);
+        }
+        self.alone(line, from..piece.end) - self.alone(line, from..piece.start)
+    }
+
+    /// Where the letters in front of byte `at` start that are shaped with the
+    /// one there: `at` itself behind a white space, at the start of the line,
+    /// and where the two neither join nor are kerned.
+    fn hangs_on(&self, line: usize, at: usize) -> usize {
+        let cfg = self.cfg;
+        let mut front = cfg.text[line..at].char_indices().rev().peekable();
+        if front.peek().is_none_or(|&(_, c)| c.is_whitespace()) {
+            return at;
+        }
+        let Some(next) = cfg.text[at..].chars().next() else {
+            return at;
+        };
+        let kerned = || {
+            let span = cfg.spans.partition_point(|s| s.end as usize <= at);
+            let fx = cfg.spans.get(span).map(|s| &s.fx);
+            fx.is_some_and(|fx| !fx.unkerned)
+        };
+        let mut letters = front
+            .clone()
+            .filter(|&(_, c)| join_role(c) != JoinRole::Transparent);
+        let joined = letters.next().is_some_and(|(_, c)| joins(c, next));
+        if !joined && !kerned() {
+            return at;
+        }
+        let near = front.by_ref().take(REACH);
+        let near = near.take_while(|(_, c)| !c.is_whitespace());
+        near.last().map_or(at, |(from, _)| line + from)
+    }
+
+    /// Issue #912 — how much the letter at `at` moves to the space in front of
+    /// it on a line that starts at byte `line`: the line is shaped as a whole,
+    /// and many faces kern a space with the T or the A behind it.
+    fn joint(&self, line: usize, at: usize) -> f32 {
+        let cfg = self.cfg;
+        let behind_space = at > line && cfg.text.as_bytes()[at - 1] == b' ';
+        let kerned = |s: &crate::StyleSpan| !s.fx.unkerned && (s.start as usize) < at;
+        if !behind_space || !style_at(cfg.spans, at as u32).is_some_and(kerned) {
+            return 0.0;
+        }
+        let letter = cfg.text[at..].chars().next();
+        let Some(letter) = letter.filter(|&c| c.is_alphabetic() && !is_complex_script(c)) else {
+            return 0.0;
+        };
+        let span = cfg.spans.partition_point(|s| s.end as usize <= at);
+        let known = self
+            .joints
+            .borrow()
+            .iter()
+            .find(|j| j.0 == (span, letter))
+            .copied();
+        if let Some((_, joint)) = known {
+            return joint;
+        }
+        let wide = |piece: Range<usize>| self.alone(line, piece);
+        let end = at + letter.len_utf8();
+        let joint = wide(at - 1..end) - wide(at - 1..at) - wide(at..end);
+        self.joints.borrow_mut().push(((span, letter), joint));
+        joint
+    }
+
+    /// The advance of `text[piece]` on a line that starts at byte `line`,
+    /// whatever is in front of it.
+    fn alone(&self, line: usize, piece: Range<usize>) -> f32 {
         let cfg = self.cfg;
         let mut parts = self.parts(line, piece.clone()).peekable();
         /* Behind its first part a piece is the same on every line. */
@@ -506,7 +590,8 @@ impl<'c, 'a> Probe<'c, 'a> {
         let width = if stop.ends_clean {
             stop.width
         } else if let Some(from) = self.last_clean(line, far) {
-            far[from].width + self.advance(line, far[from].at..stop.at)
+            /* Nothing in front of a clean cut hangs on what is behind it. */
+            far[from].width + self.alone(line, far[from].at..stop.at)
         } else {
             return whole();
         };
@@ -566,3 +651,7 @@ impl<'c, 'a> Probe<'c, 'a> {
         ink
     }
 }
+
+#[cfg(test)]
+#[path = "probe_hanging_tests.rs"]
+mod hanging_tests;

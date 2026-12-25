@@ -46,7 +46,7 @@ struct Place {
     story: Option<engine::StoryRef>,
     path: EngineBlockPath,
     heading: Option<u8>,
-    marker: Option<String>,
+    item: Option<bridge::A11yListItem>,
     /// The cells the caret is in, outermost first: their table, row, column.
     cells: Vec<(EngineBlockPath, u32, u32)>,
     marks: Marks,
@@ -445,9 +445,7 @@ impl<'d> Page<'d> {
         Place {
             story,
             heading: p.and_then(|p| engine::toc::HeadingLevels::of(self.doc).level(p)),
-            marker: p
-                .and_then(|p| a11y_delta::a11y_list_item(p, Some(self.walk.hidden)))
-                .map(|item| item.marker),
+            item: p.and_then(|p| a11y_delta::a11y_list_item(p, Some(self.walk.hidden))),
             cells: cells.collect(),
             path: path.clone(),
             marks: Marks::default(),
@@ -481,9 +479,18 @@ impl<'d> Page<'d> {
         {
             out.words(format!("heading {level}"));
         }
-        match &now.marker {
-            Some(marker) if moved || was.marker != now.marker => out.piece(marker, Vec::new()),
-            None if same_story && was.marker.is_some() => out.words("out of the list"),
+        let sign = |place: &Place| {
+            let item = place.item.as_ref()?;
+            Some((item.marker.clone(), item.checked))
+        };
+        match (sign(now), sign(was)) {
+            /* Issue #1226 — a box to tick has no name of its own. */
+            (Some(now), was) if moved || was.as_ref() != Some(&now) => match now {
+                (_, Some(true)) => out.words("checked"),
+                (_, Some(false)) => out.words("not checked"),
+                (marker, None) => out.piece(&marker, Vec::new()),
+            },
+            (None, Some(_)) if same_story => out.words("out of the list"),
             _ => {}
         }
     }
@@ -564,8 +571,10 @@ impl<'d> Page<'d> {
                     None => out.text(&m.text, languages(&m.text)),
                 }
             } else {
-                let shown = p.displayed_slice(a as usize, b as usize);
-                let shown = shown.replace(engine::text_input::OBJECT_SENTINEL, "");
+                let shown = self.walk.hidden.reading_at(self.doc, s.path, |here| {
+                    here.displayed(p, a as usize, b as usize)
+                        .replace(engine::text_input::OBJECT_SENTINEL, "")
+                });
                 let languages = languages(&shown);
                 match single {
                     true => out.letter(&shown, languages),

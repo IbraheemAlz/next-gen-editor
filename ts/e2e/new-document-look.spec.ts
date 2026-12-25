@@ -52,7 +52,7 @@ test('File > New: an empty page in Word’s look, which the file says', async ({
 
     const saved = await styles(page);
     expect(saved.styles).toContain('w:ascii="Arial"');
-    expect(saved.styles).toContain('w:cs="Arial"');
+    expect(saved.styles, 'the Arabic of a new document').toContain('w:cs="Cairo"');
     expect(saved.styles).toMatch(/<w:docDefaults>.*<w:sz w:val="24"\/><w:szCs w:val="24"\/>/s);
     expect(saved.styles).toContain('<w:lang w:val="en-US" w:bidi="ar-SA"/>');
     expect(saved.styles).toMatch(/<w:pPrDefault>.*w:after="160".*w:line="278"/s);

@@ -597,7 +597,7 @@ impl DocumentTree {
         lo: u32,
         hi: u32,
     ) -> bool {
-        let seen = self.hidden_text().visible_at(self, path, para);
+        let seen = self.hidden_on_screen().visible_at(self, path, para);
         seen.hidden().iter().any(|&(a, b)| a < hi && lo < b)
     }
 
@@ -688,7 +688,7 @@ impl DocumentTree {
         if hidden {
             let before = self.paragraph_at_path(path)?;
             let layer = self.table_layer_at(path);
-            let rules = self.hidden_text().in_table_cell(layer.as_ref());
+            let rules = self.hidden_on_screen().in_table_cell(layer.as_ref());
             let style = rules.typing_style(before, at, &self.char_styles);
             doc.edit_paragraph(path, |p| *p = p.set_style(at, end, style));
         }

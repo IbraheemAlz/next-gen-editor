@@ -32,7 +32,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::char_styles::CharacterStyles;
-use crate::numbering::NumberingDefinitions;
+use crate::numbering::{LvlDef, NumberingDefinitions};
+use crate::theme::DocumentTheme;
+use crate::tracked_format::Look;
 use crate::{
     Block, BlockPath, DocumentTree, InlineKind, InlineObject, LogicalPos, Paragraph, PathStep,
     RangeTarget, SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
@@ -259,17 +261,24 @@ pub fn visible_pieces(hidden: &[(u32, u32)], lo: u32, hi: u32) -> Vec<(u32, u32)
     out
 }
 
-/// What the document hides (module docs), built once per sweep.
+/// What the document hides (module docs), built once per sweep; and what the
+/// rest of its text shows, where that is not what is stored
+/// (`symbol_text.rs`).
 #[derive(Clone, Copy)]
 pub struct HiddenText<'a> {
-    cascade: StyleCascade<'a>,
-    run_defaults: &'a SpanStyle,
+    pub(crate) cascade: StyleCascade<'a>,
+    pub(crate) run_defaults: &'a SpanStyle,
+    /// Issue #766 — the fonts of a theme are among those of the text.
+    pub(crate) theme: Option<&'a DocumentTheme>,
     table_styles: &'a HashMap<String, TableStyle>,
     /// Some paragraph / character style or the document defaults hide
     /// text: a paragraph with no hidden run of its own may still hide some.
     styles_hide: bool,
     /// A table style does: a cell's paragraphs need its layer.
     tables_hide: bool,
+    /// Issue #766 — a table style names a font: what a cell's text shows needs
+    /// its layer.
+    tables_name_fonts: bool,
     /// Issue #916 — the document's lists ([`Self::with_lists`]), whose levels
     /// can hide their numbers.
     lists: Option<&'a NumberingDefinitions>,
@@ -280,7 +289,9 @@ pub struct HiddenText<'a> {
 }
 
 impl DocumentTree {
-    /// Issue #857 — what this document hides.
+    /// Issue #857 — what this document hides from its readers: the rules of
+    /// whatever leaves the program (a PDF, a copy, an export). They stay the
+    /// same while the screen shows hidden text.
     pub fn hidden_text(&self) -> HiddenText<'_> {
         HiddenText::new(
             self.style_cascade(),
@@ -288,15 +299,51 @@ impl DocumentTree {
             &self.table_styles,
         )
         .with_lists(&self.numbering)
+        .with_theme(self.theme.as_deref())
+    }
+
+    /// Issue #910 — what it hides from the one who works on it: nothing while
+    /// the screen shows hidden text ([`Self::hidden_shown`]). The rules of
+    /// the page on the screen, of the caret and of every edit, so that these
+    /// see one and the same text.
+    pub fn hidden_on_screen(&self) -> HiddenText<'_> {
+        self.hidden_text().shown(self.hidden_shown)
+    }
+
+    /// This document as it leaves the program, whatever the screen shows of
+    /// it (issue #910).
+    pub fn as_printed(self) -> Self {
+        DocumentTree {
+            hidden_shown: false,
+            ..self
+        }
+    }
+
+    /// The document the one who works on it sees
+    /// ([`Self::hidden_on_screen`]): all of it, or
+    /// [`Self::without_hidden_text`].
+    pub fn seen_on_screen(&self) -> Cow<'_, DocumentTree> {
+        match self.hidden_shown {
+            true => Cow::Borrowed(self),
+            false => self.without_hidden_text(),
+        }
+    }
+
+    /// Whether anything in this document may be hidden. This reads every
+    /// paragraph: a question for a switch, never for a key.
+    pub fn hides_text(&self) -> bool {
+        self.hidden_text().any_in_document(self)
     }
 
     /// Text just put at `at` (`len` bytes) shows, also where the text beside
     /// it is hidden: it takes the formatting of the visible text there
     /// ([`HiddenText::typing_style`]). Every door that puts text in asks it.
+    /// While hidden text shows (issue #910) it is text like any other, and
+    /// what is typed in it is hidden with it.
     pub fn with_shown_text(self, at: &LogicalPos, len: usize) -> DocumentTree {
         let end = at.offset.saturating_add(len as u32);
         let style = self.paragraph_at_path(&at.path).and_then(|p| {
-            let hidden = self.hidden_text();
+            let hidden = self.hidden_on_screen();
             let hides = hidden
                 .visible_at(&self, &at.path, p)
                 .hidden()
@@ -321,7 +368,7 @@ impl DocumentTree {
     /// shown: a paragraph the user has just made must have a line for the
     /// caret, whatever text its mark took its formatting from.
     pub fn with_shown_mark(&self, path: &BlockPath) -> DocumentTree {
-        let hidden = self.hidden_text();
+        let hidden = self.hidden_on_screen();
         let layer = self.table_layer_at(path);
         let hidden = hidden.in_table_cell(layer.as_ref());
         let Some(p) = self.paragraph_at_path(path).filter(|p| hidden.mark(p)) else {
@@ -377,6 +424,10 @@ impl<'a> HiddenText<'a> {
         table_styles: &'a HashMap<String, TableStyle>,
     ) -> Self {
         let hides = |s: &SpanStyle| s.vanish == Some(true);
+        let in_tables = |says: &dyn Fn(&SpanStyle) -> bool| {
+            let mut parts = table_styles.values().flat_map(|t| t.parts.values());
+            parts.any(|p| says(&p.run))
+        };
         HiddenText {
             styles_hide: hides(run_defaults)
                 || cascade.default_character().is_some_and(hides)
@@ -384,11 +435,13 @@ impl<'a> HiddenText<'a> {
                 || cascade
                     .character_styles()
                     .is_some_and(|styles| styles.values().any(|s| hides(&s.run))),
-            tables_hide: table_styles
-                .values()
-                .any(|t| t.parts.values().any(|p| hides(&p.run))),
+            tables_hide: in_tables(&hides),
+            tables_name_fonts: in_tables(&|s| {
+                s.names_latin_family() || s.font_family_cs.is_some() || s.font_bindings.is_some()
+            }),
             cascade,
             run_defaults,
+            theme: None,
             table_styles,
             lists: None,
             lists_hide: false,
@@ -407,8 +460,16 @@ impl<'a> HiddenText<'a> {
         self
     }
 
+    /// Issue #766 — these rules with the document's theme: its fonts are
+    /// among those a run can be in.
+    fn with_theme(mut self, theme: Option<&'a DocumentTheme>) -> Self {
+        self.theme = theme;
+        self
+    }
+
     /// These rules under the "show hidden text" view (`on`): nothing is
-    /// hidden while it is on.
+    /// hidden while it is on. The screen's come from
+    /// [`DocumentTree::hidden_on_screen`].
     pub fn shown(mut self, on: bool) -> Self {
         self.shown = on;
         self
@@ -417,6 +478,12 @@ impl<'a> HiddenText<'a> {
     /// Whether the "show hidden text" view is on ([`Self::shown`]).
     pub fn is_shown(&self) -> bool {
         self.shown
+    }
+
+    /// Issue #910 — whether text with the effective formatting `style` shows
+    /// only because the view does: a dotted line stands under it.
+    pub fn shows_hidden(&self, style: &SpanStyle) -> bool {
+        self.shown && style.vanish == Some(true)
     }
 
     /// Whether text with the effective formatting `style`
@@ -630,6 +697,28 @@ impl<'a> HiddenText<'a> {
         f(&(*self).in_table_cell(layer.as_ref()))
     }
 
+    /// Issue #766 — [`Self::at`] for who hands on what the text shows
+    /// ([`Self::displayed`]).
+    pub fn reading_at<R>(
+        &self,
+        doc: &DocumentTree,
+        path: &BlockPath,
+        f: impl FnOnce(&HiddenText<'_>) -> R,
+    ) -> R {
+        if !(self.tables_hide || self.tables_name_fonts) {
+            return f(self);
+        }
+        let layer = doc.table_layer_at(path);
+        f(&(*self).in_table_cell(layer.as_ref()))
+    }
+
+    /// Issue #766 — [`Self::table_layers`] for who hands on what the text
+    /// shows ([`Self::displayed`]).
+    pub(crate) fn reading_layers(&self, table: &Table) -> Option<TableFormat> {
+        (self.tables_hide || self.tables_name_fonts)
+            .then(|| resolve_table_layers(table, self.table_styles))
+    }
+
     /// [`Self::visible`] for the paragraph `p` at `path` of `doc`.
     pub fn visible_at<'p>(
         &self,
@@ -805,20 +894,35 @@ impl<'a> HiddenText<'a> {
     /// level; the item counts all the same). Whoever shows a number or hands
     /// one on asks this, never `resolved_marker`. An empty one is an answer
     /// too: a level that shows no number still sets its text off.
+    ///
+    /// Issue #1226 — in front of an item of a checklist stands its box, with
+    /// the tick in it or without.
     pub fn marker<'p>(&self, p: &'p Paragraph) -> Option<&'p str> {
         let marker = p.resolved_marker.as_deref()?;
-        (!self.hides_marker(p)).then_some(marker)
+        (!self.hides_marker(p)).then(|| match self.ticked(p) {
+            Some(ticked) => crate::check_items::box_of(ticked),
+            None => marker,
+        })
     }
 
-    fn hides_marker(&self, p: &Paragraph) -> bool {
+    /// The level of the document's lists `p` is an item of.
+    pub(crate) fn list_level(&self, p: &Paragraph) -> Option<&LvlDef> {
+        self.lists?.level_of(p)
+    }
+
+    /// How the text of `p` looks.
+    pub(crate) fn look_in(&self, p: &Paragraph) -> Look<'_> {
+        Look::new(self.cascade, self.run_defaults, p.style_id.as_deref())
+    }
+
+    pub(crate) fn hides_marker(&self, p: &Paragraph) -> bool {
         let mark = p.mark_style.as_deref();
         let mark_hides = mark.is_some_and(|m| m.vanish == Some(true));
         if self.shown || (self.runs_only() && !self.lists_hide && !mark_hides) {
             return false;
         }
-        let level = self.lists.and_then(|lists| lists.level_of(p));
         let base = self.cascade.run(self.run_defaults, p.style_id.as_deref());
-        self.hides(&self.cascade.marker_style(&base, p, level))
+        self.hides(&self.cascade.marker_style(&base, p, self.list_level(p)))
     }
 
     /// Whether nothing of `p` shows: its mark is hidden and so is all of

@@ -38,6 +38,13 @@ paths:
 - **A box with live values addresses the stored text**, bands and body alike
   (`field_layout::to_source_offsets`); what its glyphs read is
   `VisualRun::reads_as`, or a PDF would copy the stored number on every page.
+- **The tab stops of a new Header or Footer style fit the paper**
+  (`builtin_styles::band_stops`): the middle and the end of the text between
+  margins of an inch, 4513 / 9026 twips on A4 and 4680 / 9360 on Letter. The
+  margins of the document and a page on its side do not count. Word for the
+  web writes 4680 / 9360 on A4 too (measured 2026-12-25), but lays its new
+  header out in a table of three cells; ours has the stops alone. e2e:
+  `new-header-stops.spec.ts`.
 - **A header or footer being edited is laid out like any other** (#1106): no
   page, paint or export asks which one is open. What an IME composes there is
   moved to the text with the values in it (`composition_among_values`).

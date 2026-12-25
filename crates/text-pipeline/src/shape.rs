@@ -81,6 +81,9 @@ pub struct ShapeContext<'a> {
     /// Issue #912 — byte ranges of the BUFFER whose pairs of letters are not
     /// kerned.
     pub no_kerning: &'a [Range<u32>],
+    /// Issue #912 — features of the font a byte range of the BUFFER asks for,
+    /// or asks to leave out.
+    pub features: &'a [(Range<u32>, [u8; 4], bool)],
     /// Issue #1454 — whose letters the buffer is set in, where the face has
     /// forms for the language.
     pub language: Option<LanguageForms>,
@@ -89,7 +92,7 @@ pub struct ShapeContext<'a> {
 /// The end of a range that holds every text and is not the open one.
 const PAST_EVERY_TEXT: u32 = u32::MAX - 1;
 
-/// What `context` switches off in a buffer of `len` bytes. The fields are set
+/// What `context` switches off, or on, in a buffer of `len` bytes. The fields are set
 /// by hand: rustybuzz 0.20's `Feature::new` stores the end of `a..b` as
 /// `b - 1` and its shaper then asks `cluster < end`, so the last character
 /// would keep its ligatures. A whole buffer is said with the open range, for
@@ -98,21 +101,26 @@ const PAST_EVERY_TEXT: u32 = u32::MAX - 1;
 /// Issue #1449 — but not for the kerning of a right-to-left one: rustybuzz
 /// 0.20.1 turns such a buffer around to read a `kern` table and, with nothing
 /// of it asked for, not back. Its glyphs would stand from left to right.
-fn switched_off(context: &ShapeContext<'_>, len: u32, direction: ShapingDirection) -> Vec<Feature> {
-    let off = |tag: &[u8; 4], r: &Range<u32>, whole: u32| Feature {
+fn switched(context: &ShapeContext<'_>, len: u32, direction: ShapingDirection) -> Vec<Feature> {
+    let set = |tag: &[u8; 4], r: &Range<u32>, whole: u32, on: bool| Feature {
         tag: Tag::from_bytes(tag),
-        value: 0,
+        value: u32::from(on),
         start: r.start,
         end: if r.end < len { r.end } else { whole },
     };
-    let ligatures = |r| [b"liga", b"clig"].map(|tag| off(tag, r, u32::MAX));
+    let ligatures = |r| [b"liga", b"clig"].map(|tag| set(tag, r, u32::MAX, false));
     let joined = context.no_ligatures.iter().flat_map(ligatures);
     let to = match direction {
         ShapingDirection::Ltr => u32::MAX,
         ShapingDirection::Rtl => PAST_EVERY_TEXT,
     };
-    let kerned = context.no_kerning.iter().map(|r| off(b"kern", r, to));
-    joined.chain(kerned).collect()
+    let kerned = context
+        .no_kerning
+        .iter()
+        .map(|r| set(b"kern", r, to, false));
+    let asked = context.features.iter();
+    let asked = asked.map(|(r, tag, on)| set(tag, r, u32::MAX, *on));
+    joined.chain(kerned).chain(asked).collect()
 }
 
 /// Issue #701 — `true` when `c` continues the grapheme cluster before it
@@ -233,7 +241,7 @@ pub fn shape_text_in_context(
     });
     /* The script is that of the first letter. */
     buffer.guess_segment_properties();
-    let features = switched_off(&context, text.len() as u32, direction);
+    let features = switched(&context, text.len() as u32, direction);
     let language = font.with_forms(context.language);
     let plan = font.shape_plans().of(face, &buffer, language, &features);
     let glyph_buf = rustybuzz::shape_with_plan(face, &plan, buffer);
@@ -285,6 +293,10 @@ mod clean_cut_tests;
 #[cfg(test)]
 #[path = "shape_plan_tests.rs"]
 mod shape_plan_tests;
+
+#[cfg(test)]
+#[path = "sign_row_tests.rs"]
+mod sign_row_tests;
 
 #[cfg(test)]
 mod tests {

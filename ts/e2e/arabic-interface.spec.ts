@@ -324,9 +324,6 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
     await page.getByRole('dialog').getByRole('button', { name: ar('Insert') }).click();
     await settle(page);
     const end = (await page.locator('.caret').boundingBox())!;
-    await page.mouse.move(end.x + 8, end.y + end.height / 2);
-    await expect(page.locator('.nge-linktip')).toBeVisible();
-    await walk.look('pointer on a link');
     await page.mouse.click(end.x + 8, end.y + end.height / 2);
     await expect(page.locator('.nge-linkcard')).toBeVisible();
     await walk.look('link card');

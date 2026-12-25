@@ -81,8 +81,9 @@ test('Ctrl+Left and Ctrl+Right stop at the same words, there and back, and Shift
     await keys(page, 'Control+Shift+ArrowLeft', 'Control+Shift+ArrowLeft');
     expect(await at(page, SENTENCE)).toBe(`[${SENTENCE.slice(0, 10)}]${SENTENCE.slice(10)}`);
     await oneStep(page, () => type(page, 'ز'));
-    /* A letter over whole words leaves the space behind them (#723). */
-    expect(await spoken(page)).toEqual([`rtl: ز ${SENTENCE.slice(10)}`]);
+    /* What the keys selected is typed over whole, the space behind it too; only a
+       double click leaves it (#723). */
+    expect(await spoken(page)).toEqual([`rtl: ز${SENTENCE.slice(10)}`]);
 });
 
 test('Home and End stay on their line where the text wraps, and a letter typed there belongs to it', async ({
@@ -122,7 +123,9 @@ test('the mouse: a click into, a drag across and a double click beside numbers a
         const { x, y } = await middle(word);
         await page.mouse.dblclick(x, y);
         const [, taken = ''] = /\[(.*)\]/.exec(await at(page, SENTENCE)) ?? [];
-        expect(taken.trim(), `a double click takes «${word}»`).toBe(word);
+        /* The Arabic comma and question mark belong to the word before them. */
+        const sign = /^[،؟]?/.exec(SENTENCE.slice(SENTENCE.indexOf(word) + word.length))![0];
+        expect(taken.trim(), `a double click takes «${word}»`).toBe(word + sign);
     }
     for (const [from, to] of [['كتاب', '2024'], ['Word', 'قرأت'], ['25', 'Word']] as const) {
         const [a, b] = [await middle(from), await middle(to)];

@@ -8,6 +8,7 @@ import {
     previousSessionNotice,
     recoveryDegraded,
     rendererNotice,
+    recoveredWhole,
     recoveryNotices,
 } from './recovery';
 import type { PreviousSessionInfo, RecoveryReport } from './types';
@@ -209,6 +210,20 @@ describe('recoveryNotices (#315)', () => {
         expect(n?.detail).toContain('started with canvas2d');
     });
 
+    it('typed-elsewhere (#1464): says where it stands, and that nothing is lost by it', () => {
+        const said = (typedElsewhere: 'click' | 'move'): string | undefined => {
+            const [n, ...rest] = recoveryNotices(report({ typedElsewhere }));
+            expect(rest).toEqual([]);
+            expect(n?.kind).toBe('typed-elsewhere');
+            return n?.detail;
+        };
+        expect(said('click')).toContain('where the cursor was before that click');
+        expect(said('move')).not.toContain('click');
+        /* So Save may go on writing into the same file (#895). */
+        expect(recoveredWhole(report({ typedElsewhere: 'click' }))).toBe(true);
+        expect(recoveredWhole(report({ typedElsewhere: 'click', lostCommands: 1 }))).toBe(false);
+    });
+
     it('orders by severity when several apply, and every notice is complete', () => {
         const all = recoveryNotices(
             report({
@@ -217,6 +232,7 @@ describe('recoveryNotices (#315)', () => {
                 packageLost: true,
                 journalGap: 2,
                 lostCommands: 1,
+                typedElsewhere: 'click',
                 refusedCommands: 1,
                 layoutDependentCommands: 2,
                 boundsRepaired: 4,
@@ -236,6 +252,7 @@ describe('recoveryNotices (#315)', () => {
             'package-lost',
             'journal-gap',
             'change-lost',
+            'typed-elsewhere',
             'commands-refused',
             'layout-dependent',
             'bounds-repaired',
@@ -255,6 +272,7 @@ describe('recoveryNotices (#315)', () => {
         ['packageLost', { packageLost: true }],
         ['journalGap', { journalGap: 1 }],
         ['lostCommands', { lostCommands: 1 }],
+        ['typedElsewhere', { typedElsewhere: 'move' }],
         ['boundsRepaired', { boundsRepaired: 1 }],
         ['refusedCommands', { refusedCommands: 1 }],
         ['layoutDependentCommands', { layoutDependentCommands: 1 }],

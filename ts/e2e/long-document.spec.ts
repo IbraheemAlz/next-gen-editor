@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
-import { boot, documentText, scrollViewportTo, settle } from './helpers/editor';
+import { boot, documentText, scrollViewportTo, settle, viewAtRest } from './helpers/editor';
 
 /* Issue #922 - the browser holds a canvas and its overlays for the pages
  * around the view alone, so a key costs the same however many pages are laid
@@ -40,7 +40,9 @@ async function openAtPage45(page: Page): Promise<void> {
     await expect(page.locator('.a11y-mirror')).toContainText('Paragraph 00000');
     await settle(page);
     await goToPage(page, 45);
-    expect(await cards(page).count()).toBeGreaterThanOrEqual(45);
+    /* The counter names the caret's page (issue #850), its card comes with the paint. */
+    await expect.poll(() => cards(page).count()).toBeGreaterThanOrEqual(45);
+    await viewAtRest(page);
 }
 
 test('only the pages around the view hold a canvas, wherever the view goes', async ({ page }) => {

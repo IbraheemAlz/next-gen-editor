@@ -96,7 +96,7 @@ impl DocumentTree {
         });
         let (into, within) = one.as_ref().map_or((into, offset), |(p, at)| (p, *at));
         let layer = self.table_layer_at(&target);
-        let hidden = self.hidden_text();
+        let hidden = self.hidden_on_screen();
         let hidden = hidden.in_table_cell(layer.as_ref());
         let look = look.unwrap_or_else(|| match into.typing_joins_link(within) {
             /* Lines cut a link in two and are part of neither half. */

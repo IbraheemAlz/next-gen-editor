@@ -87,6 +87,7 @@ const update = process.env.UPDATE === '1';
    and single-word cases stay 400x400. VIEWPORT=WxH overrides. */
 const VIEWPORTS = {
     'a4-justified-mixed': { width: 595, height: 842 },
+    'a4-kashida': { width: 595, height: 842 },
     'rich-text': { width: 595, height: 842 },
     'editing-arabic': { width: 595, height: 842 },
     'docx-round-trip': { width: 595, height: 842 },
@@ -142,7 +143,15 @@ async function captureCase(browser, name, renderer) {
     const ctx = await browser.newContext({ viewport });
     try {
         const url = `${ORIGIN}/?test=${name}${renderer === 'vello' ? '&renderer=vello' : ''}`;
-        return await capture(await ctx.newPage(), url, viewport);
+        const page = await ctx.newPage();
+        const shot = await capture(page, url, viewport);
+        /* Issue #606 - without a WebGPU adapter Canvas2D paints instead, and
+           its picture is within the tolerance of Vello's. */
+        const painted = await page.evaluate(() => window.__renderer);
+        if (painted !== renderer) {
+            throw new Error(`${name} was painted by ${painted}, not by ${renderer}: no WebGPU adapter?`);
+        }
+        return shot;
     } finally {
         await ctx.close();
     }

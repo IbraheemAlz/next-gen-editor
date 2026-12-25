@@ -338,7 +338,8 @@ test('after New, the view starts at the top and a long new document lays out as 
             },
             { timeout: 30_000 },
         )
-        .toMatch(/^Page (\d+) of \1$/);
+        /* The caret stayed at the top; without a "+" that is all of them. */
+        .toMatch(/^Page 1 of \d+$/);
     await expect(page.locator('.a11y-mirror')).toContainText('Line 600 of the new document');
 });
 

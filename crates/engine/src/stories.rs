@@ -396,6 +396,7 @@ impl DocumentTree {
             charts,
             settings,
             media,
+            hidden_shown,
             /* The document's own; a story edit does not touch it. */
             blocks: _,
             body_section: _,
@@ -431,6 +432,7 @@ impl DocumentTree {
         self.charts = charts.clone();
         self.settings = settings.clone();
         self.media = media.clone();
+        self.hidden_shown = *hidden_shown;
     }
 
     /// "Link to Previous" off: this document with a header (or footer) of its
@@ -439,21 +441,28 @@ impl DocumentTree {
     /// empty part.
     pub fn with_copied_part(&self, header: bool, from: &str) -> (Self, String) {
         let parts = if header { &self.headers } else { &self.footers };
-        let (doc, blocks) = match parts.get(from) {
-            Some(blocks) => (self.clone(), forked_story(blocks.clone())),
-            None => {
-                let style = if header { "Header" } else { "Footer" };
-                let (doc, empty) = self.with_paragraph_styled(style);
-                (doc, vec![Block::Paragraph(empty)])
-            }
-        };
-        let rid = doc.fresh_hf_rid();
-        let mut out = if header {
-            doc.with_updated_header_part(&rid, blocks)
-        } else {
-            doc.with_updated_footer_part(&rid, blocks)
+        let (mut out, rid) = match parts.get(from) {
+            Some(blocks) => self.with_part_of(header, forked_story(blocks.clone())),
+            None => self.with_blank_part(header),
         };
         out.hf_copied_from.insert(rid.clone(), from.to_owned());
+        (out, rid)
+    }
+
+    /// This document with an empty header (or footer) more, and its id.
+    pub(crate) fn with_blank_part(&self, header: bool) -> (Self, String) {
+        let style = if header { "Header" } else { "Footer" };
+        let (doc, empty) = self.with_paragraph_styled(style);
+        doc.with_part_of(header, vec![Block::Paragraph(empty)])
+    }
+
+    fn with_part_of(&self, header: bool, blocks: Vec<Block>) -> (Self, String) {
+        let rid = self.fresh_hf_rid();
+        let out = if header {
+            self.with_updated_header_part(&rid, blocks)
+        } else {
+            self.with_updated_footer_part(&rid, blocks)
+        };
         (out, rid)
     }
 

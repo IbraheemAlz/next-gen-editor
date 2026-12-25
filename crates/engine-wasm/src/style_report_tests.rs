@@ -126,6 +126,11 @@ fn a_character_style_says_what_it_leaves_to_the_paragraph() {
         small_caps: true,
         script: true,
         behind: true,
+        double_strike: true,
+        underline_color: true,
+        emphasis: true,
+        kerning: true,
+        ligatures: true,
         language: true,
         language_cs: true,
     };
@@ -173,7 +178,8 @@ fn what_a_style_says_already_changes_nothing() {
         let properties = BridgeStyleProperties {
             run_props: own.then(|| slot(&said.slot_formats.latin, bridge::FontSlot::Latin)),
             complex_script: own
-                .then(|| slot(&said.slot_formats.complex_script, bridge::FontSlot::Both)),
+                .then(|| slot(&said.slot_formats.complex_script, bridge::FontSlot::Both))
+                .map(Box::new),
             paragraph: Some(Box::new(ParagraphPropertiesPatch {
                 set: said.paragraph.expect("a paragraph style"),
                 from_style: Vec::new(),
@@ -199,11 +205,11 @@ fn both_sets_and_the_paragraph_change_in_one_step() {
             font_slot: Some(bridge::FontSlot::Latin),
             ..Default::default()
         }),
-        complex_script: Some(BridgeSpanStylePatch {
+        complex_script: Some(Box::new(BridgeSpanStylePatch {
             font_size: Some(24.0),
             bold: Some(true),
             ..Default::default()
-        }),
+        })),
         paragraph: Some(Box::new(ParagraphPropertiesPatch {
             set: ParagraphValues {
                 align: Some(BridgeAlignment::Right),
@@ -365,10 +371,13 @@ fn tab_stops_are_told_and_changed() {
             "properties.tab_stops[1].position_pt",
         ),
     ] {
-        let said = e.apply_sync(Command::ModifyStyle {
-            style_id: "Own".into(),
-            properties: asked(stops),
-        });
+        let said = apply(
+            &mut e,
+            Command::ModifyStyle {
+                style_id: "Own".into(),
+                properties: asked(stops),
+            },
+        );
         let Event::Error { kind, message, .. } = said else {
             panic!("{said:?}");
         };
@@ -434,7 +443,7 @@ fn borders_are_told_and_changed() {
     let bottom = line(BridgeBorderStyle::Single, 8, None, 1, true);
     let lines = BridgeCellBorders {
         top: Some(top),
-        bottom: Some(bottom.clone()),
+        bottom: Some(bottom),
         ..Default::default()
     };
     assert_eq!(report(&mut e, "Own").borders, Some(lines.clone()));
@@ -459,10 +468,13 @@ fn borders_are_told_and_changed() {
         left: Some(line(BridgeBorderStyle::Single, size, None, 4, false)),
         ..Default::default()
     };
-    let said = e.apply_sync(Command::ModifyStyle {
-        style_id: "Own".into(),
-        properties: asked(left(200), all),
-    });
+    let said = apply(
+        &mut e,
+        Command::ModifyStyle {
+            style_id: "Own".into(),
+            properties: asked(left(200), all),
+        },
+    );
     let Event::Error { kind, message, .. } = said else {
         panic!("{said:?}");
     };
@@ -526,7 +538,7 @@ fn languages_are_told_and_changed() {
     };
     let properties = BridgeStyleProperties {
         run_props: named("en-GB"),
-        complex_script: named("ar-EG"),
+        complex_script: named("ar-EG").map(Box::new),
         ..Default::default()
     };
     change(&mut e, "Own", properties);

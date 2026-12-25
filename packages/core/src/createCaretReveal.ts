@@ -29,6 +29,10 @@
  *    a press on the scrollbar, a key pressed on the scroller itself, or a
  *    `scroll` event that is not the echo of the reveal's own write.
  *
+ * Issue #1451 — text that an edit leaves selected (Undo after Ctrl+A and Bold, a
+ * sort) is shown as a selection, not by its far end: a view that shows a part of
+ * it stays (`caretReveal.ts` `selectionBox`).
+ *
  * Issue #850 — "Go to page" is the one move that shows more than its caret:
  * the page is scrolled to from its TOP (`caretReveal.ts` `pageTopScroll`).
  * It lives here, not in a second scroller beside this one, so both obey the
@@ -37,6 +41,15 @@
  * when the caret already was there: the user may have scrolled away). A page
  * this very command laid out is not painted when its reply arrives, so the
  * request waits for the paint that brings its geometry.
+ *
+ * Issue #1092 — a jump to a place in the document (a link to a bookmark, a
+ * heading, a cross-reference: `goToPlace`) puts the line it goes to near the
+ * top of the view (`placeTopScroll`), on the same way: its text stands below
+ * it and not under the edge. A comment is shown by its rail.
+ *
+ * And the keys that turn pages (`moveCaret`): Page Down and Page Up take the
+ * window along, so that the caret keeps its height in it and one reads on
+ * where one stopped; Ctrl+Home shows the document from its upper edge.
  *
  * Issue #1112 — other paper (margins, size, orientation, columns) moves every
  * line, and the caret with its text. The facade asks `holdCaret(engine)` before
@@ -54,7 +67,10 @@ import {
     CARET_REVEAL_MARGIN_PX,
     keepBoxVisible,
     pageTopScroll,
+    placeTopScroll,
     revealScroll,
+    selectionBox,
+    windowAt,
     type ViewBox,
 } from './caretReveal';
 import {
@@ -64,7 +80,7 @@ import {
     isScrollbarPress,
     type RevealRequest,
 } from './revealIntent';
-import type { Rect } from './types';
+import type { DocumentPlace, Event, MoveDirection, Rect } from './types';
 import { sameZoom } from './zoomAnchor';
 
 export interface CaretRevealOptions {
@@ -86,9 +102,25 @@ const now = (): number => performance.now();
  *  without page geometry) leaves no scroll behind for a later paint. */
 const PAGE_REQUEST_TTL_MS = 3000;
 
+/** What a jump shows: the page the caret is on from its top (issue #850), the
+ *  caret's line near the top of the view (issue #1092), or the window that
+ *  begins `from` CSS px down the scroll content. */
+type Jump = 'page' | 'place' | { from: number };
+
+/** Where a key that turns pages takes the window: on or back by its height, or
+ *  to the upper edge of the document. */
+type Way = 'on' | 'back' | 'top';
+const WAYS: Partial<Record<MoveDirection, Way>> = {
+    PageDown: 'on',
+    PageUp: 'back',
+    DocHome: 'top',
+};
+
 /** What a mounted {@link createCaretReveal} does for the facade. */
 interface RevealHost {
-    showPage: (sentAt: number) => void;
+    show: (what: Jump, sentAt: number) => void;
+    /** `send` a key that turns pages, and take the window along. */
+    turn: (way: Way, send: () => Promise<Event>) => Promise<Event>;
     hold: () => (() => void) | undefined;
     throughZoom: (scale: number) => (() => void) | undefined;
 }
@@ -99,7 +131,40 @@ const hosts = new WeakMap<EngineHandle, RevealHost>();
  *  user scroll after that wins). A no-op for an engine no host mounted
  *  {@link createCaretReveal} for. Internal to `@nge/core`. */
 export function revealCaretPage(engine: EngineHandle, sentAt: number): void {
-    hosts.get(engine)?.showPage(sentAt);
+    hosts.get(engine)?.show('page', sentAt);
+}
+
+/** Issue #1092 — take the caret to a place in the document and show it near
+ *  the top of the view. The one way there: `createEditorCommands().goToPlace`
+ *  for a component, this for a host that follows a link where there is no
+ *  component (Ctrl+click on the page). */
+export async function goToPlace(
+    engine: EngineHandle,
+    place: DocumentPlace,
+    select = false,
+): Promise<Event> {
+    const sentAt = now();
+    const evt = await engine.dispatch({ type: 'GO_TO_PLACE', place, select });
+    if (evt.type !== 'ERROR' && place.type !== 'COMMENT') {
+        hosts.get(engine)?.show('place', sentAt);
+    }
+    return evt;
+}
+
+/** Move the caret by a key. Page Down and Page Up take the window along by the
+ *  step the caret makes, Ctrl+Home goes to the upper edge of the document; the
+ *  view follows every other move only as far as it takes to see the caret.
+ *  `createEditorCommands().moveCaret` for a component, this for a host whose
+ *  keys come in where there is none. */
+export async function moveCaret(
+    engine: EngineHandle,
+    direction: MoveDirection,
+    extend = false,
+): Promise<Event> {
+    const send = (): Promise<Event> => engine.dispatch({ type: 'MOVE_CARET', direction, extend });
+    const way = WAYS[direction];
+    const host = hosts.get(engine);
+    return way && host ? host.turn(way, send) : send();
 }
 
 /** Issue #1112 — asked by the facade before it sends a command that moves
@@ -129,8 +194,8 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
     /** The reveal waiting for its verification pass (the newest event wins:
      *  a burst of keystrokes is one pass per frame). */
     let pending: RevealRequest | undefined;
-    /** Issue #850 — the page waiting to be shown from its top. */
-    let page: (RevealRequest & { placed: boolean }) | undefined;
+    /** Issues #850 / #1092 — the jump whose target waits to be shown. */
+    let jump: (RevealRequest & { what: Jump; placed: boolean }) | undefined;
     /** Issue #1112 — the caret to put back `above` px below the window's top
      *  edge; not before the new pages are `painted`, and until `zoom` is there
      *  when one was asked for. */
@@ -139,6 +204,14 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         | undefined;
     /** The reveal that was placed by estimate, until its page is there. */
     let estimated: RevealRequest | undefined;
+    /** The last key that turned pages and the window it leads to. The next one
+     *  goes on from there, also when it is not answered yet, or the view stands
+     *  off it (`at`), to show the caret or until there is room; not when something
+     *  scrolled since, or moved the selection (`move`: when the last such command
+     *  was sent). */
+    let turned:
+        | (RevealRequest & { what: { from: number }; at?: number; move: number | undefined })
+        | undefined;
 
     /* ---- user scroll intent: listeners on the current viewport ---- */
     let watched: HTMLElement | undefined;
@@ -211,14 +284,23 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
 
     const margin = (): number => opts.margin ?? CARET_REVEAL_MARGIN_PX;
 
-    /** Scroll `box` into view. */
-    const apply = (viewport: HTMLElement, box: ViewBox): void => {
-        scrolling(viewport, () => keepBoxVisible(viewport, box, margin()));
-    };
-
     const boxFor = (viewport: HTMLElement): ViewBox | undefined => {
         const caret = untrack(state.caret);
         return caret ? opts.caretBox(caret, viewport) : undefined;
+    };
+
+    /** Where the selection begins if that is what to show, else the caret. */
+    const goalFor = (viewport: HTMLElement): ViewBox | undefined => {
+        const [first] = untrack(state.revealsSelection) ? untrack(state.rects) : [];
+        return first ? opts.caretBox(first, viewport) : boxFor(viewport);
+    };
+
+    /** Scroll `goal` into view, and the lines of the selection it begins. */
+    const apply = (viewport: HTMLElement, goal: ViewBox): void => {
+        const end = untrack(state.revealsSelection) ? untrack(state.rects).at(-1) : undefined;
+        const last = end && opts.caretBox(end, viewport);
+        const box = last ? selectionBox(viewport, goal, last, margin()) : goal;
+        if (box) scrolling(viewport, () => keepBoxVisible(viewport, box, margin()));
     };
 
     const enabled = (): boolean => !opts.enabled || untrack(opts.enabled);
@@ -239,28 +321,38 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         return enabled() && !late ? viewport : undefined;
     };
 
-    /** Issue #850 — show the requested page from its top, if it can be
-     *  placed yet; a user scroll since the request ends it. */
-    const placePage = (): void => {
-        const req = page;
+    /** Show the target of the jump, if it can be placed yet; a user scroll
+     *  since the request ends it. */
+    const placeJump = (): void => {
+        const req = jump;
         if (!req) return;
         const viewport = viewportFor(req);
         if (!viewport || ledger.supersedes(req)) {
-            page = undefined;
+            jump = undefined;
             return;
         }
         const caret = untrack(state.caret);
         const box = boxFor(viewport);
+        if (!caret || !box) return;
         const to =
-            caret && box
+            req.what === 'page'
                 ? pageTopScroll(viewport, caret, box, untrack(state.pageGeometry), margin())
-                : undefined;
+                : req.what === 'place'
+                  ? placeTopScroll(viewport, box, margin())
+                  : windowAt(viewport, req.what.from, box, margin());
         if (!to) return;
         scrolling(viewport, () => {
             viewport.scrollTop = to.top;
             viewport.scrollLeft = to.left;
         });
-        req.placed = true;
+        /* About there: its page card comes with a later paint, and so does the
+           room below in a document that is not laid out to its end. */
+        const short =
+            typeof req.what === 'object' &&
+            viewport.scrollTop < req.what.from - 1 &&
+            untrack(state.pageCount)?.complete === false;
+        req.placed = !box.estimated && !short;
+        if (turned && req.what === turned.what) turned.at = viewport.scrollTop;
     };
 
     /** Issue #1112 — put the held caret back at its height in the window, if
@@ -298,19 +390,19 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         if (held?.placed && (zoom === undefined || sameZoom(zoom, untrack(state.zoom)))) {
             held = undefined;
         }
-        /* Issue #850 — a page shown from its top is placed once more now that
-           the page cards have settled, and is done: it shows the caret too,
-           so the minimal reveal has nothing left to do. */
-        placePage();
-        if (page?.placed) {
-            page = undefined;
+        /* A jump is placed once more now that the page cards have settled, and
+           is done: it shows the caret too, so the minimal reveal has nothing
+           left to do. */
+        placeJump();
+        if (jump?.placed) {
+            jump = undefined;
             return;
         }
         if (!req || !enabled()) return;
         const viewport = opts.viewport();
         watch(viewport);
         if (!viewport) return;
-        const box = boxFor(viewport);
+        const box = goalFor(viewport);
         if (decideVerify(ledger, req, box !== undefined) === 'reveal' && box) {
             apply(viewport, box);
             if (box.estimated) estimated = req;
@@ -347,13 +439,13 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
                 const sentAt = Math.min(engine.lastSelectionMoveSentAt ?? eventAt, eventAt);
                 const req: RevealRequest = { sentAt, eventAt };
                 /* A newer caret move is where the user is now. */
-                page = undefined;
+                jump = undefined;
                 held = undefined;
                 estimated = undefined;
                 const viewport = opts.viewport();
                 watch(viewport);
                 if (!viewport) return;
-                const box = boxFor(viewport);
+                const box = goalFor(viewport);
                 const verdict = decideSync(ledger, req, box !== undefined);
                 if (verdict === 'superseded') {
                     pending = undefined;
@@ -367,18 +459,18 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         ),
     );
 
-    /* Issue #850 — the paint that brings the geometry of the page asked for
-       (issue #1112: of the new paper). A microtask, because this event reaches
-       the host's own `PAINTED` handler too, in either order: the page cards
-       are up to date then. */
+    /* The paint that brings the geometry of the page jumped to (issue #1112:
+       of the new paper). A microtask, because this event reaches the host's
+       own `PAINTED` handler too, in either order: the page cards are up to
+       date then. */
     createEffect(
         on(
             [state.paintVersion, state.pageGeometry],
             () => {
-                if (!page && !held) return;
+                if (!jump && !held) return;
                 if (held) held.painted = true;
                 queueMicrotask(() => {
-                    placePage();
+                    placeJump();
                     placeHeld();
                 });
                 schedule();
@@ -386,13 +478,43 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
             { defer: true },
         ),
     );
-    const showPage = (sentAt: number): void => {
+    const show = (what: Jump, sentAt: number): void => {
         if (!enabled()) return;
         const eventAt = now();
         held = undefined;
-        page = { sentAt: Math.min(sentAt, eventAt), eventAt, placed: false };
-        placePage();
+        jump = { what, sentAt: Math.min(sentAt, eventAt), eventAt, placed: false };
+        placeJump();
         schedule();
+    };
+    const turn = async (way: Way, send: () => Promise<Event>): Promise<Event> => {
+        const viewport = opts.viewport();
+        watch(viewport);
+        if (!viewport || !enabled()) return send();
+        const last = turned;
+        const goesOn =
+            last !== undefined &&
+            last.move === engine.lastSelectionMoveSentAt &&
+            !ledger.supersedes(last) &&
+            Math.abs((last.at ?? viewport.scrollTop) - viewport.scrollTop) <= 1;
+        const end = untrack(state.pageCount)?.complete
+            ? viewport.scrollHeight - viewport.clientHeight
+            : Infinity;
+        const there = goesOn ? Math.min(last.what.from, end) : viewport.scrollTop;
+        /* The step of the engine: the height of the window. */
+        const step = viewport.clientHeight;
+        const from = { on: there + step, back: Math.max(0, there - step), top: 0 }[way];
+        const what = { from };
+        const sentAt = now();
+        const reply = send();
+        const mine = { what, sentAt, eventAt: Infinity, move: engine.lastSelectionMoveSentAt };
+        turned = mine;
+        const evt = await reply;
+        mine.eventAt = now();
+        if (evt.type !== 'SELECTION_CHANGED') return evt;
+        /* In a note or a header Ctrl+Home goes to the start of that text. */
+        if (way !== 'top' || evt.editing_story === undefined) show(what, sentAt);
+        else if (turned === mine) turned = undefined;
+        return evt;
     };
     const hold = (): (() => void) | undefined => {
         const viewport = opts.viewport();
@@ -416,7 +538,7 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
             zoomed.eventAt = now();
         };
     };
-    const host: RevealHost = { showPage, hold, throughZoom };
+    const host: RevealHost = { show, turn, hold, throughZoom };
     hosts.set(engine, host);
     /* A scroll made between the first command and its reply counts too. */
     onMount(() => watch(opts.viewport()));
@@ -425,7 +547,7 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         if (hosts.get(engine) === host) hosts.delete(engine);
         cancelTimers();
         pending = undefined;
-        page = undefined;
+        jump = undefined;
         held = undefined;
         estimated = undefined;
         unwatch?.();

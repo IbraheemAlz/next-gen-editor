@@ -56,12 +56,13 @@ export function slotPatch(seed: SlotDraft, draft: SlotDraft): SlotFormatPatch {
 const VALUES = ['fontFamily', 'fontSize', 'bold', 'italic'] as const;
 
 /** What OK sends, one undo step together (issue #1345): what both sets are
- *  given alike goes to both, as from the ribbon, and with it the `effects`,
- *  which are for every script; the rest goes to its own set. */
+ *  given alike goes to both, as from the ribbon, and with it the `effects` and
+ *  the `lines`, which are for every script; the rest goes to its own set. */
 export function slotFormats(
     latin: SlotFormatPatch,
     complex: SlotFormatPatch,
     effects?: TextEffectsPatch,
+    lines?: Pick<SlotFormatPatch, 'underline' | 'strike'>,
 ): [FontSlot, SlotFormatPatch][] {
     const alike = (key: (typeof VALUES)[number]) => latin[key] === complex[key];
     const of = (from: SlotFormatPatch, shared: boolean): SlotFormatPatch =>
@@ -71,7 +72,7 @@ export function slotFormats(
             ),
         );
     const all: [FontSlot, SlotFormatPatch][] = [
-        ['Both', { ...of(latin, true), ...(effects && { effects }) }],
+        ['Both', { ...of(latin, true), ...lines, ...(effects && { effects }) }],
         ['Latin', of(latin, false)],
         ['ComplexScript', of(complex, false)],
     ];

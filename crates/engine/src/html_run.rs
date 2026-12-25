@@ -15,7 +15,9 @@ use crate::html::{
 use crate::html_css::declarations;
 use crate::html_text::push_text_clearing;
 use crate::text_ground::{AUTOMATIC, highlight_color, highlight_name};
-use crate::{DocumentTheme, FontFamily, SpanStyle, UnderlineStyle, VertAlign, html_char_style};
+use crate::{
+    DocumentTheme, FontFamily, SpanStyle, UnderlineStyle, VertAlign, html_char_style, html_letters,
+};
 
 /* ---- writing ----------------------------------------------------------- */
 
@@ -242,20 +244,23 @@ fn markup(run: WrittenRun<'_>, text: &str) -> (String, Vec<(&'static str, String
     match s.underline {
         Some(UnderlineStyle::None) => css.push("text-underline", "none"),
         Some(line) => {
-            let mut own = Css::default();
-            if let Some((word, web)) = underline_words(line) {
-                own.push("text-underline", word);
-                own.push("text-decoration-style", web);
-            }
+            let own = html_letters::underline_css(s, line, run.theme);
             tags.push(("u", own.0));
         }
         None => {}
     }
-    match s.strike {
-        Some(true) => tags.push(("s", String::new())),
-        Some(false) => css.push("text-line-through", "none"),
-        None => {}
+    match (s.letters.double_strike, s.strike) {
+        (Some(true), _) => {
+            let mut own = Css::default();
+            own.push("text-line-through", "double");
+            own.push("text-decoration-style", "double");
+            tags.push(("s", own.0));
+        }
+        (_, Some(true)) => tags.push(("s", String::new())),
+        (_, Some(false)) => css.push("text-line-through", "none"),
+        (_, None) => {}
     }
+    html_letters::push(&s.letters, run.theme, &mut css);
     if let Some(caps) = s.caps {
         css.push("text-transform", if caps { "uppercase" } else { "none" });
     }
@@ -283,17 +288,6 @@ fn markup(run: WrittenRun<'_>, text: &str) -> (String, Vec<(&'static str, String
         Some(VertAlign::Baseline) | None => {}
     }
     (css.0, tags)
-}
-
-/// Word's and the web's name for a line that is not a single one.
-fn underline_words(line: UnderlineStyle) -> Option<(&'static str, &'static str)> {
-    Some(match line {
-        UnderlineStyle::Double => ("double", "double"),
-        UnderlineStyle::Dotted => ("dotted", "dotted"),
-        UnderlineStyle::Dashed => ("dash", "dashed"),
-        UnderlineStyle::Wavy => ("wave", "wavy"),
-        UnderlineStyle::Single | UnderlineStyle::None => return None,
-    })
 }
 
 /// All of `s` as declarations, for text like `text`: [`markup`] where no
@@ -335,6 +329,13 @@ fn declared_look(run: WrittenRun<'_>, text: &str) -> String {
             "u" if through => css.push("text-decoration", "underline line-through"),
             "u" => css.push("text-decoration", "underline"),
             "s" if !under => css.push("text-decoration", "line-through"),
+            /* The web's word for how a line is drawn is about both here. */
+            "s" => {
+                if !own.is_empty() {
+                    css.push("text-line-through", "double");
+                }
+                continue;
+            }
             "sup" => css.push("vertical-align", "super"),
             "sub" => css.push("vertical-align", "sub"),
             _ => {}
@@ -424,6 +425,11 @@ impl RunLook {
         let raised = declarations(css).any(|(k, v)| k == "vertical-align" && script(v).is_some())
             || matches!(name, "sup" | "sub");
         let page = is_page_wrapper(css);
+        /* The lines this element draws: how it draws them is said of them. */
+        let mut through = matches!(name, "s" | "strike" | "del");
+        let mut under = matches!(name, "u" | "ins");
+        /* Word's word for the line says more than the web's beside it. */
+        let named = declarations(css).any(|(k, _)| k == "text-underline");
         for (property, v) in declarations(css) {
             let s = &mut self.style;
             match property.as_ref() {
@@ -498,22 +504,45 @@ impl RunLook {
                     /* CSS: it says which lines this element adds; those of
                     the elements around it stay. */
                     (s.underline, s.strike) = outer;
+                    (under, through) = (false, false);
                     for word in v.split_ascii_whitespace() {
                         match word.to_ascii_lowercase().as_str() {
                             "underline" => {
+                                under = true;
                                 s.underline = Some(line_style(v).unwrap_or(UnderlineStyle::Single));
                             }
-                            "line-through" => s.strike = Some(true),
+                            "line-through" => {
+                                through = true;
+                                s.strike = Some(true);
+                            }
+                            /* The colour in the shorthand. */
+                            word if under => {
+                                if let Some(Some(c)) = css_color_value(word) {
+                                    s.letters.line_color = Some(c);
+                                }
+                            }
                             _ => {}
                         }
                     }
                 }
-                "text-decoration-style" if s.underline.is_some_and(UnderlineStyle::is_visible) => {
-                    s.underline = line_style(v).or(s.underline);
+                "text-decoration-style" => {
+                    let seen = s.underline.is_some_and(UnderlineStyle::is_visible);
+                    if through && !under {
+                        if says(v, &["double"]) {
+                            s.letters.double_strike = Some(true);
+                            s.strike = outer.1;
+                        }
+                    } else if seen && !named {
+                        s.underline = line_style(v).or(s.underline);
+                    }
                 }
                 "text-underline" => {
                     self.plain_link = false;
-                    s.underline = Some(word_line(v));
+                    html_letters::read_underline(v, s);
+                }
+                "text-line-through" if says(v, &["double"]) => {
+                    s.letters.double_strike = Some(true);
+                    s.strike = outer.1;
                 }
                 "text-line-through" => s.strike = Some(!says(v, &["none"])),
                 "text-transform" => match v.to_ascii_lowercase().as_str() {
@@ -545,6 +574,9 @@ impl RunLook {
                     if let Some(tw) = signed_twips(v) {
                         s.advanced.position_half_pt = Some(tw / 10);
                     }
+                }
+                name if !block => {
+                    html_letters::read(name, v, s);
                 }
                 _ => {}
             }
@@ -658,7 +690,7 @@ impl RunLook {
     }
 }
 
-fn says(v: &str, words: &[&str]) -> bool {
+pub(crate) fn says(v: &str, words: &[&str]) -> bool {
     words.iter().any(|w| v.trim().eq_ignore_ascii_case(w))
 }
 
@@ -699,19 +731,6 @@ fn line_style(v: &str) -> Option<UnderlineStyle> {
             "wavy" => Some(UnderlineStyle::Wavy),
             _ => None,
         })
-}
-
-/// The line Word's `text-underline` names.
-fn word_line(v: &str) -> UnderlineStyle {
-    let v = v.trim().to_ascii_lowercase();
-    match v.as_str() {
-        "none" => UnderlineStyle::None,
-        "double" => UnderlineStyle::Double,
-        _ if v.starts_with("wav") => UnderlineStyle::Wavy,
-        _ if v.contains("dash") => UnderlineStyle::Dashed,
-        _ if v.starts_with("dot") => UnderlineStyle::Dotted,
-        _ => UnderlineStyle::Single,
-    }
 }
 
 fn script(v: &str) -> Option<VertAlign> {
@@ -759,8 +778,10 @@ fn signed_twips(v: &str) -> Option<i32> {
 }
 
 /// `s` without what it says is off where `base`, what the text has without
-/// it, has it off already: foreign markup spells every default.
-pub(crate) fn settle(s: &mut SpanStyle, base: impl FnOnce() -> SpanStyle) {
+/// it, has it off already: foreign markup spells every default. `cells` is
+/// what the style of the table around it gives text in one cell or another:
+/// where any of that is on, "off" says something (issue #1301).
+pub(crate) fn settle(s: &mut SpanStyle, cells: &[SpanStyle], base: impl FnOnce() -> SpanStyle) {
     let off = [
         s.bold,
         s.bold_cs,
@@ -781,36 +802,38 @@ pub(crate) fn settle(s: &mut SpanStyle, base: impl FnOnce() -> SpanStyle) {
         return;
     }
     let base = base();
-    let flag = |own: &mut Option<bool>, base: Option<bool>| {
-        if *own == Some(false) && base != Some(true) {
+    let below = || cells.iter().chain([&base]);
+    let flag = |own: &mut Option<bool>, of: fn(&SpanStyle) -> Option<bool>| {
+        if *own == Some(false) && below().all(|b| of(b) != Some(true)) {
             *own = None;
         }
     };
-    flag(&mut s.bold, base.bold);
-    flag(&mut s.bold_cs, base.bold_cs);
-    flag(&mut s.italic, base.italic);
-    flag(&mut s.italic_cs, base.italic_cs);
-    flag(&mut s.strike, base.strike);
-    flag(&mut s.caps, base.caps);
-    flag(&mut s.small_caps, base.small_caps);
-    if s.color == Some(AUTOMATIC) && base.named_color().is_none() && base.color_theme.is_none() {
+    flag(&mut s.bold, |b| b.bold);
+    flag(&mut s.bold_cs, |b| b.bold_cs);
+    flag(&mut s.italic, |b| b.italic);
+    flag(&mut s.italic_cs, |b| b.italic_cs);
+    flag(&mut s.strike, |b| b.strike);
+    flag(&mut s.caps, |b| b.caps);
+    flag(&mut s.small_caps, |b| b.small_caps);
+    let colored = |b: &SpanStyle| b.named_color().is_some() || b.color_theme.is_some();
+    if s.color == Some(AUTOMATIC) && !below().any(colored) {
         s.color = None;
     }
-    let drawn = |line: Option<UnderlineStyle>| line.is_some_and(UnderlineStyle::is_visible);
-    if s.underline == Some(UnderlineStyle::None) && !drawn(base.underline) {
+    let drawn = |b: &SpanStyle| b.underline.is_some_and(UnderlineStyle::is_visible);
+    if s.underline == Some(UnderlineStyle::None) && !below().any(drawn) {
         s.underline = None;
     }
-    let plain = |own: &mut Option<i32>, base: Option<i32>| {
-        if *own == Some(0) && base.unwrap_or(0) == 0 {
+    let plain = |own: &mut Option<i32>, of: fn(&SpanStyle) -> Option<i32>| {
+        if *own == Some(0) && below().all(|b| of(b).unwrap_or(0) == 0) {
             *own = None;
         }
     };
-    plain(&mut s.advanced.spacing_twips, base.advanced.spacing_twips);
-    plain(
-        &mut s.advanced.position_half_pt,
-        base.advanced.position_half_pt,
-    );
-    if s.advanced.scale_pct == Some(100) && base.advanced.scale_pct.unwrap_or(100) == 100 {
+    plain(&mut s.advanced.spacing_twips, |b| b.advanced.spacing_twips);
+    plain(&mut s.advanced.position_half_pt, |b| {
+        b.advanced.position_half_pt
+    });
+    let full = |b: &SpanStyle| b.advanced.scale_pct.unwrap_or(100) == 100;
+    if s.advanced.scale_pct == Some(100) && below().all(full) {
         s.advanced.scale_pct = None;
     }
 }

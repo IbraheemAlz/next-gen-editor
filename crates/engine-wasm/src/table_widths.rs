@@ -329,6 +329,7 @@ pub(crate) fn paragraph_widths(
         tl.cache,
     );
     let (word, line) = unwrapped_widths(&p, &sctx.hidden.visible(&p), &laid);
+    let line = unwrapped_room(&p, line, sctx.alignment(&p, tl.cfg).fill());
     /* Issue #885 — a list item's number stands on its first line, where that
     line starts, and the text behind it. */
     let number = laid.marker.as_ref().map_or(0.0, |m| m.line.width);
@@ -347,6 +348,17 @@ pub(crate) fn paragraph_widths(
         word.max(number_end) + indent,
         line + indent + text_at.max(0.0),
     )
+}
+
+/// Issue #1271 — the room in which a `line` of `p` does not wrap: where the
+/// letters are drawn out its words may take only the part `fill` of it. A
+/// single word takes it all.
+pub(crate) fn unwrapped_room(p: &engine::Paragraph, line: f32, fill: f32) -> f32 {
+    if fill < 1.0 && p.text.trim().contains(char::is_whitespace) {
+        line / fill
+    } else {
+        line
+    }
 }
 
 /// How much of the advance of `run`'s glyph at byte `at` of `p` is room its

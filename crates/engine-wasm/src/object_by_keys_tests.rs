@@ -7,6 +7,7 @@ use super::object_selection_tests::{
     AT, CLICKED, LEN, PLACES, Place, document, ends, kind, line, ok, png, session,
 };
 use super::story_tab_tests::{apply, engine_with};
+use super::tracked_picture_tests::state;
 use super::*;
 use bridge::{Command as C, ImageBlob, ImageFit};
 
@@ -265,6 +266,41 @@ fn a_new_picture_takes_the_place_of_the_selected_one() {
     }
 }
 
+/// With the changes recorded nothing is lost: the new picture stands where a
+/// letter typed over a word does, in front of the old one, which is marked as
+/// deleted, and a rejection leaves no trace. The next one takes the place of
+/// the one put in.
+#[test]
+fn with_the_changes_recorded_the_replaced_picture_stays() {
+    use engine::RevisionKind::{Delete, Insert};
+    let (doc, at) = place_in_a_line();
+    let doc = doc.insert_inline_image_at(at, png(), 914_400, 457_200);
+    let whole = |doc: &DocumentTree| {
+        let p = doc.nth_paragraph(0).expect("a line").clone();
+        (p.text, p.revisions, p.inline_objects)
+    };
+    let both = "ab\u{FFFC}\u{FFFC}cd";
+    let (new, old) = ((AT, AT + LEN), (AT + LEN, AT + 2 * LEN));
+    for pasted in [false, true] {
+        let mut e = selected_in(doc.clone());
+        ok(&mut e, C::ToggleTrackChanges { enabled: true });
+        for times in 1..=2 {
+            ok(&mut e, picture(pasted));
+            let (text, mut changes, _) = state(&e);
+            changes.sort_by_key(|c| c.1);
+            let expected = [(Insert, new.0, new.1), (Delete, old.0, old.1)];
+            assert_eq!(
+                (text.as_str(), changes),
+                (both, expected.to_vec()),
+                "{times}"
+            );
+            assert_eq!((kind(&e), ends(&e)), (CLICKED, new), "{times}");
+        }
+        ok(&mut e, C::RejectAllRevisions);
+        assert_eq!(whole(e.undo.current()), whole(&doc), "{pasted}");
+    }
+}
+
 /// The first line of `doc` holds an object at [`AT`]: a session that has it
 /// selected.
 fn selected_in(doc: DocumentTree) -> Engine {
@@ -319,9 +355,10 @@ fn a_text_box_and_a_picture_that_floats_are_no_letter_of_the_line() {
     }
 }
 
-/// In a line of Arabic, Left goes on in the text and Right goes back.
+/// In a right-to-left line Left goes on in the text and Right goes back; in a
+/// left-to-right one it is the other way round, among Arabic letters too.
 #[test]
-fn in_right_to_left_text_the_arrows_point_the_other_way() {
+fn the_arrows_go_the_way_the_line_is_read() {
     let line_of = |text: &str, at: u32, rtl: bool| {
         let doc = DocumentTree::from_text(text);
         let at = EnginePos::new(EngineBlockPath::top(0), at);
@@ -337,9 +374,10 @@ fn in_right_to_left_text_the_arrows_point_the_other_way() {
         }
         e
     };
-    /* Two letters of two bytes, the picture, two more. The second line reads
-    left to right: there too the picture stands among Arabic letters. */
+    /* Two letters of two bytes, the picture, two more. */
     for rtl in [true, false] {
+        use MoveDirection::{Left, Right};
+        let (on, back) = if rtl { (Left, Right) } else { (Right, Left) };
         let mut e = line_of("\u{0627}\u{0628}\u{062A}\u{062B}", 4, rtl);
         let behind = 4 + LEN;
         let place = |at: u32| {
@@ -362,22 +400,21 @@ fn in_right_to_left_text_the_arrows_point_the_other_way() {
             }
             (kind(&e), ends(&e))
         };
-        assert_eq!(run(&[place(4), left()]), (MARKED, (4, behind)), "{rtl}");
-        assert_eq!(run(&[left()]), (TEXT, (4, behind + 2)), "{rtl}");
-        assert_eq!(run(&[right()]), (MARKED, (4, behind)), "{rtl}");
-        assert_eq!(run(&[right()]), (TEXT, (4, 4)), "{rtl}");
-        assert_eq!(
-            run(&[place(behind), right()]),
-            (MARKED, (behind, 4)),
-            "{rtl}"
-        );
-        assert_eq!(run(&[select(), left()]), (TEXT, (4, behind + 2)), "{rtl}");
-        assert_eq!(run(&[select(), right()]), (TEXT, (behind, 2)), "{rtl}");
+        let grow = |direction| key(direction, true);
+        assert_eq!(run(&[place(4), grow(on)]), (MARKED, (4, behind)), "{rtl}");
+        assert_eq!(run(&[grow(on)]), (TEXT, (4, behind + 2)), "{rtl}");
+        assert_eq!(run(&[grow(back)]), (MARKED, (4, behind)), "{rtl}");
+        assert_eq!(run(&[grow(back)]), (TEXT, (4, 4)), "{rtl}");
+        let taken = run(&[place(behind), grow(back)]);
+        assert_eq!(taken, (MARKED, (behind, 4)), "{rtl}");
+        let grown = run(&[select(), grow(on)]);
+        assert_eq!(grown, (TEXT, (4, behind + 2)), "{rtl}");
+        let grown = run(&[select(), grow(back)]);
+        assert_eq!(grown, (TEXT, (behind, 2)), "{rtl}");
         let leave = |direction| key(direction, false);
         let gone = (TEXT, (behind, behind));
-        assert_eq!(run(&[select(), leave(MoveDirection::Left)]), gone, "{rtl}");
-        let gone = (TEXT, (4, 4));
-        assert_eq!(run(&[select(), leave(MoveDirection::Right)]), gone, "{rtl}");
+        assert_eq!(run(&[select(), leave(on)]), gone, "{rtl}");
+        assert_eq!(run(&[select(), leave(back)]), (TEXT, (4, 4)), "{rtl}");
     }
 }
 

@@ -86,6 +86,7 @@ const ROWS: Row[] = [
     { keys: 'Control+Shift+Comma', has: size(44) },
     { keys: 'Control+Equal', has: '<w:vertAlign w:val="subscript"/>' },
     { keys: 'Control+Shift+Equal', has: '<w:vertAlign w:val="superscript"/>' },
+    { keys: 'Control+Shift+KeyX', has: '<w:strike/>' },
     { keys: 'Alt+Shift+Digit5', has: '<w:strike/>' },
     { keys: 'Control+Shift+KeyA', has: '<w:caps/>' },
     { keys: 'Control+Shift+KeyK', has: '<w:smallCaps/>' },

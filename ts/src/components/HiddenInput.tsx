@@ -11,6 +11,7 @@ import {
     forMenu,
     formatPainterFor,
     headingShortcut,
+    moveCaret,
     nextDocumentFor,
     onApple,
     onUiRequest,
@@ -32,6 +33,7 @@ import {
     selectedImageForKeys,
 } from '../state/engine-store';
 import { followLinkAtCaret } from '../input/link-follow';
+import { Composing } from '../input/composing';
 import { editShortcut } from '../input/edit-shortcuts';
 import { planInput } from '../input/input-types';
 import { createPostOrder, type PastePlace } from '../input/post-order';
@@ -91,7 +93,12 @@ export function HiddenInput(props: {
     });
     /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
        for the next one, and its caret stands where the last one's stood. */
-    createEffect(() => (props.engineReady ? order.release() : order.hold()));
+    const composing = new Composing();
+    createEffect(() => {
+        if (props.engineReady) return order.release();
+        order.hold();
+        composing.engineLost();
+    });
     props.client.typedAhead = () => order.ahead;
     props.client.typedForNext = () => order.forNext;
     onCleanup(() => {
@@ -225,44 +232,22 @@ export function HiddenInput(props: {
         window.removeEventListener('focus', onWindowFocus);
     });
 
-    /* The composed text the engine last saw (`UPDATE_COMPOSITION`). */
-    let composed = '';
-    const onCompositionStart = (): void => {
-        composed = '';
-        /* Issue #64 — anchor at the engine's live caret (`at:
-           undefined`); the UI mirror may still hold the pre-click
-           position. Always, as the update and the end are (issue #673). */
-        void post({ type: 'BEGIN_COMPOSITION', at: undefined });
+    /* Always, whatever the page knows of a caret (issue #673). */
+    const postAll = (cmds: readonly Command[]): void => {
+        for (const cmd of cmds) void post(cmd);
     };
-    const onCompositionUpdate = (e: CompositionEvent): void => {
-        composed = e.data;
-        void post({
-            type: 'UPDATE_COMPOSITION',
-            text: e.data,
-            target_range: undefined,
-        });
-    };
+    const onCompositionStart = (): void => postAll(composing.start());
+    const onCompositionUpdate = (e: CompositionEvent): void => postAll(composing.update(e.data));
     const onCompositionEnd = (e: CompositionEvent): void => {
-        /* Epic #555 row 37 (memo §10) — `compositionend.data` IS the
-           commit. A cancelled composition (Escape in the IME) ends with
-           empty data and no final `compositionupdate`, so committing the
-           last UPDATE's text inserted what the user had just thrown away
-           (and replaced the selection with it). Hand the engine the final
-           text first; an empty commit leaves the document and the
-           selection as they were before the composition. */
-        if (e.data !== composed) {
-            composed = e.data;
-            void post({
-                type: 'UPDATE_COMPOSITION',
-                text: e.data,
-                target_range: undefined,
-            });
-        }
-        void post({ type: 'END_COMPOSITION', commit: true });
+        postAll(composing.end(e.data));
         if (ref) ref.value = '';
     };
 
     const onBeforeInput = (e: InputEvent): void => {
+        const over = composing.meanwhile(e.isComposing);
+        /* Undo and Redo end a composition themselves: only the engine can say
+           whether Ctrl+Z behind a dead key is about more than the accent. */
+        if (!e.inputType.startsWith('history')) postAll(over);
         if (e.isComposing) return; /* the composition handlers own this */
         e.preventDefault();
         /* Every mapped command is caret-relative and resolves against the
@@ -270,7 +255,7 @@ export function HiddenInput(props: {
            heard of a caret: what is typed first counts too (#259). */
         const { start, end } = props.store.selection().range;
         const plan = planInput(e, JSON.stringify(start) !== JSON.stringify(end));
-        if (plan.kind === 'post') for (const cmd of plan.commands) void post(cmd);
+        if (plan.kind === 'post') postAll(plan.commands);
         else if (plan.kind === 'refuse') props.store.setUiError(plan.why);
         if (ref) ref.value = '';
     };
@@ -279,6 +264,7 @@ export function HiddenInput(props: {
     const directionKeys = new DirectionKeys();
     const loseDirectionKeys = (): void => directionKeys.forget();
     const onKeyUp = (e: KeyboardEvent): void => {
+        postAll(composing.meanwhile(e.isComposing));
         const direction = directionKeys.up(e);
         if (!direction || onApple()) return;
         const bothWays =
@@ -290,6 +276,7 @@ export function HiddenInput(props: {
     };
 
     const onKeyDown = (e: KeyboardEvent): void => {
+        postAll(composing.meanwhile(e.isComposing));
         if (e.isComposing) return loseDirectionKeys();
         directionKeys.down(e);
 
@@ -421,7 +408,8 @@ export function HiddenInput(props: {
            bounds (`DocHome` / `DocEnd`). Shift extends as with arrows.
            Issue #462 — PageDown / PageUp move one viewport height; the
            engine lays out past the lazy band itself before resolving any
-           of these, so a burst never stops at the band's edge. */
+           of these, so a burst never stops at the band's edge. The window
+           goes along (`moveCaret`). */
         const docJump = chord === 'ctrl';
         const lineMotion: MoveDirection | undefined =
             e.key === 'Home'
@@ -439,11 +427,11 @@ export function HiddenInput(props: {
                       : undefined;
         if (lineMotion) {
             e.preventDefault();
-            void post({
-                type: 'MOVE_CARET',
-                direction: lineMotion,
-                extend: e.shiftKey,
-            });
+            const extend = e.shiftKey;
+            void order.run(
+                () => moveCaret(props.client as unknown as EngineHandle, lineMotion, extend),
+                { type: 'MOVE_CARET', direction: lineMotion, extend },
+            );
             return;
         }
 
@@ -636,6 +624,7 @@ export function HiddenInput(props: {
                 return reply;
             },
             reportPasteNotes: (notes) => props.client.reportPasteNotes(notes),
+            rtfPictures: (rtf, html) => props.client.rtfPictures(rtf, html),
         };
         await paste(client, {
             ...opts,

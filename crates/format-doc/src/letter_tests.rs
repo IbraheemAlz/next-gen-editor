@@ -1,7 +1,8 @@
-//! Letters the model has no field for, and one that is none, over files built
-//! in memory.
+//! What is drawn at letters, how they stand, and one that is none, over files
+//! built in memory.
 
-use engine::{GrabBag, Paragraph, SpanStyle};
+use engine::{BorderStyle, EmphasisMark, Paragraph, SpanStyle, UnderlineStyle};
+use format_docx::run_properties_xml;
 
 use crate::describe::{assert_survives_a_save, saved_style};
 use crate::test_builder::{DocSpec, Para, StyleSheetSpec, StyleSpec, build, run, sprm};
@@ -16,8 +17,15 @@ fn saved(p: Para) -> Paragraph {
     d.blocks[0].as_paragraph().expect("a paragraph").clone()
 }
 
+/// What each run of `p` with a look says of it in a `.docx`.
+fn looks(p: &Paragraph) -> Vec<String> {
+    let xml = p.spans.iter().map(|s| run_properties_xml(&s.style));
+    let bare = |xml: String| xml.replace("<w:rPr>", "").replace("</w:rPr>", "");
+    xml.map(bare).filter(|xml| !xml.is_empty()).collect()
+}
+
 /// An outline, a shadow, relief and a double strike are the XML a `.docx` has
-/// for them; the strike is shown, once.
+/// for them.
 #[test]
 fn letters_with_an_effect_keep_it() {
     let all = [0x2A53, 0x0838, 0x0839, 0x0858, 0x0854];
@@ -27,15 +35,61 @@ fn letters_with_an_effect_keep_it() {
         vec![run("all", on), run("off", off), run("none", Vec::new())],
         Vec::new(),
     ));
-    let bags: Vec<_> = p
-        .spans
-        .iter()
-        .map(|s| GrabBag::fragments_of(&s.style.grab_bag).concat())
-        .map(|b| String::from_utf8(b).expect("text"))
-        .collect();
     let all = "<w:dstrike/><w:outline/><w:shadow/><w:emboss/><w:imprint/>";
-    assert_eq!(bags, [all, "<w:shadow w:val=\"0\"/>"]);
-    assert_eq!(p.spans[0].style.strike, Some(true));
+    assert_eq!(looks(&p), [all, "<w:shadow w:val=\"0\"/>"]);
+    let letters = &p.spans[0].style.letters;
+    assert_eq!(
+        (letters.double_strike, letters.shadow),
+        (Some(true), Some(true))
+    );
+}
+
+/// Issue #1208 — every kind of line under text, its own colour, and a box
+/// around the text in both spellings of a border.
+#[test]
+fn lines_and_boxes_come_over() {
+    let kul = |kul: u8| sprm::toggle(0x2A3E, kul);
+    let color = |cv: [u8; 4]| [&[0x77, 0x68][..], &cv].concat();
+    let boxed = |op: u16, border: &[u8]| {
+        let size: &[u8] = if op == 0xCA72 { &[8] } else { &[] };
+        [&op.to_le_bytes()[..], size, border].concat()
+    };
+    let red_wave = [kul(0x0B), color([0xFF, 0, 0, 0])].concat();
+    let own = [kul(0x01), color([0, 0, 0, 0xFF])].concat();
+    let p = saved(Para::new(
+        vec![
+            run("red wave", red_wave),
+            run("words", kul(0x02)),
+            run("thick dots", kul(0x14)),
+            run("two waves", kul(0x2B)),
+            run("its own", own),
+            /* Brc80: a double line of 6/8 pt in blue (Ico 2). */
+            run("old box", boxed(0x6865, &[6, 3, 2, 1])),
+            /* Brc: a single line of 4/8 pt in #008000. */
+            run("new box", boxed(0xCA72, &[0, 0x80, 0, 0, 4, 1, 1, 0])),
+        ],
+        Vec::new(),
+    ));
+    let line = |val: &str| format!("<w:u w:val=\"{val}\"/>");
+    let said = looks(&p);
+    assert_eq!(said[0], "<w:u w:val=\"wave\" w:color=\"FF0000\"/>");
+    assert_eq!(said[1..4], ["words", "dottedHeavy", "wavyDouble"].map(line));
+    assert_eq!(said[4], "<w:u w:val=\"single\" w:color=\"auto\"/>");
+    assert_eq!(
+        p.spans[2].style.underline,
+        Some(UnderlineStyle::DottedHeavy)
+    );
+    let border = |i: usize| p.spans[i].style.letters.border.as_deref().expect("a box");
+    assert_eq!(border(5).style, BorderStyle::Double);
+    assert_eq!(
+        (border(5).size_eighth_pt, border(5).color),
+        (6, Some([0, 0, 255, 255]))
+    );
+    assert_eq!(border(6).style, BorderStyle::Single);
+    assert_eq!(
+        (border(6).size_eighth_pt, border(6).color),
+        (4, Some([0, 128, 0, 255]))
+    );
 }
 
 /// Issue #1365 — the same said by a paragraph style, by one based on it and by
@@ -79,7 +133,7 @@ fn a_style_with_an_effect_keeps_it() {
     for document in [&import.document, &edited] {
         let d = assert_survives_a_save(document);
         let title = saved_style(&d, "Title");
-        let all = "<w:strike/><w:dstrike/><w:outline/><w:shadow/><w:emboss/><w:imprint/>";
+        let all = "<w:dstrike/><w:outline/><w:shadow/><w:emboss/><w:imprint/>";
         assert!(title.contains(all), "{title}");
         let calm = saved_style(&d, "Subtitle");
         for says in ["<w:shadow w:val=\"0\"/>", "<w:em w:val=\"dot\"/>"] {
@@ -89,12 +143,7 @@ fn a_style_with_an_effect_keeps_it() {
         assert!(saved_style(&d, "Strong").contains("<w:outline/>"));
         /* The text says only what is its own. */
         let p = d.blocks[0].as_paragraph().expect("a paragraph");
-        let bags: Vec<_> = p
-            .spans
-            .iter()
-            .map(|s| GrabBag::fragments_of(&s.style.grab_bag).concat())
-            .collect();
-        assert_eq!(bags, [b"<w:emboss/>".to_vec(), Vec::new()]);
+        assert_eq!(looks(p), ["<w:emboss/>", "<w:rStyle w:val=\"Strong\"/>"]);
     }
 }
 
@@ -107,13 +156,13 @@ fn an_object_that_is_none_is_no_text() {
 }
 
 /// Issue #912 — from which size on pairs of letters are kerned, and the marks
-/// Word puts over or under each letter: said by the text or by its style, and
-/// kept for the next save. The kerning is laid out as well.
+/// Word puts over or under each letter: said by the text or by its style.
 #[test]
-fn kerning_and_emphasis_marks_are_kept() {
+fn kerning_and_emphasis_marks_come_over() {
     let kern = |from: u16| [&[0x4B, 0x48][..], &from.to_le_bytes()].concat();
     let mark = |kcd: u8| sprm::toggle(0x2A34, kcd);
-    let heading = StyleSpec::paragraph(1, "heading 1", 0, Vec::new(), kern(32));
+    let marked = [kern(32), mark(3)].concat();
+    let heading = StyleSpec::paragraph(1, "heading 1", 0, Vec::new(), marked);
     let normal = StyleSpec::paragraph(0, "Normal", 0xFFF, Vec::new(), Vec::new());
     let runs = vec![
         run("from 14 pt", kern(28)),
@@ -132,25 +181,22 @@ fn kerning_and_emphasis_marks_are_kept() {
     let said = |text: &str| {
         let at = p.text.find(text).expect("the text") as u32;
         let span = p.spans.iter().find(|s| (s.start..s.end).contains(&at));
-        span.map(|s| {
-            let bag = GrabBag::fragments_of(&s.style.grab_bag).concat();
-            let bag = String::from_utf8(bag).expect("text");
-            (s.style.typography.kern_from_half_pt, bag)
-        })
+        span.map(|s| run_properties_xml(&s.style))
+            .unwrap_or_default()
     };
-    let kerned = |from: u16| (Some(from), format!("<w:kern w:val=\"{from}\"/>"));
-    assert_eq!(said("from 14 pt"), Some(kerned(28)));
-    assert_eq!(said("never"), Some(kerned(0)));
-    let dots = "<w:em w:val=\"dot\"/>".to_string();
-    assert_eq!(said("dots"), Some((None, dots)));
-    let (from, mut both) = kerned(2);
-    both.push_str("<w:em w:val=\"underDot\"/>");
-    assert_eq!(said("below"), Some((from, both)));
+    assert!(said("from 14 pt").contains("<w:kern w:val=\"28\"/>"));
+    assert!(said("never").contains("<w:kern w:val=\"0\"/>"));
+    assert!(said("dots").contains("<w:em w:val=\"dot\"/>"));
+    let below = said("below");
+    assert!(below.contains("<w:kern w:val=\"2\"/>"), "{below}");
+    assert!(below.contains("<w:em w:val=\"underDot\"/>"), "{below}");
     for bare in ["out of range", "no such mark", "plain"] {
-        assert!(said(bare).is_none_or(|(k, bag)| k.is_none() && bag.is_empty()));
+        let said = said(bare);
+        assert!(!said.contains("w:kern") && !said.contains("w:em"), "{said}");
     }
     let style = &d.styles[p.style_id.as_deref().expect("a heading")].run;
     assert_eq!(style.typography.kern_from_half_pt, Some(32));
+    assert_eq!(style.letters.emphasis, Some(EmphasisMark::Circle));
     /* A file that says nothing of it kerns nothing. */
     assert!(!d.style_run_defaults.typography.kerns(36.0));
 }

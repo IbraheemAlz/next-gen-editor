@@ -49,7 +49,7 @@ use engine::{
     Alignment, Block, BorderStroke, COMMENT_MARK_STYLE, CellBorders, CellWidth, DocumentTree,
     Field, FontFamily, Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph,
     PathStep, Revision, RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle,
-    TabStop, Table, TableCell, TableRow, TextDirection, UnderlineStyle, VMergeRole,
+    TabStop, Table, TableCell, TableRow, TextDirection, VMergeRole,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -82,7 +82,7 @@ mod roots;
 
 /// Issue #371 — `styles.xml` patched, not regenerated.
 #[path = "writer_styles_patch.rs"]
-mod styles_patch;
+pub(crate) mod styles_patch;
 
 /// Issue #306 — the start tags of tracked changes, as the file spelled them.
 #[path = "writer_change_tags.rs"]
@@ -406,15 +406,16 @@ fn rfonts_latin_names<'a>(
 /// regenerated children keep the source spelling of an unchanged element
 /// (issue #106, [`PrChildren::adopt`]).
 fn emit_rpr_adopting(style: &SpanStyle, source: Option<&[u8]>, out: &mut String) {
-    /* Issues #326 / #912 — `lang` and `typography` are read-only (their
-    elements ride the grab bag): a style that differs from the default only
-    there has nothing to write (text typed into an empty paragraph inherits
-    the mark's language). */
+    /* Issues #326 / #912 — `lang` and most of `typography` are read-only
+    (their elements ride the grab bag): a style that differs from the default
+    only there has nothing to write (text typed into an empty paragraph
+    inherits the mark's language). */
+    let read_only = style.lang.is_some() || !style.typography.is_unset();
     if *style == SpanStyle::default()
-        || ((style.lang.is_some() || !style.typography.is_unset())
+        || (read_only
             && SpanStyle {
                 lang: None,
-                typography: Default::default(),
+                typography: style.typography.settable(),
                 ..style.clone()
             } == SpanStyle::default())
     {
@@ -423,6 +424,27 @@ fn emit_rpr_adopting(style: &SpanStyle, source: Option<&[u8]>, out: &mut String)
     let mut ch = rpr_children(style);
     ch.adopt_rpr(source);
     ch.finish("w:rPr", out);
+}
+
+/// Issue #912 — the elements for the kerning and the ligatures `style` says,
+/// but for those its grab bag spells already.
+fn typography_children(style: &SpanStyle) -> impl Iterator<Item = (&'static [u8], String)> {
+    let look = &style.typography;
+    let kern = look.kern_from_half_pt;
+    let kern = kern.map(|from| (&b"w:kern"[..], format!("<w:kern w:val=\"{from}\"/>")));
+    let ligatures = look.ligatures.map(|kinds| {
+        let xml = format!("{} w14:val=\"{}\"/>", roots::OWN_LIGATURES, kinds.token());
+        (&b"w14:ligatures"[..], xml)
+    });
+    let bag = engine::GrabBag::fragments_of(&style.grab_bag);
+    let fold = crate::schema::source_markup::fold_rpr_child;
+    let spelled = |name: &[u8], xml: &str| {
+        let own = bag.iter().find(|f| fragment_qname(f) == name);
+        own.is_some_and(|f| fold(f) == fold(xml.as_bytes()))
+    };
+    let mut open: Vec<_> = kern.into_iter().chain(ligatures).collect();
+    open.retain(|(name, xml)| !spelled(name, xml));
+    open.into_iter()
 }
 
 /// The `<w:rPr>` of a run that looks like `style`; empty when `style` says
@@ -511,6 +533,11 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         ("w:caps", style.caps),
         ("w:smallCaps", style.small_caps),
         ("w:strike", style.strike),
+        ("w:dstrike", style.letters.double_strike),
+        ("w:outline", style.letters.outline),
+        ("w:shadow", style.letters.shadow),
+        ("w:emboss", style.letters.emboss),
+        ("w:imprint", style.letters.imprint),
         ("w:vanish", style.vanish),
         ("w:rtl", style.rtl),
     ] {
@@ -562,15 +589,29 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     explicit `none` round-trips when the engine carries it (overrides an
     inherited underline); a sticky `Some(None)` is rare but legal. */
     if let Some(u) = style.underline {
-        let v = match u {
-            UnderlineStyle::None => "none",
-            UnderlineStyle::Single => "single",
-            UnderlineStyle::Double => "double",
-            UnderlineStyle::Dotted => "dotted",
-            UnderlineStyle::Dashed => "dash",
-            UnderlineStyle::Wavy => "wave",
-        };
-        ch.push(rank(b"w:u"), format!("<w:u w:val=\"{v}\"/>"));
+        let letters = &style.letters;
+        let mut s = format!("<w:u w:val=\"{}\"", u.token());
+        match letters.line_color {
+            Some([.., 0]) => s.push_str(" w:color=\"auto\""),
+            Some([r, g, b, _]) => s.push_str(&format!(" w:color=\"{r:02X}{g:02X}{b:02X}\"")),
+            None => {}
+        }
+        push_theme_ref(
+            letters.line_color_theme.as_deref(),
+            ["Color", "Tint", "Shade"],
+            &mut s,
+        );
+        s.push_str("/>");
+        ch.push(rank(b"w:u"), s);
+    }
+    /* Issues #1208 / #912 — the box around the text and the marks on it. */
+    if let Some(line) = style.letters.border.as_deref() {
+        let mut s = String::new();
+        emit_border_edge("w:bdr", &Some(line.clone()), &mut s);
+        ch.push(rank(b"w:bdr"), s);
+    }
+    if let Some(mark) = style.letters.emphasis {
+        ch.push(rank(b"w:em"), format!("<w:em w:val=\"{}\"/>", mark.token()));
     }
     if let Some(shd) = shd_xml(style.bg_color, style.bg_pattern.as_deref()) {
         ch.push(rank(b"w:shd"), shd);
@@ -590,6 +631,9 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
             rank(b"w:vertAlign"),
             format!("<w:vertAlign w:val=\"{v}\"/>"),
         );
+    }
+    for (name, xml) in typography_children(style) {
+        ch.push(rank(name), xml);
     }
     ch.push_bag(&style.grab_bag, rpr_child_rank);
     ch
@@ -781,6 +825,10 @@ fn jc_val(a: Alignment) -> &'static str {
         Alignment::End => "right",
         Alignment::Center => "center",
         Alignment::Justify => "both",
+        Alignment::Distribute => "distribute",
+        Alignment::LowKashida => "lowKashida",
+        Alignment::MediumKashida => "mediumKashida",
+        Alignment::HighKashida => "highKashida",
     }
 }
 
@@ -802,26 +850,34 @@ fn jc_val(a: Alignment) -> &'static str {
 pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     let mut out = String::with_capacity(1024);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
-    out.push_str(&crate::schema::family::to_family(
-        concat!(
-            "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"",
-            " xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"",
-            " xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" mc:Ignorable=\"w14\">",
-        ),
-        doc_family(doc),
-    ));
+    out.push_str(&styles_root(doc_family(doc)));
     emit_doc_defaults(doc, &mut out);
     let mut ids: Vec<&String> = doc.styles.keys().collect();
     engine::sort::natural(&mut ids);
     for id in ids {
-        emit_paragraph_style(id, &doc.styles[id], &mut out);
+        styles_patch::emit_new(id, doc, &mut out);
     }
-    for style in character_styles_to_write(doc).values() {
-        emit_character_style(style, &mut out);
+    for (id, style) in &character_styles_to_write(doc) {
+        match style {
+            Cow::Borrowed(_) => styles_patch::emit_new(id, doc, &mut out),
+            Cow::Owned(style) => emit_character_style(style, &mut out),
+        }
     }
-    emit_builtin_table_styles(doc, |_| false, &mut out);
+    emit_new_table_styles(doc, |_| false, &mut out);
     out.push_str("</w:styles>");
-    out.into_bytes()
+    /* The root binds `w14` for all of them. */
+    out.replace(roots::OWN_LIGATURES, "<w14:ligatures")
+        .into_bytes()
+}
+
+/// The start tag of a styles part made here.
+fn styles_root(family: NsFamily) -> Cow<'static, str> {
+    let root = concat!(
+        "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"",
+        " xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"",
+        " xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" mc:Ignorable=\"w14\">",
+    );
+    crate::schema::family::to_family(root, family)
 }
 
 /// Issues #801 / #627 — the character styles a `styles.xml` built from the
@@ -870,13 +926,10 @@ fn character_styles_to_write(doc: &DocumentTree) -> BTreeMap<String, Cow<'_, Cha
     out
 }
 
-/// Issue #864 — the definitions of the built-in table styles the document
-/// took on (a table given one from the gallery, an inserted table), each
-/// in the document's theme colours. A table style the source part holds
-/// (`in_source`) keeps its bytes there; one that is no built-in can only
-/// come from the source. The style they are based on is the document's own
-/// `Normal Table`, whatever its id.
-fn emit_builtin_table_styles(
+/// Issue #864 — the definitions of the table styles the document took on (a
+/// table given one from the gallery, an inserted or a pasted table). One the
+/// source part holds (`in_source`) keeps its bytes there.
+fn emit_new_table_styles(
     doc: &engine::DocumentTree,
     in_source: impl Fn(&str) -> bool,
     out: &mut String,
@@ -888,46 +941,60 @@ fn emit_builtin_table_styles(
         .collect();
     engine::sort::natural(&mut ids);
     for id in ids {
-        use engine::builtin_table_styles::{TABLE_NORMAL, builtin_table_style_xml};
-        /* Issue #1331 — a built-in under an id of its own. */
-        let builtin = doc.builtin_table_style_of(id);
-        let builtin = builtin.as_deref().unwrap_or(id);
-        let Some(mut xml) = builtin_table_style_xml(builtin, doc.theme.as_deref()) else {
-            continue;
-        };
-        if builtin != id {
-            let own = |id: &str| {
-                let mut x = String::from(" w:styleId=\"");
-                push_escaped_attr(id, &mut x);
-                x + "\""
-            };
-            xml = xml.replacen(&own(builtin), &own(id), 1);
-        }
-        let based_on = |base: &str| {
-            let mut x = String::from("<w:basedOn w:val=\"");
-            push_escaped_attr(base, &mut x);
-            x + "\"/>"
-        };
-        match doc.table_styles[id].based_on.as_deref() {
-            Some(TABLE_NORMAL) => {}
-            Some(base) => xml = xml.replacen(&based_on(TABLE_NORMAL), &based_on(base), 1),
-            /* Issue #925 — the document has no such style. */
-            None => xml = xml.replacen(&based_on(TABLE_NORMAL), "", 1),
-        }
-        /* The document's own default table style keeps its claim. */
-        let xml = if doc.table_styles[id].is_default {
-            xml
-        } else {
-            xml.replacen(" w:default=\"1\"", "", 1)
-        };
-        out.push_str(&crate::schema::family::to_family(&xml, doc_family(doc)));
+        styles_patch::emit_new(id, doc, out);
     }
+}
+
+/// The definition of Word's own table style that `id` is, in the document's
+/// theme colours. The style it is based on is the document's own `Normal
+/// Table`, whatever its id.
+fn emit_builtin_table_style(id: &str, doc: &engine::DocumentTree, out: &mut String) {
+    use engine::builtin_table_styles::{TABLE_NORMAL, builtin_table_style_xml};
+    /* Issue #1331 — a built-in under an id of its own. */
+    let builtin = doc.builtin_table_style_of(id);
+    let builtin = builtin.as_deref().unwrap_or(id);
+    let Some(mut xml) = builtin_table_style_xml(builtin, doc.theme.as_deref()) else {
+        return;
+    };
+    if builtin != id {
+        let own = |id: &str| {
+            let mut x = String::from(" w:styleId=\"");
+            push_escaped_attr(id, &mut x);
+            x + "\""
+        };
+        xml = xml.replacen(&own(builtin), &own(id), 1);
+    }
+    let based_on = |base: &str| {
+        let mut x = String::from("<w:basedOn w:val=\"");
+        push_escaped_attr(base, &mut x);
+        x + "\"/>"
+    };
+    match doc.table_styles[id].based_on.as_deref() {
+        Some(TABLE_NORMAL) => {}
+        Some(base) => xml = xml.replacen(&based_on(TABLE_NORMAL), &based_on(base), 1),
+        /* Issue #925 — the document has no such style. */
+        None => xml = xml.replacen(&based_on(TABLE_NORMAL), "", 1),
+    }
+    /* The document's own default table style keeps its claim. */
+    let xml = if doc.table_styles[id].is_default {
+        xml
+    } else {
+        xml.replacen(" w:default=\"1\"", "", 1)
+    };
+    out.push_str(&crate::schema::family::to_family(&xml, doc_family(doc)));
 }
 
 /// `<w:docDefaults>` from the model's defaults.
 fn emit_doc_defaults(doc: &engine::DocumentTree, out: &mut String) {
     out.push_str("<w:docDefaults><w:rPrDefault>");
-    emit_rpr(&doc.style_run_defaults, out);
+    /* Issue #912 — what a file means that says nothing of it. */
+    let mut run = doc.style_run_defaults.clone();
+    let silent = engine::Typography::OF_SILENCE;
+    let said = &mut run.typography;
+    said.kern_from_half_pt
+        .take_if(|v| Some(*v) == silent.kern_from_half_pt);
+    said.ligatures.take_if(|v| Some(*v) == silent.ligatures);
+    emit_rpr(&run, out);
     out.push_str("</w:rPrDefault><w:pPrDefault>");
     /* Issue #451 — a `<w:numPr>` the defaults carry is written back. */
     emit_ppr(
@@ -982,26 +1049,22 @@ fn emit_character_style(def: &CharacterStyle, out: &mut String) {
     out.push_str("</w:style>");
 }
 
+/// The `<w:rPr>` of a style.
 fn emit_style_rpr(run: &SpanStyle, out: &mut String) {
     emit_rpr(&definition_run(run), out);
 }
 
-/// What a style says of text, with the elements that are only read of a run. A
-/// run brings their bytes along, and so does a style of a `.doc` (issue #1365);
-/// one that was read from a `.docx` keeps none, so its kerning (#912) and its
-/// languages (#1375) are written from what was read.
+/// What a style says of text, with its languages, which are only read of a run.
+/// A run brings their bytes along, and so does a style of a `.doc` (issue
+/// #1365); one that was read from a `.docx` keeps none, so they are written from
+/// what was read (#1375).
 fn definition_run(run: &SpanStyle) -> SpanStyle {
     let mut run = run.clone();
-    let kern = run.typography.kern_from_half_pt;
-    let kern = kern.map(|from| format!("<w:kern w:val=\"{from}\"/>"));
-    let lang = run.lang.as_deref().map(lang_xml);
-    for (name, element) in [(&b"w:kern"[..], kern), (b"w:lang", lang)] {
-        let kept = engine::GrabBag::fragments_of(&run.grab_bag);
-        if let Some(element) = element
-            && !kept.iter().any(|f| fragment_qname(f) == name)
-        {
-            engine::GrabBag::push_into(&mut run.grab_bag, element.into_bytes());
-        }
+    let kept = engine::GrabBag::fragments_of(&run.grab_bag);
+    if let Some(lang) = run.lang.as_deref().map(lang_xml)
+        && !kept.iter().any(|f| fragment_qname(f) == b"w:lang")
+    {
+        engine::GrabBag::push_into(&mut run.grab_bag, lang.into_bytes());
     }
     run
 }
@@ -1073,25 +1136,26 @@ fn emit_style_open(head: &StyleHead<'_>, out: &mut String) {
     }
     /* Issue #658 — the user-interface children, CT_Style order: hidden,
     uiPriority, semiHidden, unhideWhenUsed, qFormat (after
-    autoRedefine, which is not modelled). A source style keeps its own
-    bytes through the styles.xml patch; this spells a style built from
-    the table. */
-    let g = head.gallery;
-    if g.hidden {
-        out.push_str("<w:hidden/>");
-    }
-    if let Some(priority) = g.ui_priority {
-        out.push_str(&format!("<w:uiPriority w:val=\"{priority}\"/>"));
-    }
-    if g.semi_hidden {
-        out.push_str("<w:semiHidden/>");
-    }
-    if g.unhide_when_used {
-        out.push_str("<w:unhideWhenUsed/>");
-    }
-    if g.q_format {
-        out.push_str("<w:qFormat/>");
-    }
+    autoRedefine, which is not modelled). A source style keeps the bytes of
+    those that did not change through the styles.xml patch. */
+    gallery_children(head.gallery).for_each(|(_, child)| out.push_str(&child));
+}
+
+/// The children of a `<w:style>` that say where a menu lists it, by name, in
+/// their order.
+fn gallery_children(
+    g: &engine::StyleGallery,
+) -> impl Iterator<Item = (&'static str, String)> + use<> {
+    let flag = |name: &'static str, on: bool| on.then(|| (name, format!("<{name}/>")));
+    let priority = |p: i32| ("w:uiPriority", format!("<w:uiPriority w:val=\"{p}\"/>"));
+    let children = [
+        flag("w:hidden", g.hidden),
+        g.ui_priority.map(priority),
+        flag("w:semiHidden", g.semi_hidden),
+        flag("w:unhideWhenUsed", g.unhide_when_used),
+        flag("w:qFormat", g.q_format),
+    ];
+    children.into_iter().flatten()
 }
 
 /// Emit a paragraph's `<w:pPr>`, children in the TRUE CT_PPrBase schema
@@ -4823,12 +4887,9 @@ fn build_document_xml_with_root(
     if captured {
         push_utf8(&envelope.prolog, &mut out);
         let known = known_roots(doc);
-        out.push_str(&roots::complete(
-            &envelope.root_tag,
-            &body,
-            needs_wps,
-            &known,
-        ));
+        let tag = String::from_utf8_lossy(&envelope.root_tag);
+        let tag = roots::share_ligatures(&tag, &mut body);
+        out.push_str(&roots::complete(tag.as_bytes(), &body, needs_wps, &known));
         push_utf8(
             &crate::page_background::patched(
                 &envelope.root_to_body,
@@ -4853,13 +4914,14 @@ fn build_document_xml_with_root(
         };
         let header = fam(header);
         let extra = extra_root_attrs(&header, root_attrs);
-        if extra.is_empty() {
-            out.push_str(&header);
-        } else {
-            /* Every header constant closes the root tag right before
-            `<w:body>`; splice the carried declarations in there. */
-            out.push_str(&header.replacen("><w:body>", &format!("{extra}><w:body>"), 1));
-        }
+        /* Every header constant ends with the root tag and `<w:body>`; the
+        carried declarations go into the tag. */
+        let root = header.strip_suffix("><w:body>").unwrap_or(&header);
+        let (prolog, tag) = root.split_at(root.rfind('<').unwrap_or(0));
+        out.push_str(prolog);
+        let tag = format!("{tag}{extra}>");
+        out.push_str(&roots::share_ligatures(&tag, &mut body));
+        out.push_str("<w:body>");
         if doc.settings.page_color.is_some() {
             debug_assert!(out.ends_with("<w:body>"));
             out.truncate(out.len() - "<w:body>".len());
@@ -5284,6 +5346,13 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
         out.push_str(&child);
     }
     out.push_str("</w:sectPr>");
+}
+
+/// [`emit_sect_pr`] on its own.
+pub(crate) fn section_markup(props: &engine::SectionProps) -> String {
+    let mut out = String::new();
+    emit_sect_pr(props, &mut out);
+    out
 }
 
 /// The children a `<w:sectPr>` with these properties has, each with its
@@ -6543,7 +6612,9 @@ fn build_hf_xml(
         layout.into_iter().flatten().next()?.envelope(xml)
     });
     if let Some(around) = around {
-        let root = roots::complete(&around.root_tag, &body, needs_wps, known);
+        let root = String::from_utf8_lossy(&around.root_tag);
+        let root = roots::share_ligatures(&root, &mut body);
+        let root = roots::complete(root.as_bytes(), &body, needs_wps, known);
         return [
             around.prolog,
             root.as_bytes(),
@@ -6589,7 +6660,8 @@ fn build_hf_xml(
     }
     out.push('>');
     let start = out.rfind("<w:").unwrap_or(0);
-    let root = roots::complete(&out.as_bytes()[start..], &body, needs_wps, known);
+    let root = roots::share_ligatures(&out[start..], &mut body);
+    let root = roots::complete(root.as_bytes(), &body, needs_wps, known);
     out.replace_range(start.., &root);
     out.push_str(&body);
     out.push_str("</");
@@ -6683,14 +6755,11 @@ fn build_notes_xml(
         out.push_str(entry);
         out.push('>');
     }
-    let tag = out[..notes_from].rfind("<w:").unwrap_or(0);
-    let bound = roots::complete(
-        &out.as_bytes()[tag..notes_from],
-        &out[notes_from..],
-        false,
-        known,
-    );
-    out.replace_range(tag..notes_from, &bound);
+    let mut notes = out.split_off(notes_from);
+    let tag = out.split_off(out.rfind("<w:").unwrap_or(0));
+    let tag = roots::share_ligatures(&tag, &mut notes);
+    out.push_str(&roots::complete(tag.as_bytes(), &notes, false, known));
+    out.push_str(&notes);
     out.push_str("</");
     out.push_str(root);
     out.push('>');
@@ -6809,7 +6878,7 @@ fn next_hf_part_name(
 mod tests {
     use super::*;
     use crate::opc::archive::read_docx;
-    use engine::{ParaProperties, Paragraph, StyleRun};
+    use engine::{ParaProperties, Paragraph, StyleRun, UnderlineStyle};
 
     #[test]
     fn round_trip_run_properties() {
@@ -7463,7 +7532,7 @@ mod tests {
     #[test]
     fn unbound_prefix_fragment_is_dropped_not_corrupting() {
         let document_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:b/><w14:ligatures w14:val="standard"/><w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve">x</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#;
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:b/><w14:glow w14:rad="63500"/><w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve">x</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#;
         let (parsed, xml) = regenerate_dirty(document_xml);
         let para = parsed.document.nth_paragraph(0).unwrap();
         assert_eq!(
@@ -12450,6 +12519,11 @@ mod char_effects_tests;
 #[cfg(test)]
 #[path = "writer_font_hint_tests.rs"]
 mod font_hint_tests;
+
+/// Issues #1208 / #1342 / #912 — lines, boxes, marks and effects at letters.
+#[cfg(test)]
+#[path = "writer_letter_look_tests.rs"]
+mod letter_look_tests;
 
 /// Issues #359 / #104 / #249 — complex-script run properties.
 #[cfg(test)]

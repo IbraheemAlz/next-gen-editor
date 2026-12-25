@@ -631,7 +631,13 @@ fn a_copied_word_brings_its_small_text() {
     let mut other = body(&para(&run("one")));
     type_at(&mut other, bpos_top(0, 1), "");
     let html = copied.html.clone();
-    apply(&mut other, Command::PasteHtml { html });
+    apply(
+        &mut other,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(
         other.undo.current().to_plain_text().trim_end(),
         "oab WORD cdne"
@@ -648,7 +654,13 @@ fn a_copied_word_brings_its_small_text() {
     let word = copy(&mut e, 3, 7);
     assert_eq!(word.text, "WORD");
     select(&mut e, 7, 7);
-    apply(&mut e, Command::PasteHtml { html: word.html });
+    apply(
+        &mut e,
+        Command::PasteHtml {
+            html: word.html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(small(&e).len(), 2);
     let saved = save(&mut e);
     assert_eq!(part(&saved, "word/document.xml").matches(opener).count(), 2);
@@ -665,7 +677,13 @@ fn ruby_of_a_page_is_pasted_as_a_guide() {
     let mut e = body(&para(&run("ab")));
     type_at(&mut e, bpos_top(0, 1), "");
     let html = "<p>see <ruby>WORD<rp>(</rp><rt>up</rt><rp>)</rp></ruby>!</p>".to_string();
-    apply(&mut e, Command::PasteHtml { html });
+    apply(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(e.undo.current().to_plain_text().trim_end(), "asee WORD!b");
     let up = small(&e);
     assert_eq!(up.len(), 1, "{:?}", painted(&e));
@@ -721,7 +739,13 @@ fn a_forged_guide_is_read_as_far_as_it_is_one() {
             "<p><ruby data-nge-ruby=\"{}\">WORD<rt>up</rt></ruby></p>",
             engine::base64::encode(markup.as_bytes())
         );
-        apply(&mut e, Command::PasteHtml { html });
+        apply(
+            &mut e,
+            Command::PasteHtml {
+                html,
+                media: Vec::new(),
+            },
+        );
         assert_eq!(e.undo.current().to_plain_text().trim_end(), "aWORDb");
         assert_eq!(small_texts(&e), ["up"], "{markup:.200}");
         let xml = part(&save(&mut e), "word/document.xml");

@@ -111,6 +111,7 @@ function recoveryLosses(r: RecoveryReport): string[] {
     if (r.lostCommands !== undefined && r.lostCommands > 0) {
         losses.push(`changes lost (${r.lostCommands})`);
     }
+    if (r.typedElsewhere) losses.push(`typed at the old place (${r.typedElsewhere} lost)`);
     if (r.refusedCommands !== undefined && r.refusedCommands > 0) {
         losses.push(`edits refused (${r.refusedCommands})`);
     }

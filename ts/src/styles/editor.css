@@ -179,7 +179,7 @@
     padding: 24px;
     background: var(--nge-color-surface);
     color: var(--nge-color-text-muted);
-    font: 15px / 1.5 system-ui, sans-serif;
+    font: 15px / 1.5 var(--nge-font-ui);
     text-align: center;
 }
 
@@ -215,7 +215,7 @@
     color: #fff;
     border-radius: 6px;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
-    font: 13px / 1.5 system-ui, sans-serif;
+    font: 13px / 1.5 var(--nge-font-ui);
 }
 
 /* Phase 4 §8 — one rectangle of the selection highlight. */
@@ -353,7 +353,7 @@
     padding: 2px 8px;
     background: rgba(32, 32, 32, 0.9);
     color: #fff;
-    font: 600 12px/1.5 system-ui, sans-serif;
+    font: 600 12px/1.5 var(--nge-font-ui);
     font-variant-numeric: tabular-nums;
     border-radius: 3px;
     white-space: nowrap;
@@ -486,7 +486,7 @@
     padding: 2px 8px;
     background: rgba(0, 100, 200, 0.92);
     color: #fff;
-    font: 600 11px/1.5 system-ui, sans-serif;
+    font: 600 11px/1.5 var(--nge-font-ui);
     border-radius: 3px;
     white-space: nowrap;
 }
@@ -536,13 +536,32 @@
         content: "To print the document, choose File > Print in the editor (or press Ctrl+P).";
         display: block;
         margin: 2cm;
-        font: 14pt/1.5 system-ui, sans-serif;
+        font: 14pt/1.5 var(--nge-font-ui);
         color: #000000;
     }
 
     [data-nge-language="ar"] body::before {
         content: "لطباعة المستند، اختر ملف > طباعة في المحرر (أو اضغط Ctrl+P).";
     }
+}
+
+/* The editor's own words are in Cairo in both languages, the owner's choice of
+   2026-12-25; `index.html` fetches it ahead. A line in it is 1.87 times its size
+   high: here as high as in a system font, so that a box which names no height
+   for its lines stays the size it was drawn for. */
+@font-face {
+    font-family: "NGE Cairo";
+    src: url("/fonts/Cairo-Regular.ttf") format("truetype");
+    font-weight: 200 1000;
+    font-display: swap;
+    ascent-override: 105%;
+    descent-override: 32%;
+    line-gap-override: 0%;
+}
+
+html:root,
+:root .nge-root {
+    --nge-font-ui: "NGE Cairo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
 /* Issue #851 - Insert > Symbol shows its characters in the faces the document

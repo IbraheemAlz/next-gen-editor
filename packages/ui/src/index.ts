@@ -38,12 +38,18 @@ export type { DevHudProps } from './DevHud';
 export { FullSizeButton, ZoomControls, ZoomMenu } from './ZoomControls';
 export {
     FormattingMarksButton,
+    HiddenTextButton,
     RulerButton,
     rulerShown,
     startRuler,
     ThemeMenu,
 } from './ViewControls';
-export { breakNames, formattingMarksShown, startFormattingMarks } from './formattingMarks';
+export {
+    formattingMarksShown,
+    hiddenTextShown,
+    marksToTell,
+    startFormattingMarks,
+} from './formattingMarks';
 export { WordCountButton } from './WordCountButton';
 export { ClipboardButton } from './ClipboardButton';
 
@@ -202,7 +208,6 @@ export type { ChangeBarsProps } from './ChangeBars';
 export { StatusBar } from './StatusBar';
 export type { StatusBarProps } from './StatusBar';
 export { PageCounter } from './PageCounter';
-export type { PageCounterProps } from './PageCounter';
 
 export { ProtectionBadge, PROTECTION_LABELS } from './ProtectionBadge';
 export { RestrictEditingButton, RestrictEditingDialog } from './RestrictEditing';
@@ -274,6 +279,7 @@ export { LinkButton } from './LinkButton';
 export { LinkDialog } from './LinkDialog';
 export type { LinkDialogProps } from './LinkDialog';
 export { LinkCard } from './LinkCard';
+export { NoteTip } from './NoteTip';
 export { linkDialogFor } from './linkDialogState';
 export type { LinkDialogState } from './linkDialogState';
 export { NoteButtons } from './NoteButtons';

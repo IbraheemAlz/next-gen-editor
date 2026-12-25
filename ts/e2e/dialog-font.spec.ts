@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { CAIRO_FILE, cairoComesLater } from './helpers/cairo';
 import { boot, ribbonTool } from './helpers/editor';
 import { expectBackInText, input, modal, okOf } from './helpers/dialogs';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
@@ -11,11 +12,10 @@ import { openDocx, p } from './helpers/tables';
  * the ribbon. A dropped capital is measured in its font: there the dialog says
  * what is missing. And the engine that stops under either says so in words. */
 
-const CAIRO = '**/Cairo-Regular.ttf';
 const NAMES_CAIRO = /<w:rFonts [^>]*w:ascii="Cairo"/;
 
 async function openAndSelect(page: Page): Promise<void> {
-    await page.route(CAIRO, (route) => route.abort());
+    await cairoComesLater(page, (route) => route.abort());
     await boot(page);
     await openDocx(page, 'font.docx', storedDocx(documentXml(p('A line of text'))));
     await expect(page.locator('.a11y-mirror')).toContainText('A line of text');
@@ -72,7 +72,7 @@ test('Drop Cap says that its font does not come, and drops the letter when it do
         'The font “Cairo” could not be loaded. Check your internet connection, or choose another font.',
     );
 
-    await page.unroute(CAIRO);
+    await page.unroute(CAIRO_FILE);
     await okStops(page);
     await okOf(page).click();
     await expectBackInText(page);

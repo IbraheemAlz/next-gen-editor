@@ -82,7 +82,13 @@ fn opened(name: &str, cell: bool) -> (Engine, BridgeBlockPath) {
         true => format!("<table><tr><td>{line}</td></tr></table>"),
         false => format!("<p>{line}</p><p></p>"),
     };
-    ok(&mut e, Command::PasteHtml { html });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let found = e.with_selection_doc(|d| {
         let all = d.range_targets(&to_engine_pos(bpos_top(0, 0)), &d.end_of_document());
         let line = |path: &engine::BlockPath| {
@@ -344,7 +350,10 @@ fn profile_long_pastes() {
                 continue;
             }
             let cmd = match of {
-                Some(html) => Command::PasteHtml { html },
+                Some(html) => Command::PasteHtml {
+                    html,
+                    media: Vec::new(),
+                },
                 None => Command::PastePlain {
                     text: "a\n".repeat(n),
                 },

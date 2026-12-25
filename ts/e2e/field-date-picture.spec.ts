@@ -57,16 +57,15 @@ test('a DATE field with names, seconds and a quoted literal renders on F9 and sa
     const code = page.getByRole('dialog', { name: 'Field code' }).getByRole('textbox');
     await code.fill(`DATE \\@ "dddd, d MMMM yyyy 'at' h:mm:ss am/pm"`);
     await page.getByRole('button', { name: 'Apply', exact: true }).click();
-    /* Word keeps the stale result until the next update. */
-    await settle(page);
-    expect(await firstParagraph(page)).toBe('Due: 11/27/2026');
+    /* The page shows the date in its new form at once, and a screen reader says
+       what the page shows (issue #854). */
+    const spoken = 'Due: Friday, 27 November 2026 at 12:46:07 am';
+    await expect.poll(() => firstParagraph(page)).toBe(spoken);
 
     /* F9 on the editor's hidden textarea. */
     await expect(page.locator('textarea').first()).toBeFocused();
     await page.keyboard.press('F9');
-    await expect
-        .poll(() => documentText(page))
-        .toBe('Due: Friday, 27 November 2026 at 12:46:07 am');
+    await expect.poll(() => documentText(page)).toBe(spoken);
 
     /* The file carries the rendered text as the field's cached result. */
     const saved = await page.evaluate(async () => {

@@ -64,7 +64,13 @@ fn selection(e: &Engine) -> BridgeLogicalRange {
 
 fn paste(e: &mut Engine, html: &str) {
     let html = html.to_string();
-    let evt = apply(e, Command::PasteHtml { html });
+    let evt = apply(
+        e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
 }
 

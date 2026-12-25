@@ -110,10 +110,10 @@ fn a_sequence_shows_its_people_until_its_own_part_is_there() {
         let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
         pages[0].blocks[0].size().height
     };
-    let line = height(&engine_typed("ab"));
     let (woman, rocket) = ('\u{1F469}', '\u{1F680}');
     let mut e = engine_typed(&format!("a{ASTRONAUT}b"));
     asked(&mut e);
+    let line = height(&e);
     load(&mut e, |f| f.covers(woman) && !f.covers(rocket));
     assert_eq!(pictures(&e), 1, "a woman and a box");
     load(&mut e, |f| f.covers(rocket) && !f.covers(woman));

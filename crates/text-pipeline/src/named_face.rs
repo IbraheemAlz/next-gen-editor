@@ -86,8 +86,9 @@ impl LoadedFont {
 
 impl FontStack {
     /// [`Self::resolve_cluster`] for text of the face `own`, which lacks the
-    /// cluster. When `own` is one of the faces this module is about, another
-    /// face of its name comes first, then the family's substitute.
+    /// cluster: another face of its family comes first ([`Self::sibling_with`]).
+    /// When `own` is one of the faces this module is about, that is one of its
+    /// name, then the family's substitute.
     pub fn resolve_cluster_for(
         &self,
         own: &LoadedFont,
@@ -95,29 +96,30 @@ impl FontStack {
         bold: bool,
         italic: bool,
     ) -> Option<Resolved<'_>> {
-        if serves_its_name(own.id()) {
-            let script = script_of(cluster.chars().find(|&c| needs_glyph(c))?);
-            let has =
-                |face: &LoadedFont| cluster.chars().all(|c| !needs_glyph(c) || face.covers(c));
-            for family in own.family_names() {
-                let substitutes = substitution_for(family, ScriptClass::of(script))
-                    .map_or(&[][..], |row| row.substitutes);
-                let names = std::iter::once(family.as_str()).chain(substitutes.iter().copied());
-                for name in names {
-                    let face = self.pick_family(&family_key(name), script, bold, italic, has);
-                    if let Some((id, face)) = face {
-                        return Some(Resolved {
-                            id,
-                            face,
-                            synthesis: Synthesis::lacking(face, bold, italic),
-                            matched: Some(FamilyMatch::Name),
-                            metrics_id: None,
-                        });
-                    }
-                }
-            }
-        }
-        self.resolve_cluster(cluster, bold, italic)
+        let script = script_of(cluster.chars().find(|&c| needs_glyph(c))?);
+        let has = |face: &LoadedFont| cluster.chars().all(|c| !needs_glyph(c) || face.covers(c));
+        let of_the_name = |family: &String| {
+            let substitutes = substitution_for(family, ScriptClass::of(script))
+                .map_or(&[][..], |row| row.substitutes);
+            std::iter::once(family.as_str())
+                .chain(substitutes.iter().copied())
+                .find_map(|name| self.pick_family(&family_key(name), script, bold, italic, has))
+        };
+        let found = if serves_its_name(own.id()) {
+            own.family_names().iter().find_map(of_the_name)
+        } else {
+            self.sibling_with(own.id(), script, bold, italic, has)
+        };
+        let Some((id, face)) = found else {
+            return self.resolve_cluster(cluster, bold, italic);
+        };
+        Some(Resolved {
+            id,
+            face,
+            synthesis: Synthesis::lacking(face, bold, italic),
+            matched: Some(FamilyMatch::Name),
+            metrics_id: None,
+        })
     }
 }
 

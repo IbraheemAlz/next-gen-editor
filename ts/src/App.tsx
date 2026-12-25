@@ -19,14 +19,14 @@ import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
 import {
-    breakNames,
     ChangeBars,
     CommentHighlights,
     ContentControls,
     EquationFrame,
     FindHighlights,
     focusEditorInput,
-    formattingMarksShown,
+    hiddenTextShown,
+    marksToTell,
 } from '@nge/ui';
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
@@ -41,7 +41,6 @@ import {
     type EngineStore,
 } from './state/engine-store';
 import { createMountedPages, pagesShown } from './state/mounted-pages';
-import { createPageInView } from './state/page-in-view';
 import { createPictureDesk } from './state/picture-desk';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
@@ -150,14 +149,9 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<s
        `liberation`) won Latin text. Recovery wipes the engine's font setup
        along with its font map, so this runs on every (re)boot. */
     await fonts.applyScriptDefaults();
-    /* Issue #1261 — the browser keeps the switch, no engine does. */
-    if (formattingMarksShown()) {
-        await client.dispatch({
-            type: 'SET_FORMATTING_MARKS',
-            enabled: true,
-            names: breakNames(),
-        });
-    }
+    /* Issues #1261 / #910 — the browser keeps the switches. A restored engine
+       shows what the lost one did; another tab may have turned one since. */
+    if (hiddenTextShown() || client.lastRecovery) await client.dispatch(marksToTell());
     if (client.lastRecovery?.layoutRestored) {
         const repaint = await client.dispatch({
             type: 'SET_DEVICE_SCALE',
@@ -380,8 +374,6 @@ export function App() {
     /* Issue #853 — first of all listeners on `window`: see there. */
     const crop = createPictureDesk(store, client);
 
-    /* Issue #850 — the status bar's page counter follows the view. */
-    const pageInView = createPageInView(store, () => viewportEl);
     /* Issue #922 — a canvas and overlays only for the pages around the view. */
     const pageMounted = createMountedPages(store, () => viewportEl);
 
@@ -507,8 +499,10 @@ export function App() {
                 new Promise<false>((tooLate) => setTimeout(tooLate, FONTS_MS, false)),
             ]);
             if (generation !== canvasGen()) return false;
-            client.pagesStand(there ? window.devicePixelRatio * SCREEN_DPI_SCALE : undefined);
+            await client.pagesStand(there ? window.devicePixelRatio * SCREEN_DPI_SCALE : undefined);
+            if (generation !== canvasGen()) return false;
         }
+        client.keysGo();
         setBooting(false);
         /* The hidden input could not take the focus while the shell was
            inert behind the loading screen. */
@@ -584,7 +578,6 @@ export function App() {
                 startFailed={() => failure() !== undefined}
                 onRevealCaret={revealCaret}
                 selectedObject={selectedObject}
-                pageInView={pageInView}
             >
                 <div
                     class="editor-viewport"

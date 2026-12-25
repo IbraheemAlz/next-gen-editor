@@ -66,6 +66,7 @@ import {
     LineSpacingMenu,
     LinkButton,
     HeadingNumbersMenu,
+    HiddenTextButton,
     ListButtons,
     MarkupViewMenu,
     NavigationButton,
@@ -359,6 +360,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 <RibbonGroup label="Show" icon={<Icon name="ruler" />}>
                     <RulerButton />
                     <FormattingMarksButton />
+                    <HiddenTextButton />
                     <NavigationButton />
                 </RibbonGroup>
                 <RibbonGroup label="Header and footer" icon={<Icon name="header-footer" />}>

@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { cairoComesLater } from './helpers/cairo';
 import { boot, settle } from './helpers/editor';
 import { crash, snapshotted } from './helpers/event-log';
 import { openFile } from './helpers/files';
@@ -98,6 +99,7 @@ test('a document finds its font on this computer, after one question for all', a
 
 test('a question put aside is not asked again for the same font', async ({ page, context }) => {
     await withComputerFonts(context);
+    await cairoComesLater(page);
     await boot(page);
     await openFile(page, documentIn(FAMILY));
     await page.getByRole('button', { name: 'Dismiss recovery notice' }).click();

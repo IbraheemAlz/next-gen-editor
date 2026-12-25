@@ -54,7 +54,9 @@ discipline.
     `save-notes` notice, mirrored in the Dev HUD "Last save" row),
     `lastExportNotes` (what a PDF export or print left out, #190, worded by
     `exportNotices()`); the page counter's `pageCount` (`laid`, and whether
-    that is all of them) + `caretPage` (#850); `paragraphSpacing` (#815: the
+    that is all of them) + `caretPage` (#850: the ENGINE says it,
+    `SELECTION_CHANGED.caret_page`; worked out here from a rectangle and the
+    pages of the last paint it was wrong for a moment at every zoom); `paragraphSpacing` (#815: the
     selected paragraphs' own space before / after in pt, a side `undefined`
     when they differ); and the font read-back
     `resolvedFonts` / `fontSource` / `slotFormats` / `caretFontSlot`
@@ -70,6 +72,10 @@ discipline.
     recovered; `@nge/ui` `StylesDropdown` renders it through the pure
     `styleMenuModel.ts` — the ENGINE orders, filters and names the
     styles, `engine::style_gallery`).
+    What a user is told of `pageCount` goes through `documentPages` (#1475):
+    a zoom lays out less of the document and changes no page, so the engine
+    goes on to say how many there are (`total`); `complete` is about what is
+    laid out now.
     A new engine event field lands here as one more signal, never as a
     second `subscribe`.
   - `src/createCaretReveal.ts` + `src/caretReveal.ts` — issue #387:
@@ -99,6 +105,16 @@ discipline.
     answered before its cards exist, and every card in between rounds), and
     the reveal is repeated after each paint until it is not
     (`ts/e2e/find-replace.spec.ts`, the slowed-down "far below" case).
+    Issue #1092: **a jump to a place shows it near the top**
+    (`placeTopScroll`, measured in Word for the web), wherever it stood
+    before. Whoever sends `GO_TO_PLACE` does it with `goToPlace(engine, …)`
+    (`cmd.goToPlace` is that), which tells the reveal; a comment, a note, a
+    change and a match of Find are looked at, not read on from: they keep
+    the smallest scroll. e2e: `ts/e2e/jump-near-top.spec.ts`.
+    Issue #1451: text that an EDIT leaves selected (`revealsSelection`: an
+    Undo after Ctrl+A and Bold, a sort) is shown as a selection, not by its
+    far end: a view that shows a line of it stays (`selectionBox`). A key
+    that selects goes to the caret.
   - `src/createZoomAnchor.ts` + `src/zoomAnchor.ts` — issue #312: a zoom
     keeps the caret (when its centre is in view, else the viewport centre)
     where it is. ONE trigger: `createEditorCommands().setZoom` calls

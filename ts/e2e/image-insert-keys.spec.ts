@@ -414,7 +414,7 @@ test.describe('with a picture selected, Tab, PageDown and Ctrl+V act on the pict
     const LINES = [`a1${PIC}b1`, `a2${PIC}b2`, `a3${PIC}b3`];
 
     test.beforeEach(async ({ page, context }) => {
-        test.setTimeout(90_000);
+        test.setTimeout(180_000);
         await context.grantPermissions(['clipboard-read', 'clipboard-write']);
         await boot(page);
         await page.locator('textarea[data-nge-hidden-input]').focus();

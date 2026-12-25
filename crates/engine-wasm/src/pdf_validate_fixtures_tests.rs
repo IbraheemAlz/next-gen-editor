@@ -300,8 +300,8 @@ fn generate_table_borders_pdf_validate_fixture() {
 }
 
 /* ====================================================================
-Fixture 3 — a justified Arabic paragraph (Kashida — text-pipeline's
-RTL-typography moat, `justify_kashida.rs`).
+Fixture 3 — an Arabic paragraph whose letters are drawn out (Kashida —
+`layout::kashida`).
 ==================================================================== */
 
 const ARABIC_TEXT: &str = "الحمد لله الذي جعل السلام طريقاً للتفاهم بين الأمم، \
@@ -314,7 +314,7 @@ fn arabic_kashida_fixture_doc() -> DocumentTree {
     let engine::Block::Paragraph(p) = &mut blocks[0] else {
         panic!("from_text must produce one paragraph");
     };
-    p.direct_overrides.alignment = Some(engine::Alignment::Justify);
+    p.direct_overrides.alignment = Some(engine::Alignment::MediumKashida);
     p.direct_overrides.direction = Some(engine::TextDirection::Rtl);
     engine::recompute_paragraph_props(p, &doc.styles, &doc.style_defaults);
     let mut doc = doc;
@@ -329,19 +329,15 @@ fn generate_arabic_kashida_pdf_validate_fixture() {
     let engine::Block::Paragraph(p) = &doc.blocks[0] else {
         panic!("expected a paragraph");
     };
-    assert_eq!(p.props.alignment, Some(engine::Alignment::Justify));
+    assert_eq!(p.props.alignment, Some(engine::Alignment::MediumKashida));
     assert_eq!(p.props.direction, Some(engine::TextDirection::Rtl));
 
     let engine = build_fixture_engine(doc.clone(), "test-arabic");
-    /* Real layout must actually justify a wrapped line (the paragraph is
-    long enough to wrap on an A4-width page) and, per `justify_line`
-    (`crates/layout/src/paragraph.rs`), a fully-Arabic line always routes
-    through `distribute_to_kashida_points` (pure Kashida when every glyph
-    on the line is Arabic-script, the Mixed split otherwise) — this
-    fixture's pure-Arabic text guarantees at least one of the two. */
     let (pages, ..) = engine.build_pages(1.0, false, None).expect("layout");
     let para = pages[0].blocks[0].as_paragraph().expect("paragraph block");
-    assert!(para.lines.len() >= 2, "must wrap to exercise justification");
+    assert!(para.lines.len() >= 2, "a line that wraps is drawn out");
+    let mut glyphs = para.lines[0].runs.iter().flat_map(|r| &r.glyphs);
+    assert!(glyphs.any(|g| g.synthetic), "its letters by strokes");
     assert_exports_cleanly(&engine, "arabic-kashida");
 
     let Event::DocumentSaved { bytes, .. } =
@@ -356,7 +352,7 @@ fn generate_arabic_kashida_pdf_validate_fixture() {
         .expect("round-tripped paragraph");
     assert_eq!(
         reread_p.direct_overrides.alignment,
-        Some(engine::Alignment::Justify)
+        Some(engine::Alignment::MediumKashida)
     );
     write_corpus_fixture("arabic-kashida", &bytes);
 }

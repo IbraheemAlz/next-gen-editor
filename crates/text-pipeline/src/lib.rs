@@ -3,7 +3,7 @@
 //! Phase 1 weeks 5–6:  `fonts` (load + metrics + raster via swash).
 //! Phase 1 weeks 7–9:  `shape` (rustybuzz integration).
 //! Phase 1 weeks 10–13:`bidi` + `line_break` + `justify`.
-//! Phase 3: `justify_kashida` (priority-band Kashida) + `script` (Unicode
+//! Phase 3: `justify_kashida` (which letters are drawn out) + `script` (Unicode
 //! script detection + per-script font resolution, §13.A).
 //! Issue #329: `substitution` (metric-compatible font substitution table).
 //! Issue #730: `symbol_fonts` (Symbol / Wingdings code pages -> Unicode).
@@ -38,6 +38,7 @@ pub mod normalize;
 mod owned_face;
 pub mod script;
 pub mod shape;
+pub mod stand_in;
 mod still_file;
 #[cfg(test)]
 mod style_file_tests;
@@ -58,11 +59,11 @@ pub use emoji::{emoji_presentation, may_hold_emoji};
 pub use fonts::{
     FamilyMatch, FamilyResolution, FontError, FontId, FontMetrics, FontStack, GlyphMetrics,
     LineMetrics, LoadedFont, MAX_OUTLINE_PX, MAX_RASTER_PX, OutlineCmd, RasterizedGlyph, Resolved,
-    Synthesis, line_metrics_of,
+    ScriptOffsets, Synthesis, line_metrics_of,
 };
 pub use hyphenate::Hyphenator;
 pub use instance::style_id;
-pub use justify::{Alignment, JustifyMode};
+pub use justify::Alignment;
 pub use justify_kashida::joined_across;
 pub use language::LanguageForms;
 pub use line_break::{break_opportunities, grapheme_boundaries};
@@ -76,8 +77,9 @@ pub use shape::{
     ShapeContext, ShapedGlyph, ShapedRun, ShapingDirection, continues_cluster, shape_text,
     shape_text_in_context,
 };
+pub use stand_in::{FontFacts, FontTable, stand_in};
 pub use substitution::{
     SUBSTITUTIONS, ScriptClass, Substitution, family_key, known_spelling, published_family,
-    published_line_metrics, same_family, substitution_for,
+    published_line_metrics, same_family, script_scale, substitution_for,
 };
 pub use symbol_fonts::{SymbolFont, WINGDINGS_BULLETS, map_symbol_text};

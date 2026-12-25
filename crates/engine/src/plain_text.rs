@@ -19,8 +19,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::text_input::PAGE_BREAK;
 use crate::{
-    Block, DocumentTree, InlineKind, InlineObject, NoteAnchor, NoteKind, ObjectText, Paragraph,
-    Table, VMergeRole, html_text, run_content, snap_offset,
+    Block, DocumentTree, HiddenText, InlineKind, InlineObject, NoteAnchor, NoteKind, ObjectText,
+    Paragraph, Table, VMergeRole, html_text, run_content, snap_offset,
 };
 
 impl DocumentTree {
@@ -28,16 +28,19 @@ impl DocumentTree {
     /// row, its cells with tabs between them in their visual order.
     pub fn to_plain_text(&self) -> String {
         let shown = self.without_hidden_text();
-        lines(shown.blocks.iter(), None)
+        let look = self.hidden_text();
+        lines(shown.blocks.iter(), Reading { look, file: None })
     }
 
     /// The text of a `.txt` file (module docs).
     pub fn to_plain_text_file(&self) -> String {
         let numbers = self.note_markers();
         let shown = self.without_hidden_text();
+        let look = self.hidden_text();
         let file = |own| {
             let numbers = &numbers;
-            Some(TextFile { numbers, own })
+            let file = Some(TextFile { numbers, own });
+            Reading { look, file }
         };
         let mut out = lines(shown.blocks.iter(), file(""));
         let references = self.note_references();
@@ -80,16 +83,24 @@ struct TextFile<'a> {
     own: &'a str,
 }
 
+/// How the text is read.
+#[derive(Clone, Copy)]
+struct Reading<'a> {
+    /// Issue #766 — what its characters show, in the place it stands in.
+    look: HiddenText<'a>,
+    file: Option<TextFile<'a>>,
+}
+
 /// `blocks`, each paragraph and each row a line.
-fn lines<'b>(blocks: impl Iterator<Item = &'b Block>, file: Option<TextFile<'_>>) -> String {
+fn lines<'b>(blocks: impl Iterator<Item = &'b Block>, reading: Reading<'_>) -> String {
     let mut out = String::new();
     for block in blocks {
         match block {
             Block::Paragraph(p) => {
-                push_paragraph(p, file, &mut out);
+                push_paragraph(p, reading, &mut out);
                 out.push('\n');
             }
-            Block::Table(t) => push_table(t, file, &mut out),
+            Block::Table(t) => push_table(t, reading, &mut out),
         }
     }
     /* The last line ends with the text. */
@@ -100,19 +111,25 @@ fn lines<'b>(blocks: impl Iterator<Item = &'b Block>, file: Option<TextFile<'_>>
 }
 
 /// A paragraph without a line end behind it, behind its number in a file.
-fn push_paragraph(p: &Paragraph, file: Option<TextFile<'_>>, out: &mut String) {
-    let marker = p.resolved_marker.as_deref().filter(|m| !m.is_empty());
-    if let Some(marker) = marker.filter(|_| file.is_some()) {
+fn push_paragraph(p: &Paragraph, reading: Reading<'_>, out: &mut String) {
+    let Reading { look, file } = reading;
+    let marker = look.marker(p).filter(|m| file.is_some() && !m.is_empty());
+    if let Some(marker) = marker {
         out.push_str(marker);
         out.push('\t');
     }
     let line = out.len();
     /* Issue #1038 — a line break is a new line. */
     let push = |lo: usize, hi: usize, out: &mut String| {
-        let text = p.displayed_slice(lo, hi);
+        let text = look.displayed(p, lo, hi);
         out.extend(text.chars().map(html_text::plain_char));
     };
     let mut boxes = Vec::new();
+    /* The style of a table does not reach into a box in one of its cells. */
+    let in_box = Reading {
+        look: look.in_table_cell(None),
+        file,
+    };
     let mut cursor: usize = 0;
     for obj in &p.inline_objects {
         let at = snap_offset(&p.text, obj.at) as usize;
@@ -151,7 +168,7 @@ fn push_paragraph(p: &Paragraph, file: Option<TextFile<'_>>, out: &mut String) {
                         if i > 0 {
                             out.push('\n');
                         }
-                        push_paragraph(sp, file, out);
+                        push_paragraph(sp, in_box, out);
                     }
                 }
             }
@@ -174,18 +191,19 @@ fn push_paragraph(p: &Paragraph, file: Option<TextFile<'_>>, out: &mut String) {
         if out.len() > line {
             out.push('\n');
         }
-        out.push_str(&lines(story.body.iter(), file));
+        out.push_str(&lines(story.body.iter(), in_box));
     }
 }
 
 /// A table: one line per row, its cells with tabs between them, on lines of
 /// its own. `VMergeRole::Continue` cells give an empty column so the row width
 /// matches the document grid.
-fn push_table(t: &Table, file: Option<TextFile<'_>>, out: &mut String) {
+fn push_table(t: &Table, reading: Reading<'_>, out: &mut String) {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
-    for row in &t.rows {
+    let layers = reading.look.reading_layers(t);
+    for (r, row) in t.rows.iter().enumerate() {
         for (i, cell) in row.cells.iter().enumerate() {
             if i > 0 {
                 out.push('\t');
@@ -193,6 +211,11 @@ fn push_table(t: &Table, file: Option<TextFile<'_>>, out: &mut String) {
             if cell.props.v_merge == VMergeRole::Continue {
                 continue;
             }
+            let layer = layers.as_ref().and_then(|l| l.layer(r, i));
+            let here = Reading {
+                look: reading.look.in_table_cell(layer),
+                file: reading.file,
+            };
             let mut text = String::new();
             for (i, b) in cell.blocks.iter().enumerate() {
                 match b {
@@ -200,9 +223,9 @@ fn push_table(t: &Table, file: Option<TextFile<'_>>, out: &mut String) {
                         if i > 0 {
                             text.push('\n');
                         }
-                        push_paragraph(p, file, &mut text);
+                        push_paragraph(p, here, &mut text);
                     }
-                    Block::Table(inner) => push_table(inner, file, &mut text),
+                    Block::Table(inner) => push_table(inner, here, &mut text),
                 }
             }
             /* Within a cell, breaks + tabs would break the row layout —

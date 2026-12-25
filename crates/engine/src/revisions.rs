@@ -692,6 +692,7 @@ impl DocumentTree {
             self.backfill_dropped_refs(i, &section.header_refs, &section.footer_refs);
             if !accept {
                 self.change_section_at(i, |s| s.begin_with(section.section_type));
+                self.link_bands_again(i);
             }
         }
         true

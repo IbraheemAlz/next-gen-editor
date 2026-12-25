@@ -397,7 +397,13 @@ fn copied(e: &mut Engine, from: u32, to: (u32, u32)) -> String {
 
 fn pasted(html: &str) -> Engine {
     let mut e = open(&file(&paragraph(""), &paragraph("")));
-    ok(&mut e, Command::PasteHtml { html: html.into() });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html: html.into(),
+            media: Vec::new(),
+        },
+    );
     e
 }
 

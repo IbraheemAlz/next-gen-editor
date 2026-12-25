@@ -977,6 +977,7 @@ impl Scenario {
             Scenario::PasteHtmlEntityBeforeMultibyte => {
                 let paste = |html: &str| Command::PasteHtml {
                     html: html.to_string(),
+                    media: Vec::new(),
                 };
                 vec![
                     // The finding's exact string: from the `&`, byte index 12
@@ -998,6 +999,7 @@ impl Scenario {
             Scenario::PasteHtmlNbsp => {
                 let paste = |html: &str| Command::PasteHtml {
                     html: html.to_string(),
+                    media: Vec::new(),
                 };
                 vec![
                     // A run of three, between letters.
@@ -1100,7 +1102,10 @@ impl Scenario {
             }
             Scenario::NestTablesPastTheBound => {
                 let tower = "<table><tr><td>".repeat(2_000) + "deep" + &"</table>".repeat(2_000);
-                let mut cmds = vec![Command::PasteHtml { html: tower }];
+                let mut cmds = vec![Command::PasteHtml {
+                    html: tower,
+                    media: Vec::new(),
+                }];
                 let mut steps = vec![bridge::PathStep::Block { idx: 1 }];
                 for _ in 0..40 {
                     cmds.push(Command::InsertTable {
@@ -1216,6 +1221,8 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                     Alignment::Justify,
                     Alignment::Left,
                     Alignment::Right,
+                    Alignment::Distribute,
+                    Alignment::MediumKashida,
                 ])
                 .ok()?,
         },
@@ -1638,6 +1645,8 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                 spacing_pt: some(u).then(|| points_or_hostile(u, 20)),
                 scale_pct: some(u).then(|| points_or_hostile(u, 600)),
                 position_pt: some(u).then(|| points_or_hostile(u, 20)),
+                kerning_from_pt: some(u).then(|| points_or_hostile(u, 40)),
+                ..u.arbitrary().unwrap_or_default()
             });
             Command::ModifyStyle {
                 style_id: "Normal".to_string(),
@@ -2836,7 +2845,6 @@ classify_variants! {
     ApplyFormatting { .. } => true, // gen_targeted_command
     ToggleFormatting { .. } => false, // #286 — blind-only (curated arms keep their byte layout)
     SplitParagraph { .. } => true, // gen_targeted_command
-    MergeParagraph { .. } => false,
     InsertImage { .. } => true, // gen_image_command
     ResizeImage { .. } => true, // gen_image_command (#459)
     MoveImage { .. } => true, // gen_targeted_command (#177)
@@ -3840,7 +3848,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 216;
+        const EXPECTED_VARIANT_COUNT: usize = 215;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

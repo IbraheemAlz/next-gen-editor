@@ -58,6 +58,8 @@ export interface PackageParts {
     contentTypes?: string;
     /** `word/_rels/document.xml.rels` (default: a self-closing root). */
     documentRels?: string;
+    /** A full `word/numbering.xml`, for a document with lists. */
+    numbering?: string;
 }
 
 /** A minimal OPC package around `document` (a full `word/document.xml`),
@@ -79,6 +81,7 @@ export function storedDocx(
     for (const [part, xml] of [
         ['styles', styles],
         ['settings', settings],
+        ['numbering', parts.numbering],
     ] as const) {
         if (xml === undefined) continue;
         types += `<Override PartName="/word/${part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${part}+xml"/>`;

@@ -11,13 +11,13 @@ use crate::html_list_read::{ItemTag, ListTag};
 use crate::html_para_look::{Declared, Origin};
 use crate::html_reader::Look;
 use crate::html_ruby::{NewGuides, OpenRuby};
-use crate::html_run::settle;
+use crate::html_run::{Css, settle};
 use crate::html_tags::{attr, raw_attr};
 use crate::html_text::{Ending, LINE_BREAK, LineText};
 use crate::text_input::OBJECT_SENTINEL;
 use crate::{
     Alignment, CommentAnchor, Field, FieldSource, FieldSpan, Hyperlink, InlineObject,
-    ParaProperties, Paragraph, SpanStyle, StyleRun, TextDirection,
+    ParaProperties, Paragraph, SectionProps, SpanStyle, StyleRun, TextDirection,
 };
 use std::rc::Rc;
 use text_pipeline::{ShapingDirection, first_strong_direction};
@@ -176,6 +176,52 @@ pub(crate) enum CssAlign {
     Right,
     Center,
     Justify,
+    /// Issue #1271 — justified in another way ([`push_alignment`]).
+    Filled(Alignment),
+}
+
+/// `a` as CSS. Issue #1271 — CSS has one `justify`; in which way the lines are
+/// filled stands beside it in the words Word writes into its HTML
+/// (`text-kashida` is the part of a line it keeps for the strokes).
+pub(crate) fn push_alignment(css: &mut Css, a: Alignment) {
+    let (align, by) = match a {
+        Alignment::Start => ("start", None),
+        Alignment::End => ("end", None),
+        Alignment::Center => ("center", None),
+        Alignment::Justify => ("justify", None),
+        Alignment::Distribute => ("justify", Some(("distribute-all-lines", None))),
+        Alignment::LowKashida => ("justify", Some(("kashida", Some("0%")))),
+        Alignment::MediumKashida => ("justify", Some(("kashida", Some("10%")))),
+        Alignment::HighKashida => ("justify", Some(("kashida", Some("20%")))),
+    };
+    css.push("text-align", align);
+    let Some((by, kashida)) = by else { return };
+    css.push("text-justify", by);
+    match kashida {
+        Some(part) => css.push("text-kashida", part),
+        /* What a browser goes by. */
+        None => css.push("text-align-last", "justify"),
+    }
+}
+
+/// How the lines of justified text are filled that declares `css`
+/// ([`push_alignment`]).
+fn filled(css: &str) -> CssAlign {
+    let says =
+        |name, value: &str| value_of(css, name).is_some_and(|v| v.eq_ignore_ascii_case(value));
+    if says("text-justify", "distribute-all-lines") || says("text-align-last", "justify") {
+        return CssAlign::Filled(Alignment::Distribute);
+    }
+    if !says("text-justify", "kashida") {
+        return CssAlign::Justify;
+    }
+    let part =
+        value_of(css, "text-kashida").and_then(|v| v.trim_end_matches('%').trim().parse().ok());
+    CssAlign::Filled(match part.unwrap_or(0.0_f32) {
+        part if part >= 20.0 => Alignment::HighKashida,
+        part if part > 0.0 => Alignment::MediumKashida,
+        _ => Alignment::LowKashida,
+    })
 }
 
 impl CssAlign {
@@ -195,9 +241,13 @@ impl CssAlign {
 /// The alignment a start tag declares: CSS `text-align`, else the legacy
 /// `align` attribute (`<p align=center>`, Word's clipboard HTML).
 fn declared_alignment(body: &str, css: &str) -> Option<CssAlign> {
-    value_of(css, "text-align")
+    let align = value_of(css, "text-align")
         .and_then(CssAlign::parse)
-        .or_else(|| attr(body, "align").and_then(|v| CssAlign::parse(&v)))
+        .or_else(|| attr(body, "align").and_then(|v| CssAlign::parse(&v)))?;
+    Some(match align {
+        CssAlign::Justify => filled(css),
+        align => align,
+    })
 }
 
 /// Issue #749 — Word's list membership of a paragraph in its clipboard /
@@ -270,6 +320,7 @@ pub(crate) fn finish_paragraph(
     let known = look.style.as_ref().and_then(|s| target.paragraph_style(s));
     /* Its own style and its table's say the rest here as they did there. */
     let styled = styled && known.is_some() == look.style.is_some();
+    let by_style = known.is_some() && look.declared.is_listed_by_style();
     let ours = look.declared.is_own();
     p.style_id = known.or_else(|| {
         let heading = look.heading.as_ref().filter(|_| !ours || !styled)?;
@@ -295,6 +346,7 @@ pub(crate) fn finish_paragraph(
             CssAlign::End => Alignment::End,
             CssAlign::Center => Alignment::Center,
             CssAlign::Justify => Alignment::Justify,
+            CssAlign::Filled(a) => a,
             CssAlign::Left if rtl => Alignment::End,
             CssAlign::Left => Alignment::Start,
             CssAlign::Right if rtl => Alignment::Start,
@@ -307,7 +359,12 @@ pub(crate) fn finish_paragraph(
     }
     p.props = p.direct_overrides.clone();
     if let Some(item) = item {
-        target.place_in_item(p, item);
+        target.place_in_item(p, item, by_style);
+        return;
+    }
+    if by_style {
+        let list = target.list_of_style(p);
+        target.cascade(p, list);
         return;
     }
     let word = look.mso_list.map(|mso| target.word_item(mso));
@@ -342,6 +399,8 @@ pub(crate) struct Para {
     clears: Vec<(usize, BreakClear)>,
     /// Issue #1277 — the ends of comments' texts.
     comments: Vec<(usize, CommentAnchor)>,
+    /// Issue #1207 — the section that ends with it.
+    pub section_end: Option<Box<SectionProps>>,
     /// White space in its `<o:p>`: the line of an empty paragraph, unless
     /// something follows in the paragraph.
     held: Option<(String, Rc<Look>)>,
@@ -474,13 +533,13 @@ impl Para {
 
     /// The paragraph, its text finished; `None`: there was only white space
     /// between two elements. `block` is what the block element around it
-    /// makes of its text, `styled` as for [`finish_paragraph`], `item` the
-    /// list item it is in, `space` learns whether a space the page does not
-    /// show stood at its end.
+    /// makes of its text, `styled` as for [`finish_paragraph`], `cells` as for
+    /// [`settle`], `item` the list item it is in, `space` learns whether a
+    /// space the page does not show stood at its end.
     pub(crate) fn finish(
         mut self,
         block: &Look,
-        (para, styled): (&ParaLook, bool),
+        (para, styled, cells): (&ParaLook, bool, &[SpanStyle]),
         item: Option<(&mut ListTag, &mut ItemTag)>,
         target: &mut HtmlTarget<'_>,
         space: &mut bool,
@@ -533,7 +592,7 @@ impl Para {
             fields,
             style_id: None,
             direct_overrides: ParaProperties::default(),
-            section_end: None,
+            section_end: self.section_end,
             bookmarks: Vec::new(),
             body_xml: None,
             source_markup,
@@ -567,7 +626,7 @@ impl Para {
         /* What is off where the paragraph's style has it off says nothing. */
         for run in &mut p.spans {
             let named = run.style.char_style.clone();
-            settle(&mut run.style, || {
+            settle(&mut run.style, cells, || {
                 target.text_base(p.style_id.as_deref(), named.as_deref())
             });
         }
@@ -575,7 +634,7 @@ impl Para {
         let style = p.style_id.clone();
         let base = |character: Option<&str>| target.text_base(style.as_deref(), character);
         self.guides.finish(&mut p, base);
-        settle(&mut mark, || base(None));
+        settle(&mut mark, cells, || base(None));
         if mark != SpanStyle::default() {
             p.mark_style = Some(Box::new(mark));
         }

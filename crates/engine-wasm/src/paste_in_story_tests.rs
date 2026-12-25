@@ -62,7 +62,13 @@ fn everything() -> String {
 
 fn paste(e: &mut Engine, html: &str) -> Vec<bridge::PictureNotPasted> {
     let html = html.to_string();
-    let evt = ok(e, Command::PasteHtml { html });
+    let evt = ok(
+        e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let Event::SelectionChanged {
         pictures_not_pasted,
         ..

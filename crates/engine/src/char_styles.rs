@@ -52,8 +52,8 @@ use crate::link_style::LINK_COLOR;
 use crate::style_gallery::{StyleGallery, builtin_character_gallery, style_display_name};
 use crate::theme::ThemeColorRef;
 use crate::{
-    DocumentTree, MAX_STYLE_CHAIN, Paragraph, RangeTarget, SpanStyle, UnderlineStyle, VertAlign,
-    for_each_paragraph_nested,
+    DocumentTree, LetterLook, MAX_STYLE_CHAIN, Paragraph, RangeTarget, SpanStyle, UnderlineStyle,
+    VertAlign, for_each_paragraph_nested,
 };
 
 /// One `<w:style w:type="character">` (module docs).
@@ -80,6 +80,9 @@ pub struct CharacterStyle {
     /// Where a style menu lists it ([`DocumentTree::character_gallery`]).
     #[serde(skip_serializing_if = "StyleGallery::is_unset")]
     pub gallery: StyleGallery,
+    /// Issue #1301 — as [`crate::ParagraphStyle::source_xml`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_xml: Option<String>,
 }
 
 /// [`DocumentTree::char_styles`]: by `w:styleId`.
@@ -165,6 +168,7 @@ pub fn builtin_character_style(id: &str, default: &str) -> Option<CharacterStyle
         link: None,
         is_default,
         gallery: builtin_character_gallery(name),
+        source_xml: None,
     })
 }
 
@@ -210,7 +214,15 @@ type Toggle = fn(&SpanStyle) -> Option<bool>;
 
 /// `style` with every toggle property (module docs) read from `value`.
 fn with_toggles(style: SpanStyle, value: impl Fn(Toggle) -> Option<bool>) -> SpanStyle {
+    let letters = LetterLook {
+        outline: value(|s| s.letters.outline),
+        shadow: value(|s| s.letters.shadow),
+        emboss: value(|s| s.letters.emboss),
+        imprint: value(|s| s.letters.imprint),
+        ..style.letters.clone()
+    };
     SpanStyle {
+        letters,
         bold: value(|s| s.bold),
         bold_cs: value(|s| s.bold_cs),
         italic: value(|s| s.italic),
@@ -363,7 +375,7 @@ impl DocumentTree {
 
     /// The character style whose `<w:name>` is `name` (Word stores built-in
     /// names in English whatever the id): the smallest id of several.
-    fn char_style_named(&self, name: &str) -> Option<String> {
+    pub fn char_style_named(&self, name: &str) -> Option<String> {
         self.char_styles
             .values()
             .filter(|s| s.name.eq_ignore_ascii_case(name))
@@ -503,6 +515,7 @@ impl DocumentTree {
                     ui_priority: self.styles[id].gallery.ui_priority,
                     ..StyleGallery::default()
                 },
+                source_xml: None,
             },
         );
         if let Some(style) = self.styles.get_mut(id) {

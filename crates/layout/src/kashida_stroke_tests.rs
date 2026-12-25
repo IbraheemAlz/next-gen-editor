@@ -3,6 +3,7 @@
 
 use super::arabic_shaping_tests::{config, span, stack};
 use super::*;
+use crate::kashida::MAX_LINE_STROKES;
 
 /// The strokes of `line`.
 fn strokes(line: &LineBox) -> usize {
@@ -11,7 +12,7 @@ fn strokes(line: &LineBox) -> usize {
 }
 
 /// `words` in letters of `px`, `scale` of their width, and behind them one word
-/// that takes a line of its own: the first line is justified.
+/// that takes a line of its own: the first line is drawn out.
 fn first_line(words: &str, px: f32, scale: f32, width: f32) -> (LineBox, Option<DegradeReason>) {
     let fonts = stack("amiri");
     let text = format!("{words} \u{0645}\u{0645}\u{0645}\u{0645}");
@@ -21,7 +22,7 @@ fn first_line(words: &str, px: f32, scale: f32, width: f32) -> (LineBox, Option<
     let mut big = span(words.len() + 1, text.len());
     big.px_size = width;
     let spans = [small, big];
-    let cfg = config(&fonts, &text, &spans, Alignment::Justify, width);
+    let cfg = config(&fonts, &text, &spans, Alignment::LowKashida, width);
     let laid = layout_paragraph_wrapped(cfg, &[]);
     assert!(laid.paragraph.lines.len() > 1, "{px} {scale}");
     (laid.paragraph.lines[0].clone(), laid.degraded)

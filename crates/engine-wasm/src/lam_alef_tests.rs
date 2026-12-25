@@ -1,4 +1,4 @@
-//! Epic #555 row 2 — لا is two letters to the caret, however a face draws it:
+//! Issue #1471 — لا is two letters to the caret, however a face draws it:
 //! the arrows, a click and Shift stop in the middle of the sign, what is typed
 //! there stands between the two, Backspace takes the lam and Delete the alef.
 //! Measured in Word for the web and in Google Docs.

@@ -4,8 +4,8 @@
  *
  * `PAINTED` reports every laid-out page's absolute top and height in
  * document device px, the space of the caret. Pure (unit-tested): the page
- * counter reads it (`createEditorState().pageCount()` / `caretPage()`), and so
- * does the scroll that shows a page from its top (`caretReveal.ts`).
+ * counter reads the count (`createEditorState().pageCount()`), and the scroll
+ * that shows a page from its top the place (`caretReveal.ts`).
  */
 
 /** Per-page tops and heights, index-aligned (`EditorState.pageGeometry`). */
@@ -21,6 +21,15 @@ export interface PageCount {
     /** Whether that is all of them. `false`: the engine lays out only what
      *  the view has needed, the document has at least this many pages. */
     complete: boolean;
+    /** How many the document has, where that is known though not all are laid
+     *  out now: a zoom lays out what is in view and changes no page (#1475). */
+    total?: number | undefined;
+}
+
+/** Issue #1475 — what a user is told of the pages: all of them as soon as their
+ *  number is known, else those laid out so far. */
+export function documentPages(count: PageCount | undefined): PageCount | undefined {
+    return count?.total === undefined ? count : { laid: count.total, complete: true };
 }
 
 /** Rounding slack (device px) between a caret and its page's edge. */

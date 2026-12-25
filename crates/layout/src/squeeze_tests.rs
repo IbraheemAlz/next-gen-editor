@@ -6,8 +6,8 @@
 use crate::boxes::{LineBox, ParagraphBox, StyleSpan};
 use crate::break_rules::{SpaceShares, takes_by_squeezing};
 use crate::paragraph::{
-    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SHAPED_GLYPHS, SUPERSCRIPT_RAISE,
-    SUPERSCRIPT_SCALE, layout_paragraph, layout_paragraph_fragment,
+    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SHAPED_GLYPHS, layout_paragraph,
+    layout_paragraph_fragment,
 };
 use crate::probe::Probe;
 use crate::tabs::{DEFAULT_TAB_GRID_PT, TabKind};
@@ -354,8 +354,12 @@ fn spans_with_marks(text: &str) -> Vec<StyleSpan> {
             _ => out.push(StyleSpan {
                 start,
                 end,
-                px_size: if mark { 12.0 * SUPERSCRIPT_SCALE } else { 12.0 },
-                baseline_shift_px: if mark { 12.0 * SUPERSCRIPT_RAISE } else { 0.0 },
+                px_size: if mark {
+                    crate::script_size(12.0, 0.65)
+                } else {
+                    12.0
+                },
+                baseline_shift_px: if mark { 12.0 } else { 0.0 },
                 ..plain.clone()
             }),
         }
@@ -423,7 +427,7 @@ fn the_number_of_a_note_is_kerned_like_its_text() {
         let run = line.runs.iter().find(mark).expect("the number");
         run.glyphs.iter().map(|g| g.x_advance).sum::<f32>()
     };
-    let digit = 12.0 * SUPERSCRIPT_SCALE * 0.5;
+    let digit = crate::script_size(12.0, 0.65) * 0.5;
     assert!(
         (number(true) - 2.0 * digit).abs() < 0.01,
         "{}",

@@ -30,16 +30,16 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
 }
 
 /// A live engine plus its event log, journalled like the worker does.
-struct Session {
-    e: Engine,
+pub(super) struct Session {
+    pub(super) e: Engine,
     /// What the worker logs since #708.
-    journal: Vec<Command>,
+    pub(super) journal: Vec<Command>,
     /// The commands as sent (what it logged before).
     raw: Vec<Command>,
 }
 
 impl Session {
-    fn new(e: Engine) -> Self {
+    pub(super) fn new(e: Engine) -> Self {
         Session {
             e,
             journal: Vec::new(),
@@ -49,7 +49,7 @@ impl Session {
 
     /// Apply `cmd` live, then journal it (the reply goes out first in the
     /// worker; nothing else reaches the engine in between).
-    fn run(&mut self, cmd: Command) -> Event {
+    pub(super) fn run(&mut self, cmd: Command) -> Event {
         let evt = apply(&mut self.e, cmd.clone());
         if cmd.meta().logged {
             let ok = !matches!(evt, Event::Error { .. });
@@ -146,7 +146,7 @@ fn type_text(text: &str) -> Command {
 /// The document-absolute device-px point of the caret slot at `offset` of
 /// the paragraph at `path` (page 0 of a one-page document: page-local and
 /// document coordinates coincide), on the middle of its line.
-fn point_at(e: &Engine, path: &BridgeBlockPath, offset: u32) -> BridgePoint {
+pub(super) fn point_at(e: &Engine, path: &BridgeBlockPath, offset: u32) -> BridgePoint {
     let geom = e.document_geometry().expect("live layout");
     let line = geom
         .iter()
@@ -224,6 +224,41 @@ fn click_then_type(e: Engine) {
         counts(&evt),
         (2, 0, 1, 0),
         "the raw click needed the layout and the recovery says so: {evt:?}"
+    );
+}
+
+/// The space behind a double-clicked word stays when somebody types over it
+/// (`Engine::word_selection`): after a recovery too, from the journal and from
+/// a snapshot made between the click and the key.
+#[test]
+fn a_double_clicked_word_typed_over_replays_with_its_space() {
+    let doc = DocumentTree::from_text("one two three");
+    let mut s = Session::new(tests::test_engine_with_doc(doc));
+    s.run(open_text("one two three"));
+    let at = point_at(&s.e, &top(0), 6);
+    s.run(Command::SelectWordAt { at });
+    let base = Command::Snapshot {
+        seq: None,
+        detach_package: None,
+        known_package_hash: None,
+        detach_parts: None,
+    };
+    let Event::Snapshot { bytes, .. } = apply(&mut s.e, base) else {
+        panic!("a snapshot");
+    };
+    s.run(type_text("X"));
+    assert_eq!(s.text(), "one X three", "the live session");
+    let (b, _) = recover(&s.journal);
+    assert_eq!(
+        b.undo.current().to_plain_text(),
+        "one X three",
+        "the journal"
+    );
+    let (b, _) = recover_from(&bytes, &s.journal[2..]);
+    assert_eq!(
+        b.undo.current().to_plain_text(),
+        "one X three",
+        "a snapshot"
     );
 }
 
@@ -1132,11 +1167,12 @@ fn a_cell_step_that_appends_a_row_is_journalled_as_sent() {
     );
 }
 
-/// Issue #787 — an Undo that moves the paragraph an open text box is
-/// anchored in follows the box without a layout too: the typing after it is
-/// recovered into the box it went to.
+/// Issue #1354 — an Undo of a step in front of an open text box leaves the box
+/// without a layout too: the typing after it is recovered to where the step was
+/// made. (Issue #787: that step moves the paragraph the box is anchored in, and
+/// the typing went into another box.)
 #[test]
-fn an_undo_that_moves_the_open_text_box_replays_into_it() {
+fn an_undo_in_front_of_the_open_text_box_replays_into_the_text() {
     let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
     let host = text_box_history_tests::long_host();
     s.run(open_text(&format!("alpha\nbeta\n{host}\nsecond")));
@@ -1159,13 +1195,11 @@ fn an_undo_that_moves_the_open_text_box_replays_into_it() {
     s.run(Command::SplitParagraph { at: None });
     let (page, at) = text_box_history_tests::point_in_box(&s.e, 0);
     s.run(Command::PlaceCaretAtPoint { page, at });
+    assert!(s.e.story_active(), "the first box is open");
     s.run(Command::Undo);
     s.run(type_text("X"));
-    let doc = s.e.undo.current();
-    let (host, byte) = doc.text_box_addresses()[0].clone();
-    let story = doc.text_box_at(&host, byte).expect("the first box");
-    let says = &story.body[0].as_paragraph().expect("p").text;
-    assert!(says.contains('X') && says.len() == 4, "{says}");
+    let text = s.e.undo.current().to_plain_text();
+    assert!(text.starts_with("alXpha\nbeta"), "{text}");
 
     let (cold, evt) = recover(&s.journal);
     assert_eq!(counts(&evt), (s.journal.len() as u32, 0, 0, 0));
@@ -1317,10 +1351,11 @@ fn a_way_out_of_the_base_and_back_loses_nothing() {
     }
 }
 
-/// Issues #1428 / #1259 — the way back ends where undoing began, though the
-/// step was made in another story and the base holds no step at all.
+/// Issues #1428 / #1354 — the way out of the base leads into the story the step
+/// was made in, and the way back ends there, though the base holds no step at
+/// all.
 #[test]
-fn the_way_back_into_the_base_ends_where_undoing_began() {
+fn the_way_back_into_the_base_ends_where_the_step_was_made() {
     let mut s = long_session(2_600, 1);
     s.run(Command::EnterHeaderFooter {
         page: 0,
@@ -1333,14 +1368,20 @@ fn the_way_back_into_the_base_ends_where_undoing_began() {
     let base = s.e.snapshot_bytes().expect("a snapshot");
     assert_eq!(s.e.snapshot_undo_window(), (0, 0));
     let behind = s.journal.len();
-    let live = shown_state(&s.e);
-    s.run(Command::Undo);
-    s.run(caret_at(5, 1));
-    s.run(Command::Redo);
-    assert!(shown_state(&s.e) == live);
-    let (cold, evt) = recover_from(&base, &s.journal[behind..]);
-    assert_eq!(counts(&evt), (3, 0, 0, 0), "{evt:?}");
-    assert!(shown_state(&cold) == live);
+    let back_and_forth = |s: &mut Session, between: &[Command]| {
+        s.run(Command::Undo);
+        assert!(s.e.story_active(), "the header is open");
+        between.iter().for_each(|cmd| drop(s.run(cmd.clone())));
+        s.run(Command::Redo);
+        assert!(s.e.story_active());
+        assert_eq!(s.e.selection.as_ref().expect("a caret").caret.offset, 4);
+        let (cold, evt) = recover_from(&base, &s.journal[behind..]);
+        let applied = (s.journal.len() - behind) as u32;
+        assert_eq!(counts(&evt), (applied, 0, 0, 0), "{evt:?}");
+        assert!(shown_state(&cold) == shown_state(&s.e), "{between:?}");
+    };
+    back_and_forth(&mut s, &[]);
+    back_and_forth(&mut s, &[Command::ExitHeaderFooter, caret_at(5, 1)]);
 }
 
 /// Issue #1428 — a base that was taken after a run of Ctrl+Z holds the next

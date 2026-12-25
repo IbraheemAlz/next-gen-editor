@@ -108,6 +108,12 @@ export interface EditorState {
      * it in place never scrolls.
      */
     caretRevealSeq: Accessor<number>;
+    /**
+     * Issue #1451 — whether the last such event told of text that an edit left
+     * selected: an Undo, a sort. The user was not on the way to the selection's
+     * end then, and a host shows the selection, not the caret.
+     */
+    revealsSelection: Accessor<boolean>;
     /** Per-line selection rectangles in device px. */
     rects: Accessor<Rect[]>;
     /** Resolved text attributes at the caret. */
@@ -214,9 +220,11 @@ export interface EditorState {
      */
     pageCount: Accessor<PageCount | undefined>;
     /**
-     * Issue #850 — the page the caret is on: its position in the document,
-     * 1-based (not the number printed on it, which a section can restart).
-     * `undefined` before the first paginated paint.
+     * Issue #850 — the page the caret is on, in a header or footer the one
+     * whose band is open: its position in the document, 1-based (not the
+     * number printed on it, which a section can restart). It can be past
+     * `pageCount().laid` for a moment: a jump is answered before the paint
+     * that counts its page. `undefined` before the first paginated paint.
      */
     caretPage: Accessor<number | undefined>;
     /**
@@ -794,7 +802,8 @@ function viewStateFor(engine: EngineHandle): ViewState {
         });
         /* Issue #850 — an equal count is no change: every keystroke paints. */
         const [pageCount, setPageCount] = createSignal<PageCount | undefined>(undefined, {
-            equals: (a, b) => a?.laid === b?.laid && a?.complete === b?.complete,
+            equals: (a, b) =>
+                a?.laid === b?.laid && a?.complete === b?.complete && a?.total === b?.total,
         });
         /* Issue #737 — page 0's width at 100 %, from the paint's own zoom. */
         const [pageWidthAt100, setPageWidthAt100] = createSignal<number | undefined>(undefined);
@@ -855,7 +864,11 @@ function viewStateFor(engine: EngineHandle): ViewState {
                     heights: evt.page_heights,
                     widths: evt.page_widths ?? [],
                 });
-                setPageCount({ laid: evt.page_tops.length, complete: evt.is_full_layout });
+                setPageCount({
+                    laid: evt.page_tops.length,
+                    complete: evt.is_full_layout,
+                    total: evt.total_pages,
+                });
                 /* Issue #737 - the reply to a `SET_ZOOM` fans out BEFORE its
                    repaint's `PAINTED`, so `zoom()` here is the zoom this
                    paint was made at (the shell's `ratio` capture relies on
@@ -1026,7 +1039,11 @@ export function createEditorState(): EditorState {
 
     const [selection, setSelection] = createSignal<LogicalRange | undefined>(undefined);
     const [caret, setCaret] = createSignal<Rect | undefined>(undefined);
+    /* Issue #850 — the page it stands on, from 0, as the engine says it: the
+       page geometry of a paint is one step behind an edit or a zoom. */
+    const [caretOn, setCaretOn] = createSignal<number | undefined>(undefined);
     const [caretRevealSeq, setCaretRevealSeq] = createSignal(0);
+    const [revealsSelection, setRevealsSelection] = createSignal(false);
     const [rects, setRects] = createSignal<Rect[]>([]);
     const [attrsAtCaret, setAttrsAtCaret] = createSignal<TextAttrs | undefined>(undefined);
     const [attrsMixed, setAttrsMixed] = createSignal<AttrsMixed | undefined>(undefined);
@@ -1100,6 +1117,7 @@ export function createEditorState(): EditorState {
                 setSelection(evt.range);
                 setSelectionWords(evt.selection_words);
                 setCaret(evt.caret);
+                setCaretOn(evt.caret_page);
                 setRects(evt.rects);
                 setAttrsAtCaret(evt.attrs_at_caret);
                 setAttrsMixed(evt.attrs_mixed);
@@ -1152,8 +1170,12 @@ export function createEditorState(): EditorState {
                     revision: evt.document_revision,
                 };
                 const moved = caretMoved(lastPlacement, placement);
+                const edited = lastPlacement?.revision !== placement.revision;
                 lastPlacement = placement;
-                if (evt.reveal_caret === true && moved) setCaretRevealSeq((n) => n + 1);
+                if (evt.reveal_caret === true && moved) {
+                    setRevealsSelection(edited && evt.rects.length > 0);
+                    setCaretRevealSeq((n) => n + 1);
+                }
                 break;
             }
             case 'COMPOSITION_UPDATED': {
@@ -1163,6 +1185,7 @@ export function createEditorState(): EditorState {
                 const at = evt.caret_behind;
                 if (!at) break;
                 setCaret(at);
+                setCaretOn(pageIndexAt(view.pageGeometry(), at.y));
                 const placement: CaretPlacement = {
                     x: at.x,
                     y: at.y,
@@ -1172,7 +1195,10 @@ export function createEditorState(): EditorState {
                 };
                 const moved = caretMoved(lastPlacement, placement);
                 lastPlacement = placement;
-                if (moved) setCaretRevealSeq((n) => n + 1);
+                if (moved) {
+                    setRevealsSelection(false);
+                    setCaretRevealSeq((n) => n + 1);
+                }
                 break;
             }
             case 'UNDO_STATE_CHANGED': {
@@ -1221,6 +1247,7 @@ export function createEditorState(): EditorState {
         selection,
         caret,
         caretRevealSeq,
+        revealsSelection,
         rects,
         attrsAtCaret,
         attrsMixed,
@@ -1247,9 +1274,8 @@ export function createEditorState(): EditorState {
         pageGeometry: view.pageGeometry,
         pageCount: view.pageCount,
         caretPage: () => {
-            const at = caret();
-            const index = at ? pageIndexAt(view.pageGeometry(), at.y) : undefined;
-            return index === undefined ? undefined : index + 1;
+            const on = caretOn();
+            return on === undefined || !view.pageCount() ? undefined : on + 1;
         },
         pageWidthAt100: view.pageWidthAt100,
         renderer,

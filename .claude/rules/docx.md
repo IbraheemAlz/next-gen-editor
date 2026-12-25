@@ -1784,7 +1784,9 @@ and the unmodeled children of the styles it kept). With a source part
   `<w:uiPriority>` / `<w:rsid>` stay, a changed child adopts its source
   twin by meaning);
 - `<w:docDefaults>`, only when the defaults changed (regenerated whole);
-- a style the source does not have, appended before `</w:styles>`.
+- a style the source does not have, appended before `</w:styles>`: one that
+  came with a paste (`source_xml`, #1301) as its own file wrote it, with what
+  is another here or was changed since spliced in the same way.
 
 Only the LAST source element of an id is compared (the parsed table's).
 `build_styles_xml` remains the path for a package without `styles.xml`
@@ -1796,7 +1798,7 @@ part's own bytes are the source of truth, and format-docx's `StyleTable`
 models their id / name / type / `basedOn` for the read-time cascade. A
 clipboard fragment sends the source's part, patched once a style was edited
 (`build_fragment_docx`). Table styles are mirrored READ-ONLY (issue #356, below);
-the patch never writes them.
+the patch writes only those that are new.
 Harness: `tools/roundtrip` step 58 (`styles_patch.docx`);
 `tools/corpus-native`'s `style_check` (bold toggled on `Heading1` or the
 first paragraph style: only that element of `styles.xml` may change).
@@ -1920,7 +1922,10 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 - Layout picks the set per RUN, by its mark alone (issue #852, measured in
   Word): `<w:rtl/>` (`SpanStyle::rtl`) or a grab-bag `<w:cs/>` shows all its
   text in the twins, any other run in the Latin set, whatever script its
-  letters are in (`SpanStyle::forces_complex_script`; `text-model.md`).
+  letters are in (`SpanStyle::forces_complex_script`; `text-model.md`). One
+  exception, measured too (#1288): the numbers of an `<w:rtl/>` run (0 to 9,
+  with `,` `.` `:` between two digits, not behind Latin letters) are drawn in
+  the `ascii` FONT, at the twins' size and weight (`font_slots::numbers`).
 - **A run has four fonts, and Word picks one for every CHARACTER (issue
   #415, `engine/src/font_slots.rs`).** `font_family` is the name of `w:ascii`
   (of `w:hAnsi` where that has none); `font_bindings` says what each slot
@@ -2027,9 +2032,16 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   overrides a style). A width out of range, 0 or over 600 %, says nothing and
   stays in the file (`engine::said_char_scale`, measured, #1039). A
   mark's (`mark_style`) and a style's go the same way.
-- `<w:webHidden/>`, `<w:specVanish/>`, `<w:kern>` and `<w:em>` ride the
-  grab bag untouched. `<w:trPr><w:hidden/>` hides nothing (Word for the
-  web prints such a row, #915).
+- `<w:webHidden/>` and `<w:specVanish/>` ride the grab bag untouched.
+  `<w:trPr><w:hidden/>` hides nothing (Word for the web prints such a row,
+  #915).
+- `<w:dstrike>`, `<w:bdr>`, `<w:em>`, `<w:u w:color>` and the four effects are
+  typed (`SpanStyle::letters`, #1208 / #912), so are `<w:kern>` and the `w14`
+  elements of letters (`SpanStyle::typography`); an untouched run keeps its
+  own spelling of them (`writer_letter_look_tests`). `<w14:ligatures>` we write
+  brings its binding (`roots::OWN_LIGATURES`); `roots::share_ligatures` moves
+  it to the root of the part, with `mc:Ignorable`, or an older Word refuses
+  the file.
 - The saved file always holds the hidden text; only what leaves the
   document another way (clipboard, HTML, PDF, plain text) omits it.
 - Harness: `tools/roundtrip` steps 145 / 146 (`char_effects.rs`).

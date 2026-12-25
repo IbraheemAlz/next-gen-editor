@@ -18,6 +18,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::html_bookmark;
+pub use crate::html_brought::BroughtPicture;
+use crate::html_brought::{Brought, same_picture};
 use crate::html_cell_text::push_in_style;
 pub use crate::html_cell_text::{CellText, push_in_cell};
 use crate::html_control::{BlockControls, Landing};
@@ -35,13 +37,15 @@ use crate::html_note::{self, NoteTexts};
 pub use crate::html_note::{CopiedNote, PastedNote};
 use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
 pub use crate::html_page::{PageLook, PagePlace, WrittenText, list_room};
-use crate::html_para::{Dir, MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
+use crate::html_para::{
+    Dir, MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark, push_alignment,
+};
 use crate::html_para_look::{Standing, push_look};
 pub use crate::html_picture::{PicturePlace, corners_of, picture_place};
 use crate::html_reader::{MAX_READ_AGAIN, Source, read_html};
-use crate::html_run::push_mark;
+use crate::html_run::{Css, push_mark};
 pub use crate::html_run::{WrittenRun, push_run};
-use crate::html_table::align_token;
+use crate::html_styles::{self, Kind};
 pub use crate::html_table::{CellContent, TableHtml, push_table};
 use crate::html_tags::{attr, next_tag, raw_attr};
 pub use crate::html_text::push_text;
@@ -51,6 +55,7 @@ use crate::media::{
     media_fingerprint, mint_media_key,
 };
 use crate::numbering::{NumFmt, NumberingDefinitions};
+use crate::section_copy::{CopiedBreaks, PastedBreaks};
 use crate::{
     Block, FontFamily, ImageBlob, Indent, InlineKind, InlineObject, ListItem, ParaProperties,
     Paragraph, SpanStyle, Table, TextDirection,
@@ -440,7 +445,9 @@ fn push_paragraph_attrs(p: &Paragraph, around: bool, w: &Writer<'_>, out: &mut S
         };
         push_look(p, shown.as_ref().unwrap_or(&p.props), at, out);
     } else if let Some(a) = p.props.alignment {
-        push_attr(out, "style", &format!("text-align:{}", align_token(a)));
+        let mut css = Css::default();
+        push_alignment(&mut css, a);
+        push_attr(out, "style", css.0.trim_end_matches(';'));
     }
     let Some(id) = &p.style_id else { return };
     push_attr(out, "data-nge-style", id);
@@ -495,6 +502,7 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
 
 fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     push_inline(p, w.source, w, out);
+    push_break(p, w, out);
     /* HTML has no words for what has no field of its own. */
     let own = SpanStyle {
         grab_bag: None,
@@ -517,6 +525,36 @@ fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             blank,
             out,
         );
+    }
+}
+
+/// Issue #1207 — the section that ends with `p`, on an element with nothing in
+/// it: other programs show none of it.
+fn push_break(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
+    let Some(section) = &p.section_end else {
+        return;
+    };
+    let (Some(doc), Some(write)) = (w.source, w.objects.write) else {
+        return;
+    };
+    let band = |blocks: &[Block], write: &dyn ObjectWriter, room: &mut usize| {
+        let mut html = String::new();
+        let mut w = Writer {
+            source: Some(doc),
+            objects: Objects::new(Some(write)),
+            embed: true,
+            budget: *room,
+            fragment: blocks,
+            ..Writer::pointers_only()
+        };
+        emit_blocks_into(blocks, &mut w, &mut html);
+        *room = w.budget;
+        html
+    };
+    if let Some(said) = w.breaks.attributes(section, doc, write, band) {
+        out.push_str("<span");
+        out.push_str(&said);
+        out.push_str("></span>");
     }
 }
 
@@ -934,6 +972,7 @@ fn clipboard_html(
         rtl: false,
         cell: None,
         alike: [false; 2],
+        breaks: CopiedBreaks::of(blocks),
     };
     let mut html = String::new();
     /* The copy ends with the mark of a paragraph: the empty one behind it is
@@ -956,8 +995,11 @@ fn clipboard_html(
             .written_by(part.and_then(|(_, write)| write.as_deref()));
         emit_blocks_into(&note.body, &mut w, out);
     });
+    let copied = blocks
+        .iter()
+        .chain(notes.iter().flat_map(|note| &note.body));
     ClipboardHtml {
-        html,
+        html: html_styles::with_styles(html, copied, source, objects),
         media: w.embedded,
     }
 }
@@ -1010,6 +1052,8 @@ struct Writer<'a> {
     cell: Option<CellText>,
     /// The paragraph above the next one is in its style, and the one below.
     alike: [bool; 2],
+    /// Issue #1207 — the sections that end in it.
+    breaks: CopiedBreaks,
 }
 
 /// What [`Writer::embed_into`] wrote for one picture.
@@ -1043,6 +1087,7 @@ impl Writer<'_> {
             rtl: false,
             cell: None,
             alike: [false; 2],
+            breaks: CopiedBreaks::of(&[]),
         }
     }
 
@@ -1162,6 +1207,8 @@ pub(crate) struct HtmlMedia<'a> {
     pub(crate) added: Vec<(String, ImageBlob)>,
     /// Issue #616 — every `<img>` that resolved to no picture, and why.
     pub(crate) skipped: Vec<PictureSkip>,
+    /// Issue #1125 — the pictures that came beside the HTML.
+    pub(crate) brought: Brought<'a>,
 }
 
 impl<'a> HtmlMedia<'a> {
@@ -1173,6 +1220,18 @@ impl<'a> HtmlMedia<'a> {
         let Some(existing) = self.existing else {
             return Some((rel?, key));
         };
+        let found = self.found(body, rel, key, existing);
+        /* Issue #616 — dropped, and the reply will say why. */
+        found.map_err(|why| self.skipped.push(why)).ok()
+    }
+
+    fn found(
+        &mut self,
+        body: &str,
+        rel: Option<String>,
+        key: Option<String>,
+        existing: &HashMap<String, ImageBlob>,
+    ) -> Result<(String, Option<String>), PictureSkip> {
         let named = key
             .as_deref()
             .or(rel.as_deref())
@@ -1183,9 +1242,9 @@ impl<'a> HtmlMedia<'a> {
             if let Some(rel) = rel
                 && named.is_some_and(|here| here.data == blob.data)
             {
-                return Some((rel, key));
+                return Ok((rel, key));
             }
-            return Some((self.register(blob), None));
+            return Ok((self.register(blob)?, None));
         }
         /* Key only: the pointer is good only where it names a blob (a
         picture with none would paint as the placeholder for ever and save
@@ -1196,13 +1255,15 @@ impl<'a> HtmlMedia<'a> {
         if let (Some(rel), Some(here)) = (rel, named)
             && fingerprint.is_none_or(|fp| media_fingerprint(&here.data) == fp)
         {
-            return Some((rel, key));
+            return Ok((rel, key));
         }
-        /* Issue #616 — dropped, and the reply will say why. */
+        if let Some(picture) = self.brought.named_in(body) {
+            let blob = self.brought.fitting(picture)?;
+            let twin = same_picture(existing, &blob);
+            return Ok((twin.map_or_else(|| self.register(blob), Ok)?, None));
+        }
         let refusal = decoded.and_then(Result::err);
-        self.skipped
-            .push(picture_skip(body, src.as_deref(), refusal));
-        None
+        Err(picture_skip(body, src.as_deref(), refusal))
     }
 
     /// Whether `key` is taken.
@@ -1219,18 +1280,19 @@ impl<'a> HtmlMedia<'a> {
     }
 
     /// Register `blob` under a fresh key (one key per distinct picture of
-    /// the fragment).
-    fn register(&mut self, blob: ImageBlob) -> String {
+    /// the fragment), where the document has room for it.
+    fn register(&mut self, blob: ImageBlob) -> Result<String, PictureSkip> {
         if let Some((k, _)) = self.added.iter().find(|(_, b)| b.data == blob.data) {
-            return k.clone();
+            return Ok(k.clone());
         }
+        self.brought.make_room(blob.data.len())?;
         let existing = self.existing;
         let added = &self.added;
         let key = mint_media_key(existing.map_or(0, HashMap::len) + added.len(), |k| {
             existing.is_some_and(|m| m.contains_key(k)) || added.iter().any(|(a, _)| a == k)
         });
         self.added.push((key.clone(), blob));
-        key
+        Ok(key)
     }
 }
 
@@ -1252,23 +1314,27 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
         Some(DataUriRefusal::Unsupported) => return PictureSkip::UnsupportedFormat,
         Some(DataUriRefusal::NotDataUri) | None => {}
     }
-    let src = src.map(str::trim).unwrap_or("");
-    if src.is_empty() {
-        return PictureSkip::NoData;
+    match src.map(str::trim) {
+        None | Some("") => PictureSkip::NoData,
+        Some(src) if is_web_address(src) => PictureSkip::WebAddress,
+        Some(_) => PictureSkip::LinkedFile,
     }
-    let scheme = src.split_once(':').map(|(scheme, _)| scheme).filter(|s| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
-    });
-    let web = scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
-        /* A protocol-relative `//host/a.png` is a web address too. */
-        || src.starts_with("//");
-    if web {
-        PictureSkip::WebAddress
-    } else {
-        PictureSkip::LinkedFile
-    }
+}
+
+/// `http:`, `https:`, and what begins with `//` and takes the page's.
+fn is_web_address(src: &str) -> bool {
+    let scheme = src.split_once(':').map(|(scheme, _)| scheme);
+    let web = |s: &str| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https");
+    scheme.is_some_and(web) || src.starts_with("//")
+}
+
+/// Issue #806 — whether the `src` of a picture names a file no page can read:
+/// `file:///…/clip_image001.png`, the `cid:` of an e-mail.
+pub(crate) fn names_a_file(src: &str) -> bool {
+    let src = src.trim();
+    let data = src.get(..5);
+    let holds_it = data.is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+    !(src.is_empty() || holds_it || is_web_address(src))
 }
 
 /// Issue #714 — the document an HTML fragment is adopted INTO (a paste
@@ -1314,17 +1380,19 @@ pub struct HtmlTarget<'a> {
     /// The document adopted into: its styles cascade the parsed paragraphs.
     doc: Option<&'a crate::DocumentTree>,
     /// The target's numbering, as list adoption grows it; `None`: no lists.
-    numbering: Option<Arc<NumberingDefinitions>>,
+    pub(crate) numbering: Option<Arc<NumberingDefinitions>>,
     /// The room there is where the fragment lands, when the caller knows it
     /// ([`Self::with_room`]).
-    room: Option<crate::TextArea>,
+    pub(crate) room: Option<crate::TextArea>,
     /// The kind of story that is ([`Self::landing_in`]).
     pub(crate) place: PastePlace,
     /// The fragment's lists there.
     lists: FragmentLists,
-    /// Issues #801 / #1085 — the target with the built-in styles the fragment
+    /// Issues #801 / #1085 / #1301 — the target with the styles the fragment
     /// needs.
-    styled: Option<crate::DocumentTree>,
+    pub(crate) styled: Option<crate::DocumentTree>,
+    /// Issue #1301 — the styles the fragment brings.
+    pub(crate) brought: html_styles::Brought,
     /// Issue #801 — each character style the fragment names: the target's id
     /// for it, `None` where the target knows no such style.
     character_styles: HashMap<String, Option<String>>,
@@ -1338,6 +1406,8 @@ pub struct HtmlTarget<'a> {
     /// Issue #1277 — which ends of comments the fragment has named, `true` for
     /// a start; `None`: it brings none ([`crate::comment_copy`]).
     pub(crate) comments: Option<HashSet<(u32, bool)>>,
+    /// Issue #1207 — the section breaks it brings.
+    pub(crate) breaks: PastedBreaks,
     /// Issue #1145 — what the fragment may still ask for beyond its own
     /// markup, its notes with it: cells its tables add, and bytes of style
     /// read once more ([`crate::html_reader`]).
@@ -1371,6 +1441,9 @@ pub enum PictureSkip {
     /// No picture data at all: no `src` and a media key that names no
     /// picture here (or another one).
     NoData,
+    /// Issue #1125 — with it the document would hold more pictures than one
+    /// that can be opened again.
+    NoRoom,
     /// Issue #968 — not a picture but a drawing, a chart, a text box or a
     /// form field, which could not come along: its text stands for it.
     Drawing,
@@ -1433,6 +1506,9 @@ pub struct HtmlAdoption {
     /// Issue #1277 — its text names comments, for the target
     /// ([`crate::DocumentTree::with_pasted_comments`]).
     pub commented: bool,
+    /// Issue #1207 — the headers and footers its sections name
+    /// ([`crate::DocumentTree::with_pasted_bands`]).
+    pub bands: Vec<crate::PastedBand>,
     /// Issue #616 — the pictures the fragment carried that did not come
     /// across, counted per reason (in [`PictureSkip`] order; no entry for a
     /// reason with none).
@@ -1470,6 +1546,14 @@ impl<'a> HtmlTarget<'a> {
         self
     }
 
+    /// Issue #1125 — `pictures` came beside the HTML, of which the document
+    /// takes any up to `most` bytes and `room` bytes of all, those in the HTML
+    /// too.
+    pub fn with_pictures(mut self, pictures: &'a [BroughtPicture], most: usize, room: u64) -> Self {
+        self.media.brought = Brought::new(pictures, most, room);
+        self
+    }
+
     /// Issue #1084 — the fragment lands in a story of this kind, which may
     /// not hold everything the text of a document can.
     pub fn landing_in(mut self, place: PastePlace) -> Self {
@@ -1492,6 +1576,7 @@ impl<'a> HtmlTarget<'a> {
                 existing: None,
                 added: Vec::new(),
                 skipped: Vec::new(),
+                brought: Brought::default(),
             },
             objects: None,
             charts: Vec::new(),
@@ -1505,11 +1590,13 @@ impl<'a> HtmlTarget<'a> {
             place: PastePlace::Body,
             lists: FragmentLists::default(),
             styled: None,
+            brought: html_styles::Brought::default(),
             character_styles: HashMap::new(),
             paragraph_styles: HashMap::new(),
             notes: html_note::Notes::default(),
             controls: Landing::default(),
             comments: None,
+            breaks: PastedBreaks::default(),
             fill: Fill::default(),
             again: MAX_READ_AGAIN,
         }
@@ -1529,10 +1616,11 @@ impl<'a> HtmlTarget<'a> {
         HtmlAdoption {
             media: self.media.added,
             charts: self.charts,
-            numbering: self.numbering.filter(|_| self.lists.grew()),
+            numbering: (self.numbering).filter(|_| self.lists.grew() || self.brought.grew()),
             styled: self.styled,
             notes: self.notes.finish(),
             commented: self.comments.is_some_and(|read| !read.is_empty()),
+            bands: self.breaks.bands,
             skipped,
         }
     }
@@ -1582,7 +1670,7 @@ impl<'a> HtmlTarget<'a> {
     }
 
     /// The document as it will be: with the styles the fragment brought.
-    fn styles(&self) -> Option<&crate::DocumentTree> {
+    pub(crate) fn styles(&self) -> Option<&crate::DocumentTree> {
         self.styled.as_ref().or(self.doc)
     }
 
@@ -1603,8 +1691,9 @@ impl<'a> HtmlTarget<'a> {
     }
 
     /// Issue #1085 — the target's id for the paragraph style `style` of the
-    /// fragment, its definition added when it is a Word built-in the target
-    /// lacks; `None` when the target knows no such style.
+    /// fragment, its definition added when the target lacks one that is Word's
+    /// or that the fragment brings ([`html_styles`]); `None` when the target
+    /// knows no such style.
     pub(crate) fn paragraph_style(&mut self, style: &PStyle) -> Option<String> {
         let Some(doc) = self.styles() else {
             return Some(style.id.to_string());
@@ -1624,20 +1713,22 @@ impl<'a> HtmlTarget<'a> {
 
     fn adopt_paragraph_style(&mut self, style: &PStyle) -> Option<String> {
         let doc = self.styles()?;
-        let mut id = style.id.to_string();
         if let Some(name) = style.name.as_deref() {
             let same = doc.styles.values();
-            let same = same.filter(|s| s.name.eq_ignore_ascii_case(name));
+            let same = same.filter(|s| crate::own_styles::is_named(&s.id, &s.name, name));
             if let Some(found) = same.map(|s| &s.id).min() {
                 return Some(found.clone());
             }
-            /* `heading 1`: Word's own names give their ids. */
-            id = name.split(' ').map(capitalized).collect();
         }
-        let built_in = crate::builtin_styles::builtin_paragraph_style(&id, "Normal")?;
-        if (style.name.as_deref()).is_some_and(|n| !built_in.name.eq_ignore_ascii_case(n)) {
-            return None;
+        if let Some(brought) = self.brought_style(Kind::Paragraph, &style.id) {
+            return Some(brought);
         }
+        let id = match style.name.as_deref() {
+            Some(name) => html_styles::id_of_word(Kind::Paragraph, name)?,
+            None => style.id.to_string(),
+        };
+        crate::builtin_styles::builtin_paragraph_style(&id, "Normal")?;
+        let doc = self.styles()?;
         let (defined, id) = doc.with_style_for(&id);
         if !doc.styles.contains_key(&id) {
             self.styled = Some(defined);
@@ -1686,16 +1777,21 @@ impl<'a> HtmlTarget<'a> {
     }
 
     /// Make `p`, a paragraph of the open `item` of `list`, what it is there
-    /// ([`InItem`]).
+    /// ([`InItem`]); `by_style`: it was in the list through its style.
     pub(crate) fn place_in_item(
         &mut self,
         p: &mut Paragraph,
         (list, item): (&mut ListTag, &mut ItemTag),
+        by_style: bool,
     ) {
         match item.place() {
             InItem::First => {
-                let place =
-                    Wanted::of(list, item).and_then(|want| self.list_item(&want, Some(list), p));
+                let place = match by_style {
+                    true => self.list_of_style(p),
+                    false => {
+                        Wanted::of(list, item).and_then(|want| self.list_item(&want, Some(list), p))
+                    }
+                };
                 item.placed(place);
                 self.cascade(p, place);
             }
@@ -1705,6 +1801,11 @@ impl<'a> HtmlTarget<'a> {
             }
             InItem::Text => self.cascade(p, None),
         }
+    }
+
+    /// The place its style gives `p` in a list here.
+    pub(crate) fn list_of_style(&self, p: &Paragraph) -> Option<ListItem> {
+        self.styles()?.list_of_style(p.style_id.as_deref()?)
     }
 
     /// The target list item for `p`, an item of the open element `list` that
@@ -1769,8 +1870,9 @@ impl<'a> HtmlTarget<'a> {
     }
 
     fn adopt_character_style(&mut self, id: &str) -> Option<String> {
+        let brought = self.brought_style(Kind::Character, id);
         let doc = self.styles()?;
-        let (defined, id) = doc.with_char_style_for(id);
+        let (defined, id) = doc.with_char_style_for(brought.as_deref().unwrap_or(id));
         if defined.char_styles.get(&id)?.is_default {
             return None;
         }
@@ -1786,7 +1888,8 @@ impl<'a> HtmlTarget<'a> {
     /// commands do (issue #630, [`crate::StyleCascade::bind_list`]): the
     /// markup says whether the paragraph is a list item, so a style that
     /// binds a list does not make a pasted non-item one (its explicit
-    /// removal is recorded), and an item keeps its list whatever its style.
+    /// removal is recorded), and an item keeps its list whatever its style;
+    /// ours says when that was the style's doing ([`Self::list_of_style`]).
     pub(crate) fn cascade(&self, p: &mut Paragraph, list: Option<ListItem>) {
         match self.styles() {
             Some(doc) => {
@@ -1811,13 +1914,6 @@ impl<'a> HtmlTarget<'a> {
     }
 }
 
-/// `heading` as `Heading`.
-fn capitalized(word: &str) -> String {
-    let mut chars = word.chars();
-    let first = chars.next().map(|c| c.to_ascii_uppercase());
-    first.into_iter().chain(chars).collect()
-}
-
 /// Parse an `<img>` body's attributes into an `InlineObject` carrying
 /// the image's media pointer (issue #579: a `data:` picture registered
 /// through `media`, else `data-rel-id` / `data-media-key`) and EMU extents
@@ -1838,7 +1934,10 @@ pub(crate) fn parse_img(
     let ours = raw_attr(body, "data-width-emu").is_some();
     let as_stored =
         value_of(css, "image-orientation").is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
+    /* Issue #806 — or whoever brought it says how it sits in its frame. */
+    let brought = target.media.brought.named_in(body).and_then(|p| p.framing);
     let held = match blob {
+        _ if brought.is_some() => brought.unwrap_or_default(),
         Some(blob) if !ours && !as_stored => crate::upright_framing(&blob.data),
         _ => crate::ImageFraming::default(),
     };
@@ -2002,9 +2101,12 @@ fn adopt_html(html: &str, source: Source, target: &mut HtmlTarget<'_>) -> Vec<Bl
         target.lists.sheet = sheet_levels(&sheets);
     }
     let sheet = Sheet::new(&sheets);
+    target.brought = html_styles::Brought::of(html);
     let html = displayed(html, &sheet);
     let notes = NoteTexts::of(&html);
-    let blocks = read_html(&html, &sheet, source, &notes, target);
+    target.find_breaks(&html);
+    let mut blocks = read_html(&html, &sheet, source, &notes, target);
+    target.end_breaks(&mut blocks);
     let none = NoteTexts::default();
     target.read_notes(&notes, |html, target| {
         read_html(html, &sheet, Source::Page(None), &none, target)
@@ -3446,12 +3548,13 @@ mod tests {
         let html = to_clipboard_html(&blocks, &source).html;
         let id = |num| crate::html_list::list_id(&source, num, &blocks).expect("a list");
         let (bullets_id, numbers_id) = (id(bullets), id(numbers));
-        /* Issue #1085 — no gaps, and nothing the paragraph says itself. */
+        /* Issue #1085 — no gaps, and nothing the paragraph says itself. The
+        heading is in no list because its style is in none (#1301). */
         let gaps = "margin-top:0pt;margin-bottom:0pt;\" data-nge-own=\"";
         assert_eq!(
             html,
             format!(
-                "<h2 style=\"{gaps}\" data-nge-style=\"Heading2\">\
+                "<h2 style=\"{gaps}list:style;\" data-nge-style=\"Heading2\">\
                  <span data-nge-given=\"style\" style=\"font-weight:normal;\">Title</span></h2>\
                  <ul dir=\"rtl\" data-nge-list=\"{bullets}\" data-nge-list-id=\"{bullets_id}\">\
                  <li dir=\"rtl\" style=\"text-align:center;{gaps}\">one\

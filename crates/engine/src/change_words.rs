@@ -22,9 +22,9 @@ use crate::revision_refs::row_paragraphs;
 use crate::text_ground::NO_COLOR;
 use crate::text_input::{COLUMN_BREAK, OBJECT_SENTINEL, PAGE_BREAK};
 use crate::{
-    Alignment, DocumentTree, InlineKind, InlineObject, NoteAnchor, NoteLabels, ObjectText,
-    ParaPropsChange, Paragraph, PathStep, RangeTarget, RevisionEntry, RevisionKind, RevisionSlot,
-    SpanStyle, TextDirection, VertAlign,
+    Alignment, DocumentTree, InlineKind, InlineObject, LetterLook, NoteAnchor, NoteLabels,
+    ObjectText, ParaPropsChange, Paragraph, PathStep, RangeTarget, RevisionEntry, RevisionKind,
+    RevisionSlot, SpanStyle, TextDirection, VertAlign,
 };
 
 /// The most characters of one record's text that are handed out: one more than
@@ -50,7 +50,7 @@ pub const HELD: [&str; 13] = [
 
 /// Which formatting a change can be about, in the order a card lists it
 /// (Word's: "Italic, Underline, Font Size, Font Color, Highlight, Font").
-pub const LOOKS: [&str; 39] = [
+pub const LOOKS: [&str; 49] = [
     "style",
     "list",
     "bold",
@@ -61,6 +61,8 @@ pub const LOOKS: [&str; 39] = [
     "not-underline",
     "strikethrough",
     "not-strikethrough",
+    "double-strikethrough",
+    "not-double-strikethrough",
     "superscript",
     "not-superscript",
     "subscript",
@@ -77,9 +79,17 @@ pub const LOOKS: [&str; 39] = [
     "not-highlight",
     "font",
     "character-spacing",
+    "underline-color",
+    "emphasis-mark",
+    "text-border",
+    "text-effects",
     "language",
     "centered",
     "justified",
+    "distributed",
+    "justified-low",
+    "justified-medium",
+    "justified-high",
     "align-left",
     "align-right",
     "indent",
@@ -134,7 +144,7 @@ impl DocumentTree {
                 continue;
             };
             let story = tree(self, &first.at.story);
-            let hidden = story.as_ref().map(|s| s.hidden_text());
+            let hidden = story.as_ref().map(|s| s.hidden_on_screen());
             for e in of_story {
                 let last = (e.id, entries.len());
                 let (change, place) = change_of.get(&e.id).copied().unwrap_or(last);
@@ -350,6 +360,12 @@ fn text_look(now: &SpanStyle, was: &SpanStyle, out: &mut Vec<&'static str>) {
         "strikethrough",
         "not-strikethrough",
     );
+    let (now_look, was_look) = (&now.letters, &was.letters);
+    switch(
+        &[(now_look.double_strike, was_look.double_strike)],
+        "double-strikethrough",
+        "not-double-strikethrough",
+    );
     switch(&[(now.caps, was.caps)], "all-caps", "not-all-caps");
     switch(
         &[(now.small_caps, was.small_caps)],
@@ -396,7 +412,18 @@ fn text_look(now: &SpanStyle, was: &SpanStyle, out: &mut Vec<&'static str>) {
         (named, kept, s.font_bindings.clone())
     };
     say(font(now) != font(was), "font");
-    say(now.advanced != was.advanced, "character-spacing");
+    /* How far the letters stand apart: kerning and ligatures too. */
+    let apart = |s: &SpanStyle| (s.advanced, s.typography.settable());
+    say(apart(now) != apart(was), "character-spacing");
+    let line_color = |l: &LetterLook| (l.line_color, l.line_color_theme.clone());
+    say(
+        line_color(now_look) != line_color(was_look),
+        "underline-color",
+    );
+    say(now_look.emphasis != was_look.emphasis, "emphasis-mark");
+    say(now_look.border != was_look.border, "text-border");
+    let effects = |l: &LetterLook| [l.outline, l.shadow, l.emboss, l.imprint];
+    say(effects(now_look) != effects(was_look), "text-effects");
     say(now.lang != was.lang, "language");
     say(now.char_style != was.char_style, "style");
 }
@@ -415,6 +442,10 @@ fn paragraph_look(p: &Paragraph, was: &ParaPropsChange, out: &mut Vec<&'static s
     let edge = match (p.props.alignment.unwrap_or(Alignment::Start), rtl) {
         (Alignment::Center, _) => "centered",
         (Alignment::Justify, _) => "justified",
+        (Alignment::Distribute, _) => "distributed",
+        (Alignment::LowKashida, _) => "justified-low",
+        (Alignment::MediumKashida, _) => "justified-medium",
+        (Alignment::HighKashida, _) => "justified-high",
         (Alignment::Start, false) | (Alignment::End, true) => "align-left",
         (Alignment::End, false) | (Alignment::Start, true) => "align-right",
     };

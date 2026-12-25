@@ -9,7 +9,55 @@
 //! places its caret by the same advances.
 
 use crate::boxes::SpanFx;
-use text_pipeline::{LanguageForms, ShapedGlyph, ShapingDirection, continues_cluster};
+use text_pipeline::{
+    FontStack, LanguageForms, Resolved, ShapedGlyph, ShapingDirection, continues_cluster,
+};
+
+/// The small letters of small capitals (`<w:smallCaps>`), of the large ones.
+const SMALL_CAPS_SCALE: f32 = 0.8;
+
+/// The size in points of letters raised or lowered (`<w:vertAlign>`) beside
+/// text of `size_pt`, in a font that has them `scale` times as large
+/// ([`text_pipeline::script_scale`]): Word rounds it to the half point.
+pub fn script_size(size_pt: f32, scale: f32) -> f32 {
+    half_points(size_pt * scale)
+}
+
+/// The size in points of the small ones among small capitals of `size_pt`.
+pub fn small_caps_size(size_pt: f32) -> f32 {
+    half_points(size_pt * SMALL_CAPS_SCALE)
+}
+
+fn half_points(size_pt: f32) -> f32 {
+    (size_pt * 2.0).round() / 2.0
+}
+
+/// How far above the baseline letters in `font` of the size `size` stand that
+/// are raised beside text of the size `beside`, and below it (the answer is
+/// negative) those lowered beside text of the size `-beside`.
+///
+/// They stand as far off as their font asks, but a raised letter reaches no
+/// higher than the line of the text beside it, and a lowered one no lower: no
+/// line ever grows by them. Read off Word's own PDF (`raised` and
+/// `raised-more` of `tools/layout-compare`): twenty fonts, 8 to 48 pt.
+pub(crate) fn script_shift(beside: f32, size: f32, fonts: &FontStack, font: &Resolved<'_>) -> f32 {
+    if beside == 0.0 {
+        return 0.0;
+    }
+    let own = || fonts.line_metrics(font.id);
+    let named = font.metrics_id.and_then(|id| fonts.line_metrics(id));
+    let Some(line) = named.or_else(own) else {
+        return 0.0;
+    };
+    let asked = fonts.script_offsets(font);
+    let (top, bottom) = line.scaled(beside.abs());
+    let (ascent, descent) = line.caret_extents(size);
+    if beside > 0.0 {
+        (asked.up * beside).min(top - ascent)
+    } else {
+        (asked.down * beside).max(descent - bottom)
+    }
+}
 
 /// Scale the advances of `glyphs` (visual order) and add the spacing after
 /// every character: behind each cluster in reading order, so to the right of
@@ -51,11 +99,13 @@ pub(crate) fn space_and_scale(
 /// does not ask for ligatures (issue #912), or it spaces the letters, and a
 /// ligature would keep some of them together and take their spacing. The
 /// optional ones are off then (`text_pipeline::ShapeContext::no_ligatures`).
+/// So they do under emphasis marks: each letter has its own.
 /// Not in the complex scripts: there `liga` holds what the script needs
 /// (shadda with kasra, the word Allah), and the letters keep their joined
 /// shapes.
 pub(crate) fn stands_apart(fx: &SpanFx, complex: bool) -> bool {
-    (fx.spacing_px != 0.0 || fx.unjoined) && !complex
+    let marked = fx.letters.mark != engine::EmphasisMark::None;
+    (fx.spacing_px != 0.0 || fx.unjoined || marked) && !complex
 }
 
 /// Whether the pairs of letters of text with the effects `fx` keep their own
@@ -82,19 +132,18 @@ pub(crate) fn rest_of_word(text: &str, border: usize) -> usize {
     }
 }
 
-/// How much a line grows above and below for the runs `<w:position>` moves
-/// off its baseline: what they reach past the others, on top of the line
-/// spacing. `runs`: `(ascent, descent, raise)` of each run, `line`: the
-/// line's own ascent and descent.
-pub(crate) fn growth(runs: &[(f32, f32, f32)], line: (f32, f32)) -> (f32, f32) {
-    let past = |reach: fn(&(f32, f32, f32)) -> f32, own: f32| {
-        let moved = runs.iter().filter(|r| r.2 != 0.0).map(reach);
-        moved.fold(0.0_f32, |max, r| max.max(r - own))
+/// The features the font is asked for in text with the effects `fx` (issue
+/// #912).
+pub(crate) fn features(
+    fx: &SpanFx,
+    complex: bool,
+) -> impl Iterator<Item = ([u8; 4], bool)> + use<> {
+    let asks = if complex {
+        engine::Typography::default()
+    } else {
+        fx.typography
     };
-    (
-        past(|&(a, _, raise)| a + raise, line.0),
-        past(|&(_, d, raise)| d - raise, line.1),
-    )
+    asks.features(stands_apart(fx, complex))
 }
 
 #[cfg(test)]

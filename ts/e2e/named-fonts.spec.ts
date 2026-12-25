@@ -1,21 +1,22 @@
 import { test, expect, type Page } from '@playwright/test';
+import { cairoComesLater, forText } from './helpers/cairo';
 import { boot, openTab, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { crash, snapshotted } from './helpers/event-log';
 import { openFile } from './helpers/files';
 import { caretBox } from './helpers/images';
 
-/* Issue #1196 - the font list offers Cairo, whose file is not loaded at the
- * start. A document written in Cairo opened in another font until somebody
- * picked it for a text by hand, and changed its font again after a crash. */
+/* Issue #1196 - a font whose file is not loaded at the start, as Cairo was: a
+ * document written in it opened in another font until somebody picked it for a
+ * text by hand, and changed its font again after a crash. */
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 
-/** How often the file of Cairo was fetched. */
+/** How often the file of Cairo was fetched for text. */
 function watchCairo(page: Page): () => number {
     let count = 0;
     page.on('request', (r) => {
-        if (r.url().endsWith('/Cairo-Regular.ttf')) count += 1;
+        if (forText(r) && r.url().endsWith('/Cairo-Regular.ttf')) count += 1;
     });
     return () => count;
 }
@@ -50,6 +51,7 @@ test('a document written in Cairo opens in Cairo, and stays in it after a crash'
     page,
 }) => {
     const fetched = watchCairo(page);
+    await cairoComesLater(page);
     await boot(page);
     expect(fetched(), 'never at the start').toBe(0);
     await openIn(page, 'Cairo');
@@ -71,6 +73,7 @@ test('a document written in Cairo opens in Cairo, and stays in it after a crash'
 
 test('a watermark in Cairo is drawn in Cairo', async ({ page }) => {
     const fetched = watchCairo(page);
+    await cairoComesLater(page);
     await boot(page);
     await openTab(page, 'Layout');
     await page.getByRole('button', { name: 'Watermark', exact: true }).click();

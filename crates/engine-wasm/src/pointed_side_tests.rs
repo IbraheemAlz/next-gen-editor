@@ -6,24 +6,24 @@ use super::nav_cursor_tests::{apply, engine_with};
 use super::visual_walk_tests::{LINES, place, read_all, typed};
 use super::*;
 
-fn engine_of(text: &str, rtl: bool) -> Engine {
+pub(super) fn engine_of(text: &str, rtl: bool) -> Engine {
     let mut e = engine_with(DocumentTree::from_text(""));
     typed(&mut e, text);
     read_all(&mut e, rtl);
     e
 }
 
-fn lines(e: &mut Engine) -> Vec<LineGeom> {
+pub(super) fn lines(e: &mut Engine) -> Vec<LineGeom> {
     let geom = e.document_geometry().expect("the lines");
     geom.into_iter().filter(|l| !l.slots.is_empty()).collect()
 }
 
-fn point(line: &LineGeom, x: f32) -> BridgePoint {
+pub(super) fn point(line: &LineGeom, x: f32) -> BridgePoint {
     let y = line.y_top + line.height / 2.0;
     BridgePoint { x, y }
 }
 
-fn click(e: &mut Engine, at: BridgePoint) {
+pub(super) fn click(e: &mut Engine, at: BridgePoint) {
     apply(e, Command::PlaceCaretAtPoint { page: 0, at });
 }
 

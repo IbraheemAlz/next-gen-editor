@@ -68,6 +68,11 @@ impl Engine {
                 small_caps: says.small_caps.is_none(),
                 script: says.vert_align.is_none(),
                 behind: says.highlight.is_none() && says.bg_color.is_none(),
+                double_strike: says.letters.double_strike.is_none(),
+                underline_color: !says.letters.says_line_color(),
+                emphasis: says.letters.emphasis.is_none(),
+                kerning: says.typography.kern_from_half_pt.is_none(),
+                ligatures: says.typography.ligatures.is_none(),
                 language: speechless(engine::LangSlot::Latin),
                 language_cs: speechless(engine::LangSlot::ComplexScript),
             }
@@ -129,7 +134,8 @@ impl Engine {
             ..SpanStyle::default()
         };
         let run = text_effects::with_patch(run, patch.effects)
-            .with_color_behind(patch.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
+            .with_color_behind(patch.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
+            .with_one_strike();
         picked_font::into_font_slot(run, slot)
     }
 }

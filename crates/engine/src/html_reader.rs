@@ -905,6 +905,12 @@ impl<'h> Reader<'h, '_, '_> {
         if let Some(end) = html_bookmark::declared(body) {
             self.cur.push_bookmark_end(end);
         }
+        if self.tables.is_empty()
+            && let Some(section) = self.target.section_ending_at(self.html, body)
+        {
+            self.cur.section_end = Some(section);
+            return;
+        }
         if let Some(comment) = self.target.named_comment(body) {
             self.cur.push_comment(comment);
             return;
@@ -1111,7 +1117,8 @@ impl<'h> Reader<'h, '_, '_> {
             return;
         }
         let (block, para, base) = (self.block_look(), self.para(), self.base());
-        let para = (&*para, self.styled_cell());
+        let cells = self.cell_text();
+        let para = (&*para, self.styled_cell(), &*cells);
         let item = self.scope().has("li").then(|| {
             let open = self.open[base..].iter_mut();
             innermost_item(open.filter_map(|o| o.list.as_mut()))
@@ -1250,6 +1257,14 @@ impl<'h> Reader<'h, '_, '_> {
         self.tables.last().is_none_or(TableBuild::inherits)
     }
 
+    /// What the style of the innermost table gives text here, in one cell or
+    /// another: which cell it is in shows only when the table is over.
+    fn cell_text(&self) -> Rc<[SpanStyle]> {
+        self.tables
+            .last()
+            .map_or_else(Rc::default, TableBuild::text)
+    }
+
     /// Whether the innermost table has a cell open: then that is the
     /// innermost scope.
     fn in_cell(&self) -> bool {
@@ -1329,7 +1344,8 @@ impl<'h> Reader<'h, '_, '_> {
             let mut blank = Para::default();
             blank.line.blank();
             blank.mark = Some(Rc::clone(&cell.look));
-            let para = (&*cell.para, self.styled_cell());
+            let cells = self.cell_text();
+            let para = (&*cell.para, self.styled_cell(), &*cells);
             let p = blank.finish(&cell.look, para, None, self.target, &mut false);
             cell.blocks.extend(p.map(Block::Paragraph));
         }

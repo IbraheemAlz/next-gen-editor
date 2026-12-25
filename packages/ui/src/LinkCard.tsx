@@ -2,8 +2,10 @@
  * LinkCard — the card under a link that was clicked (issue #846): where it
  * leads, and Copy / Edit / Remove. Mount it once: it is drawn inside the
  * positioned page element the click fell in (`data-page-index`), so it
- * scrolls and zooms with the text. With it comes the tip of a link the pointer
- * rests on ({@link LinkTip}, issue #891).
+ * scrolls and zooms with the text. What the document says about the link (its
+ * ScreenTip) stands in it too: no tip comes up over a link, as in Word for the
+ * web and Google Docs (measured 2026-12-24, issue #1092). A screen reader has
+ * it in the mirror (`A11yLink.tip`).
  *
  * A cross-reference has the card too (issue #1035), without the tools: its
  * field decides what it says and where it leads. So has a picture with a link
@@ -29,7 +31,6 @@ import { focusEditorInput } from './focus';
 import { t } from './language';
 import { linkDialogFor } from './linkDialogState';
 import { PICTURE_ROOM, deadLink, linkBox, onBox, pageOf, placeBy } from './linkPlace';
-import { LinkTip } from './LinkTip';
 import { protectionGate } from './protectionGate';
 import './LinkCard.css';
 
@@ -73,26 +74,28 @@ export const LinkCard: Component = () => {
         /* Counts what the user did, so a reply cannot bring back the card of
            a link they have already left. */
         let acts = 0;
-        let down: { x: number; y: number } | undefined;
+        /* The press, and where on its page it was: a bar above the page that
+           comes or goes moves the page away before the click. */
+        let down: { x: number; y: number; sheet: DOMRect | undefined } | undefined;
         const inCard = (e: Event): boolean =>
             e.target instanceof Node && cardEl?.contains(e.target) === true;
         const onDown = (e: PointerEvent): void => {
             if (inCard(e)) return;
             acts += 1;
-            down = { x: e.clientX, y: e.clientY };
+            const sheet = pageOf(e.target)?.getBoundingClientRect();
+            down = { x: e.clientX, y: e.clientY, sheet };
             hide();
         };
         const onClick = (e: MouseEvent): void => {
             const from = down;
             down = undefined;
             const on = pageOf(e.target);
-            if (from === undefined || on === undefined || e.button !== 0 || e.detail > 1) return;
+            if (!from?.sheet || on === undefined || e.button !== 0 || e.detail > 1) return;
             if (e.shiftKey || e.ctrlKey || e.metaKey) return;
             if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > CLICK_SLOP_PX) return;
             const act = acts;
-            const origin = on.getBoundingClientRect();
-            const x = e.clientX - origin.left;
-            const y = e.clientY - origin.top;
+            const x = from.x - from.sheet.left;
+            const y = from.y - from.sheet.top;
             /* The query is queued behind the click's caret placement: once it
                answers, the caret or the picture the state shows is the
                clicked one. A press that placed none (outside the story being
@@ -197,64 +200,68 @@ export const LinkCard: Component = () => {
     };
 
     return (
-        <>
-            <LinkTip quiet={shown() !== undefined} />
-            <Show when={shown()}>
-                {(now) => (
-                    <Portal mount={now().on}>
-                        <div
-                            ref={cardEl}
-                            class="nge-linkcard"
-                            role="dialog"
-                            aria-label={now().link.reference ? t('Cross-reference') : t('Link')}
-                            style={{ left: `${at().x}px`, top: `${at().y}px` }}
-                        >
-                            <span class="nge-linkcard__icon" aria-hidden="true">
-                                {now().link.destination.type === 'URL' ? '🌐' : '🔖'}
-                            </span>
-                            <div class="nge-linkcard__text">
-                                <Title link={now().link} />
-                                <span class="nge-linkcard__address" dir="ltr">
-                                    {now().link.reference
-                                        ? t('Cross-reference')
-                                        : shownAddress(now().link.address)}
-                                </span>
-                            </div>
-                            <Show when={!now().link.reference}>
-                                <button
-                                    type="button"
-                                    class="nge-btn nge-btn--icon"
-                                    aria-label={t('Copy link')}
-                                    title={t(copied() ? 'Copied' : 'Copy link')}
-                                    onClick={() => void copy(now().link)}
-                                >
-                                    <span aria-hidden="true">{copied() ? '✓' : '⧉'}</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    class="nge-btn nge-btn--icon"
-                                    aria-label={t('Edit link')}
-                                    title={editGate.title(t('Edit link'))}
-                                    disabled={editGate.locked()}
-                                    onClick={edit}
-                                >
-                                    <span aria-hidden="true">✎</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    class="nge-btn nge-btn--icon"
-                                    aria-label={t('Remove link')}
-                                    title={removeGate.title(t('Remove link'))}
-                                    disabled={removeGate.locked()}
-                                    onClick={() => void remove()}
-                                >
-                                    <span aria-hidden="true">✕</span>
-                                </button>
+        <Show when={shown()}>
+            {(now) => (
+                <Portal mount={now().on}>
+                    <div
+                        ref={cardEl}
+                        class="nge-linkcard"
+                        role="dialog"
+                        aria-label={now().link.reference ? t('Cross-reference') : t('Link')}
+                        style={{ left: `${at().x}px`, top: `${at().y}px` }}
+                    >
+                        <span class="nge-linkcard__icon" aria-hidden="true">
+                            {now().link.destination.type === 'URL' ? '🌐' : '🔖'}
+                        </span>
+                        <div class="nge-linkcard__text">
+                            <Title link={now().link} />
+                            <Show when={now().link.tooltip?.trim()}>
+                                {(tip) => (
+                                    <span class="nge-linkcard__tip" dir="auto">
+                                        {tip()}
+                                    </span>
+                                )}
                             </Show>
+                            <span class="nge-linkcard__address" dir="ltr">
+                                {now().link.reference
+                                    ? t('Cross-reference')
+                                    : shownAddress(now().link.address)}
+                            </span>
                         </div>
-                    </Portal>
-                )}
-            </Show>
-        </>
+                        <Show when={!now().link.reference}>
+                            <button
+                                type="button"
+                                class="nge-btn nge-btn--icon"
+                                aria-label={t('Copy link')}
+                                title={t(copied() ? 'Copied' : 'Copy link')}
+                                onClick={() => void copy(now().link)}
+                            >
+                                <span aria-hidden="true">{copied() ? '✓' : '⧉'}</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="nge-btn nge-btn--icon"
+                                aria-label={t('Edit link')}
+                                title={editGate.title(t('Edit link'))}
+                                disabled={editGate.locked()}
+                                onClick={edit}
+                            >
+                                <span aria-hidden="true">✎</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="nge-btn nge-btn--icon"
+                                aria-label={t('Remove link')}
+                                title={removeGate.title(t('Remove link'))}
+                                disabled={removeGate.locked()}
+                                onClick={() => void remove()}
+                            >
+                                <span aria-hidden="true">✕</span>
+                            </button>
+                        </Show>
+                    </div>
+                </Portal>
+            )}
+        </Show>
     );
 };

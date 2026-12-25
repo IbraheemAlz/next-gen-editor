@@ -1,25 +1,22 @@
-//! Issue #1213: the lines that belong to a text (under it, through it, the
-//! leaders of its tabs) as filled rectangles.
+//! Issue #1213: the leaders of tabs and the dots under hidden text as filled
+//! rectangles. (What is drawn at letters, under them and through them, is
+//! `layout::letter_paint`.)
 //!
 //! The letters stand on whole pixels of a screen, so these lines do too: as
-//! thick under one line of text as under the next, and as far from its
-//! letters. Whether there are whole pixels to stand on is known by the
+//! thick in one line of text as in the next, and as far from its letters.
+//! Whether there are whole pixels to stand on is known by the
 //! [`BorderUnits`]; turned text has none, and there every number is taken as
 //! it is. (The PDF has a painter of its own.)
 
 use crate::scene::{DisplayCmd, Paint};
-use engine::UnderlineStyle;
 use kurbo::Rect;
+use layout::letter_paint::{LINE_EM, UNDER_EM};
 use layout::{BorderUnits, TabLeaderKind, pattern_tile_bound};
 use peniko::Color;
 
-/// How thick a line under or through text is, in parts of the text's size.
-const LINE_EM: f64 = 0.06;
-/// How far under the letters' foot an underline begins.
-pub(crate) const UNDER_EM: f64 = 0.1;
-/// How high over their foot the middle of a strike-through lies (half of a
-/// small letter).
-pub(crate) const THROUGH_EM: f64 = 0.25;
+/// How far under the letters' foot the dots under hidden text begin that has an
+/// underline of its own: below that, a double one too.
+const UNDER_LINE_EM: f64 = 0.3;
 
 /// The lines of one run: where its letters stand, and their colour.
 #[derive(Clone, Copy)]
@@ -40,79 +37,36 @@ impl TextLines<'_> {
         }
     }
 
-    /// The line through text of `px`, its middle `down` from the letters'
-    /// foot.
-    pub(crate) fn through(
+    /// Issue #910 — the dots under hidden text of `px` that the screen shows, as
+    /// wide as a line under text is thick and as far apart. They count from
+    /// `origin`, where the first of the hidden runs beside each other began.
+    /// `underlined`: the text has a line of its own, and both can be seen.
+    pub(crate) fn under_hidden(
         &self,
         cmds: &mut Vec<DisplayCmd>,
-        (x0, x1): (f64, f64),
-        down: f64,
-        px: f64,
-    ) {
-        let thick = self.units.thick(px * LINE_EM);
-        let top = self.units.at(self.foot + down - thick / 2.0);
-        self.fill(cmds, self.units.span(x0, x1), top, thick);
-    }
-
-    /// The line under text of `px`, `down` from the letters' foot.
-    ///
-    /// Everything is a multiple of its thickness `t`, so that it weighs as
-    /// much as the letters: a double line leaves `t` free between its two,
-    /// dots are `t` wide and `t` apart, dashes `4 t` and `4 t`. A wave is a
-    /// row of short pieces, `t` higher and `t` lower in turn. The pattern
-    /// counts from `origin`, where the first of the runs with this line began.
-    ///
-    /// Issue #422: a pattern has at most [`layout::MAX_PATTERN_TILES`]
-    /// pieces. A span that needs more (a run stretched by a giant in-line
-    /// picture) is one solid line, one without an end is none.
-    pub(crate) fn under(
-        &self,
-        cmds: &mut Vec<DisplayCmd>,
-        style: UnderlineStyle,
         (x0, x1): (f64, f64),
         origin: f64,
-        down: f64,
+        underlined: bool,
         px: f64,
     ) {
-        let thick = self.units.thick(px * LINE_EM);
-        let top = self.units.at(self.foot + down);
-        if ![x0, x1, origin, top, thick].iter().all(|v| v.is_finite()) {
+        let down = if underlined { UNDER_LINE_EM } else { UNDER_EM };
+        let dot = self.units.thick(px * LINE_EM);
+        let top = self.units.at(self.foot + px * down);
+        if ![x0, x1, origin, top, dot].iter().all(|v| v.is_finite()) {
             return;
         }
         let (x0, x1) = self.units.span(x0, x1);
-        /* A piece, from one to the next, and how far up and down in turn. */
-        let (piece, pitch, sway) = match style {
-            UnderlineStyle::None => return,
-            UnderlineStyle::Single => return self.fill(cmds, (x0, x1), top, thick),
-            UnderlineStyle::Double => {
-                self.fill(cmds, (x0, x1), top, thick);
-                return self.fill(cmds, (x0, x1), top + thick * 2.0, thick);
-            }
-            UnderlineStyle::Dotted => (thick, (thick * 2.0).max(2.0), 0.0),
-            UnderlineStyle::Dashed => {
-                let dash = (thick * 4.0).max(3.0);
-                (dash, dash * 2.0, 0.0)
-            }
-            UnderlineStyle::Wavy => {
-                let half = (thick * 2.0).max(2.0);
-                (half, half, thick)
-            }
-        };
-        /* The pieces before this run. */
-        let origin = self.units.at(origin);
-        let before = ((x0 - origin) / pitch).floor().max(0.0);
-        let mut x = origin + before * pitch;
+        let (origin, pitch) = (self.units.at(origin), (dot * 2.0).max(2.0));
+        let mut x = origin + ((x0 - origin) / pitch).floor().max(0.0) * pitch;
+        /* Issue #422: too many of them are one line. */
         let Some(bound) = pattern_tile_bound(x, x1, pitch) else {
-            return self.fill(cmds, (x0, x1), top, thick);
+            return self.fill(cmds, (x0, x1), top, dot);
         };
-        let mut up = before % 2.0 == 0.0;
         for _ in 0..bound {
             if x >= x1 {
                 break;
             }
-            let sway = if up { -sway } else { sway };
-            self.fill(cmds, (x.max(x0), (x + piece).min(x1)), top + sway, thick);
-            up = !up;
+            self.fill(cmds, (x.max(x0), (x + dot).min(x1)), top, dot);
             x += pitch;
         }
     }

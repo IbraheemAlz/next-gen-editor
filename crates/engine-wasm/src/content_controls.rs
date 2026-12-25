@@ -57,23 +57,16 @@ fn control_text(doc: &DocumentTree, c: &PlacedControl) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// What the emptied control `c` shows: the glossary entry it names (in
+/// The words the emptied control `c` shows: the glossary entry it names (in
 /// `package`, the document's), else what it showed when the document was
 /// opened, else Word's text for its kind.
-fn placeholder_content(
-    package: Option<&engine::SourcePackage>,
-    c: &PlacedControl,
-) -> ControlContent {
+fn placeholder_text(package: Option<&engine::SourcePackage>, c: &PlacedControl) -> String {
     let named = c.control.placeholder_part.as_deref().and_then(|name| {
         glossary::placeholder_text(package?.entry(glossary::GLOSSARY_PART)?, name)
     });
-    ControlContent {
-        text: named
-            .or_else(|| c.placeholder_text.clone())
-            .unwrap_or_else(|| c.control.default_placeholder().to_owned()),
-        style: glossary::placeholder_style(package.and_then(|p| p.entry("word/styles.xml"))),
-        symbol: None,
-    }
+    named
+        .or_else(|| c.placeholder_text.clone())
+        .unwrap_or_else(|| c.control.default_placeholder().to_owned())
 }
 
 /// `doc`, the story `c` is in, with `shown` in it: in the look of its text, or
@@ -98,7 +91,12 @@ pub(crate) fn filled(
     let without_day = |xml: &[u8]| cc::with_full_date(xml, None).unwrap_or_else(|| xml.to_vec());
     match (shown, &c.control.kind) {
         (Shown::Nothing, _) => {
-            doc.with_control_content(c, &placeholder_content(package, c), |xml| {
+            content = ControlContent {
+                text: placeholder_text(package, c),
+                style: glossary::placeholder_style(doc),
+                symbol: None,
+            };
+            doc.with_control_content(c, &content, |xml| {
                 cc::with_placeholder_flag(&without_day(xml), true)
             })
         }
@@ -623,40 +621,6 @@ impl Engine {
             .then_some((lo, hi))
     }
 
-    /// An arrow while exactly a placeholder or a check box is selected, in a
-    /// line that is read both ways (`visual_walk::out_of`).
-    pub(crate) fn step_out_of_control(
-        &self,
-        start: &BridgeLogicalPos,
-        end: &BridgeLogicalPos,
-        going_right: bool,
-    ) -> Option<(BridgeLogicalPos, CaretAffinity, LineHint)> {
-        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        if self.check_box_between(start, end).is_none()
-            && self
-                .with_selection_doc(|d| d.placeholder_at(&s, &e))
-                .is_none()
-        {
-            return None;
-        }
-        let geom = self.geometry_at_caret(end).ok()?;
-        let step = visual_walk::out_of(&geom, (start, end), going_right)?;
-        Some(self.end_of_step(end, &geom, Some(step), going_right))
-    }
-
-    /// Where an arrow goes that led into a placeholder, to `pos`: out of it on
-    /// the side of the key. `None`: `pos` is in none, or its lines are read the
-    /// way of their paragraph ([`over_placeholder`]).
-    pub(crate) fn step_over_placeholder(
-        &self,
-        pos: &BridgeLogicalPos,
-        going_right: bool,
-    ) -> Option<(BridgeLogicalPos, CaretAffinity, LineHint)> {
-        let at = to_engine_pos(pos.clone());
-        let (start, end) = self.with_selection_doc(|d| d.widen_over_placeholders(&at, &at))?;
-        self.step_out_of_control(&to_bridge_pos(start), &to_bridge_pos(end), going_right)
-    }
-
     /// Whether Space ticks `[start, end)`.
     pub(crate) fn space_ticks(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
         self.check_box_at(start, end).is_some()
@@ -744,15 +708,10 @@ impl Engine {
                 Some(at) => at.clone(),
                 None => selected()?.0,
             },
-            Command::InsertImage { at, .. } => {
-                let at = self.caret_place(at)?;
-                match selected() {
-                    Some((start, end)) if start == at || end == at => return Some((start, end)),
-                    _ => at,
-                }
+            Command::InsertImage { at, .. } | Command::InsertField { at, .. } => {
+                return Some(self.replaced_at(self.caret_place(at)?).0);
             }
-            Command::InsertField { at, .. }
-            | Command::SetFieldInstruction { at, .. }
+            Command::SetFieldInstruction { at, .. }
             | Command::InsertFootnote { at }
             | Command::InsertEndnote { at }
             | Command::InsertTextBox { at, .. }
@@ -1169,8 +1128,8 @@ impl Engine {
                 };
                 /* The first entry Word gives a new list says what the
                 placeholder says and brings it back. */
-                let nothing = item.value.is_empty()
-                    || item.display == placeholder_content(self.package(), &c).text;
+                let nothing =
+                    item.value.is_empty() || item.display == placeholder_text(self.package(), &c);
                 let as_it_is = match nothing {
                     true => c.control.placeholder,
                     false => own_text && text_now == item.display,

@@ -1,7 +1,7 @@
 /**
- * Issue #850 - what the user typed into the "Go to page" box: a page to go
- * to, or a sentence saying why it is none. Pure, unit-tested; `PageCounter.tsx`
- * shows the box.
+ * Issue #850 - the numbers of the page counter, and what the user typed into
+ * its "Go to page" box: a page to go to, or a sentence saying why it is none.
+ * Pure, unit-tested; `PageCounter.tsx` shows both.
  *
  * Whatever can be answered here is answered here. Only a number past the
  * pages laid out SO FAR has to go to the engine: it lays the rest out and then
@@ -16,6 +16,15 @@ export type PageInput = { page: number } | { refusal: string };
 /** Far more pages than any document has; past it the number is not sent. */
 const PAGE_LIMIT = 1_000_000;
 
+/** What "Page 3 of 12" says while the caret is on page `caret`. A jump is
+ *  answered before the paint that counts its page: a document that is not laid
+ *  out to its end has at least the caret's page, one that is has no more than
+ *  were counted until the next paint. */
+export function countedPage(caret: number, count: PageCount): { now: number; laid: number } {
+    return count.complete
+        ? { now: Math.min(caret, count.laid), laid: count.laid }
+        : { now: caret, laid: Math.max(caret, count.laid) };
+}
 
 /** Why page `page` is not in the document. `count` as far as it is known. */
 export function noSuchPage(page: number, count: PageCount | undefined): string {

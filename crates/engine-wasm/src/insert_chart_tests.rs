@@ -4,6 +4,7 @@
 
 use super::picture_command_tests::send;
 use super::picture_wrap_tests::saved;
+use super::replay_journal_tests::point_at;
 use super::review_record_tests as review;
 use super::story_tab_tests::engine_with;
 use super::text_box_object_tests::{
@@ -239,17 +240,8 @@ fn its_numbers_are_changed_like_those_of_any_chart() {
 fn a_selection_makes_room_for_it() {
     let mut e = engine_with(document());
     let before = content(&e);
-    let (start, end) = (bpos_top(0, 0), bpos_top(0, 5));
-    ok(
-        &mut e,
-        Command::SetSelection {
-            range: BridgeLogicalRange {
-                start,
-                end: end.clone(),
-            },
-            caret: end,
-        },
-    );
+    let at = point_at(&e, &BridgeBlockPath::top(0), 2);
+    ok(&mut e, Command::SelectWordAt { at });
     ok(&mut e, insert(ChartKind::Bar));
     let text = |e: &Engine| {
         let path = EngineBlockPath::top(0);
@@ -259,9 +251,11 @@ fn a_selection_makes_room_for_it() {
             .text
             .to_string()
     };
-    assert_eq!(text(&e), "\u{FFFC}text");
+    /* The space behind a double-clicked word stays, as when one types over it
+    (#1046). */
+    assert_eq!(text(&e), "\u{FFFC} text");
     ok(&mut e, insert(ChartKind::Pie));
-    assert_eq!(text(&e), "\u{FFFC}\u{FFFC}text", "none replaces the other");
+    assert_eq!(text(&e), "\u{FFFC}\u{FFFC} text", "none replaces the other");
     let all = objects(&mut e);
     let charts: Vec<&ImageRect> = all.iter().filter(|im| im.chart).collect();
     let kinds: Vec<_> = charts.iter().map(|im| told(&mut e, im).kind).collect();
@@ -350,7 +344,13 @@ fn a_new_chart_is_copied_with_its_numbers() {
     };
     let html = own_html.unwrap_or(html);
     let mut other = engine_with(DocumentTree::from_text("elsewhere"));
-    ok(&mut other, Command::PasteHtml { html });
+    ok(
+        &mut other,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let im = chart(&mut other);
     assert_eq!(told(&mut other, &im), placed(data(ChartKind::Pie)));
     let mut again = opened(saved(&mut other));

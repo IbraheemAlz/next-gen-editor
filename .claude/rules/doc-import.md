@@ -164,11 +164,9 @@ paths:
   no file Word wrote was opened here. The salt is new at every opening, so two
   imports of one file differ there, and the hash takes 100 000 rounds: the fuzz
   generator gives a password to few files.
-- **A property of letters without a field in the model** (an effect, a double
-  strike: `props::EFFECTS`) goes into the run's grab bag as a `.docx` has it.
-  So do the size from which on pairs are kerned (laid out too, #912) and the
-  emphasis mark. A style of a `.doc` has them in the bag of its `run` (#1365),
-  which only the writer reads; `describe::saved_style` shows a test the element.
+- **What is drawn at letters** (effects, a double strike, the box, every kind
+  of underline and its colour, the emphasis mark; #1208 / #912) is typed, in
+  the text and in a style (`letter_tests.rs`; `sprmCKcd`, `sprmCBrc`, …).
 - **Nothing trusts a number of the file.** `le.rs`, `plc.rs` and
   `officeart::records` answer `None` past the end, an allocation follows bytes
   that are there, and what one import may cost in characters, paragraphs,

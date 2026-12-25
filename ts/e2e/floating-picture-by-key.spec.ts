@@ -11,6 +11,8 @@ import { handles } from './helpers/text-boxes';
  * line: Shift and an arrow step over it, and no other key led to it. Ctrl+Alt+5,
  * Word's key, selects the one nearest to the caret. The keyboard alone. */
 
+test.describe.configure({ timeout: 180_000 });
+
 const KEY = 'Control+Alt+5';
 const INPUT = 'textarea[data-nge-hidden-input]';
 

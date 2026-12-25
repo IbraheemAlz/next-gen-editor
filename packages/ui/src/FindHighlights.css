@@ -11,3 +11,10 @@
     /* A highlighter: the tint darkens the paper, never the ink. */
     mix-blend-mode: multiply;
 }
+
+/* Issue #1040 — the match gone to, inside a field that is selected as a whole:
+   the frame tells it from the others under the colour of the selection. */
+.nge-find-highlight--current {
+    background: var(--nge-color-find-current);
+    box-shadow: 0 0 0 2px var(--nge-color-find-current-edge);
+}

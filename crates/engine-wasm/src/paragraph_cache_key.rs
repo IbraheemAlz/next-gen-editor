@@ -52,6 +52,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         vert_align,
         vanish,
         advanced,
+        letters,
         typography,
         rtl,
         raw_font_family,
@@ -86,6 +87,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
     vanish.hash(h);
     advanced.hash(h);
+    hash_letters(letters, h);
     typography.hash(h);
     rtl.hash(h);
     let lang = lang.as_deref();
@@ -98,6 +100,38 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     font_bindings.hash(h);
     color_theme.hash(h);
     style.forces_complex_script().hash(h);
+}
+
+/// Issues #1208 / #912 — what is drawn at the letters is on their runs.
+fn hash_letters<H: Hasher>(letters: &engine::LetterLook, h: &mut H) {
+    let engine::LetterLook {
+        line_color,
+        line_color_theme,
+        double_strike,
+        border,
+        emphasis,
+        outline,
+        shadow,
+        emboss,
+        imprint,
+    } = letters;
+    (line_color, line_color_theme, double_strike).hash(h);
+    border.is_some().hash(h);
+    if let Some(engine::BorderStroke {
+        style,
+        size_eighth_pt,
+        color,
+        space_pt,
+        shadow,
+        frame,
+        color_theme,
+    }) = border.as_deref()
+    {
+        style.token().hash(h);
+        (size_eighth_pt, color, space_pt, shadow, frame, color_theme).hash(h);
+    }
+    emphasis.hash(h);
+    (outline, shadow, emboss, imprint).hash(h);
 }
 
 /// A run's (or a paragraph mark's) own formatting and, when it names a
@@ -356,7 +390,9 @@ pub(crate) fn paragraph_layout_key(
 
     /* ---- paragraph properties ---- */
     let engine::ParaProperties {
-        alignment,
+        // With the document's, as the layout gets it (`StyleContext::
+        // alignment`): hashed below.
+        alignment: _,
         indent,
         // Stacked around the box by `build_pages` / the cell stacker.
         spacing: _,
@@ -392,7 +428,7 @@ pub(crate) fn paragraph_layout_key(
         // Issue #382 — a tracked change's record, not a layout input.
         change: _,
     } = props;
-    engine_align_disc(*alignment).hash(&mut h);
+    tp_align_disc(sctx.alignment(para, cfg)).hash(&mut h);
     /* Phase 9c — paragraph base direction is part of the layout contract
     (`resolve_base_direction` prefers the explicit override). */
     match direction {
@@ -465,6 +501,16 @@ pub(crate) fn paragraph_layout_key(
         let level = sctx.list_level(para);
         level.map(|l| (l.suffix, l.align)).hash(&mut h);
         sctx.marker_symbol_font(para).hash(&mut h);
+        /* Issue #1226 — a box one can tick is another thing than the same
+        sign in front of an item of an ordinary list. */
+        if let Some(ticked) = sctx.hidden.tick_box(para) {
+            (0x1226_u16, ticked).hash(&mut h);
+        }
+    }
+    /* Issue #910 — the screen shows what this one hides. Mixed in only there:
+    the others are not laid out again when that view is turned. */
+    if sctx.hidden.is_shown() && !sctx.hidden.shown(false).ranges(para).is_empty() {
+        0x910_u16.hash(&mut h);
     }
     /* Issue #558 — the default character style sits between that base
     and every run naming no character style: what such text starts from.
@@ -481,7 +527,8 @@ pub(crate) fn paragraph_layout_key(
         // layer rides the cascade, so `run_base` folds it).
         cascade: _,
         // Issue #857 — what the paragraph hides follows from its spans,
-        // its mark and the run base hashed above.
+        // its mark and the run base hashed above; whether it shows all the
+        // same is hashed above too.
         hidden: _,
         // Issue #885 — a level is hashed with the number and the tab
         // stops above.
@@ -509,7 +556,8 @@ pub(crate) fn paragraph_layout_key(
         ground: _,
         charts,
         media,
-        // Part of `StyleContext::break_rules`, hashed below.
+        // Part of `StyleContext::break_rules`, hashed below, and of the
+        // alignment, hashed above.
         measuring: _,
         // Issue #163 — only says whether a box fits its text: the height
         // is hashed (`text_box_fit::keyed`).
@@ -680,7 +728,8 @@ pub(crate) fn paragraph_layout_key(
         base_direction,
         px_size,
         line_height: cfg_line_height,
-        alignment: cfg_alignment,
+        // With the paragraph's own, above.
+        alignment: _,
         // Paint-side scale / zoom are not layout inputs: the layout scale
         // is the explicit `scale` argument, hashed below.
         scale: _,
@@ -691,7 +740,6 @@ pub(crate) fn paragraph_layout_key(
     matches!(base_direction, ShapingDirection::Rtl).hash(&mut h);
     px_size.to_bits().hash(&mut h);
     cfg_line_height.to_bits().hash(&mut h);
-    tp_align_disc(*cfg_alignment).hash(&mut h);
     scale.to_bits().hash(&mut h);
 
     /* Issue #326 — automatic hyphenation is a layout input: the settings

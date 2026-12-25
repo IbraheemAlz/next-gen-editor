@@ -174,6 +174,7 @@ fn html_paste_before_the_comment_keeps_it() {
         &mut e,
         Command::PasteHtml {
             html: "<p>one</p><p>two</p>".into(),
+            media: Vec::new(),
         },
     );
     assert_eq!(commented(&e), "target");

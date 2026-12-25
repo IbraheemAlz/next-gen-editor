@@ -48,6 +48,9 @@ pub struct ListMarker {
     /// it is drawn in: Word's bullet is a letter of `Symbol`, read here
     /// through that font's table and drawn in the text's.
     pub lines_of: Option<&'static str>,
+    /// Issue #1226 — it is the box of a checklist, with a tick in it or
+    /// without.
+    pub tick: Option<bool>,
 }
 
 impl From<String> for ListMarker {
@@ -63,6 +66,12 @@ impl From<&str> for ListMarker {
     fn from(text: &str) -> Self {
         text.to_string().into()
     }
+}
+
+/// Whether `cfg`'s paragraph is an item of a checklist with a tick in its box.
+pub(crate) fn is_ticked(cfg: &ParagraphConfig<'_>) -> bool {
+    let tick = cfg.marker_text.as_ref().and_then(|marker| marker.tick);
+    tick == Some(true)
 }
 
 /// The paragraph's number, shaped. [`Self::beside`] puts it on the line.
@@ -173,9 +182,9 @@ impl ShapedMarker {
 
 /// The spans the number is shaped with.
 ///
-/// Digits and signs belong to no script. In a right-to-left item they take the
-/// Arabic face of the text around them, unless the look names a family of its
-/// own; a number of Latin letters is Latin text there too.
+/// Digits and signs belong to no script. In a right-to-left item whose look
+/// names no family they take the Arabic face of the text around them. A number
+/// of Latin letters is Latin text there too.
 fn look(cfg: &ParagraphConfig<'_>, marker: &ListMarker) -> Vec<StyleSpan> {
     let mut spans = marker.spans.clone();
     if spans.is_empty() {
@@ -185,24 +194,11 @@ fn look(cfg: &ParagraphConfig<'_>, marker: &ListMarker) -> Vec<StyleSpan> {
     if cfg.base_direction == ShapingDirection::Ltr || marker.text.contains(latin) {
         return spans;
     }
-    let Some((arabic, ..)) = cfg.fonts.resolve(Script::Arabic, None, false, false) else {
-        return spans;
-    };
-    /* One whose measures are known is a font too (#1288). */
-    let named = |family: &Option<String>| {
-        let family = family.as_deref();
-        let found = |f| {
-            cfg.fonts
-                .resolve_detailed(Script::Common, Some(f), false, false)
-        };
-        let known = |r: text_pipeline::Resolved| r.matched.is_some() || r.metrics_id.is_some();
-        family.and_then(found).is_some_and(known)
-    };
-    for span in &mut spans {
-        let twin = span.cs.as_mut().map(|cs| &mut cs.font_family);
-        for family in std::iter::once(&mut span.font_family).chain(twin) {
-            if !named(family) {
-                *family = Some(arabic.clone());
+    if let Some((arabic, ..)) = cfg.fonts.resolve(Script::Arabic, None, false, false) {
+        for span in &mut spans {
+            let twin = span.cs.as_mut().map(|cs| &mut cs.font_family);
+            for family in std::iter::once(&mut span.font_family).chain(twin) {
+                family.get_or_insert_with(|| arabic.clone());
             }
         }
     }

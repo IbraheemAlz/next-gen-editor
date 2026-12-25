@@ -382,6 +382,8 @@ pub(crate) fn table_content_key(
     (tl.sctx.gap_rule() as u8).hash(&mut h);
     /* Issue #1019 — what shows through a cell without shading. */
     automatic_text_color(tl.sctx.ground).hash(&mut h);
+    /* Issue #910 — which rows and paragraphs take room. */
+    tl.sctx.hidden.is_shown().hash(&mut h);
     /* Issue #1060 — the colours of the theme: of fills and lines. */
     tl.sctx.theme_key.hash(&mut h);
     /* Issue #183 — so is what its tables stand by. */

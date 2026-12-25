@@ -74,7 +74,7 @@ export interface CommandMeta {
 /** Commands that answer a placeholder error for every input. The
  *  `@nge/core` facade map types these as `'stub'` only, so no facade
  *  method can dispatch one (issue #338). */
-export type StubCommandType = 'INIT' | 'DISPOSE' | 'TICK' | 'MERGE_PARAGRAPH' | 'UNLOAD_FONT';
+export type StubCommandType = 'INIT' | 'DISPOSE' | 'TICK' | 'UNLOAD_FONT';
 
 /** Commands real for only part of their input space. */
 export type PartialCommandType = never;
@@ -104,7 +104,6 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     APPLY_FORMATTING: { variant: 'ApplyFormatting', mutates_doc: true, moves_selection: false, logged: true, journal: 'named', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'formatting', reach: 'characters', reads_clock: false },
     TOGGLE_FORMATTING: { variant: 'ToggleFormatting', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'formatting', reach: 'characters', reads_clock: false },
     SPLIT_PARAGRAPH: { variant: 'SplitParagraph', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'text', reach: 'text', reads_clock: false },
-    MERGE_PARAGRAPH: { variant: 'MergeParagraph', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'stub', issue: 396 }, protection: 'other', reach: 'text', reads_clock: false },
     INSERT_IMAGE: { variant: 'InsertImage', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'insertion', reads_clock: false },
     RESIZE_IMAGE: { variant: 'ResizeImage', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'object', reads_clock: false },
     MOVE_IMAGE: { variant: 'MoveImage', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'object', reads_clock: false },

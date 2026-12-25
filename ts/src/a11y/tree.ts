@@ -83,20 +83,23 @@ import type {
 
 import { shownAddress, t } from '@nge/core';
 import { authorName } from '@nge/ui';
-import { planLists, type NodeShape } from './lists';
+import { planLists, type ListShape, type NodeShape } from './lists';
 import { byLanguage, languageOf, languageOfParagraph, type TextLanguage } from './text-language';
 
-/** What the attributes of an element say in the language of the interface:
- *  they are said again when it changes (`A11yReconciler.relabel`). */
+/** What the attributes of an element say in the language of the interface, or
+ *  its text (`TEXT`): they are said again when it changes
+ *  (`A11yReconciler.relabel`). */
 const spoken = new WeakMap<Element, Map<string, () => void>>();
+const TEXT = '';
 
 /** Issue #1324 - an element is read in the language of its name, whatever the
  *  text around it is in; `named` are the ones the document names for it. */
 function say(el: Element, attribute: string, words: () => string, named?: readonly string[]): void {
     const put = (): void => {
         const now = words();
-        el.setAttribute(attribute, now);
-        if (attribute !== 'alt' && attribute !== 'aria-label') return;
+        if (attribute === TEXT) el.textContent = now;
+        else el.setAttribute(attribute, now);
+        if (attribute !== 'alt' && attribute !== 'aria-label' && attribute !== TEXT) return;
         setAttr(el, 'lang', languageOf(now, named) ?? null);
     };
     put();
@@ -217,29 +220,34 @@ function buildRun(run: A11yRun, around: TextLanguage | undefined): HTMLElement[]
     });
 }
 
+/** Where a link leads, in words; an address is the element's own `href`. */
+function whereTo(link: A11yLink): string {
+    if (link.type === 'URL') return '';
+    if (link.type === 'BLOCKED') {
+        return t('Cannot be opened: {address}', { address: shownAddress(link.address) });
+    }
+    return link.name !== '' && !link.name.startsWith('_')
+        ? t('Leads to the place {name} in this document', { name: link.name })
+        : t('Leads to a place in this document');
+}
+
 /** Issue #892 — the element around the text of a link. `role="link"` is said
  *  aloud, the address is the element's own (`href`, or in words for a place in
- *  the document); following it is `AccessibilityTree`'s, never the browser's: a
- *  followed `<a>` would take the page away from under the document. Out of the
- *  tab order like every link here: the hidden textarea owns the focus. */
+ *  the document), the document's own tip comes before it (issue #1092: nothing
+ *  on the page shows it before a click); following it is `AccessibilityTree`'s,
+ *  never the browser's: a followed `<a>` would take the page away from under the
+ *  document. Out of the tab order like every link here: the hidden textarea owns
+ *  the focus. */
 function buildLink(link: A11yLink): HTMLElement {
     const a = document.createElement('a');
     a.setAttribute('role', 'link');
     a.tabIndex = -1;
-    if (link.type === 'URL') {
-        a.href = link.url;
-    } else if (link.type === 'PLACE') {
-        a.dataset.ngePlace = link.name;
-        const named = link.name !== '' && !link.name.startsWith('_');
+    if (link.type === 'URL') a.href = link.url;
+    else if (link.type === 'PLACE') a.dataset.ngePlace = link.name;
+    else a.setAttribute('aria-disabled', 'true');
+    if (link.type !== 'URL' || link.tip) {
         say(a, 'aria-description', () =>
-            named
-                ? t('Leads to the place {name} in this document', { name: link.name })
-                : t('Leads to a place in this document'),
-        );
-    } else {
-        a.setAttribute('aria-disabled', 'true');
-        say(a, 'aria-description', () =>
-            t('Cannot be opened: {address}', { address: shownAddress(link.address) }),
+            [link.tip, whereTo(link)].filter((words) => words).join('. '),
         );
     }
     return a;
@@ -339,16 +347,26 @@ function factsOf(run: A11yRun): Wrapper[] {
     return all;
 }
 
+/** What a marker says: the sign or number, or of the box of a checklist item
+ *  whether it is ticked. */
+type Marker = Pick<ListShape, 'marker' | 'checked'>;
+
 /** Issue #758 — a list marker as the text a screen reader speaks before the
  *  item ("1. "). */
-function buildMarker(marker: string): HTMLElement {
+function buildMarker(marker: Marker): HTMLElement {
     const el = document.createElement('span');
     el.className = 'a11y-marker';
     setMarker(el, marker);
     return el;
 }
 
-function setMarker(el: HTMLElement, marker: string): void {
+function setMarker(el: HTMLElement, { marker, checked }: Marker): void {
+    if (checked !== undefined) {
+        /* Issue #1226 — voices skip the sign of a box or read its long name. */
+        say(el, TEXT, () => `${t(checked ? 'checked' : 'not checked')} `);
+        return;
+    }
+    if (spoken.delete(el)) el.removeAttribute('lang');
     const text = `${marker} `;
     if (el.textContent !== text) el.textContent = text;
 }
@@ -387,7 +405,7 @@ function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
             el.setAttribute('role', 'heading');
             el.setAttribute('aria-level', String(p.heading));
         }
-        if (p.list) el.appendChild(buildMarker(p.list.marker));
+        if (p.list) el.appendChild(buildMarker(p.list));
     }
     /* Issue #357 — `<w:bdo>` / `<w:dir>` wrappers reach the mirror as the
        UAX #9 controls the engine encodes them with: each opens a
@@ -647,7 +665,8 @@ function shapeOf(node: A11yNode): NodeShape {
     if (node.kind === 'TEXT_BOX' || node.kind === 'COMMENT') return { kind: 'region' };
     if (node.kind === 'NOTE') return { kind: node.note_kind === 'Endnote' ? 'other' : 'region' };
     if (node.kind !== 'PARAGRAPH' || !node.list) return { kind: 'other' };
-    const list = { numId: node.list.num_id, level: node.list.level, marker: node.list.marker };
+    const { num_id: numId, level, marker, checked } = node.list;
+    const list = { numId, level, marker, checked };
     return { kind: node.heading === undefined ? 'item' : 'other', list };
 }
 
@@ -657,7 +676,8 @@ function sameShape(a: NodeShape, b: NodeShape): boolean {
         a.kind === b.kind &&
         x?.numId === y?.numId &&
         x?.level === y?.level &&
-        x?.marker === y?.marker
+        x?.marker === y?.marker &&
+        x?.checked === y?.checked
     );
 }
 
@@ -683,12 +703,12 @@ function buildSlot(node: A11yNode, reuse?: Slot): Slot {
     let marker: HTMLElement;
     if (reuse?.para && reuse.marker) {
         ({ el, marker } = reuse);
-        setMarker(marker, list.marker);
+        setMarker(marker, list);
         reuse.para.replaceWith(built);
     } else {
         el = document.createElement('li');
         el.setAttribute('role', 'listitem');
-        marker = buildMarker(list.marker);
+        marker = buildMarker(list);
         el.append(marker, built);
     }
     setAttr(el, 'dir', built.dir);
@@ -907,8 +927,9 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
                     patch.markers.forEach((marker, k) => {
                         const slot = slots[patch.index + k];
                         if (!slot?.marker || slot.shape.kind === 'region' || !slot.shape.list) return;
-                        setMarker(slot.marker, marker);
-                        slot.shape = { ...slot.shape, list: { ...slot.shape.list, marker } } as NodeShape;
+                        const list = { ...slot.shape.list, marker };
+                        setMarker(slot.marker, list);
+                        slot.shape = { ...slot.shape, list } as NodeShape;
                     });
                     moved = true;
                     break;
@@ -920,7 +941,8 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
     };
 
     const relabel = (): void => {
-        for (const el of root.querySelectorAll('[aria-label], [aria-description], [alt]')) {
+        const named = '[aria-label], [aria-description], [alt], .a11y-marker';
+        for (const el of root.querySelectorAll(named)) {
             spoken.get(el)?.forEach((put) => put());
         }
     };

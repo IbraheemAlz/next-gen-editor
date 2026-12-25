@@ -29,7 +29,8 @@ async function typeParagraphs(page: Page, texts: string[]): Promise<void> {
     await settle(page);
 }
 
-/** Ctrl+A, then the boxes of the `n` lines with text, top to bottom. */
+/** Ctrl+A, then the boxes of the text of the `n` lines with some, top to bottom.
+ *  The mark behind it is coloured too, a space wide, on an empty line alone. */
 async function lines(page: Page, n: number): Promise<Box[]> {
     await input(page).focus();
     await page.keyboard.press('ControlOrMeta+a');
@@ -39,9 +40,9 @@ async function lines(page: Page, n: number): Promise<Box[]> {
         rects.evaluateAll((els) =>
             els
                 .map((el) => el.getBoundingClientRect())
-                .filter((r) => r.width > 12)
+                .filter((r) => r.width > r.height)
                 .sort((a, b) => a.top - b.top)
-                .map(({ x, y, width, height }) => ({ x, y, width, height })),
+                .map(({ x, y, width, height }) => ({ x, y, width: width - height / 4, height })),
         );
     await expect.poll(async () => (await boxes()).length).toBe(n);
     return boxes();
@@ -167,4 +168,41 @@ test('a triple-click on an empty line, then a size: the text below moves', async
     expect(after[0]!.y).toBeCloseTo(before[0]!.y, 0);
     expect(after[1]!.y - before[1]!.y).toBeCloseTo(gap * (ratio - 1), 0);
     expect(after[1]!.height).toBeCloseTo(before[1]!.height, 0);
+});
+
+test('a selected mark can be seen, on a blank line and behind text (#1451)', async ({ page }) => {
+    await boot(page);
+    await typeParagraphs(page, ['some words', '', '', 'more words']);
+    const caret = page.locator('.caret').first();
+    const end = (await caret.boundingBox())!.x;
+    await page.keyboard.press('ControlOrMeta+a');
+    await settle(page);
+    const rects = page.locator('.editor-page[data-page-index="0"] .selection-rect');
+    await expect(rects).toHaveCount(4);
+    const boxes = async (): Promise<Box[]> => {
+        const all = await Promise.all((await rects.all()).map((r) => r.boundingBox()));
+        return all.map((b) => b!).sort((a, b) => a.y - b.y);
+    };
+    const [first, second, third, last] = await boxes();
+    for (const blank of [second!, third!]) {
+        expect(blank.x, 'where the text begins').toBeCloseTo(first!.x, 0);
+        expect(blank.width, 'as wide as a space').toBeCloseTo(blank.height / 4, 0);
+    }
+    const behind = last!.x + last!.width - end;
+    expect(behind, 'behind the last letter').toBeGreaterThan(last!.height * 0.18);
+    expect(behind).toBeLessThan(last!.height * 0.32);
+
+    /* By the keys: the line that is left, not the one the caret comes to. */
+    await page.keyboard.press('ControlOrMeta+Home');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Shift+ArrowDown');
+    await settle(page);
+    await expect(rects).toHaveCount(1);
+    expect((await boxes())[0]!.y).toBeCloseTo(second!.y, 0);
+    await page.keyboard.press('Shift+ArrowDown');
+    await settle(page);
+    await expect(rects).toHaveCount(2);
+    await page.keyboard.press('Delete');
+    await settle(page);
+    expect(await documentText(page)).toBe('some words\nmore words');
 });

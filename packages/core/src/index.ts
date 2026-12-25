@@ -98,7 +98,7 @@ export type {
 } from './createEditorState';
 
 /* Issue #387 — keep the caret visible after keyboard navigation / typing. */
-export { createCaretReveal } from './createCaretReveal';
+export { createCaretReveal, goToPlace, moveCaret } from './createCaretReveal';
 export type { CaretRevealOptions } from './createCaretReveal';
 export {
     CARET_REVEAL_MARGIN_PX,
@@ -116,7 +116,7 @@ export type { OverlayBox } from './overlayBox';
 /* Issue #678 - a shortcut chord, or AltGr typing a character? */
 export { openExternalLink, normalizeLinkAddress, shownAddress } from './linkAddress';
 export type { TypedLinkAddress } from './linkAddress';
-export { shortcutChord, shortcutCode, typesAltGrCharacter } from './keyChord';
+export { historyShortcut, shortcutChord, shortcutCode, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';
 
 /* Issue #162 - the header or footer a story is in, also from its text boxes. */
@@ -125,7 +125,7 @@ export type { Band, StoryPlace } from './storyBand';
 
 /* Issue #850 - the pages the document has (`pageCount()`), and which page a
  * point is on. */
-export { pageIndexAt } from './pageStack';
+export { documentPages, pageIndexAt } from './pageStack';
 export type { PageCount, PageStack } from './pageStack';
 
 /* Issue #737 - page 0's width at 100 % zoom, from the engine's page size. */
@@ -318,6 +318,8 @@ export type {
     PackageLimitsOverride,
     TextAttrsPatch,
     TextEffectsPatch,
+    EmphasisMark,
+    Ligatures,
     UnderlineStyle,
     VerticalScript,
     FormattingToggle,

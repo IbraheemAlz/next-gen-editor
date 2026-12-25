@@ -28,14 +28,15 @@ impl Engine {
         self.commit_bookmarks(left, || format!("Bookmark {name} deleted"))
     }
 
-    /// Issue #1035 — the bookmarks of `blocks` and `notes`, about to be pasted
-    /// into `into`, the story being edited: what was cut brings its own along,
-    /// a copy leaves them with the original.
+    /// Issue #1035 — the bookmarks of `blocks` and of the notes, headers and
+    /// footers that come with them, about to be pasted into `into`, the story
+    /// being edited: what was cut brings its own along, a copy leaves them with
+    /// the original.
     pub(crate) fn settle_pasted_bookmarks(
         &self,
         into: &DocumentTree,
         blocks: &mut Vec<engine::Block>,
-        notes: &mut [engine::html::PastedNote],
+        adopted: &mut engine::html::HtmlAdoption,
     ) {
         /* Text the paste replaces gives its names free. In review mode it
         stays, struck, and so do they. */
@@ -47,7 +48,8 @@ impl Engine {
             _ => Vec::new(),
         };
         let mut parts = vec![blocks];
-        parts.extend(notes.iter_mut().map(|note| &mut note.body));
+        parts.extend(adopted.notes.iter_mut().map(|note| &mut note.body));
+        parts.extend(adopted.bands.iter_mut().map(|band| &mut band.body));
         let doc = self.undo.current();
         doc.settle_pasted_bookmarks(&mut parts, &replaced);
     }

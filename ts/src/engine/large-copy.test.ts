@@ -5,8 +5,6 @@ import {
     mediaFingerprint,
     nameCopy,
     namedPictures,
-    withBytes,
-    withKey,
 } from './large-copy';
 
 const COPY = '0f8fad5b-d9cb-469f-a165-70867728950e';
@@ -58,25 +56,6 @@ describe('the pictures a copy only names', () => {
         expect(from(COPY)).toBe(COPY);
         expect(from('x'.repeat(36))).toBe('');
         expect(from(`${COPY}0`)).toBe('');
-    });
-});
-
-describe('the tag of a picture that comes along after all', () => {
-    it('carries its bytes in place of the address the browser made of it', () => {
-        const bytes = new Uint8Array(50_000).map((_, i) => i * 7);
-        const tag = LARGE.replace('src=""', 'src="http://localhost:5397/"');
-        const html = withBytes(tag, 'image/png', bytes);
-        expect(html.match(/src=/g)).toHaveLength(1);
-        const [, base64, rest] = /^<img src="data:image\/png;base64,([^"]*)"(.*)$/.exec(html)!;
-        expect(Buffer.from(base64!, 'base64').equals(Buffer.from(bytes))).toBe(true);
-        expect(rest).toBe(LARGE.slice('<img src=""'.length));
-    });
-
-    it('names the picture by its key in the document pasted into', () => {
-        const tag = LARGE.replace('data-rel-id', 'data-media-key="word/media/a.png" data-rel-id');
-        expect(withKey(tag, 'a"$&<b')).toBe(
-            LARGE.replace('nge_img_2', () => 'a&#34;$&#38;&#60;b'),
-        );
     });
 });
 

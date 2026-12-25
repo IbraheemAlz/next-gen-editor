@@ -142,6 +142,7 @@ pub(crate) fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s.advanced.spacing_twips.get_or_insert(0);
     s.advanced.scale_pct.get_or_insert(100);
     s.advanced.position_half_pt.get_or_insert(0);
+    s.letters.spell_out();
     s.underline.get_or_insert(UnderlineStyle::None);
     s.vert_align.get_or_insert(VertAlign::Baseline);
     s.highlight.get_or_insert(NO_COLOR);
@@ -155,7 +156,7 @@ pub(crate) fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s.lang = None;
     s.rtl = None;
     s.grab_bag = None;
-    s.typography = Default::default();
+    s.typography = s.typography.settable().spelled_out();
     s
 }
 
@@ -235,8 +236,13 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
             scale_pct: field!(advanced.scale_pct),
             position_half_pt: field!(advanced.position_half_pt),
         },
+        letters: look.letters.clone().beyond(&base.letters),
         grab_bag: own.grab_bag.clone(),
-        typography: own.typography,
+        typography: crate::Typography {
+            kern_from_half_pt: field!(typography.kern_from_half_pt),
+            ligatures: field!(typography.ligatures),
+            ..own.typography
+        },
         lang: None,
         rtl: None,
     }
@@ -292,7 +298,7 @@ impl DocumentTree {
     /// one with text of it they see selected, or whose empty line they see,
     /// else the first.
     pub(crate) fn first_seen(&self, targets: &[RangeTarget]) -> Option<usize> {
-        let hidden = self.hidden_text();
+        let hidden = self.hidden_on_screen();
         let seen = |t: &RangeTarget| {
             self.paragraph_at_path(&t.path).is_some_and(|p| {
                 let shown = hidden.visible_at(self, &t.path, p);
@@ -314,7 +320,7 @@ impl DocumentTree {
         targets: &[RangeTarget],
         defaults: &SpanStyle,
     ) -> Option<CopiedFormat> {
-        let hidden = self.hidden_text();
+        let hidden = self.hidden_on_screen();
         let from = &targets[self.first_seen(targets)?];
         let para = self.paragraph_at_path(&from.path)?;
         let mut skipped = para.object_extents();

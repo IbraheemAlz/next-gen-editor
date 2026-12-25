@@ -3,6 +3,7 @@ description: Lists, numerals, dates — one place for each rule, Word's rule.
 paths:
   - "crates/engine/src/{numbering,list_*,html_list*,counter_*,date_*,control_date,fields}*"
   - "crates/{layout/src/marker,engine-wasm/src/list_marker}*"
+  - "crates/{engine,engine-wasm}/src/check_items*"
   - "crates/format-docx/src/{parts/numbering,writer_numbering}.rs"
   - "packages/ui/src/{controlCalendar,ContentControlDate,FieldButtons}*"
   - "crates/engine/src/numbering*"
@@ -50,6 +51,13 @@ paths:
   front of it. Word's own styles "List Bullet" to "List Bullet 5" and "List Number" are lists of ONE level: a level key
   goes on to the next style of the family that has a mark (found by its English name), and where the document has none the
   item stays on its level and stands one indent step further in. Back the same way, the step first. Not measured.
+- **A checklist is a bulleted list, a tick is a strike-through (#1226, `engine/src/check_items.rs`):** Word for the web's
+  own file, no extension and no content control in it. The sign of all nine levels is U+F0A8 in Wingdings
+  (`LvlDef::is_check_box`, that sign alone); the tick is `<w:strike/>` on the item's runs and its mark, and the MARK
+  decides (`HiddenText::ticked`). `HiddenText::marker` answers ☐ or ☑ to whoever asks what stands in front of an item.
+  A ticked item is paler on the screen alone (`ParaFlow::ticked`, `scene::paler`), no line goes through its box, and an
+  item Enter makes without text is not ticked (measured behind the text, not in front of it). Making and ticking one here
+  waits: built on the branch `area-checklist-later`.
 - **"Start at…" (#1222)** is a restart with a number, `start_numbering_at`; its box shows `item_number`.
 - A new property of a level goes into: the reader, `writer_numbering::level_children`, the layout key, `bounds_repair`.
   roundtrip 260-262 hold `numbering.xml` to "changes only where it must".

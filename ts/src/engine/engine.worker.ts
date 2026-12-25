@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import init, { Engine, detect_backend } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
+import init, { Engine, RtfPictureReader, detect_backend } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type {
     A11yPatch,
     BandDrawing,
@@ -10,7 +10,6 @@ import type {
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
-import type { OnDemandFont } from '@nge/core';
 import { CanvasRepaint } from './canvas-repaint';
 import {
     PictureLoader,
@@ -68,6 +67,7 @@ import {
 } from './copy-store';
 import { namesPictures, type NamedPicture } from './large-copy';
 import { pasteNamedPictures, picturesOf, type LargePasteIo } from './large-paste';
+import { readPictures } from './rtf-pictures';
 import { latestMark, openedOnce } from './session-log';
 import { ANSWER_MS, SESSION_MS, within } from './time-limit';
 import type {
@@ -77,12 +77,9 @@ import type {
     RowKeeping,
     SnapshotPackage,
 } from './event-log';
-/* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
-   `/fonts/...` paths. Absolute paths break under a deploy subpath (e.g.
+/* The fixtures of the `?test=` cases are imported as Vite `?url` assets, NOT
+   fetched from absolute paths, which break under a deploy subpath (e.g.
    GitHub Pages /next-gen-editor/); `?url` imports are hashed + base-aware. */
-import LATIN_URL from '../../fonts/LiberationSans-Regular.ttf?url';
-import ARABIC_URL from '../../fonts/NotoNaskhArabic-Regular.ttf?url';
-import DUAL_URL from '../../fonts/Amiri-Regular.ttf?url';
 /* Issue #355 — the `theme-fonts` golden opens a committed fixture generated
    by `tools/roundtrip --gen-seed` (our own builder, no foreign bytes). */
 import THEME_DOCX_URL from '../../../crates/format-docx/tests/fixtures/theme_loaded_faces.docx?url';
@@ -119,6 +116,7 @@ import REPORT_CHARTS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/r
  * committed as text, packed here. */
 import FORMULAS_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?url';
 import SHAPES_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/shapes_document.xml?url';
+import { caseFaces, type FaceManifest } from '../harness/case-faces';
 import { loadCaseStyles } from '../harness/case-styles';
 import { docxOfDocumentXml, PICTURE_LOOK } from '../harness/stored-zip';
 /* Issue #860 — the `page-marks` golden. */
@@ -237,6 +235,9 @@ type KeepPicturesMsg = {
     at: number;
     pictures: NamedPicture[];
 };
+/* Issue #806 - read the pictures out of the RTF of a paste, for the files its
+   HTML names. */
+type RtfPicturesMsg = { id: number; type: 'RTF_PICTURES'; rtf: string; html: string };
 /* Phase 8a — side-channel snapshot request. The reply carries the array
    the engine's `comments_snapshot()` wasm method returns; the TS shell
    feeds it into the comments sidebar signal. */
@@ -317,17 +318,13 @@ type Msg =
     | DocumentNamedMsg
     | SetAsideMsg
     | KeepPicturesMsg
+    | RtfPicturesMsg
     | RetireMsg;
 
 /* The ids of `fonts.json`: a case's bold text asks for its family's files by
    them (issue #474). */
 const LATIN_ID = 'liberation';
 const ARABIC_ID = 'noto-naskh';
-/* Amiri is a book-quality Naskh face that ALSO ships Latin glyphs, so the
-   interactive editor renders mixed Arabic/English from a single face.
-   `a4-justified-mixed` instead exercises the engine's §13.A FontStack with
-   two single-script faces; the other test cases stay single-script. */
-const DUAL_ID = 'amiri';
 
 const A4_TEXT =
     'هذا نص تجريبي مكتوب باللغة العربية لاختبار خوارزمية تخطيط الصفحة. ' +
@@ -686,11 +683,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
     /* PR #19 cherry-pick: harness path stays Canvas2D-locked by default
        so the root `golden/` corpus is reproducible across machines.
        Opt-in to Vello via the `renderer` field on the INIT envelope
-       (visual-diff.ts sets it from `?renderer=vello`); falls back to
-       Canvas2D when Vello requested but no WebGPU adapter — that way
-       the harness fails closed (mismatch shows up clearly in
-       `golden/vello/`) instead of silently emitting Canvas2D pixels
-       against Vello goldens. */
+       (visual-diff.ts sets it from `?renderer=vello`). Without a WebGPU
+       adapter Canvas2D paints, and says so: the two pictures differ by
+       less than any tolerance, so `run.mjs` refuses it by name (#606). */
     const wantVello = msg.renderer === 'vello';
     if (wantVello && (await detect_backend()) === 'vello') {
         engine = await Engine.with_vello(msg.canvas);
@@ -703,127 +698,15 @@ async function handleInit(msg: InitMsg): Promise<void> {
     const pong = await dispatch({ type: 'PING' } as Command);
     self.postMessage({ type: 'PING_RESULT', event: pong });
 
-    /* Default (no ?test= param) is the interactive A4 editor. */
-    const testCase = msg.testCase || 'interactive';
-
-    /* Per-case font loading. Interactive uses the dual-script Amiri so mixed
-       Arabic/English renders. `a4-justified-mixed` loads both single-script
-       faces so the engine's FontStack falls back per script (§13.A); the
-       remaining test cases are single-script. */
-    if (testCase === 'interactive') {
-        const e = await dispatch({
-            type: 'LOAD_FONT',
-            id: DUAL_ID,
-            bytes: await fetchBytes(DUAL_URL),
-        } as Command);
-        self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-    } else if (
-        testCase === 'a4-justified-mixed' ||
-        testCase === 'rich-text' ||
-        testCase === 'rich-text-cs-size' ||
-        testCase === 'shading' ||
-        testCase === 'cell-text' ||
-        testCase === 'row-exceptions' ||
-        testCase === 'hyphenation' ||
-        testCase === 'hyphenation-off'
-    ) {
-        const arabic = await dispatch({
-            type: 'LOAD_FONT',
-            id: ARABIC_ID,
-            bytes: await fetchBytes(ARABIC_URL),
-        } as Command);
-        self.postMessage({ type: 'FONT_LOADED_RESULT', event: arabic });
-        const latin = await dispatch({
-            type: 'LOAD_FONT',
-            id: LATIN_ID,
-            bytes: await fetchBytes(LATIN_URL),
-        } as Command);
-        self.postMessage({ type: 'FONT_LOADED_RESULT', event: latin });
-    } else if (testCase === 'theme-fonts') {
-        /* Issue #355 — the three shipped faces under their `FontFamily` ids
-           (what a theme typeface resolves to: "Liberation Sans" →
-           `liberation`, "Noto Naskh Arabic" → `noto-naskh`). */
-        for (const [id, url] of [
-            ['liberation', LATIN_URL],
-            ['amiri', DUAL_URL],
-            ['noto-naskh', ARABIC_URL],
-        ] as const) {
-            const e = await dispatch({
-                type: 'LOAD_FONT',
-                id,
-                bytes: await fetchBytes(url),
-            } as Command);
-            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-        }
-    } else if (testCase === 'font-substitution' || testCase?.startsWith('charts')) {
-        /* Issue #329 — the faces the fixture's families substitute to
-           (Carlito for Calibri, Noto Naskh Arabic for Simplified Arabic),
-           under their `fonts.json` ids; Carlito is a `public/` asset, so
-           it is fetched by its base-relative URL, not imported. The labels
-           of the `charts*` goldens are Calibri too. */
-        for (const [id, url] of [
-            ['liberation', LATIN_URL],
-            ['noto-naskh', ARABIC_URL],
-            ['carlito', `${import.meta.env.BASE_URL}fonts/Carlito-Regular.ttf`],
-        ] as const) {
-            const e = await dispatch({
-                type: 'LOAD_FONT',
-                id,
-                bytes: await fetchBytes(url),
-            } as Command);
-            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-        }
-    } else if (testCase === 'visible-text') {
-        /* Issues #861 / #763 — the on-demand faces, as the shell loads them:
-           every part of the emoji face (#908) and the first symbols face. */
-        const base = import.meta.env.BASE_URL;
-        const manifest = await (await fetch(`${base}fonts.json`)).json();
-        const onDemand = (manifest.on_demand as OnDemandFont[]).filter(
-            ({ id, color }) => color || id === 'noto-symbols2',
-        );
-        for (const [id, url] of [
-            ['liberation', LATIN_URL],
-            ['noto-naskh', ARABIC_URL],
-            ...onDemand.map((face) => [face.id, `${base}${face.url}`] as const),
-        ] as const) {
-            const e = await dispatch({
-                type: 'LOAD_FONT',
-                id,
-                bytes: await fetchBytes(url),
-            } as Command);
-            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-        }
-    } else if (testCase === 'formulas') {
-        for (const [id, url] of [
-            ['liberation', LATIN_URL],
-            ['noto-naskh', ARABIC_URL],
-            ['dejavu-math', `${import.meta.env.BASE_URL}fonts/DejaVuMathTeXGyre.ttf`],
-        ] as const) {
-            const e = await dispatch({
-                type: 'LOAD_FONT',
-                id,
-                bytes: await fetchBytes(url),
-            } as Command);
-            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-        }
-    } else if (
-        testCase === 'hello-arabic' ||
-        testCase === 'editing-arabic' ||
-        testCase === 'docx-round-trip'
-    ) {
-        const e = await dispatch({
-            type: 'LOAD_FONT',
-            id: ARABIC_ID,
-            bytes: await fetchBytes(ARABIC_URL),
-        } as Command);
-        self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
-    } else {
-        const e = await dispatch({
-            type: 'LOAD_FONT',
-            id: LATIN_ID,
-            bytes: await fetchBytes(LATIN_URL),
-        } as Command);
-        self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
+    const { testCase } = msg;
+    const base = import.meta.env.BASE_URL;
+    const manifest = JSON.parse(
+        new TextDecoder().decode(await fetchBytes(`${base}fonts.json`)),
+    ) as FaceManifest;
+    for (const { id, url } of caseFaces(testCase, manifest)) {
+        const bytes = await fetchBytes(`${base}${url}`);
+        const event = await dispatch({ type: 'LOAD_FONT', id, bytes });
+        self.postMessage({ type: 'FONT_LOADED_RESULT', event });
     }
 
     let paintEvt: Event;
@@ -848,7 +731,10 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             break;
 
+        /* Issue #1271 — the same text twice: justified by its spaces, and with
+           its letters drawn out. */
         case 'a4-justified-mixed':
+        case 'a4-kashida':
             paintEvt = await dispatch({
                 type: 'RENDER_PAGE',
                 text: A4_TEXT,
@@ -856,7 +742,7 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 base_direction: 'RTL',
                 px_size: 18,
                 line_height: 26,
-                align: 'JUSTIFY',
+                align: testCase === 'a4-kashida' ? 'MEDIUM_KASHIDA' : 'JUSTIFY',
             } as Command);
             break;
 
@@ -1694,22 +1580,6 @@ async function handleInit(msg: InitMsg): Promise<void> {
             break;
         }
 
-        case 'interactive':
-            /* Blank A4 page seeded with one empty paragraph. RenderPage
-               caches the layout config so subsequent InsertText / Undo /
-               Redo commands from the textarea auto-repaint. LTR like the
-               editor's own boot document (issue #552). */
-            paintEvt = await dispatch({
-                type: 'RENDER_PAGE',
-                text: '',
-                font_id: DUAL_ID,
-                base_direction: 'LTR',
-                px_size: 24,
-                line_height: 36,
-                align: 'START',
-            } as Command);
-            break;
-
         case 'glyph-a':
         default:
             paintEvt = await dispatch({
@@ -1726,7 +1596,7 @@ async function handleInit(msg: InitMsg): Promise<void> {
             dispatch,
             fetchBytes,
         },
-        import.meta.env.BASE_URL,
+        base,
     );
     self.postMessage({ type: 'PAINT_RESULT', event: paintEvt });
     /* Issue #958 — the picture leaves the worker at the end of its next
@@ -2090,23 +1960,11 @@ function dieInCommand(): Promise<never> {
 }
 
 /** Issue #837 - what a paste with pictures the clipboard only names asks of this
- *  worker. `log` gets the commands it runs, for the event log. */
-function largePasteIo(running: Engine, log: Command[]): LargePasteIo {
-    const resolve = (cmd: Command, ok: boolean) => running.journal_entry(cmd, ok) as Command;
+ *  worker. */
+function largePasteIo(running: Engine): LargePasteIo {
     return {
-        run: async (cmd) => {
-            const evt = await dispatch(cmd);
-            const row = journalEntry(cmd, evt.type !== 'ERROR', resolve);
-            log.push(recordedAt(row, running.review_clock()));
-            /* Only the paste is news. */
-            if (cmd.type !== 'PASTE_HTML') running.drain_announcements();
-            return evt;
-        },
+        run: dispatch,
         media: () => running.media_entries() as MediaEntry[],
-        selection: () => running.selection_event() as Event,
-        /* What the log keeps of a command that depends on the layout: the
-           selection it left. */
-        selectionAgain: () => resolve({ type: 'GO_TO_PAGE', page: 0 }, false),
         kept: async (copy) => {
             await writtenCopy(copy);
             /* Everything typed behind the paste waits for it. */
@@ -2151,10 +2009,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         if (trapInside && isJournalled(msg.cmd) && --trapAfterCommands! <= 0) {
             await dieInCommand();
         }
-        const pasted: Command[] = [];
         const large =
             refusedText === undefined && namesPictures(msg.cmd)
-                ? await pasteNamedPictures(msg.cmd.html, largePasteIo(ran, pasted))
+                ? await pasteNamedPictures(msg.cmd, largePasteIo(ran))
                 : undefined;
         const evt = refusedText ?? large?.evt ?? (await dispatch(msg.cmd));
         const documentChanged = ran.document_mutation_seq() !== revisionBefore;
@@ -2187,9 +2044,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         }
         const logged = refusedText === undefined && isJournalled(msg.cmd, evt.type !== 'ERROR');
         /* Issue #831 - when it recorded its changes, for the row on both sides. */
-        const recorded = large ? undefined : ran.review_clock();
+        const recorded = ran.review_clock();
         /* Issue #1350 - the clock an edit of a date read, for its row. */
-        const read = !large && ran.read_clock() ? clockInForce : undefined;
+        const read = ran.read_clock() ? clockInForce : undefined;
         self.postMessage({
             id: msg.id,
             ok: true,
@@ -2199,7 +2056,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             ...(msg.forFile ? { forFile: true } : {}),
             ...(large && large.leftOut.length > 0 ? { leftOut: large.leftOut } : {}),
             /* Issue #98 - the number of the last row written below. */
-            ...(logged ? { row: logSequence + (clock ? 1 : 0) + (large ? pasted.length : 1) } : {}),
+            ...(logged ? { row: logSequence + (clock ? 1 : 0) + 1 } : {}),
             ...(recorded !== undefined ? { recorded } : {}),
             ...ledger.news(),
         });
@@ -2221,7 +2078,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 readAt(
                     recordedAt(
                         journalEntry(
-                            msg.cmd,
+                            large?.cmd ?? msg.cmd,
                             evt.type !== 'ERROR',
                             (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
                         ),
@@ -2236,7 +2093,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             const keeping: RowKeeping =
                 brought !== undefined && brought === passwordId ? { passwordId: brought } : {};
             let seq = logSequence;
-            for (const row of journalRows(large ? pasted : [entry()], clock)) {
+            for (const row of journalRows([entry()], clock)) {
                 seq = logCommand(row, resolved, row === clock ? {} : keeping);
             }
             /* Issue #268 — a new document: its first snapshot is pinned. */
@@ -2325,8 +2182,12 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                     broadcastPaintDims();
                 }
                 /* Issue #1068 - a save shows its own date (SAVEDATE), and what
-                   stands behind it on its line may have moved, the caret too. */
-                if (evt.type === 'DOCUMENT_SAVED') broadcastSelection();
+                   stands behind it on its line may have moved, the caret too.
+                   Issue #1451 - and a selection that goes on behind the pages
+                   shows on the new ones. */
+                if (evt.type === 'DOCUMENT_SAVED' || engine.selection_goes_on()) {
+                    broadcastSelection();
+                }
                 /* Issue #387 — a zoom / expand repaint moves every rect. */
                 broadcastPageMarks();
                 /* Issue #237 — the text is what it was, but footnotes that
@@ -2387,6 +2248,8 @@ function broadcastPaintDims(): void {
         const dims = engine.paint_dims() as {
             document_height: number;
             page_count: number;
+            /** Issue #1475 — how many the document has, where that is known. */
+            total_pages?: number;
             estimated_document_height: number;
             is_full_layout: boolean;
             page_tops: number[];
@@ -2414,6 +2277,7 @@ function broadcastPaintDims(): void {
                 paint_ms: dims.paint_ms,
                 document_height: dims.document_height,
                 page_count: dims.page_count,
+                total_pages: dims.total_pages,
                 is_full_layout: dims.is_full_layout,
                 estimated_document_height: dims.estimated_document_height,
                 page_tops: dims.page_tops,
@@ -2460,6 +2324,13 @@ function broadcastSelection(): void {
     if (!engine) return;
     try {
         const evt = engine.selection_event() as Event;
+        /* Issue #1451 - it lays out down to the caret: that page goes first. */
+        const geometrySeq = engine.paint_geometry_seq();
+        if (geometrySeq !== broadcastGeometrySeq) {
+            broadcastGeometrySeq = geometrySeq;
+            broadcastPaintDims();
+            broadcastPageMarks();
+        }
         if (evt.type === 'SELECTION_CHANGED') self.postMessage({ evt });
     } catch (e) {
         console.warn('[worker] selection_event failed', e);
@@ -3088,6 +2959,20 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                         console.warn('[clipboard] the pictures of the copy are not kept', e);
                     })
                     .then(() => self.postMessage({ id: msg.id, ok: true }));
+            } catch (e: unknown) {
+                replyError(msg.id, e);
+            }
+        });
+        return;
+    }
+
+    /* Issue #806 - it needs the engine's files, not its document. */
+    if (msg.type === 'RTF_PICTURES') {
+        void enqueue(async () => {
+            try {
+                const pictures = readPictures(new RtfPictureReader(), msg.rtf, msg.html);
+                const bytes = pictures.map((p) => p.bytes.buffer as ArrayBuffer);
+                self.postMessage({ id: msg.id, ok: true, pictures }, bytes);
             } catch (e: unknown) {
                 replyError(msg.id, e);
             }

@@ -1,7 +1,7 @@
 //! Issue #1227 — Left and Right along lines of Arabic text, Latin words,
 //! numbers, signs and objects, from one end to the other and back, with and
-//! without Shift: every press moves the drawn caret the way of the key, every
-//! place of the text is met, and the walk ends.
+//! without Shift: every press goes one place on in the text and moves the drawn
+//! caret, every place of the text is met, and the walk ends.
 
 use super::nav_cursor_tests::{apply, engine_with};
 use super::varied_documents::Rng;
@@ -79,6 +79,12 @@ fn all_well(complaints: impl IntoIterator<Item = Walked<()>>) {
     assert!(all.is_empty(), "{} walks: {some:#?}", all.len());
 }
 
+/// Whether `direction` leads on in the text from `at`.
+fn leads_on(e: &Engine, at: &BridgeLogicalPos, direction: MoveDirection) -> bool {
+    let rtl = e.paragraph_direction_at(&at.path) == ShapingDirection::Rtl;
+    (direction == MoveDirection::Right) != rtl
+}
+
 /// Every place `direction` leads to, until the caret rests.
 fn walk(e: &mut Engine, direction: MoveDirection, extend: bool) -> Walked<Vec<Place>> {
     let mut all = vec![place(e)];
@@ -89,19 +95,17 @@ fn walk(e: &mut Engine, direction: MoveDirection, extend: bool) -> Walked<Vec<Pl
         if now == before {
             return Ok(all);
         }
-        if now.line == before.line {
-            let by = match direction {
-                MoveDirection::Right => now.x - before.x,
-                _ => before.x - now.x,
+        /* Into a formula and out of it the caret may stay where it is. */
+        if now.inside.is_none() && before.inside.is_none() {
+            let (first, second) = match leads_on(e, &before.at, direction) {
+                true => (&before.at, &now.at),
+                false => (&now.at, &before.at),
             };
-            /* Into a formula and out of it the caret may stay where it is. */
-            let crosses = now.inside.is_some() != before.inside.is_some();
-            let least = if crosses || now.inside.is_some() {
-                -1.0
-            } else {
-                0.5
-            };
-            if by <= least {
+            let on = first != second && ordered(first.clone(), second.clone()).0 == *first;
+            /* With Shift one sees what is taken, not where the caret stands. */
+            let moved = now.line != before.line || (now.x - before.x).abs() > 0.5;
+            let seen = extend || moved;
+            if !(on && seen) {
                 return Err(format!("{direction:?}: {before:?} -> {now:?}"));
             }
         }
@@ -147,17 +151,13 @@ pub(super) enum Runs {
     Anyhow,
 }
 
-/// A walk ends on the last line of the text, with nothing of it further on.
-fn to_the_end(e: &Engine, last: &Place, on: MoveDirection) -> Walked<()> {
-    let end = e.with_selection_doc(|d| story_edge_pos(d, true));
-    let geom = e.geometry_at_caret(&end).expect("the lines");
-    let line = geom.iter().rfind(|l| l.path == end.path).expect("a line");
-    let further = |s: &CaretSlot| match on {
-        MoveDirection::Right => s.x > last.x + 0.5,
-        _ => s.x < last.x - 0.5,
-    };
-    let there = (&last.line.path, last.line.offset) == (&line.path, line.start_byte);
-    match there && !line.slots.iter().any(further) {
+/// A walk ends at the end of the text.
+fn to_the_end(e: &Engine, last: &Place) -> Walked<()> {
+    let ends = e.with_selection_doc(|d| {
+        let end = story_edge_pos(d, true);
+        end == last.at || CaretWalk::of(d).nothing_between(&last.at, &end)
+    });
+    match ends {
         true => Ok(()),
         false => Err(format!("the walk ends at {last:?}")),
     }
@@ -194,7 +194,7 @@ fn go_through(e: &mut Engine, rtl: bool, runs: Runs) -> Walked<()> {
         let near = |all: &[Place]| all[i.saturating_sub(2)..(i + 2).min(all.len())].to_vec();
         return Err(format!("there {:?}, back {:?}", near(&there), near(&again)));
     }
-    to_the_end(e, &there[there.len() - 1], on)?;
+    to_the_end(e, &there[there.len() - 1])?;
     if runs == Runs::AsTyped {
         let met = met(e, &there);
         let all: BTreeSet<_> = met.iter().copied().collect();
@@ -229,19 +229,16 @@ fn go_through(e: &mut Engine, rtl: bool, runs: Runs) -> Walked<()> {
         if let Some(at) = all.difference(&text).next() {
             return Err(format!("{at:?} is no place in the text"));
         }
-        /* Where a line breaks inside a word that is read against its
-        paragraph, the break stands at two places. */
         let mut seen = BTreeSet::new();
         for (p, at) in there.iter().filter(|p| p.inside.is_none()).zip(met) {
-            let breaks = there.iter().any(|q| q.line == p.at);
-            if !seen.insert(at) && !breaks {
+            if !seen.insert(at) {
                 return Err(format!("again at {p:?}"));
             }
         }
     }
     let shift = |why: String| format!("with Shift, {why}");
     let held = walk(e, on, true).map_err(shift)?;
-    to_the_end(e, &held[held.len() - 1], on).map_err(shift)?;
+    to_the_end(e, &held[held.len() - 1]).map_err(shift)?;
     let anchor = e.selection.clone().expect("a selection").anchor;
     /* A floating object at that end stays outside of it (#987). */
     let rests = |p: BridgeLogicalPos| e.with_selection_doc(|d| CaretWalk::of(d).before_floats(p));
@@ -316,8 +313,7 @@ fn the_arrows_go_through_the_whole_line() {
     }));
 }
 
-/// In the order of the text wherever an Arabic line begins and ends with an
-/// Arabic word: in front of a number the caret is on its right side.
+/// In front of a number in an Arabic line the caret is on its right side.
 #[test]
 fn a_number_and_a_latin_word_are_entered_from_the_right() {
     for text in ["سعر 25 ريال", "هذا Word جيد", "رقم ٢٥ هنا", "نص (Word) نص"]
@@ -620,7 +616,7 @@ fn shift_goes_on_past_hidden_text() {
             };
             let mut both_ways = || {
                 let held = walk(&mut e, on, true)?;
-                to_the_end(&e, &held[held.len() - 1], on)?;
+                to_the_end(&e, &held[held.len() - 1])?;
                 walk(&mut e, back, true).map(|_| ())
             };
             walked.push(both_ways().map_err(|why| format!("hidden at {at} of {text:?}: {why}")));

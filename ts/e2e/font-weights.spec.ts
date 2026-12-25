@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { cairoComesLater, forText } from './helpers/cairo';
 import { readZipEntry } from './helpers/docx';
 import { boot, documentText, settle } from './helpers/editor';
 import { crash, snapshotted } from './helpers/event-log';
@@ -39,8 +40,9 @@ async function lineWidth(page: Page, nth: number): Promise<number> {
 test('a document that names weights of Cairo is drawn in them', async ({ page }) => {
     const asked: string[] = [];
     page.on('request', (request) => {
-        if (request.url().includes('Cairo')) asked.push(request.url());
+        if (forText(request) && request.url().includes('Cairo')) asked.push(request.url());
     });
+    await cairoComesLater(page);
     await boot(page);
     expect(asked, 'not before a document names it').toEqual([]);
     const cell = `<w:tbl><w:tr><w:tc>${line('Cairo SemiBold')}</w:tc></w:tr></w:tbl><w:p/>`;
@@ -83,6 +85,7 @@ test('a document that names weights of Cairo is drawn in them', async ({ page })
 
 test('a font that only sounds like one of them is still named', async ({ page }) => {
     await boot(page);
-    await openFile(page, documentOf(line('Cairo Play')));
+    await openFile(page, documentOf(line('Cairo Play') + line('Cairo Medium')));
     await expect(replaced(page)).toContainText('Cairo Play');
+    await expect(replaced(page)).not.toContainText('Cairo Medium');
 });

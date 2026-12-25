@@ -51,14 +51,17 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             .iter()
             .find_map(|p| optional("patches.font_size", p.font_size)),
         Command::ModifyStyle { properties, .. } => [
-            ("properties.run_props.font_size", &properties.run_props),
+            (
+                "properties.run_props.font_size",
+                properties.run_props.as_ref(),
+            ),
             (
                 "properties.complex_script.font_size",
-                &properties.complex_script,
+                properties.complex_script.as_deref(),
             ),
         ]
         .into_iter()
-        .find_map(|(field, run)| optional(field, run.as_ref()?.font_size)),
+        .find_map(|(field, run)| optional(field, run?.font_size)),
         Command::RenderPage { px_size, .. }
         | Command::SetLayoutConfig { px_size, .. }
         | Command::RasterizeGlyph { px_size, .. }

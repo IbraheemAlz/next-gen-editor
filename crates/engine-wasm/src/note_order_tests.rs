@@ -102,7 +102,8 @@ fn a_footers_note_counts_behind_the_text_of_its_page() {
     assert_eq!(fingerprint(&e), PINNED_FOOTER, "{:#x}", fingerprint(&e));
 }
 
-const PINNED_FOOTER: u64 = 0xb813254c889ff0e2;
+/// Issue #1288 — all of these moved with the numbers of the notes.
+const PINNED_FOOTER: u64 = 0x319e3f502efa78ae;
 
 /// The parts count on the first page that shows them: the first page's own,
 /// the even pages' and the other pages'.
@@ -129,7 +130,7 @@ fn each_header_counts_on_the_first_page_that_shows_it() {
     assert_eq!(fingerprint(&e), PINNED_ROLES, "{:#x}", fingerprint(&e));
 }
 
-const PINNED_ROLES: u64 = 0x9000a578c60de59e;
+const PINNED_ROLES: u64 = 0x2eef580e3c71de44;
 
 /// Whatever refers to a note shows its one number, and it stands once: with
 /// the header that names it first, or on the page of the first reference.
@@ -158,8 +159,8 @@ fn a_note_referred_to_twice_stands_once() {
     assert_eq!(fingerprint(&e), PINNED_AGAIN, "{:#x}", fingerprint(&e));
 }
 
-const PINNED_BOTH: u64 = 0xd6e278d0fd1bae34;
-const PINNED_AGAIN: u64 = 0xb32fdcf04c5604dd;
+const PINNED_BOTH: u64 = 0x5da5cdb959b9fa0b;
+const PINNED_AGAIN: u64 = 0xd0a3430ff48e84e9;
 
 /// A page two sections share has the header and the footer of the one at its
 /// top, as in Word; the second section's begin on the next page.
@@ -189,7 +190,7 @@ fn a_shared_page_has_the_notes_of_its_first_section() {
     assert_eq!(fingerprint(&e), PINNED_SHARED, "{:#x}", fingerprint(&e));
 }
 
-const PINNED_SHARED: u64 = 0x41276eb8f5349898;
+const PINNED_SHARED: u64 = 0x10f98453d087cf08;
 
 /// Endnotes stand in the order of their numbers.
 #[test]

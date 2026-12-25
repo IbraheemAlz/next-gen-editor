@@ -104,6 +104,8 @@ test.describe('is about the paragraph of the selected picture', () => {
         await expect(center).toHaveAttribute('aria-pressed', 'false');
         await burst(page, [...press, ...clicks([labelled('Align center')])]);
         await expect(center).toHaveAttribute('aria-pressed', 'true');
+        /* The picture brought its own tab. */
+        await openTab(page, 'Home');
         await styles.click();
         await page.getByRole('menuitemradio', { name: 'Heading 1' }).click();
         await expect(styles).toContainText('Heading 1');

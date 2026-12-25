@@ -88,10 +88,27 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   stretches advances, offsets and the glyph itself (`GlyphRun::x_scale`:
   Canvas2D fills the outline, Vello a glyph transform, the PDF the text
   matrix), never the height. A raised / lowered run adds what it reaches
-  past the line AFTER the line-spacing multiple (`char_fx::growth`) and
+  past the line AFTER the line-spacing multiple (`line_pitch::from_faces`) and
   shifts through `baseline_shift_px`. The paragraph cache key hashes all of
-  it (`hash_span_style`, exhaustive). `<w:em>` is transported, not laid out
-  (#912).
+  it (`hash_span_style`, exhaustive).
+- **What is drawn AT letters is `layout::letter_paint`, for both painters
+  (#1342 / #1208 / #912):** the line under them in all 17 kinds, one or two
+  lines through them, the box around them, a mark on each, and what outline,
+  shadow and relief make of them. Its numbers are those of the PDF Word makes
+  (8 to 48 pt letters in four fonts); on the screen Word for the web draws
+  every kind of line as a plain one.
+  - Neighbours with one kind of line have ONE line at one height, as thick as
+    their sizes ask for on average; a pattern has the same length in points at
+    every size and goes on where the colour changes (`stretches`).
+  - A wave is 2 pt long. Under 8 pixels it is drawn column by column on whole
+    pixels, at least 4 long and 2 deep; else, and in the PDF, as one stroke.
+  - A box takes room: its line and the space inside it, in the advances where
+    it begins and ends (`make_room`, in `shape_stretch`, so the filler, the
+    caret and the paint agree), above and below in `line_pitch`.
+  - Nothing is drawn at the blank a line was broken at, and a box closes before
+    it (`end_with_ink`); the blanks a paragraph ends with have their line.
+  - Marks and boxes make a line higher only by what the line spacing does not
+    already leave (`LineRoom::spare`). Letters with marks form no ligature.
 - **Pairs are kerned and letters joined where the document asks (#912,
   measured in Word's PDF).** `engine::Typography`: `<w:kern>` (from which size
   on), `<w14:ligatures>`; `SpanFx::{unkerned, unjoined}` hand it to the shaper,
@@ -102,19 +119,29 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   order. A FILE that says nothing means neither
   (`Typography::OF_SILENCE`, laid under its styles by
   `word_defaults::complete_run_defaults`); text no file speaks for has both.
-  The number of a note follows its text (`shape_mark`), the numbers of lines in
-  the margin (`decor.rs`) do not yet.
+  The number of a note follows its text (`shape_mark`); the numbers of lines in
+  the margin are never kerned (`decor.rs`). The filler adds the pair a space
+  makes with the letter behind it (`Probe::joint`): the line is painted so.
   Word's Arial, Times New Roman and Cambria have no ligatures: a face that
   stands in for them must have none in `liga` either (tested).
-- **Kashida sites are cluster JUNCTIONS (issue #700).**
-  `distribute_to_kashida_points` walks `line_clusters` (glyphs sharing a
-  cluster value), reads each cluster's joining off ALL its characters
-  (first non-mark letter receives, last one gives), treats mark-only
-  clusters as riding with the letter before them, and never stretches a
-  LAM-group letter into an ALEF-group one (`kashida_point`, the lam-alef
-  ligature even when a face draws it as two glyphs). The Tatweel gap sits
-  on the later letter's side facing the earlier one, so a mark is never
-  separated from its base.
+- **Letters are drawn out for `w:jc` `lowKashida` / `mediumKashida` /
+  `highKashida` and nothing else (#1271, read from Word's own PDFs:
+  `tools/layout-compare`, `justify-arabic`, `justify-strokes`).** `both` moves
+  the spaces, in Arabic as in Latin text. The three differ in how full a line
+  gets before it wraps (`Alignment::fill`: 100, 90, 80 %; none squeezes), not in
+  who gets what: which joint, in which turn, says
+  `text_pipeline::justify_kashida::joint`, how much the table in
+  `layout/src/kashida.rs`. A joint is a JUNCTION of shaped clusters, read off
+  ALL their characters, never inside a lam-alef (#700). It is opened by SHAPING
+  the line again with a stroke in the text (#1225): beside a stroke Amiri draws
+  other letters, and one laid over its own joint crosses them. Strokes are
+  `synthetic` glyphs: no text, no caret stop, part of their letter in the PDF.
+- **`distribute` (#1271, measured) fills every line, the last one too**
+  (`layout::justify::spread`): the spaces take half their width, then every two
+  neighbours alike. Arabic letters and all text of a right-to-left run stay
+  together; a line in one piece is centred. Whoever asks for a WIDTH only (table
+  columns, `tcFitText`) lays out with `StyleContext::measuring`: there it is
+  `both`, or the text would be as wide as the endless line.
 - **A run's formatting has ONE fold (issue #558).** `docDefaults <w:rPr>
   → pStyle chain <w:rPr>` (`StyleContext::run_base`) `→ the character
   style the run names, else the default one → the run's own span`:
@@ -138,7 +165,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (1) White space a line ends with HANGS (#702): a segment fits when its
   INK does (`segment_fits`), the alignment offset and the justify target
   use the ink (`hanging_advance` → `alignment_origin_x(.., hang, ..)`,
-  `justify_line` drops trailing-space slots), a wrapped line hangs all of
+  `justify::justify` ends its text there), a wrapped line hangs all of
   it, the last line / a line before a soft break only what overflows; an
   RTL line's hanging space is its visually LEFTMOST part (UAX #9 L1), so
   its origin sits `hang` left of the aligned ink. The glyphs stay (caret,
@@ -155,7 +182,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   content width − `first_line_offset_px(i)` of the line's ABSOLUTE index
   (soft-break lines counted; a #460 fragment that does not start the
   paragraph has no first line). The fit test, the soft-hyphen and
-  automatic-hyphenation probes, the forced break, `justify_line`, the
+  automatic-hyphenation probes, the forced break, `justify::justify`, the
   alignment offset, the empty paragraph's line and the float-wrap
   composer's first band all read it — never `cfg.max_width` or the bare
   content width. (5) The width probe measures what is painted (#767): a
@@ -166,7 +193,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   space hangs). (6) Automatic hyphenation offers the WHOLE word's points
   (#761): the word starts where its letters do — before `seg_from` when an
   earlier line hyphenated it — and only points past `seg_from` qualify. (7)
-  Justification stretches U+0020 and nothing else (#603,
+  `both` stretches U+0020 and nothing else (#603,
   `break_rules::is_justify_space`, the ONE predicate for the shares of a
   Latin and of a mixed line): a no-break, em or ideographic space keeps its
   width, and a Latin line without a U+0020 is not stretched. The same spaces
@@ -177,8 +204,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   widths share the room of a line by their widths up to half of them, the rest
   alike (`break_rules::SpaceShares`, #1363, measured). `word_line_ends_tests`
   holds Word's own line ends. A soft break
-  (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
-  spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
+  (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, unless
+  `<w:doNotExpandShiftReturn/>`
   (`DocumentSettings::do_not_expand_shift_return`); what a break character
   does to the lines around it is `ParagraphConfig::breaks`
   (`layout::BreakRules`), built by `StyleContext::break_rules` and part of
@@ -246,9 +273,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `Engine::document_direction()` (`document_base_direction`: an unstyled
   paragraph's answer) is the DOCUMENT's direction
   (`SelectionChanged.direction`). Never hard-code a fallback direction or
-  read `layout_cfg.base_direction` raw for a paragraph. Left / Right
-  leaving a table cell follow the TABLE's direction (`cell_exit_step`,
-  `<w:bidiVisual>`), not the cell paragraph's.
+  read `layout_cfg.base_direction` raw for a paragraph. It says which of
+  Left and Right leads on in the text too, out of a table cell as well,
+  whichever way the TABLE runs (`Engine::arrow_step`, epic #555).
 - **Auto-direction is a WRITE-time decision (issue #731; owner decision
   2026-12-23: Google Docs' behaviour for Arabic typists — Word for the
   web leaves such a paragraph LTR — stored as `<w:bidi/>` so Word shows
@@ -454,10 +481,11 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   is reported like a missing character (`MissingGlyphs.styles`, once per
   document and set of loaded faces; an opened document is read whole, so an
   export waits for far pages too), and the registry loads what the family
-  ships, all of one report with ONE repaint. What ships no such file (Amiri,
-  Caladea, Gelasio, Selawik, Scheherazade New) stays thickened or slanted;
-  `tools/style-fonts` takes the files in once they are on the computer. Cairo
-  has its styles in its one file (`own-fonts.md`).
+  ships, all of one report with ONE repaint. A style nobody ever drew (the
+  italic of Noto Naskh, Scheherazade New and Selawik) stays slanted
+  (`synth::slant` leans a row by parts of a pixel: by whole ones a stem was a
+  staircase, #900). A new file comes in with `tools/style-fonts`. Cairo has its
+  styles in its one file (`own-fonts.md`).
   - A style file never draws a character its regular face lacks
     (`FontStack::walk_families`): two Liberation italics have private-use
     signs, and a page must not depend on which file came first.
@@ -499,9 +527,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   time as a `shape_symbol` piece of its own (`unloaded_symbol_font` /
   `symbol_piece`, in `build_line` AND the `measure_text` probe — keep them in
   step; the stored bytes stay the run's `source_range`, so carets and hit
-  tests address the text), the a11y mirror / clipboard plain text read
-  through `Paragraph::displayed_slice` /
-  `run_content::displayed_run_text`, and PDF text extraction reads
+  tests address the text), the a11y mirror, the caret's reading, the
+  clipboard's plain text, a `.txt` file and the entries of a contents table read
+  through `HiddenText::displayed` / `run_content::displayed_run_text`, which
+  take the font of the WHOLE cascade with the page's own `font_stretches`
+  (issue #766, `engine/src/symbol_text.rs`; never a run's own formatting, and
+  in a cell through `reading_at` / `reading_layers`), and PDF text extraction reads
   `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
   symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
   exact text, issue #764). A mapped character no loaded face draws
@@ -604,14 +635,24 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   of it is `line_pitch::LineRoom::of` alone (#1231 / #1232, measured): an
   `auto` multiple puts its extra space BELOW the text (`LineBox::spare`: a
   page may end in it, never the notes begin in it), one below 1 cuts both
-  sides, `atLeast` adds above, `exact` has its baseline at four fifths. The
-  paragraph mark and white space count only on a line without text, a list
-  number with its ascent alone; a picture alone takes a line of its run at
-  least. A run is as high as in the font the document names
+  sides, `atLeast` adds above, `exact` has its baseline at four fifths. White
+  space (but a hard blank) counts nowhere: a line without text is as high as
+  the sign that ends it, its break or the paragraph mark, which count nowhere
+  else. A list number counts with its ascent alone, a picture alone takes a
+  line of its run at least. A run is as high as in the font the document names
   (`VisualRun::metrics_font`): that font's clone (`metrics_from`), or its own
   numbers where no shipped face measures like it (`substitution::PUBLISHED`,
   #474 / #1288, read off Word's lines), which count without any stand-in too
-  (`published_family`: text in Aptos, Word's bullet in Symbol). Ask
+  (`published_family`: text in Aptos, Word's bullet in Symbol). A cut has its
+  family's (`table_name`: the longest known name its own begins with), bold
+  Traditional Arabic its bold file's (`BOLD_FILES`; other bold files agree with
+  the regular ones), an East
+  Asian font 1.3 times what it asks for, as Word has it. A `<w:sym>` is as high
+  as the font IT names, a sign, a check box typed as a character or an emoji
+  its text's font does not have as Segoe UI Symbol (`glyph_fallback::SIGNS`),
+  loaded or not. Only a font of the document has such numbers: one of the
+  editor's own that is not loaded (`substitution::is_own`) is the default's
+  text with the default's lines. Ask
   `FontStack::line_metrics(id)`, never the face behind the id. Only `exact`
   is absolute. The configured
   `RenderConfig::line_height` sets no line's pitch any more (it is the
@@ -619,6 +660,24 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   here lays out identically after `SaveDocx` + reopen (pinned by the
   fuzz-native `a_typed_document_reopens_from_its_docx_with_identical_geometry`).
   Never re-introduce a per-document pitch switch.
+- **What stands in for a font nobody has is Word's choice (#1288, measured:
+  forty names).** `text_pipeline::stand_in` goes by what the document's font
+  table (`word/fontTable.xml`) says: its one `altName`, the charset, serifs or
+  not; a font it does not list is Cambria, its Arabic letters Times New Roman.
+  The table comes with the document (`DocumentFonts::table`) into the ONE stack
+  (`Engine::font_stack`) and is part of its fingerprint. The font is still told
+  of as missing (`Resolved::matched` stays `None`).
+- **Raised and lowered letters (`<w:vertAlign>`, #1288, measured: fifteen fonts,
+  8 to 48 pt) never make a line higher, and alone on it they do not make it
+  lower: they count with the size they are made from** (`SpanFx::line_px`; the
+  small ones of small capitals too, 0.8 of the size). `layout::char_fx` alone
+  knows how they look: as large as the font asks (`text_pipeline::script_scale`,
+  0.65 of the text beside or 0.6), to the half point, and as far off the
+  baseline (OS/2, `FontStack::script_offsets`), but no higher than the line of
+  the text beside and no lower (`script_shift`); raised small capitals stand
+  where the large ones do (`SpanFx::capital_px`). A
+  `StyleSpan::baseline_shift_px` is therefore only the size of that text (raised
+  positive, lowered negative); `TextAttrs::baseline_shift_px` is the distance.
 - The rule is the Windows one on purpose (Arabic documents are authored
   there); Mac Word uses `hhea`. Word honours `USE_TYPO_METRICS` (measured on
   Aptos); `text_pipeline::fonts::word_line_metrics` is the one place.
@@ -726,7 +785,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `ForcedWrapBandCap` - a new cap in a layout function gets the same
   treatment: a reason, a return channel the caller cannot ignore, and a
   forced-cap test.
-  The strokes of a justified Arabic line (#1159) are the other one: past
+  The strokes of a drawn-out Arabic line (#1159) are the other one: past
   `MAX_LINE_STROKES` the rest of its room stays white
   (`KashidaCapped`); `paragraph_cache` keeps the note with the paragraph and
   says it again on a hit, and notes and bands lay their lines out through the
@@ -1162,8 +1221,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
   in by what was rounded.
 - **What belongs to a text stands on whole pixels too (#1213).** The canvas cuts
   the place of a letter to a pixel row, so everything counts from that row,
-  `BorderUnits::row`: `render/src/text_lines.rs` (underline, strike, leaders; a
-  pattern goes on over runs of one look), the highlight, the rules of formulas,
+  `BorderUnits::row`: a vowel sign over the letter (`mark_row_tests.rs`, #900),
+  `layout::letter_paint` (above), `render/src/text_lines.rs`
+  (leaders, the lines of a formula), the highlight, the rules of formulas,
   check boxes, the lines between columns and above notes. `span` / `line` /
   `thick` round (two that touch still do), nothing is a literal pixel. Turned
   text has no rows: `units_under` hands it exact units, as the PDF's painter

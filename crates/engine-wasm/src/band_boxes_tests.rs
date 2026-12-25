@@ -320,8 +320,8 @@ fn what_is_typed_is_saved_in_the_header_alone() {
     assert_eq!(told(back.undo.current(), true), ["inner"]);
 }
 
-/// Undo and Redo keep the open box while it is there, and stay in the header
-/// when a step takes it away.
+/// Undo and Redo keep the open box while the steps are its own, lead back into
+/// it from the text, and stay in the header when a step takes it away.
 #[test]
 fn history_keeps_the_open_box() {
     let mut e = engine_with(document());
@@ -333,8 +333,9 @@ fn history_keeps_the_open_box() {
     ok(&mut e, Command::StepIn);
     ok(&mut e, typed("!"));
     ok(&mut e, Command::Undo);
-    ok(&mut e, Command::Undo);
     assert_eq!(story(&e), (BOX, "h1:0@0".into(), 0, HEADER));
+    ok(&mut e, Command::Undo);
+    assert_eq!(story(&e).0, None, "a step of the text");
     ok(&mut e, Command::Redo);
     ok(&mut e, Command::Redo);
     assert_eq!(says(&e)[1], "second!");

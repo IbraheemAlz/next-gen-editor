@@ -39,7 +39,10 @@ fn a_paste_lies_on_the_page_as_the_saved_file_reopens() {
             for cmd in [
                 Command::SetSelection { range, caret: end },
                 Command::SplitParagraph { at: None },
-                Command::PasteHtml { html: html.into() },
+                Command::PasteHtml {
+                    html: html.into(),
+                    media: Vec::new(),
+                },
             ] {
                 let evt = e.apply_sync(cmd);
                 assert!(!matches!(evt, Event::Error { .. }), "{what}: {evt:?}");

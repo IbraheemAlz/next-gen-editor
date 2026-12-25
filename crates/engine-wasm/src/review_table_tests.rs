@@ -110,7 +110,7 @@ fn borders(table: &[BridgePathStep], row: u32, col: u32) -> Command {
         row,
         col,
         borders: bridge::BridgeCellBorders {
-            top: Some(thick.clone()),
+            top: Some(thick),
             bottom: Some(thick),
             ..Default::default()
         },

@@ -9,7 +9,7 @@
 use crate::path;
 use crate::scene::{DisplayCmd, DisplayList};
 use kurbo::{Affine, Stroke};
-use peniko::{Color, Fill, FontData};
+use peniko::{Color, Fill, FontData, StyleRef};
 use std::sync::Arc;
 use text_pipeline::LoadedFont;
 use vello::util::{RenderContext, RenderSurface};
@@ -55,6 +55,11 @@ pub fn render_vello(
                 synthesis matches what the Canvas2D backend does via
                 `render::synth` (Sprint 6): a per-glyph skew for italic + a
                 second offset pass for bold. */
+                let contour = run.contour.map(Stroke::new);
+                let shape = |fill: Fill| match &contour {
+                    Some(line) => StyleRef::Stroke(line),
+                    None => StyleRef::Fill(fill),
+                };
                 let slant = run
                     .faux_italic
                     .then(|| Affine::skew(FAUX_ITALIC_SHEAR, 0.0));
@@ -73,7 +78,7 @@ pub fn render_vello(
                     .glyph_transform(glyph_xform)
                     .brush(&run.paint.brush)
                     .draw(
-                        Fill::NonZero,
+                        shape(Fill::NonZero),
                         run.glyphs.iter().map(|g| Glyph {
                             id: u32::from(g.glyph_id),
                             x: g.x as f32,

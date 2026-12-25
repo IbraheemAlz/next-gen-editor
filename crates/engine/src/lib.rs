@@ -281,6 +281,9 @@ pub use format_painter::CopiedFormat;
 mod format_steps;
 #[cfg(test)]
 mod format_steps_tests;
+/// Issue #1271 — the ways to justify.
+#[cfg(test)]
+mod justified_ways_tests;
 pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
 mod change_steps;
 #[cfg(test)]
@@ -398,6 +401,7 @@ mod list_levels;
 use list_levels::LevelStep;
 /// Issues #885 / #886 / #916 — how an item's number looks, where it stands
 /// and whether it shows.
+mod check_items;
 mod list_look;
 /// Issue #887 — the levels of a list made with a Word list style.
 mod list_style_link;
@@ -488,6 +492,13 @@ mod section_bands;
 #[cfg(test)]
 mod toc_section_tests;
 pub use section_bands::{Band, BandedSection};
+/// Issue #1125 — pictures beside the HTML of a paste.
+mod html_brought;
+/// Issue #806 — the pictures in an RTF.
+pub mod rtf_pictures;
+/// Issue #1207 — section breaks in a copy.
+mod section_copy;
+pub use section_copy::PastedBand;
 /// Issue #967 — a tracked change of a section's page setup.
 mod section_change;
 #[cfg(test)]
@@ -533,7 +544,7 @@ mod next_style_tests;
 mod own_styles;
 #[cfg(test)]
 mod own_styles_tests;
-pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
+pub use own_styles::{NewStyle, StyleKind, StyleRefusal, is_style_of_word};
 /// Issue #1189 — the small text over a word.
 pub mod phonetic_guide;
 /// What a style says, and a change of it (issue #1348).
@@ -654,7 +665,7 @@ pub use table_style::{
 pub mod tab_stops;
 mod text_language;
 mod typography;
-pub use typography::Typography;
+pub use typography::{Ligatures, Typography};
 mod text_remap;
 pub use text_language::{LangSlot, is_language_tag};
 mod tracked;
@@ -705,6 +716,8 @@ pub mod base64;
 pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
 /// Issue #855 — character spacing, scale and position.
+mod letter_look;
+pub use letter_look::{EmphasisMark, LetterEffect, LetterLook, LinePattern, no_border};
 mod char_advanced;
 pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT, said_char_scale};
 /// Issue #857 — which text is hidden, and the text a reader sees.
@@ -750,6 +763,7 @@ mod html_inline;
 mod html_list;
 mod html_list_level;
 pub use html_list::definition as list_mark;
+mod html_letters;
 mod html_list_read;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
@@ -767,6 +781,7 @@ mod html_ruby;
 #[cfg(test)]
 mod html_ruby_tests;
 mod html_run;
+mod html_styles;
 mod html_table;
 mod html_tags;
 /// Issue #1038 — breaks, tabs and spaces of text in HTML.
@@ -833,6 +848,10 @@ pub mod snapshot_parts;
 pub mod sort;
 /// Issue #1317 — `STYLEREF`: the chapter a page is in.
 pub mod style_ref;
+/// Issue #766 — what the text shows where a symbol font draws it.
+mod symbol_text;
+#[cfg(test)]
+mod symbol_text_tests;
 /// Issue #398 — the encoding of a text file.
 pub mod text_encoding;
 #[cfg(test)]
@@ -1167,6 +1186,13 @@ pub struct DocumentTree {
     /// restored snapshot rebuilds it from the package it re-attaches.
     #[serde(skip)]
     pub charts: Option<std::sync::Arc<chart::ChartTable>>,
+    /// Issue #910 — the screen shows hidden text: a word of the view, not of
+    /// the document. No file, snapshot, comparison or undo step has it
+    /// ([`UndoStack::show_hidden_text`] tells every step), and only who draws
+    /// the screen or edits on it asks ([`Self::hidden_on_screen`]): what
+    /// leaves the program goes by [`Self::hidden_text`], which does not know.
+    #[serde(skip)]
+    pub hidden_shown: bool,
     /// Issue #487 — the run formatting of the document's `LineNumber`
     /// CHARACTER style (`<w:style w:type="character">` named
     /// `line number`, id `LineNumber` in Word's own files), its `basedOn`
@@ -1258,9 +1284,8 @@ pub struct ParagraphStyle {
     pub is_default: bool,
     /// Issue #658 — `<w:uiPriority>` / `<w:qFormat>` / `<w:semiHidden>` /
     /// `<w:unhideWhenUsed>` / `<w:hidden>`: whether and where a style
-    /// menu lists this style ([`DocumentTree::style_gallery`]). Read-only:
-    /// no command edits it. Skipped when unset, so a pre-#658 snapshot
-    /// (and every engine-authored style) encodes unchanged.
+    /// menu lists this style ([`DocumentTree::style_gallery`]). Skipped when
+    /// unset, so a pre-#658 snapshot encodes unchanged.
     #[serde(skip_serializing_if = "StyleGallery::is_unset")]
     pub gallery: StyleGallery,
     /// Issue #801 — `<w:link w:val>`: the character style that is this
@@ -1269,6 +1294,11 @@ pub struct ParagraphStyle {
     /// Skipped when `None`, so an older snapshot encodes unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Issue #1301 — the element of a style a paste brought: a save writes it
+    /// with what was changed since. `None` for a style of the file, whose
+    /// element is in the file's part, and for one made here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_xml: Option<String>,
 }
 
 /// Phase 8a — author, date and text of one entry of `word/comments.xml`.
@@ -1737,6 +1767,26 @@ pub enum SectionType {
     /// in the paginator until parity-aware page routing lands.
     EvenPage,
     OddPage,
+}
+
+impl SectionType {
+    /// The value of `<w:type>` for it.
+    pub fn token(self) -> &'static str {
+        match self {
+            SectionType::NextPage => "nextPage",
+            SectionType::Continuous => "continuous",
+            SectionType::EvenPage => "evenPage",
+            SectionType::OddPage => "oddPage",
+        }
+    }
+
+    /// The kind with this [`Self::token`]; the default for any other word.
+    pub(crate) fn named(token: &str) -> Self {
+        let all = [Self::Continuous, Self::EvenPage, Self::OddPage];
+        all.into_iter()
+            .find(|kind| kind.token() == token)
+            .unwrap_or_default()
+    }
 }
 
 impl Section {
@@ -2673,11 +2723,8 @@ fn slugify_font_name(name: &str) -> String {
         .join("-")
 }
 
-/// Underline decoration style — OOXML `<w:u w:val="…"/>` variants the
-/// engine carries through layout + render. `Single` matches the legacy
-/// boolean-true behaviour; `None` matches boolean-false. The renderer
-/// approximates `Dotted` / `Dashed` / `Wavy` with patterned fill rects
-/// (Canvas2D backend has no native dash array on the underline path).
+/// The line under text, `<w:u w:val>`: every kind the file format has. What
+/// each is called and what it draws is in `letter_look`'s one table.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum UnderlineStyle {
     #[default]
@@ -2687,6 +2734,19 @@ pub enum UnderlineStyle {
     Dotted,
     Dashed,
     Wavy,
+    /// A single line under the words, none under the spaces between them.
+    Words,
+    Thick,
+    DottedHeavy,
+    DashedHeavy,
+    DashLong,
+    DashLongHeavy,
+    DotDash,
+    DotDashHeavy,
+    DotDotDash,
+    DotDotDashHeavy,
+    WavyHeavy,
+    WavyDouble,
 }
 
 impl UnderlineStyle {
@@ -3188,6 +3248,10 @@ pub struct SourceChange {
 
 /// `<w:p>` attributes that identify ONE paragraph (unique per part). The
 /// second half of a split never inherits them.
+/// What the relationship id of a header or footer made here begins with: no id
+/// of Word's does.
+const OWN_HF_RID: &str = "ngeHf";
+
 const PARAGRAPH_IDENTITY_ATTRS: [&str; 2] = ["w14:paraId", "w14:textId"];
 
 /// `text_len` of a [`SourceMarkup`] whose offsets can no longer be trusted.
@@ -3711,6 +3775,11 @@ pub struct SpanStyle {
     /// snapshots while unset.
     #[serde(skip_serializing_if = "CharAdvanced::is_unset")]
     pub advanced: CharAdvanced,
+    /// Issues #1208 / #912 — what is drawn at the letters: the colour of the
+    /// line under them, a double line through them, a box, emphasis marks, the
+    /// four old effects. Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "LetterLook::is_unset")]
+    pub letters: LetterLook,
     /// Issue #912 — kerning and ligatures, READ-ONLY like [`Self::lang`]
     /// (the elements ride the grab bag). Absent from snapshots while unset.
     #[serde(skip_serializing_if = "Typography::is_unset")]
@@ -4053,6 +4122,7 @@ impl SpanStyle {
             vert_align: patch.vert_align.or(self.vert_align),
             vanish: patch.vanish.or(self.vanish),
             advanced: self.advanced.merged_with(patch.advanced),
+            letters: self.letters.merged_with(patch.letters),
             typography: self.typography.merged_with(patch.typography),
             rtl: patch.rtl.or(self.rtl),
             raw_font_family: fonts.raw,
@@ -5033,7 +5103,7 @@ pub struct ImageBlob {
 
 /// Paragraph text alignment (Backlog #9). `Start` / `End` are
 /// writing-direction-relative — they resolve against the base direction at
-/// layout time; `Center` and `Justify` are absolute. Mirrors
+/// layout time; the others are absolute. Mirrors
 /// `text_pipeline::Alignment`; kept here so the pure document model carries no
 /// dependency on the text-shaping crate.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -5041,7 +5111,15 @@ pub enum Alignment {
     Start,
     End,
     Center,
+    /// `w:jc="both"`: from margin to margin, by the spaces.
     Justify,
+    /// Issue #1271 — `distribute`: the last line as well.
+    Distribute,
+    /// Issue #1271 — `lowKashida`, `mediumKashida`, `highKashida`: from margin
+    /// to margin, by drawing Arabic letters out.
+    LowKashida,
+    MediumKashida,
+    HighKashida,
 }
 
 /// Paragraph indentation. OOXML carries these as twips (1/1440 inch); the
@@ -6625,102 +6703,6 @@ impl Paragraph {
     /// crate-wide snap-down policy ([`snap_offset`], module docs).
     pub fn snap_offset(&self, offset: u32) -> u32 {
         snap_offset(&self.text, offset)
-    }
-
-    /// Issue #730 — the bytes `[lo, hi)` of the text as a reader sees them:
-    /// a run set in a symbol font (Symbol, Wingdings, …) shows the Unicode
-    /// character each of its codes stands for (`U+F0B7` in Symbol reads
-    /// `•`, [`run_content::displayed_run_text`] — the ONE table), every
-    /// other byte as stored. The stored text is untouched; this is what the
-    /// a11y mirror and the clipboard's plain text carry. Borrowed when no
-    /// span in the range is a symbol font. `lo` / `hi` must be char
-    /// boundaries ([`Self::snap_offset`]).
-    pub fn displayed_slice(&self, lo: usize, hi: usize) -> std::borrow::Cow<'_, str> {
-        let Some(plain) = self.text.get(lo..hi) else {
-            return std::borrow::Cow::Borrowed("");
-        };
-        let mut shown: Option<String> = None;
-        let mut done = lo;
-        for run in &self.spans {
-            let (s, e) = ((run.start as usize).max(lo), (run.end as usize).min(hi));
-            if s < done || s >= e {
-                continue;
-            }
-            let Some(seg) = self.text.get(s..e) else {
-                continue;
-            };
-            if let std::borrow::Cow::Owned(mapped) =
-                run_content::displayed_run_text(Some(&run.style), seg)
-            {
-                let buf = shown.get_or_insert_with(|| String::with_capacity(hi - lo));
-                buf.push_str(&self.text[done..s]);
-                buf.push_str(&mapped);
-                done = e;
-            }
-        }
-        match shown {
-            Some(mut buf) => {
-                buf.push_str(&self.text[done..hi]);
-                std::borrow::Cow::Owned(buf)
-            }
-            None => std::borrow::Cow::Borrowed(plain),
-        }
-    }
-
-    /// Issue #730 — [`Self::displayed_slice`] with every `<w:sym>` anchor
-    /// in the range read as its Unicode character too (a clipboard's plain
-    /// text), every form field as what it shows (#275) and every formula as
-    /// its linear text (#858); `objects` says what the other objects are. ONE
-    /// pass: the edits move bytes, so they cannot be applied one after the
-    /// other over stored offsets.
-    pub fn displayed_slice_with_symbols(
-        &self,
-        lo: usize,
-        hi: usize,
-        objects: ObjectText<'_>,
-    ) -> std::borrow::Cow<'_, str> {
-        const SENTINEL: char = text_input::OBJECT_SENTINEL;
-        let mut edits: Vec<(usize, String)> = self
-            .inline_objects
-            .iter()
-            .filter_map(|o| {
-                let at = snap_offset(&self.text, o.at) as usize;
-                let shown = match &o.kind {
-                    InlineKind::Symbol { font, char } => {
-                        run_content::symbol_char(font, char).to_string()
-                    }
-                    InlineKind::FormField { field } => field.shown_text(),
-                    InlineKind::Math { formula } => formula.linear_text(),
-                    kind => objects.of(kind)?,
-                };
-                Some((at, shown))
-            })
-            .filter(|(at, _)| {
-                (lo..hi.min(self.text.len())).contains(at)
-                    && self
-                        .text
-                        .get(*at..)
-                        .is_some_and(|t| t.starts_with(SENTINEL))
-            })
-            .collect();
-        if edits.is_empty() {
-            return objects.without_orphans(self.displayed_slice(lo, hi));
-        }
-        crate::sort::by_key(&mut edits, |(at, _)| *at);
-        let mut out = String::with_capacity(hi.saturating_sub(lo));
-        let mut cursor = lo;
-        for (at, replacement) in edits {
-            if at < cursor {
-                continue;
-            }
-            out.push_str(&self.displayed_slice(cursor, at));
-            out.push_str(&replacement);
-            cursor = at + SENTINEL.len_utf8();
-        }
-        if cursor < hi {
-            out.push_str(&self.displayed_slice(cursor, hi));
-        }
-        objects.without_orphans(std::borrow::Cow::Owned(out))
     }
 
     /// Byte range `[start, end)` of the word holding caret position
@@ -9103,11 +9085,9 @@ impl Table {
                 table_props::restate_cell_width(&self.grid, row, lo);
             }
         }
-        let owner = &mut self.rows[r0 as usize].cells[owner_col];
-        if !appended.is_empty() && is_blank_cell(owner) {
-            owner.blocks.clear();
-        }
-        owner.blocks.extend(appended);
+        self.rows[r0 as usize].cells[owner_col]
+            .blocks
+            .extend(appended);
         true
     }
 }
@@ -9273,6 +9253,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9336,6 +9317,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9401,6 +9383,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9445,6 +9428,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9489,6 +9473,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9586,6 +9571,7 @@ impl DocumentTree {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         }
     }
 
@@ -9633,10 +9619,19 @@ impl DocumentTree {
     /// engine-minted key already present in EITHER map (parts and their
     /// ids may be shared or forked over the document's lifetime).
     pub fn fresh_hf_rid(&self) -> String {
+        self.fresh_hf_rid_beside(|_| false)
+    }
+
+    /// [`Self::fresh_hf_rid`], and none that is `taken` by a part that is not
+    /// in the document yet.
+    pub(crate) fn fresh_hf_rid_beside(&self, taken: impl Fn(&str) -> bool) -> String {
         let mut counter = 1u32;
         loop {
-            let candidate = format!("ngeHf{counter}");
-            if !self.headers.contains_key(&candidate) && !self.footers.contains_key(&candidate) {
+            let candidate = format!("{OWN_HF_RID}{counter}");
+            if !self.headers.contains_key(&candidate)
+                && !self.footers.contains_key(&candidate)
+                && !taken(&candidate)
+            {
                 return candidate;
             }
             counter = counter.saturating_add(1);
@@ -9724,11 +9719,11 @@ impl DocumentTree {
         out
     }
 
-    /// The notes body block `block` refers to, as [`Self::note_references`]
-    /// lists them (`top_block` is 0).
+    /// The notes body block `block` refers to on the screen, as
+    /// [`Self::note_references_under`] lists them (`top_block` is 0).
     pub fn note_references_in(&self, block: &Block) -> Vec<NoteReference> {
         let mut out = Vec::new();
-        let hidden = Some(self.hidden_text());
+        let hidden = Some(self.hidden_on_screen());
         walk_block_note_refs(block, 0, NoteContainer::Body, hidden, &mut out);
         out
     }
@@ -10511,6 +10506,7 @@ impl DocumentTree {
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
                 charts: self.charts.clone(),
+                hidden_shown: self.hidden_shown,
             };
             return out.with_minted_list_markers(Some(&minted));
         }
@@ -10564,6 +10560,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         if let Some(e) = edit {
             out.remap_text_edit_record(&target, e);
@@ -10836,18 +10833,24 @@ impl DocumentTree {
 
     /// Issue #782 — the value a field with `instruction` inserted at `at`
     /// ([`Self::insert_field_at`]) shows under `env`, its names in the
-    /// language of the run it lands in. `None` when `env` does not resolve
+    /// language of the run it lands in, which has the formatting `look` when
+    /// it takes the place of other text. `None` when `env` does not resolve
     /// the kind (a page number) or `at` addresses no paragraph.
     pub fn inserted_field_value(
         &self,
         at: &LogicalPos,
         instruction: &str,
+        look: Option<&SpanStyle>,
         env: &FieldEnv,
     ) -> Option<String> {
         /* A digit says nothing about the script, so the text beside the
         insertion point decides it ([`StyleCascade::field_language`]). */
-        let probe = self.insert_field_at(at.clone(), instruction, "0");
+        let mut probe = self.insert_field_at(at.clone(), instruction, "0");
         let start = self.paragraph_at_path(&at.path)?.snap_offset(at.offset);
+        if let Some(look) = look {
+            let first = LogicalPos::new(at.path.clone(), start);
+            probe = probe.set_span_style(first, start + 1, look.clone());
+        }
         let para = probe.paragraph_at_path(&at.path)?;
         let field = para
             .fields
@@ -11269,6 +11272,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         }
     }
 
@@ -11314,6 +11318,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         }
     }
 
@@ -11881,6 +11886,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         })
     }
 
@@ -12008,6 +12014,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         })
     }
 
@@ -12082,6 +12089,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         Some(cleared.with_list_markers_refreshed())
     }
@@ -12282,6 +12290,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         if let Some(e) = edit {
             out.remap_text_edit_record(&target, e);
@@ -12738,6 +12747,7 @@ impl DocumentTree {
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
                 charts: self.charts.clone(),
+                hidden_shown: self.hidden_shown,
             };
             if let Some(e) = edit {
                 out.remap_text_edit_record(&start.path, e);
@@ -12905,6 +12915,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         /* Issue #252 — the merge removed blocks `sp+1..=ep` and spliced
         `ep`'s tail onto `sp`: anchors follow their text. */
@@ -13027,6 +13038,7 @@ impl DocumentTree {
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
                 charts: self.charts.clone(),
+                hidden_shown: self.hidden_shown,
             };
         }
         let Some(p) = self.paragraph_at_path(&at.path) else {
@@ -13037,7 +13049,7 @@ impl DocumentTree {
         pending insertion used to turn the typed text into plain,
         unreviewable text. */
         let layer = self.table_layer_at(&at.path);
-        let hidden = self.hidden_text();
+        let hidden = self.hidden_on_screen();
         let hidden = hidden.in_table_cell(layer.as_ref());
         let ((mut left, right), offset) = self.enter_halves(p, at.offset, &hidden);
         /* Issue #372 — the new mark looks like the one it was made from:
@@ -13082,6 +13094,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         /* Issue #152 — the right half is a new block: comment anchors
         behind the split point (and in every later block) follow it. */
@@ -13101,9 +13114,7 @@ impl DocumentTree {
     /// at the end of the inserted content. The caller deletes any active
     /// selection first. Drives HTML paste (Backlog #12).
     ///
-    /// Phase 3 (#40) — inputs are marker-stripped defensively: no paste
-    /// path may ever transplant a section break, regardless of which
-    /// producer built the fragment.
+    /// Section breaks stay behind ([`Self::paste_fragment`] brings them).
     pub fn insert_rich(&self, at: LogicalPos, paras: &[Paragraph]) -> (Self, LogicalPos) {
         let blocks: Vec<Block> = paras.iter().cloned().map(Block::Paragraph).collect();
         self.insert_rich_blocks(at, &blocks)
@@ -13131,6 +13142,8 @@ impl DocumentTree {
     /// Issue #617 — content that opens with a table, pasted at the start
     /// of a paragraph, goes ABOVE that paragraph ([`Self::
     /// paste_goes_above`]): no empty head is left in front of the table.
+    ///
+    /// Section breaks stay behind; [`Self::paste_fragment`] brings them.
     pub fn insert_rich_blocks(&self, at: LogicalPos, blocks_in: &[Block]) -> (Self, LogicalPos) {
         self.paste_blocks(at, blocks_in, None)
     }
@@ -13143,6 +13156,18 @@ impl DocumentTree {
         blocks_in: &[Block],
         review: Option<ReviewStamp<'_>>,
     ) -> (Self, LogicalPos) {
+        self.paste_parted(at, blocks_in, review, false)
+    }
+
+    /// [`Self::paste_blocks`]; `with_breaks`: the sections that end in
+    /// `blocks_in` end where they go, as `blocks_in` has them.
+    pub(crate) fn paste_parted(
+        &self,
+        at: LogicalPos,
+        blocks_in: &[Block],
+        review: Option<ReviewStamp<'_>>,
+        with_breaks: bool,
+    ) -> (Self, LogicalPos) {
         if blocks_in.is_empty() {
             return (self.clone(), at);
         }
@@ -13152,18 +13177,22 @@ impl DocumentTree {
             let at = LogicalPos::new(BlockPath::top(base.blocks.len() as u32), 0);
             base.blocks
                 .push_back(Block::Paragraph(self.new_paragraph()));
-            return base.paste_blocks(at, blocks_in, review);
+            return base.paste_parted(at, blocks_in, review, with_breaks);
         };
         /* Issue #378 — the paste door of the nesting bound: a fragment
         whose tables would nest past `MAX_TABLE_NESTING` cells at `at` is
-        flattened to the room left there (the caret's cells count). Phase 3
-        (#40) — no paste may transplant a section break. */
+        flattened to the room left there (the caret's cells count). */
         let roomy = control_copy::around_some(blocks_in)
             .then(|| self.with_room_for_controls((&target, offset), blocks_in));
         let blocks_in = roomy.as_deref().unwrap_or(blocks_in);
         let fitted = crate::nesting::fit_fragment_at(blocks_in, &target);
         let new_text = |b: &Block| match b {
-            Block::Paragraph(p) => Block::Paragraph(p.clone().pasted()),
+            Block::Paragraph(p) => {
+                let ended = p.section_end.clone().filter(|_| with_breaks);
+                let mut p = p.clone().pasted();
+                p.section_end = ended;
+                Block::Paragraph(p)
+            }
             table => table.clone(),
         };
         let pasted = fitted.iter().map(new_text).collect();
@@ -13589,6 +13618,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
+            hidden_shown: self.hidden_shown,
         };
         /* Issue #152 — later blocks slid up by one. */
         if removed {
@@ -14045,8 +14075,8 @@ impl DocumentTree {
     /// Issue #263 - none of the content is dropped: every merged-away
     /// cell's blocks are appended into the owner, in row-major order
     /// (Word's behaviour), by [`Self::merge_cells_unmapped`]. An empty cell
-    /// (a `vMerge` placeholder too) adds no empty line to them, the owner
-    /// itself neither.
+    /// (a `vMerge` placeholder too) adds no empty line to them; the owner
+    /// keeps its own paragraph, empty or not (Word for the web, 2026-12-25).
     ///
     /// The rectangle is expected to have passed [`Table::check_merge_rect`]
     /// (the engine-wasm boundary does that): a merged region that is only
@@ -14093,11 +14123,7 @@ impl DocumentTree {
             if first_row != r0 {
                 return None;
             }
-            let owner = &t.rows[r0 as usize].cells[owner_col];
-            let mut cursor = match is_blank_cell(owner) {
-                true => 0,
-                false => owner.blocks.len() as u32,
-            };
+            let mut cursor = t.rows[r0 as usize].cells[owner_col].blocks.len() as u32;
             /* (row, col, block offset in the owner, content kept). */
             let mut absorbed: Vec<(u32, usize, u32, bool)> = Vec::new();
             for &(r, lo, hi) in &plan {
@@ -15204,11 +15230,8 @@ fn framed_objects_in(block: &Block) -> u32 {
     n
 }
 
-/// Phase 3 (#40) — clipboard fragments are never section-marker
-/// carriers: `slice_targets` strips on the way out and
-/// `insert_rich` / `insert_rich_blocks` strip on the way in, so no
-/// copy/paste path can transplant a section break into an unrelated
-/// part of the document.
+/// `p` as new content, without the section break that hangs on its mark: that
+/// one goes along on purpose only ([`section_copy`]).
 fn strip_section_marker(mut p: Paragraph) -> Paragraph {
     p.section_end = None;
     /* Issues #120 / #199 / #106 — nor the markup of its source, its identity
@@ -16267,7 +16290,7 @@ impl DocumentTree {
         let ends_at_start = !last.mark
             && first.path.steps.starts_with(container)
             && self.paragraph_at_path(&last.path).is_some_and(|p| {
-                let shown = self.hidden_text().visible_at(self, &last.path, p);
+                let shown = self.hidden_on_screen().visible_at(self, &last.path, p);
                 shown.at_start(last.hi)
             });
         &targets[..targets.len() - usize::from(ends_at_start)]
@@ -16725,8 +16748,18 @@ impl UndoStack {
             return;
         }
         text_remap::debug_assert_tree_in_step(&doc);
+        let doc = self.seen_as_now(doc);
         self.snapshots[self.cursor] = doc;
         self.revision += 1;
+    }
+
+    /// Issue #910 — `doc`, wherever it was made, on the screen as it is.
+    fn seen_as_now(&self, doc: DocumentTree) -> DocumentTree {
+        let hidden_shown = self.stored().hidden_shown;
+        DocumentTree {
+            hidden_shown,
+            ..doc
+        }
     }
 
     /// Issue #774 — make the next [`Self::push`] (within the same
@@ -16773,6 +16806,7 @@ impl UndoStack {
         /* Issue #250 — test builds: no committed mutation may leave a
         paragraph's source markup out of step with its text. */
         text_remap::debug_assert_tree_in_step(&doc);
+        let doc = self.seen_as_now(doc);
         /* Issue #774 — a continued burst amends its step: the id (and the
         engine's caret-before keyed on it) stays, the redo branch goes. */
         let goes_on = std::mem::take(&mut self.coalesce);
@@ -16818,6 +16852,19 @@ impl UndoStack {
         }
         self.snapshots.iter_mut().for_each(change);
         self.revision += 1;
+    }
+
+    /// Issue #910 — the screen shows hidden text or does not
+    /// ([`DocumentTree::hidden_shown`]), in every step Undo and Redo can reach.
+    /// The document is the one it was, and so is its revision: what was made
+    /// of the page is for the caller to throw away.
+    pub fn show_hidden_text(&mut self, on: bool) {
+        if self.refuses_edits() {
+            return;
+        }
+        for doc in &mut self.snapshots {
+            doc.hidden_shown = on;
+        }
     }
 
     /// Issue #1343 — the history begins anew with the document as it is.
@@ -16884,6 +16931,9 @@ impl UndoStack {
         self.cursor + 1 < self.snapshots.len()
     }
 
+    /// How many documents the stack holds: the one it began with, one for
+    /// each step and one for each that was undone. So one more than there are
+    /// steps (issue #673).
     pub fn depth(&self) -> u32 {
         self.snapshots.len() as u32
     }
@@ -18077,6 +18127,7 @@ mod tests {
                 link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
+                source_xml: None,
             },
         );
         d
@@ -18161,6 +18212,7 @@ mod tests {
                 link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
+                source_xml: None,
             },
         );
         d.styles.insert(
@@ -18179,6 +18231,7 @@ mod tests {
                 link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
+                source_xml: None,
             },
         );
         let p0 = LogicalPos {
@@ -18689,7 +18742,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_paste_never_transplants_a_section_break() {
+    fn blocks_put_in_transplant_no_section_break() {
         let d = two_section_doc();
         /* Copy a range covering the marker paragraph... */
         let fragment = d.slice_blocks(
@@ -18701,12 +18754,8 @@ mod tests {
             .filter_map(|b| b.as_paragraph().cloned())
             .collect();
         assert_eq!(paras.len(), 2);
-        assert!(
-            paras.iter().all(|p| p.section_end.is_none()),
-            "clipboard fragments are never marker carriers"
-        );
-        /* ...and paste it at the document end: section count unchanged,
-        through either paste door. */
+        /* ...and put it in at the document end: a break goes along only
+        through the door that is for it (`section_copy_tests.rs`). */
         let before = d.effective_sections().len();
         let (pasted, _) = d.insert_rich(d.end_of_document(), &paras);
         assert_eq!(pasted.effective_sections().len(), before);
@@ -19090,6 +19139,7 @@ mod tests {
                 link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
+                source_xml: None,
             },
         );
         let mut para = doc.nth_paragraph(0).unwrap().clone();
@@ -20947,6 +20997,7 @@ mod tests {
             source_package: None,
             theme: None,
             charts: None,
+            hidden_shown: false,
         };
         let d = d.set_cell_shading(BlockPath::top(1), 0, 0, Some([0xFF, 0, 0, 0xFF]));
         let t = d.blocks[1].as_table().unwrap();

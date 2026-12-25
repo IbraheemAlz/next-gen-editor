@@ -34,11 +34,17 @@ export interface ParagraphFieldsProps {
 
 type Labels<T extends string> = readonly (readonly [T, string])[];
 
+/** The last three draw Arabic letters out (Kashida), each more than the one in
+ *  front of it (issue #1271). */
 const ALIGNMENTS: Labels<Alignment> = [
     ['Left', 'Left'],
     ['Center', 'Centered'],
     ['Right', 'Right'],
     ['Justify', 'Justified'],
+    ['Distribute', 'Distributed'],
+    ['LowKashida', 'Justify Low'],
+    ['MediumKashida', 'Justify Medium'],
+    ['HighKashida', 'Justify High'],
 ];
 const DIRECTIONS: Labels<Direction> = [
     ['Ltr', 'Left to right'],

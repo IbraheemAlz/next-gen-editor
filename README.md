@@ -12,7 +12,7 @@ No `iframe`s, no vendored binary blobs — the engine is built from source.
 > click-to-place caret, drag selection, native IME (Arabic + CJK), a
 > formatting toolbar, the system clipboard, drag-drop `.docx` open, and a
 > screen-reader accessibility tree — on the Phase 1–3 engine (BiDi,
-> priority-band Kashida, multi-script font fallback, hierarchical box model).
+> Kashida, multi-script font fallback, hierarchical box model).
 > Phase 5 added **PDF/A-1b export**, a **QA harness farm** (visual-diff /
 > memory / performance), a **`cargo-fuzz`** suite, **telemetry** scaffolding
 > and a tag-triggered **release pipeline**. The post-beta sprints then shipped
@@ -50,9 +50,9 @@ as a day-one requirement rather than an afterthought.
 - **Unicode BiDi** — `unicode-bidi`, per-line resolution for mixed
   Arabic / English paragraphs, first-strong paragraph auto-direction with
   a per-paragraph LTR / RTL override.
-- **Priority-band Kashida** — Microsoft P1–P5 justification bands, with
-  candidates resolved from the Unicode `Joining_Type` property and the
-  elongation filled with real `U+0640` tatweel ink.
+- **Kashida as Word draws it** — "Justify Low / Medium / High" draw Arabic
+  letters out with the font's own `U+0640`, at the joints and by the measures
+  read from Word's own PDFs; plain justified text moves its spaces only.
 - **Multi-script font fallback** — a `FontStack` resolves a covering font
   per script, so Arabic and Latin share a line on one baseline.
 - **Hierarchical box model** — `PageBox → ParagraphBox → LineBox →
@@ -175,7 +175,7 @@ plans/            planning + design docs (roadmap, phases, specs) — open work
 | --- | --- |
 | **1 — PoC** ✅ | Engine, shaping, BiDi, layout, editing, `.docx` round-trip |
 | **2** ✅ | Worker bridge hardening, full RPC schema, memory + crash recovery |
-| **3** ✅ | Box model, priority Kashida, font fallback, rich text, PDF export, dirty tracking |
+| **3** ✅ | Box model, Kashida, font fallback, rich text, PDF export, dirty tracking |
 | **4** ✅ | Headless UI shell: Solid.js, pointer + caret + selection, IME, toolbar, accessibility, clipboard, drag-drop |
 | **5 — Hardening** ✅ | QA harness farm (visual-diff / memory / perf), `cargo-fuzz`, PDF/A-1b export, telemetry, release pipeline — engineering complete (`v0.5.0-beta.1`) |
 | **Post-beta sprints** 🚧 | Backlog burn-down (decorations, tatweel Kashida, incremental relayout + lazy pagination, rich clipboard, `<w:rPr>` round-trip, Vello activation) + the SDK split and UI Edition sprints (tables, images, lists, styles, ruler, zoom, track changes, comments) — cut `v0.6.0-beta.2`; external security audit, operator runbook + Arabic typography sign-off pending |

@@ -184,7 +184,6 @@ impl Engine {
             s
         });
         let breaks = pages.break_count();
-        let on_a_page = self.laid_out_caret().is_some();
         self.push_edit(pages.doc);
         self.selection = selection;
         if marked {
@@ -202,14 +201,6 @@ impl Engine {
             ),
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
-        /* Issue #1332 — the part begins on a page of its own, and on its paper
-        the caret's line can stand below the pages laid out so far. */
-        let caret = self.selection.as_ref().map(|s| s.caret.clone());
-        if let Some(caret) = caret.filter(|_| on_a_page)
-            && let Err(e) = self.lazy_nav_reach_pos(&caret)
-        {
-            return *e;
-        }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }

@@ -97,7 +97,10 @@ impl Engine {
             }
             Command::SetDropCap { drop_cap, .. } => name(&mut drop_cap.font_family, None),
             Command::ModifyStyle { properties, .. } => {
-                let sets = [&mut properties.run_props, &mut properties.complex_script];
+                let sets = [
+                    properties.run_props.as_mut(),
+                    properties.complex_script.as_deref_mut(),
+                ];
                 for run in sets.into_iter().flatten() {
                     name(&mut run.font_family, Some(&mut run.font_slot));
                 }

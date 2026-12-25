@@ -72,7 +72,7 @@ pub fn resolve_table_placement(
                 slack
             }
         }
-        None | Some(Alignment::Start) | Some(Alignment::Justify) => {
+        _ => {
             if bidi_visual {
                 slack - indent
             } else {

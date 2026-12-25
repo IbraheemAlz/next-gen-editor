@@ -290,6 +290,7 @@ pub(crate) fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
             caret,
             Command::PasteHtml {
                 html: PASTED_NOTE.to_string(),
+                media: Vec::new(),
             },
         ],
         21 => vec![
@@ -443,6 +444,35 @@ fn a_band_made_from_the_last_one_is_the_one_made_in_full() {
     run(3, 30, 16, With::EVERYTHING, 700.0);
 }
 
+/// Issue #910 — the switch of hidden text, by itself and with the marks, turned
+/// between the edits.
+#[test]
+fn a_layout_that_shows_hidden_text_is_the_one_made_in_full() {
+    for depth in [1.0e9, 700.0] {
+        documents(
+            40,
+            (30, With::EVERYTHING),
+            depth,
+            16,
+            JOINED,
+            |twins, rng, what| {
+                if rng.chance(30) {
+                    let marks = Command::SetFormattingMarks {
+                        enabled: rng.chance(30),
+                        names: Default::default(),
+                        hidden_text: rng.chance(60),
+                    };
+                    twins.apply(&marks, &format!("{what}: {}", short(&marks)));
+                }
+                let doc = twins.quick.undo.current().clone();
+                for cmd in something(rng, &doc) {
+                    twins.apply(&cmd, &format!("{what}: {}", short(&cmd)));
+                }
+            },
+        );
+    }
+}
+
 /// Issue #1086 — a pasted note changes the numbers of those behind it, on
 /// pages the paste does not touch.
 #[test]
@@ -462,6 +492,7 @@ fn a_pasted_note_renumbers_the_pages_behind_it() {
         steps.push(select(bpos_top(idx, 4), bpos_top(idx, 4)));
         steps.push(Command::PasteHtml {
             html: PASTED_NOTE.to_string(),
+            media: Vec::new(),
         });
     }
     steps.push(Command::Undo);
@@ -1087,11 +1118,11 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
     documents(2, plain, 1.0e9, 60, JOINED, |twins, rng, what| {
         let blocks = twins.quick.undo.current().blocks.len();
         let at = bpos_top(rng.below(blocks) as u32, 0);
-        let edge = rng.chance(75).then(|| line.clone());
+        let edge = rng.chance(75).then_some(line);
         let borders = bridge::BridgeCellBorders {
-            top: edge.clone(),
-            left: edge.clone(),
-            bottom: edge.clone(),
+            top: edge,
+            left: edge,
+            bottom: edge,
             right: edge,
             ..Default::default()
         };

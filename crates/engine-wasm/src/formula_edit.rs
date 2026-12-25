@@ -16,11 +16,11 @@
 //! ([`Engine::build_up_typed`]), so the first Ctrl+Z gives the typed line back.
 
 use super::*;
+use crate::put_in_place::OBJECT;
 use bridge::{EquationAlign, EquationPos, EquationState};
 use engine::FORMULA_LEN;
 use engine::math::{MathFormula, MathJustify};
 use engine::math_edit::{MathDeletion, MathEditor, MathPos, MathSelection, MathTooLarge};
-use unicode_segmentation::UnicodeSegmentation;
 
 /// How far beside its ink a click still means the formula (CSS px).
 const REACH: f32 = 4.0;
@@ -306,7 +306,7 @@ impl Engine {
             Command::PastePlain { text } => {
                 self.edit_equation("PastePlain", place, |e| e.insert_linear(text))
             }
-            Command::PasteHtml { html } => self.paste_html_in_equation(place, html),
+            Command::PasteHtml { html, .. } => self.paste_html_in_equation(place, html),
             Command::GetSelectionAsClipboard { include_docx } => {
                 self.copy_from_equation(&place, include_docx.unwrap_or(true))
             }
@@ -335,6 +335,54 @@ impl Engine {
             }
             Err(e) => *e,
         }
+    }
+
+    /// Issue #1230 — a composition begun at `began` was left for another place
+    /// of the same formula, `live`, and its text is in it now, the caret behind
+    /// that: back to `live`, past the text when that is in front of it in its
+    /// row. `false`: `live` is not in that formula.
+    pub(super) fn past_composed(&mut self, live: &SelectionState, began: &SelectionState) -> bool {
+        use SelectionKind::Equation;
+        let range = |s: &SelectionState| ordered(s.anchor.clone(), s.caret.clone());
+        let Some(now) = self
+            .selection
+            .as_mut()
+            .filter(|_| range(live) == range(began))
+        else {
+            return false;
+        };
+        let (
+            Equation { anchor, caret },
+            Equation {
+                anchor: from,
+                caret: to,
+            },
+            Equation { caret: behind, .. },
+        ) = (&live.kind, &began.kind, &now.kind)
+        else {
+            return false;
+        };
+        let (row, end) = (&behind.path, from.at.max(to.at));
+        let one_row = from.path == *row && to.path == *row;
+        let past = |place: &EquationPos| {
+            let mut place = place.clone();
+            if one_row && place.path.starts_with(row) {
+                let item = match place.path.get_mut(row.len()) {
+                    Some(item) => item,
+                    None => &mut place.at,
+                };
+                if *item >= end {
+                    *item = item.saturating_add(behind.at).saturating_sub(end);
+                }
+            }
+            place
+        };
+        now.kind = Equation {
+            anchor: past(anchor),
+            caret: past(caret),
+        };
+        self.check_equation();
+        true
     }
 
     /// The structure that `text`, just typed as `count` characters, completes:
@@ -426,13 +474,10 @@ impl Engine {
             self.enter_equation(EquationCaret { selection, ..place });
             return Some(self.selection_changed());
         }
-        /* The side of the formula the key points at, in the text's order. Only
-        a key that points at one asks the page: a replay has none, and Escape
-        counted as an edit it could not repeat. */
-        let backwards = || self.reads_back(&place).unwrap_or(rtl);
+        /* On in the text or back, as the paragraph is read. */
         let behind = match direction {
-            D::Left | D::WordLeft => backwards(),
-            D::Right | D::WordRight => !backwards(),
+            D::Left | D::WordLeft => rtl,
+            D::Right | D::WordRight => !rtl,
             D::PrevCell | D::Up | D::LineHome => false,
             _ => true,
         };
@@ -463,37 +508,11 @@ impl Engine {
                 _ => CaretAffinity::LeadingX,
             };
             if !extend && matches!(direction, D::Left | D::Right) {
-                self.rest_beside(&place, direction == D::Right);
+                let side = self.side_for_arrows(&place.edge(behind), self.caret_line_hint);
+                self.caret_affinity = side.unwrap_or(self.caret_affinity);
             }
             self.selection_changed()
         })
-    }
-
-    /// Whether the text goes on to the left of the formula (issue #1227: in an
-    /// Arabic line, but not among the Latin words of one).
-    fn reads_back(&self, place: &EquationCaret) -> Option<bool> {
-        let geom = self.geometry_at_caret(&place.edge(false)).ok()?;
-        let line = frame_of(&geom, &place.path, place.at)?.line;
-        let mut runs = line.runs.iter();
-        runs.find(|r| r.src_start == place.at).map(|r| r.rtl)
-    }
-
-    /// The caret left the formula by its right or left side: on a line read
-    /// both ways it rests where the arrow keys stop there.
-    fn rest_beside(&mut self, place: &EquationCaret, right: bool) {
-        let Ok(geom) = self.geometry_at_caret(&place.edge(false)) else {
-            return;
-        };
-        let Some(frame) = frame_of(&geom, &place.path, place.at) else {
-            return;
-        };
-        let x = frame.x + if right { frame.math.width } else { 0.0 };
-        if let Some((pos, affinity)) = visual_walk::stop_at(frame.line, x)
-            && let Some(sel) = self.selection.as_mut()
-        {
-            self.caret_affinity = affinity.unwrap_or(self.caret_affinity);
-            (sel.anchor, sel.caret) = (pos.clone(), pos);
-        }
     }
 
     /// Up or Down between the rows of the formula, and between the lines of
@@ -602,25 +621,16 @@ impl Engine {
     ) -> Option<EquationCaret> {
         let (lo, hi) = (from.offset.min(to.offset), from.offset.max(to.offset));
         let path = bridge_to_engine_path(from.path.clone());
-        let arrow = matches!(direction, MoveDirection::Left | MoveDirection::Right);
-        let at = if arrow && self.leaps(&path, lo, hi) {
-            /* Issue #1227 — an arrow goes over one character of the page. On
-            a line read both ways that can be a leap in the text: what was
-            stepped over is what stands there. */
-            let at = self.equation_beside_caret(to, direction == MoveDirection::Right)?;
-            self.with_selection_doc(|d| can_be_entered(d, &path, at).then_some(at))?
-        } else {
-            self.with_selection_doc(|d| {
-                let formulas = d.paragraph_at_path(&path)?.inline_objects.iter();
-                let mut crossed = formulas.map(|o| o.at).filter(|&at| {
-                    lo <= at && at + FORMULA_LEN <= hi && can_be_entered(d, &path, at)
-                });
-                match from.offset <= to.offset {
-                    true => crossed.next(),
-                    false => crossed.next_back(),
-                }
-            })?
-        };
+        let at = self.with_selection_doc(|d| {
+            let formulas = d.paragraph_at_path(&path)?.inline_objects.iter();
+            let mut crossed = formulas
+                .map(|o| o.at)
+                .filter(|&at| lo <= at && at + FORMULA_LEN <= hi && can_be_entered(d, &path, at));
+            match from.offset <= to.offset {
+                true => crossed.next(),
+                false => crossed.next_back(),
+            }
+        })?;
         let tree = self.equation_tree(&from.path, at)?;
         let first = matches!(direction, MoveDirection::Right | MoveDirection::WordRight);
         Some(EquationCaret {
@@ -628,33 +638,6 @@ impl Engine {
             at,
             selection: at_edge(&tree, first),
         })
-    }
-
-    /// Whether more than one character a reader sees lies between two places
-    /// of a paragraph that holds objects.
-    fn leaps(&self, path: &EngineBlockPath, lo: u32, hi: u32) -> bool {
-        self.with_selection_doc(|d| {
-            let p = d.paragraph_at_path(path)?;
-            let seen = CaretWalk::of(d)
-                .steps(path)
-                .filter(|_| !p.inline_objects.is_empty())?;
-            let between = seen.to_visible(lo) as usize..seen.to_visible(hi) as usize;
-            Some(seen.text.get(between)?.graphemes(true).nth(1).is_some())
-        })
-        .unwrap_or(false)
-    }
-
-    /// The formula a caret that came from its other side has reached the edge
-    /// of.
-    fn equation_beside_caret(&self, now: &BridgeLogicalPos, going_right: bool) -> Option<u32> {
-        let geom = self.geometry_at_caret(now).ok()?;
-        let line = caret_line(&geom, now, self.caret_line_hint)?;
-        let x = slot_x_for_byte_with_affinity(line, now.offset, self.caret_affinity);
-        let reached = |f: &Frame<'_>| {
-            let side = f.x + if going_right { f.math.width } else { 0.0 };
-            (side - x).abs() <= 0.5
-        };
-        frames(line).find(reached).map(|f| f.at)
     }
 
     /// The formula an Up or Down press landed on, `now` its place in the text.
@@ -974,14 +957,15 @@ impl Engine {
             _ => (start, linear.to_owned()),
         };
         let doc = self.with_selection_doc(Clone::clone);
-        let replaced = crate::replaced_text_style(&doc, &start, &end);
-        let (base, at) = match self.replace_base("InsertEquation", &doc, &start, end) {
-            Ok(base) => base,
+        let mut place = match self.cleared_place("InsertEquation", &doc, (&start, end), OBJECT) {
+            Ok(place) => place,
             Err(e) => return *e,
         };
-        let path = bridge_to_engine_path(at.path.clone());
-        let look = replaced.map(|r| r.outside);
-        let display = base.formula_has_the_line(&path, at.offset, at.offset);
+        let pos = to_engine_pos(place.at.clone());
+        let look = place.look.take().map(|r| r.outside);
+        let display = place
+            .base
+            .formula_has_the_line(&pos.path, pos.offset, pos.offset);
         let mut editor = MathEditor::new(display, MathJustify::default());
         let made = editor.insert_linear(&linear).and_then(|()| editor.close());
         let Ok((formula, selection)) = made else {
@@ -994,14 +978,14 @@ impl Engine {
         let object = format_docx::formula_from(0, format_docx::new_formula(&formula));
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
-        let pos = to_engine_pos(at.clone());
-        let Some((doc, behind)) = base.insert_formula_at(&pos, object, review) else {
+        let Some((tree, behind)) = place.base.insert_formula_at(&pos, object, review) else {
             return Event::error_kind(
                 bridge::ErrorKind::NotInParagraph,
                 "InsertEquation: the caret is in no paragraph",
             );
         };
-        let doc = self.formula_as_typed(&base, &pos, look, doc, &behind);
+        let tree = place.in_its_control(tree, &doc, OBJECT.len());
+        let doc = self.formula_as_typed(&place.base, &pos, look, tree, &behind);
         let place = EquationCaret {
             path: engine_to_bridge_path(behind.path),
             at: behind.offset - FORMULA_LEN,
@@ -1027,7 +1011,7 @@ impl Engine {
         let Some(p) = base.paragraph_at_path(&pos.path) else {
             return doc;
         };
-        let hidden = base.hidden_text();
+        let hidden = base.hidden_on_screen();
         let continued = || hidden.typing_style(p, pos.offset, &base.char_styles);
         let front = engine::LogicalPos {
             offset: behind.offset - FORMULA_LEN,

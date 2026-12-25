@@ -13,7 +13,6 @@ const STYLES = stylesXml(
 const HEADING = '<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>';
 
 const card = (page: Page) => page.getByRole('dialog', { name: 'Cross-reference', exact: true });
-const tip = (page: Page) => page.getByRole('tooltip');
 const input = (page: Page) => page.locator('textarea[data-nge-hidden-input]');
 
 /** Client px of a point just inside the character at `offset` of the first
@@ -41,16 +40,8 @@ test('Ctrl+click and Alt+Enter on a cross-reference go to what it names', async 
     await page.keyboard.type(' now');
     expect(await documentText(page)).toBe('See The goal now\nbetween\nThe goal');
 
-    /* The pointer that rests on it learns what it is. */
-    const beside = await at(page, 1);
-    const on = await at(page, 4);
-    await page.mouse.move(beside.x, beside.y);
-    await page.mouse.move(on.x, on.y);
-    await expect(tip(page)).toContainText('Cross-reference');
-    await expect(tip(page)).toContainText('The goal');
-    await expect(tip(page)).toContainText('click to follow');
-
     /* A click shows the card, without the tools of a link one can edit. */
+    const on = await at(page, 4);
     await page.mouse.click(on.x, on.y);
     await expect(card(page)).toContainText('The goal');
     await expect(card(page).getByRole('button')).toHaveCount(1);

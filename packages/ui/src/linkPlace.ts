@@ -1,5 +1,5 @@
-/* Where a link is on its page card, for its card (issue #846) and its tip
- * (issue #891), and the words for one that leads nowhere. */
+/* Where a link is on its page card, for its card (issue #846), and a note's
+ * number, for its tip (issue #133); the words for a link that leads nowhere. */
 import { deviceRatioFor, type EditorState, type LinkDestination, type LinkInfo } from '@nge/core';
 import { t } from './language';
 

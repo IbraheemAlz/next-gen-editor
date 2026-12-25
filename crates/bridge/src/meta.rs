@@ -258,7 +258,8 @@ pub enum JournalForm {
     /// replay.
     Named,
     /// Issue #1428 — an Undo or a Redo: journalled as sent when there was a
-    /// step to take, else as the selection it left (`Engine::journal_entry`).
+    /// step to take, else as the selection it left (`Engine::journal_entry`), or
+    /// as the end of the composition it took back (issue #1230).
     /// A recovery snapshot holds a part of the history, so a replay cannot see
     /// which of them did nothing.
     Step,
@@ -644,9 +645,6 @@ command_meta! {
     ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting).reach(R::Characters).journal_named() ; (attrs: T::Nested),
     ToggleFormatting { .. } => M::FORMAT.protection(P::Formatting).reach(R::Characters) ; (),
     SplitParagraph { .. } => M::EDIT.protection(P::Text).inserts().reach(R::Text) ; (),
-    // Issue #396 — stable paragraph ids do not exist yet; Backspace/Delete
-    // across a boundary (`DeleteAtCaret`) is the interactive merge.
-    MergeParagraph { .. } => M::EDIT.body_only().stub(396).reach(R::Text) ; (),
     InsertImage { .. } => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (image: T::Nested, more: T::Nested),
     // Issues #206 / #573 / #853 — a picture command names the story its
     // picture is in: a text box by the chain from the body, a picture of the
@@ -705,7 +703,7 @@ command_meta! {
     SetParagraphAlign { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     SetParagraphDirection { .. } => M::FORMAT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     // ---- Backlog sprint 7 ------------------------------------------------------
-    PasteHtml { .. } => M::EDIT.protection(P::Text).reach(R::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
+    PasteHtml { .. } => M::EDIT.protection(P::Text).reach(R::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here"), media: T::Exempt("names compared with the HTML, never stored")),
     // ---- Phase 5 PR 3 — tables ------------------------------------------------
     InsertTable { .. } => M::EDIT.protection(P::Recorded).reach(R::Insertion) ; (),
     DeleteTable { .. } => M::EDIT.protection(P::Recorded).reach(R::Table) ; (),
@@ -1296,7 +1294,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 216;
+    const EXPECTED_VARIANT_COUNT: usize = 215;
 
     #[test]
     fn command_meta_is_exhaustive() {

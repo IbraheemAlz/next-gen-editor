@@ -44,7 +44,7 @@ impl<'d> CaretWalk<'d> {
     pub(super) fn of(doc: &'d DocumentTree) -> Self {
         CaretWalk {
             doc,
-            hidden: doc.hidden_text(),
+            hidden: doc.hidden_on_screen(),
         }
     }
 
@@ -361,7 +361,7 @@ pub(super) fn shown_split(
 ) -> DocumentTree {
     let left = bridge_to_engine_path(left.clone());
     let layer = before.table_layer_at(&left);
-    let hidden = before.hidden_text();
+    let hidden = before.hidden_on_screen();
     let had_hidden_mark = before
         .paragraph_at_path(&left)
         .is_some_and(|p| hidden.in_table_cell(layer.as_ref()).mark(p));
@@ -414,6 +414,22 @@ pub(super) fn give_hidden_bytes_to_lines(
 }
 
 impl Engine {
+    /// Issue #910 — hidden text shows on this screen or it does not
+    /// ([`crate::format_marks::FormatMarks::shows_hidden_text`]). Every step of
+    /// the document hears it, and where the document hides something, nothing
+    /// made of its pages stands any more.
+    pub(super) fn show_hidden_as_told(&mut self) {
+        let on = self.format_marks.shows_hidden_text();
+        if self.undo.stored().hidden_shown == on {
+            return;
+        }
+        self.undo.show_hidden_text(on);
+        if self.undo.stored().hides_text() {
+            self.retire_layout_snapshot();
+            self.page_shows_other_text();
+        }
+    }
+
     /// The live selection with its caret where one can rest: a collapsed
     /// caret never stays in a paragraph that takes no line
     /// ([`CaretWalk::settle`]). A range keeps its ends — a selection the

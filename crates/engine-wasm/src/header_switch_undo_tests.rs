@@ -186,8 +186,8 @@ fn a_switch_to_a_part_that_exists_is_one_step_too() {
     }
 }
 
-/// A word still being composed belongs to the header it was typed in, as a
-/// step of its own: the switch does not swallow it.
+/// A word still being composed belongs to the header it was typed in, with
+/// what was typed before it (issue #1230): the switch does not swallow it.
 #[test]
 fn a_composition_is_committed_before_the_switch() {
     for (switch, page, role) in switches() {
@@ -208,11 +208,11 @@ fn a_composition_is_committed_before_the_switch() {
         /* What the browser still sends once the input lost the focus. */
         apply(&mut e, Command::EndComposition { commit: true });
         assert_eq!(open_band(&e).0, "", "{switch:?}");
-        assert_eq!(e.undo.depth(), written + 2, "{switch:?}");
+        assert_eq!(e.undo.depth(), written + 1, "{switch:?}");
         apply(&mut e, Command::Undo);
         assert_eq!(open_band(&e).0, "Head 日本", "{switch:?}");
         apply(&mut e, Command::Undo);
-        assert_eq!(open_band(&e).0, "Head ", "{switch:?}");
+        assert_eq!(open_band(&e).0, "", "{switch:?}");
     }
 }
 

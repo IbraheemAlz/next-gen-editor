@@ -32,7 +32,7 @@ const TABLE: readonly (readonly [FormatShortcutId, string, string, string, unkno
     ['bold', 'KeyB', 'C', 'Ctrl+B', toggle('Bold')],
     ['italic', 'KeyI', 'C', 'Ctrl+I', toggle('Italic')],
     ['underline', 'KeyU', 'C', 'Ctrl+U', toggle('Underline')],
-    ['strike', 'Digit5', 'AS', 'Alt+Shift+5', toggle('Strike')],
+    ['strike', 'KeyX', 'CS', 'Ctrl+Shift+X', toggle('Strike')],
     ['subscript', 'Equal', 'C', 'Ctrl+=', toggle('Subscript')],
     ['superscript', 'Equal', 'CS', 'Ctrl+Shift+=', toggle('Superscript')],
     ['caps', 'KeyA', 'CS', 'Ctrl+Shift+A', toggle('Caps')],
@@ -159,11 +159,14 @@ describe('formatShortcut', () => {
         expect(formatShortcut(press('KeyD', 'CS'), false)).toBeUndefined();
     });
 
-    it('on a Mac: Cmd, no Option characters, Cmd+Shift+X for strikethrough', () => {
+    it('has the key of Google Docs for strikethrough too', () => {
+        expect(formatShortcut(press('Digit5', 'AS'), false)).toEqual(toggle('Strike'));
+    });
+
+    it('on a Mac: Cmd, no Option characters', () => {
         expect(formatShortcut(press('KeyE', 'M'), true)).toEqual(op('AlignCenter'));
         expect(formatShortcut(press('Digit5', 'AS', 'ﬁ'), true)).toBeUndefined();
         expect(formatShortcut(press('KeyX', 'MS'), true)).toEqual(toggle('Strike'));
-        expect(formatShortcut(press('KeyX', 'CS'), false)).toBeUndefined();
         expect(formatShortcutLabel('strike', true)).toBe('⇧⌘X');
         expect(formatShortcutLabel('align-center', true)).toBe('⌘E');
         expect(formatShortcutLabel('copy-formatting', true)).toBe('⌥⌘C');

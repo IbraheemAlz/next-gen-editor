@@ -294,7 +294,7 @@ impl DocumentTree {
         }
         Some(DropCapSite {
             block: at,
-            letter: first_letters(p, &self.hidden_text(), selected)?,
+            letter: first_letters(p, &self.hidden_on_screen(), selected)?,
             current: None,
         })
     }

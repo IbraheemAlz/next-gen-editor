@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { noSuchPage, parsePageInput } from './pageInput';
+import { countedPage, noSuchPage, parsePageInput } from './pageInput';
 
 /* Issue #850 - the "Go to page" box refuses what is no page, in words. */
 
@@ -48,5 +48,19 @@ describe('noSuchPage', () => {
     it('names the number of pages once it is known', () => {
         expect(noSuchPage(40, SO_FAR)).toBe('This document has no page 40.');
         expect(noSuchPage(40, ALL)).toBe('This document has 12 pages.');
+    });
+});
+
+describe('countedPage', () => {
+    it('names the page of the caret and the pages there are', () => {
+        expect(countedPage(3, ALL)).toEqual({ now: 3, laid: 12 });
+        expect(countedPage(3, SO_FAR)).toEqual({ now: 3, laid: 4 });
+    });
+
+    it('never names another page while the paint that counts it is on its way', () => {
+        /* A jump to page 40 of a document of which 4 pages are laid out. */
+        expect(countedPage(40, SO_FAR)).toEqual({ now: 40, laid: 40 });
+        /* Enter at the end of the last page: page 13 is not counted yet. */
+        expect(countedPage(13, ALL)).toEqual({ now: 12, laid: 12 });
     });
 });

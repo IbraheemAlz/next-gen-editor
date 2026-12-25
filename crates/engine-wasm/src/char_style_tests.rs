@@ -556,7 +556,13 @@ fn a_copy_takes_its_style_along() {
     let mut other = engine_with(doc(&["into "]));
     select_text(&mut other, 0, 5, 5);
     let steps = other.undo.depth();
-    let pasted = ok(&mut other, Command::PasteHtml { html });
+    let pasted = ok(
+        &mut other,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(other.undo.depth(), steps + 1);
     let p = paragraph(&other, 0);
     assert_eq!(

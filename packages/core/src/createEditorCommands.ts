@@ -21,7 +21,13 @@
  * mirrored selection, which is one reply behind.
  */
 import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvider';
-import { holdCaret, holdThroughZoom, revealCaretPage } from './createCaretReveal';
+import {
+    goToPlace,
+    holdCaret,
+    holdThroughZoom,
+    moveCaret,
+    revealCaretPage,
+} from './createCaretReveal';
 import { clearOpenWarnings } from './createEditorState';
 import { beginZoomAnchor } from './createZoomAnchor';
 import { formatPainterFor } from './formatPainter';
@@ -73,6 +79,7 @@ import type {
     ParagraphSetting,
     ParagraphSortKey,
     ParagraphValues,
+    PastedPicture,
     ProtectionMode,
     TableSortKey,
     TextSeparator,
@@ -272,8 +279,13 @@ export interface SlotFormatPatch {
     fontSize?: number;
     bold?: boolean;
     italic?: boolean;
+    /** The line under the text and the one through it; so for text of every
+     *  script, whichever slot they ride on, as the effects are. */
+    underline?: UnderlineStyle;
+    strike?: boolean;
     /** Issues #857 / #855 — hidden text, character spacing, scale and
-     *  position: for text of every script, whichever slot they ride on. */
+     *  position; what else is drawn at letters (#1208), and what they ask of
+     *  their font (#912). */
     effects?: TextEffectsPatch;
 }
 
@@ -599,9 +611,10 @@ export interface EditorCommands {
     /** The place of the text nearest to such a point, without moving the caret
      *  (`HIT_RESULT`). */
     hitTestInPage(page: number, at: Point): Promise<Event>;
-    /** Issues #149 / #850 / #866 — put the caret at a bookmark or heading,
-     *  whatever story it is in, and reveal it, also on a page that is not
-     *  laid out yet. `select` selects what the bookmark covers. */
+    /** Issues #149 / #850 / #866 / #1092 — put the caret at a bookmark or
+     *  heading, whatever story it is in, and show it near the top of the view,
+     *  also on a page that is not laid out yet. `select` selects what the
+     *  bookmark covers. */
     goToPlace(place: DocumentPlace, select?: boolean): Promise<Event>;
 
     /* Tables — every method maps 1:1 onto a `Command` variant in
@@ -840,9 +853,14 @@ export interface EditorCommands {
     setFieldCodeView(enabled: boolean): Promise<Event>;
     /** Issue #1261 — paint the formatting marks (spaces, tabs, paragraph ends,
      *  breaks) on the pages, or stop. `names` is what the lines of the breaks
-     *  say. The screen's alone: no document, copy or export has them, and a new
-     *  engine has to be told again. */
-    setFormattingMarks(enabled: boolean, names: FormattingMarkNames): Promise<Event>;
+     *  say. Issue #910 — hidden text shows with them, over a dotted line, and
+     *  with `hiddenText` without them. The screen's alone: no document, copy or
+     *  export has any of it, and a new engine has to be told again. */
+    setFormattingMarks(
+        enabled: boolean,
+        names: FormattingMarkNames,
+        hiddenText?: boolean,
+    ): Promise<Event>;
     /** Issue #77 — replace the code of the field the caret addresses
      *  (`state.fieldAtCaret()`); the cached result stays until the next
      *  update (Word parity). `at` defaults to the live caret; pass
@@ -1282,7 +1300,8 @@ export interface EditorCommands {
      *  the full payload. */
     getSelectionAsClipboard(opts?: { includeDocx?: boolean }): Promise<Event>;
     pastePlain(text: string): Promise<Event>;
-    pasteHtml(html: string): Promise<Event>;
+    /** `media`: pictures `html` shows and does not hold (issue #1125). */
+    pasteHtml(html: string, media?: PastedPicture[]): Promise<Event>;
 
     /* Escape hatch — for commands not yet covered above. Issue #338 — typed
      * over LIVE commands only: a command the engine merely stubs does not
@@ -1325,6 +1344,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         if (format.fontSize !== undefined) patch.font_size = format.fontSize;
         if (format.bold !== undefined) patch.bold = format.bold;
         if (format.italic !== undefined) patch.italic = format.italic;
+        if (format.underline !== undefined) patch.underline = format.underline;
+        if (format.strike !== undefined) patch.strike = format.strike;
         if (format.effects !== undefined) patch.effects = format.effects;
         return patch;
     };
@@ -1371,8 +1392,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         selectAll: () => dispatch({ type: 'SELECT_ALL' }),
         setSelection: (range, caret) => dispatch({ type: 'SET_SELECTION', range, caret }),
         extendSelection: (to) => dispatch({ type: 'EXTEND_SELECTION', to, modifier: 'None' }),
-        moveCaret: (direction, extend = false) =>
-            dispatch({ type: 'MOVE_CARET', direction, extend }),
+        moveCaret: (direction, extend) => moveCaret(engine, direction, extend),
 
         applyAttrs: (patch, range) => fmt(patch, range),
         setBold: (value, range, slot) => fmt(slotted({ bold: value }, slot), range),
@@ -1541,7 +1561,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         getLinkContext: () => dispatch({ type: 'GET_LINK_CONTEXT' }),
         resolveLinkAtPoint: (page, at) => dispatch({ type: 'RESOLVE_LINK_AT_POINT', page, at }),
         hitTestInPage: (page, at) => dispatch({ type: 'HIT_TEST_IN_PAGE', page, at }),
-        goToPlace: (place, select = false) => dispatch({ type: 'GO_TO_PLACE', place, select }),
+        goToPlace: (place, select) => goToPlace(engine, place, select),
 
         getFindSeed: () => dispatch({ type: 'GET_FIND_SEED' }),
         find: (query, first_row, rows) => dispatch({ type: 'FIND', query, first_row, rows }),
@@ -1707,8 +1727,13 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         updateFields: () => dispatch({ type: 'UPDATE_FIELDS' }),
         setFieldCodeView: (enabled) =>
             dispatch({ type: 'SET_FIELD_CODE_VIEW', enabled }),
-        setFormattingMarks: (enabled, names) =>
-            dispatch({ type: 'SET_FORMATTING_MARKS', enabled, names }),
+        setFormattingMarks: (enabled, names, hiddenText = false) =>
+            dispatch({
+                type: 'SET_FORMATTING_MARKS',
+                enabled,
+                names,
+                hidden_text: hiddenText,
+            }),
         setFieldInstruction: (instruction, at) =>
             dispatch({
                 type: 'SET_FIELD_INSTRUCTION',
@@ -2068,7 +2093,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                     : { type: 'GET_SELECTION_AS_CLIPBOARD', include_docx: opts.includeDocx },
             ),
         pastePlain: (text) => dispatch({ type: 'PASTE_PLAIN', text }),
-        pasteHtml: (html) => dispatch({ type: 'PASTE_HTML', html }),
+        pasteHtml: (html, media) =>
+            dispatch({ type: 'PASTE_HTML', html, ...(media && { media }) }),
 
         raw: (cmd, transfer = []) => dispatch(cmd, transfer),
     };

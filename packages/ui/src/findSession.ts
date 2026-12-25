@@ -5,7 +5,7 @@
  *
  * The engine does the finding. Every request carries the query and is read
  * against the document as it is when it arrives, so nothing here remembers a
- * position; "current" is whatever match the selection covers.
+ * position; which match is the current one is the engine's to say.
  *
  * - A text typed into the box selects its first match from where the
  *   selection is. While a search is on its way the next one waits, and only
@@ -16,6 +16,8 @@
  *   the pages on screen), the count once the typing pauses.
  * - After "Replace All" nothing is highlighted and the pane says what was
  *   done, until something else happens.
+ * - Ctrl+Z in the pane takes back the last thing done there: a replacement, or
+ *   else what was typed in a box, which is the browser's.
  */
 import { batch, createRoot, createSignal, onCleanup, type Accessor, type Signal } from 'solid-js';
 import { deviceRatioFor } from '@nge/core';
@@ -49,11 +51,13 @@ export type FindPort = Pick<
     | 'goToMatch'
     | 'replaceMatch'
     | 'replaceAllMatches'
+    | 'undo'
+    | 'redo'
 >;
 
 export interface FindResults {
     count: number;
-    /** The match the selection covers. */
+    /** The match gone to, else the first the selection covers. */
     current: number | undefined;
     /** `rows[0]` is match number `firstRow`. */
     firstRow: number;
@@ -61,9 +65,16 @@ export interface FindResults {
     revision: number;
 }
 
+/** Where a match is on a page. */
+export interface Highlight extends Rect {
+    /** Of the match gone to, where the selection does not show which it is: it
+     *  covers a whole field, and the match is some of its text. */
+    current: boolean;
+}
+
 interface PageHighlights {
     /** Device px from each page's top left, painted at `zoom`. */
-    pages: ReadonlyMap<number, readonly Rect[]>;
+    pages: ReadonlyMap<number, readonly Highlight[]>;
     zoom: number;
 }
 
@@ -82,9 +93,9 @@ export interface FindSession {
     options: Accessor<FindOptions>;
     results: Accessor<FindResults | undefined>;
     /** The matches to draw on `page`, in CSS px from its top left at
-     *  `dpr` device px per CSS px; not the current one, which is the
-     *  document's selection. Reactive. */
-    highlights(page: number, dpr: number): Rect[];
+     *  `dpr` device px per CSS px; not the one that is the document's
+     *  selection. Reactive. */
+    highlights(page: number, dpr: number): Highlight[];
     outcome: Accessor<ReplaceOutcome | undefined>;
     /** Moves when the search box should take the focus. */
     focusWanted: Accessor<number>;
@@ -104,6 +115,9 @@ export interface FindSession {
     showRows(first: number): void;
     replace(): void;
     replaceAll(): void;
+    /** Ctrl+Z or Ctrl+Y was pressed in the pane. Whether it was about a
+     *  replacement; else it is about the box it was pressed in. */
+    history(to: 'undo' | 'redo'): boolean;
     /** The document's text changed. */
     documentChanged(): void;
     /** The selection moved. */
@@ -165,6 +179,12 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
     /* Commands of ours that move the selection or edit, not answered yet:
        their effects are no news. */
     let own = 0;
+    /* The document as the last answer saw it; the replacements since something
+       was typed in a box, each a step of the document's history, and those
+       that Ctrl+Z took back. */
+    let revision: number | undefined;
+    let made = 0;
+    let takenBack = 0;
     let settle: ReturnType<typeof setTimeout> | undefined;
     let shown: ReturnType<typeof setTimeout> | undefined;
     const visible = new Set<number>();
@@ -195,7 +215,21 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
         own += 1;
         const evt = await quietly(reply);
         own -= 1;
+        if (evt?.type === 'SELECTION_CHANGED') {
+            /* The same text again was replaced and is no edit. */
+            if (evt.replaced?.replaced && evt.document_revision !== revision) {
+                made += 1;
+                takenBack = 0;
+            }
+            revision = evt.document_revision;
+        }
         return evt;
+    };
+
+    /** The last thing done is something else than a replacement. */
+    const otherwise = (): void => {
+        made = 0;
+        takenBack = 0;
     };
 
     const go = (q: FindQuery, to: MatchTarget): void => {
@@ -244,6 +278,7 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
     };
 
     const found = (evt: Extract<Event, { type: 'FIND_RESULTS' }>): void => {
+        revision = evt.document_revision;
         if (evt.count > 0 && evt.first_row >= evt.count) {
             /* There are fewer matches now than the list was scrolled past
                (an undo, another document): the reply has no rows. */
@@ -299,8 +334,15 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
                     at === asked &&
                     outcome() === undefined
                 ) {
+                    const drawnAs = (rects: readonly Rect[], current: boolean): Highlight[] =>
+                        rects.map((r) => ({ ...r, current }));
                     setDrawn({
-                        pages: new Map(evt.pages.map((p) => [p.page, p.rects])),
+                        pages: new Map(
+                            evt.pages.map((p) => [
+                                p.page,
+                                [...drawnAs(p.rects, false), ...drawnAs(p.current ?? [], true)],
+                            ]),
+                        ),
                         zoom: deps.zoom(),
                     });
                 }
@@ -353,7 +395,13 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
             const ratio = (deviceRatioFor(now.zoom, dpr) * now.zoom) / deps.zoom();
             return here
                 .filter((r) => !isSelected(r))
-                .map((r) => ({ x: r.x / ratio, y: r.y / ratio, w: r.w / ratio, h: r.h / ratio }));
+                .map((r) => ({
+                    x: r.x / ratio,
+                    y: r.y / ratio,
+                    w: r.w / ratio,
+                    h: r.h / ratio,
+                    current: r.current,
+                }));
         },
         show(next) {
             batch(() => {
@@ -388,10 +436,12 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
         },
         close() {
             setTab(undefined);
+            otherwise();
             resume();
             ask();
         },
         type(next) {
+            otherwise();
             batch(() => {
                 setText(next);
                 resume();
@@ -400,7 +450,10 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
             moveWanted = true;
             ask();
         },
-        setReplacement,
+        setReplacement(next) {
+            otherwise();
+            setReplacement(next);
+        },
         setOption(name, on) {
             batch(() => {
                 setOptions((o) => ({ ...o, [name]: on }));
@@ -459,7 +512,18 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
                 }
             });
         },
+        history(to) {
+            if ((to === 'undo' ? made : takenBack) === 0) return false;
+            const by = to === 'undo' ? -1 : 1;
+            made += by;
+            takenBack -= by;
+            resume();
+            void mine(port[to]());
+            ask();
+            return true;
+        },
         documentChanged() {
+            if (own === 0) otherwise();
             if (query() === undefined) return;
             if (own === 0) {
                 resume();
@@ -470,6 +534,9 @@ export function createFindSession(deps: FindSessionDeps): FindSession {
         selectionChanged() {
             if (query() === undefined || own > 0) return;
             searchSoon();
+            /* The one pointed out was that of another selection. */
+            const pages = [...(drawn()?.pages.values() ?? [])];
+            if (pages.some((rects) => rects.some((r) => r.current))) redraw();
         },
         painted() {
             if (query() !== undefined) redraw();

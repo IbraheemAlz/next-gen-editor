@@ -1,33 +1,8 @@
 /*
- * StyleEditDialog — sibling stylesheet (issue #21 §5): the rows of colours. The
- * rest is the Font dialog's and the Paragraph dialog's.
+ * StyleEditDialog — sibling stylesheet (issue #21 §5). The rest is the Font
+ * dialog's and the Paragraph dialog's.
  */
 
 .nge-style-edit__letters {
     margin-block-end: var(--nge-space-3);
-}
-
-.nge-style-edit__swatches {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--nge-space-1);
-}
-
-.nge-style-edit__swatch {
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-sm);
-    cursor: pointer;
-}
-
-.nge-style-edit__swatch[data-active="true"] {
-    outline: 2px solid var(--nge-color-primary);
-    outline-offset: 1px;
-}
-
-.nge-style-edit__swatch:focus-visible {
-    outline: 2px solid var(--nge-color-primary);
-    outline-offset: 1px;
 }

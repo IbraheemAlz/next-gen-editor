@@ -10,6 +10,7 @@
  * Ctrl+Alt, so Polish AltGr+Z would undo instead of typing `ż`. */
 import {
     formatShortcut,
+    historyShortcut,
     shortcutChord,
     shortcutCode,
     type FormatKeyEvent,
@@ -39,9 +40,9 @@ export function editShortcut(e: EditKeyEvent): EditShortcut | undefined {
     /* Ctrl/Cmd+Shift+V, and the Mac's own Option+Shift+Cmd+V (Paste and
        Match Style). */
     if (code === 'KeyV' && e.shiftKey && (chord === 'ctrl' || e.metaKey)) return 'paste-plain';
+    const history = historyShortcut(e);
+    if (history !== undefined) return history;
     if (chord === 'ctrl') {
-        if (code === 'KeyY' && !e.shiftKey) return 'redo';
-        if (code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo';
         if (code === 'KeyA' && !e.shiftKey) return 'select-all';
         if (code === 'KeyK' && !e.shiftKey) return 'link';
     }

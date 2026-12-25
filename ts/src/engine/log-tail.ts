@@ -146,6 +146,13 @@ export interface SentCommand {
     passwordId?: string | undefined;
     /** Its bytes were handed over, not copied: the page has them no more. */
     moved?: boolean;
+    /** Issue #1465 - this press was a click, not the start of a drag: whoever has it run
+     *  again ticks the box it hits. */
+    click?: true;
+    /** ... and an engine did it, but the page had gone before it heard what was hit. */
+    unheard?: true;
+    /** Issue #1464 - no engine was given it: it waited in the page for one. */
+    held?: true;
 }
 
 /** What the page keeps at most, where the storage takes nothing. The oldest rows
@@ -244,26 +251,41 @@ const STAYS_IN_TEXT: ReadonlySet<Command['type']> = new Set([
     'UPDATE_COMPOSITION',
 ]);
 
+/** The engine paints in other pixels behind them. */
+const RESCALES: ReadonlySet<Command['type']> = new Set(['SET_DEVICE_SCALE', 'SET_LAYOUT_CONFIG']);
+
+/** Issue #1464 - how somebody went to another place in the text, and no engine followed:
+ *  the cursor stands where it stood before. */
+export type MissedMove = 'click' | 'move';
+
+const moveOf = ({ type }: Command): MissedMove | undefined => {
+    const { mutates_doc, moves_selection } = commandMeta(type);
+    if (mutates_doc || !moves_selection || STAYS_PUT.has(type)) return undefined;
+    return PRESSES.has(type) ? 'click' : 'move';
+};
+
 /** What is left of `queue` when `gone`, the command in front of it, is not run
  *  again, and how many changes are lost with that one. Without the document that was
  *  opened it is nothing. Without the click nobody knows where the words behind it
- *  belong, or from where a drag selects: both go, up to the next click. */
+ *  belong, or from where a drag selects: both go, up to the next click. Not what waited
+ *  in the page (#1464): that is typed where the cursor stood, and `missed` says so. */
 function without(
     gone: SentCommand,
     queue: readonly SentCommand[],
-): { queue: SentCommand[]; lost: number } {
-    const { mutates_doc, moves_selection, new_document } = commandMeta(gone.cmd.type);
+): { queue: SentCommand[]; lost: number; missed?: MissedMove | undefined } {
+    const { mutates_doc, new_document } = commandMeta(gone.cmd.type);
     if (new_document) return { queue: [], lost: 1 + queue.filter(changesDocument).length };
-    if (mutates_doc || !moves_selection || STAYS_PUT.has(gone.cmd.type)) {
-        return { queue: [...queue], lost: mutates_doc ? 1 : 0 };
-    }
+    let missed = moveOf(gone.cmd);
+    if (missed === undefined) return { queue: [...queue], lost: mutates_doc ? 1 : 0 };
     const left: SentCommand[] = [];
     let lost = 0;
     let sameText = STAYS_IN_TEXT.has(gone.cmd.type);
     for (const [i, sent] of queue.entries()) {
         const { type } = sent.cmd;
         const { mutates_doc, moves_selection, new_document } = commandMeta(type);
-        if (new_document || (sameText && PRESSES.has(type))) {
+        const pressed = sameText && PRESSES.has(type);
+        if (new_document || pressed || sent.held) {
+            if (pressed) missed = undefined;
             left.push(...queue.slice(i));
             break;
         }
@@ -271,7 +293,31 @@ function without(
         else if (moves_selection) sameText &&= STAYS_IN_TEXT.has(type);
         else left.push(sent);
     }
-    return { queue: left, lost };
+    return { queue: left, lost, missed };
+}
+
+/** Whether `cmd` leads to the same place from wherever the cursor is. */
+const findsPlace = (cmd: Command): boolean =>
+    PRESSES.has(cmd.type) ||
+    ['SELECT_ALL', 'UNDO', 'REDO'].includes(cmd.type) ||
+    (cmd.type === 'MOVE_CARET' &&
+        !cmd.extend &&
+        (cmd.direction === 'DocHome' || cmd.direction === 'DocEnd'));
+
+/** Issue #1464 - an engine is given `cmds` while the cursor is not where somebody went
+ *  (`missed`). `astray`: something is typed there. `missed`: still, or one of them found
+ *  a place of its own. `undefined` in `cmds`: nobody can say what it does. */
+export function typedAstray(
+    missed: MissedMove | undefined,
+    cmds: ReadonlyArray<Command | undefined>,
+): { missed: MissedMove | undefined; astray: MissedMove | undefined } {
+    let astray: MissedMove | undefined;
+    for (const cmd of cmds) {
+        if (missed === undefined) break;
+        if (cmd !== undefined && findsPlace(cmd)) missed = undefined;
+        else if (cmd === undefined || changesDocument({ cmd })) astray = missed;
+    }
+    return { missed, astray };
 }
 
 /** Issue #1370 - a page's tail, as the next page gets it. */
@@ -287,6 +333,8 @@ export interface LeftTail {
     /** How many engines that were up had `unrun` and did not come to its end; of
      *  what waited for the pages, not to the end of its first command. */
     tries: number;
+    /** Issue #1464 - see {@link LogTail.missed}. */
+    missed?: MissedMove;
 }
 
 /** So often what never ran is tried. A command in which the engine hangs must not
@@ -327,16 +375,27 @@ export class LogTail {
     /** The first of them may be the one the engine died in: nobody said. */
     private firstIsFatal = false;
     private lost = 0;
-    /** These three, and `tries`, as they were before the last hand-over. */
+    /** These three, `tries` and `missed`, as they were before the last hand-over. */
     private before:
-        | { unrun: SentCommand[]; firstIsFatal: boolean; lost: number; tries: number }
+        | {
+              unrun: SentCommand[];
+              firstIsFatal: boolean;
+              lost: number;
+              tries: number;
+              missed: MissedMove | undefined;
+          }
         | undefined;
     /** Issue #1386 - what the engine that is up now still has to be given. */
     private later: SentCommand[] = [];
-    /** ... and the first of it, once it was. */
+    /** ... and the first of what it was given last. */
     private given: Command | undefined;
     /** See {@link LeftTail.tries}. */
     private tries = 0;
+    /** Issue #1464 - the last move is lost, and none came behind it: what is typed next
+     *  goes where the cursor stood before it. */
+    private missed: MissedMove | undefined;
+    /** ... and something was. */
+    private astray: MissedMove | undefined;
     /** See {@link Handover.recoveredFrom}. */
     private from: number | undefined;
 
@@ -355,6 +414,7 @@ export class LogTail {
         this.later = [];
         this.firstIsFatal = false;
         this.before = this.given = this.from = undefined;
+        this.missed = this.astray = undefined;
     }
 
     /** Nothing of this session was ever stored: the page has it all. */
@@ -384,6 +444,7 @@ export class LogTail {
         recorded?: string,
     ): void {
         if (sent.cmd === this.given) this.tries = 0;
+        if (commandMeta(sent.cmd.type).new_document) this.missed = undefined;
         /* One row, or two: the clock the engine took goes in front. */
         const rows = rowsOf(sent, recorded).slice(this.newest - row);
         rows.forEach((spelled, i) => {
@@ -418,8 +479,9 @@ export class LogTail {
             firstIsFatal: this.firstIsFatal,
             lost: this.lost,
             tries: this.tries,
+            missed: this.missed,
         };
-        const { unrun, firstIsFatal, lost } = asked;
+        const { unrun, firstIsFatal, lost, missed } = asked;
         const tries = ran ? this.tries : asked.tries;
         const again = this.before === undefined || tries < TRIES_MAX;
         const queue = [...(again ? unrun : []), ...waiting, ...this.later, ...typed];
@@ -436,7 +498,8 @@ export class LogTail {
             ...((again && firstIsFatal) || stuck ? { firstIsFatal: true } : {}),
             lost: lost + (again ? 0 : unrun.filter(changesDocument).length),
             /* What still waits for the pages this engine has not tried. */
-            tries: !again || stuck ? 0 : tries - (this.waits ? 1 : 0),
+            tries: !again || stuck ? 0 : tries - (this.waits && !this.given ? 1 : 0),
+            ...(missed === undefined ? {} : { missed }),
         };
     }
 
@@ -451,6 +514,7 @@ export class LogTail {
         this.firstIsFatal = left.firstIsFatal === true;
         this.lost = left.lost;
         this.tries = left.tries;
+        this.missed = left.missed;
     }
 
     /** The worker is gone. `waiting`: the commands it never answered. `fatal`:
@@ -468,6 +532,7 @@ export class LogTail {
             this.firstIsFatal = this.before.firstIsFatal;
             this.lost = this.before.lost;
             this.tries = this.before.tries;
+            this.missed = this.before.missed;
         }
         this.before = undefined;
         if (!ran) {
@@ -481,8 +546,9 @@ export class LogTail {
     }
 
     private goOnWithout(gone: SentCommand, behind: readonly SentCommand[]): SentCommand[] {
-        const { queue, lost } = without(gone, behind);
+        const { queue, lost, missed } = without(gone, behind);
         this.lost += lost;
+        this.missed = missed ?? this.missed;
         return queue;
     }
 
@@ -497,18 +563,26 @@ export class LogTail {
             firstIsFatal: this.firstIsFatal,
             lost: this.lost,
             tries: this.tries,
+            missed: this.missed,
         };
         if (queue.length > 0) this.tries += 1;
         let unsaved = false;
+        let last: SentCommand | undefined;
         if (readable) {
             /* Terminated from outside, a worker may have run (and logged)
                commands whose answers never arrived. */
             const ran = queue.splice(0, this.countRan(queue, log.lastSeq));
             unsaved = ran.some(changesDocument);
+            last = ran.at(-1);
         }
         const [first, ...behind] = queue;
         if (this.firstIsFatal && first) queue = this.goOnWithout(first, behind);
         this.firstIsFatal = false;
+        /* Issue #1465 - it is asked once more, unless something is typed there. */
+        const next = queue.find(({ cmd }) => isJournalled(cmd));
+        if (last?.click && (!next || PRESSES.has(next.cmd.type))) {
+            queue.unshift({ ...last, unheard: true });
+        }
 
         const rows = new Map(log.commands.map((row) => [row.seq, row]));
         const inSnapshot = Math.max(0, ...log.candidates.map(({ seq }) => seq));
@@ -570,8 +644,32 @@ export class LogTail {
         const there = new Set(commands.map((row) => row.seq));
         for (const seq of this.rows.keys()) if (!there.has(seq)) this.drop(seq);
         for (const row of resumed) this.hold(row.seq, row);
+        this.runs(resumed.map(({ cmd }) => cmd));
         this.later = later;
+        this.given = undefined;
         if (later.length === 0) this.tries = 0;
+    }
+
+    /** Issue #1464 - whether some of `cmds` is typed where the cursor stood before a move
+     *  that is lost. */
+    strays(cmds: ReadonlyArray<Command | undefined>): boolean {
+        return typedAstray(this.missed, cmds).astray !== undefined;
+    }
+
+    private runs(cmds: ReadonlyArray<Command | undefined>): void {
+        const { missed, astray } = typedAstray(this.missed, cmds);
+        this.missed = missed;
+        this.astray = astray ?? this.astray;
+    }
+
+    /** Issue #1464 - the engine is given the keys that waited for it, and goes on from
+     *  there. How the place was missed they were meant for, if any of them, or of what was
+     *  run again before them, is typed where the cursor stood. */
+    keysGo(typed: ReadonlyArray<Command | undefined>): MissedMove | undefined {
+        this.runs(typed);
+        const { astray } = this;
+        this.missed = this.astray = undefined;
+        return astray;
     }
 
     /** Issue #1386 - whether something waits for the pages. */
@@ -579,18 +677,30 @@ export class LogTail {
         return this.later.length > 0;
     }
 
-    /** The pages are there: this is posted now, in this order. */
-    give(): Command[] {
-        const cmds = this.later.splice(0).map(({ cmd }) => cmd);
-        this.given = cmds[0];
-        return cmds;
+    /** ... and may turn the page to other pixels. */
+    get rescales(): boolean {
+        return this.later.some(({ cmd }) => RESCALES.has(cmd.type));
+    }
+
+    /** The pages are there: this is posted now, in this order. Issue #1465 - no further
+     *  than to the next click: what it does is done in front of the rest. */
+    give(): SentCommand[] {
+        const click = this.later.findIndex((sent) => sent.click);
+        const part = this.later.splice(0, click < 0 ? this.later.length : click + 1);
+        this.given = part[0]?.cmd;
+        this.runs(part.map(({ cmd }) => cmd));
+        return part;
     }
 
     /** They are not, or are others: nobody knows any more where it belongs. How many
      *  changes are lost with it. */
     giveUp(): number {
         this.tries = 0;
-        return this.later.splice(0).filter(changesDocument).length;
+        const gone = this.later.splice(0);
+        for (const { cmd, unheard } of gone) {
+            if (!unheard) this.missed = moveOf(cmd) ?? this.missed;
+        }
+        return gone.filter(changesDocument).length;
     }
 
     /** How many of `queue` have run: their rows are in a log that ends at `last`. */

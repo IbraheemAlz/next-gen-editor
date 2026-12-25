@@ -192,6 +192,7 @@ impl Engine {
         let Some(cfg) = &self.layout_cfg else {
             return doc;
         };
+        let doc = doc.as_printed();
         let fonts = self.font_stack(&cfg.font_id);
         let markers = doc.note_markers();
         let sctx = StyleContext::of(&doc).with_note_markers(&markers);
