@@ -18,8 +18,8 @@
 //! | `<w:dir>` … `</w:dir>`   | LRE / RLE … PDF          | a UAX #9 embedding             |
 //! | `<w:bdo>` … `</w:bdo>`   | LRO / RLO … PDF          | a UAX #9 override              |
 
-use crate::font_slots::FontHint;
-use crate::{FontClass, SpanStyle};
+use crate::SpanStyle;
+use crate::theme::DocumentTheme;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use text_pipeline::SymbolFont;
@@ -225,44 +225,37 @@ pub fn symbol_char(font: &str, char_attr: &str) -> char {
         .unwrap_or(UNKNOWN_SYMBOL)
 }
 
-/// Issue #730 — `text`, a run of `style`, as a reader sees it: the
-/// characters a symbol font stands for replaced by their Unicode
-/// equivalent (U+F0B7 in Symbol reads `•`), every other run untouched
-/// (borrowed). The stored text never changes — this is what the a11y
-/// mirror and the clipboard's plain text carry.
+/// Issue #730 — `text`, a run in the cascade-merged `style`, as a reader sees
+/// it: the characters a symbol font (Symbol, Wingdings, Wingdings 2 / 3) stands
+/// for replaced by their Unicode equivalent (U+F0B7 in Symbol reads `•`), every
+/// other one untouched (borrowed when they all are). The stored text never
+/// changes.
 ///
-/// The symbol font (Symbol, Wingdings, Wingdings 2 / 3) is the one the run's
-/// OWN formatting names for each character (issue #415: `ascii` may be a text
-/// face beside a symbol one in `hAnsi`), theme bindings left out (a symbol
-/// face is never a theme font). A family only the paragraph style or the
-/// document defaults name is not seen here — layout, which resolves the whole
-/// cascade, maps those runs on its own.
-pub fn displayed_run_text<'a>(style: Option<&SpanStyle>, text: &'a str) -> Cow<'a, str> {
-    let font = |class| {
-        let named = style.filter(|s| s.names_latin_family())?;
-        let shown = named.resolve_font(None, class, None)?;
-        SymbolFont::of_family(shown.family.display_name())
-    };
-    let hint = style.map_or(FontHint::None, SpanStyle::font_hint);
-    let hinted = matches!(hint, FontHint::EastAsian { .. });
-    match (font(FontClass::Latin), font(FontClass::HighAnsi)) {
-        (None, None) => Cow::Borrowed(text),
-        (Some(ascii), Some(h_ansi)) if ascii == h_ansi && !hinted => ascii.map_text(text),
-        (ascii, h_ansi) => {
-            let east_asia = match hinted {
-                true => font(FontClass::EastAsian),
-                false => h_ansi,
-            };
-            let read = |c| {
-                let of_slot = match hint.class_of(c) {
-                    FontClass::Latin => ascii,
-                    FontClass::EastAsian => east_asia,
-                    _ => h_ansi,
-                };
-                of_slot.and_then(|f| f.map_char(c)).unwrap_or(c)
-            };
-            Cow::Owned(text.chars().map(read).collect())
+/// Issue #766 — the font of each character is the page's
+/// ([`SpanStyle::font_stretches`], `theme` the document's): a run's own
+/// formatting alone does not say it (`symbol_text.rs`).
+pub fn displayed_run_text<'a>(
+    style: &SpanStyle,
+    theme: Option<&DocumentTheme>,
+    text: &'a str,
+) -> Cow<'a, str> {
+    let mut out: Option<String> = None;
+    let mut done = 0;
+    style.font_stretches(theme, text, &mut |range, font| {
+        let symbol = font.and_then(|f| SymbolFont::of_family(f.display_name()));
+        if let Some(Cow::Owned(shown)) = symbol.map(|f| f.map_text(&text[range.clone()])) {
+            let out = out.get_or_insert_with(|| String::with_capacity(text.len()));
+            out.push_str(&text[done..range.start]);
+            out.push_str(&shown);
+            done = range.end;
         }
+    });
+    match out {
+        Some(mut out) => {
+            out.push_str(&text[done..]);
+            Cow::Owned(out)
+        }
+        None => Cow::Borrowed(text),
     }
 }
 
@@ -302,21 +295,17 @@ mod tests {
             ..SpanStyle::default()
         };
         let symbol = in_font("Symbol");
-        assert_eq!(displayed_run_text(Some(&symbol), "\u{F0B7}"), "•");
+        assert_eq!(displayed_run_text(&symbol, None, "\u{F0B7}"), "•");
         assert_eq!(
-            displayed_run_text(Some(&in_font("Wingdings")), "\u{F0A7}"),
+            displayed_run_text(&in_font("Wingdings"), None, "\u{F0A7}"),
             "▪"
         );
         /* A bare ASCII code in the face is the glyph at that code. */
-        assert_eq!(displayed_run_text(Some(&symbol), "ab"), "αβ");
+        assert_eq!(displayed_run_text(&symbol, None, "ab"), "αβ");
         /* Other faces and unstyled text are untouched, and borrowed. */
-        for style in [
-            None,
-            Some(&in_font("Courier New")),
-            Some(&SpanStyle::default()),
-        ] {
+        for style in [in_font("Courier New"), SpanStyle::default()] {
             assert!(matches!(
-                displayed_run_text(style, "\u{F0B7} o"),
+                displayed_run_text(&style, None, "\u{F0B7} o"),
                 Cow::Borrowed("\u{F0B7} o")
             ));
         }
@@ -325,7 +314,7 @@ mod tests {
             raw_font_family: Some("Symbol".into()),
             ..SpanStyle::default()
         };
-        assert_eq!(displayed_run_text(Some(&raw), "\u{F0B7}"), "•");
+        assert_eq!(displayed_run_text(&raw, None, "\u{F0B7}"), "•");
     }
 
     #[test]

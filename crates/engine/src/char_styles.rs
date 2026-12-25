@@ -363,7 +363,7 @@ impl DocumentTree {
 
     /// The character style whose `<w:name>` is `name` (Word stores built-in
     /// names in English whatever the id): the smallest id of several.
-    fn char_style_named(&self, name: &str) -> Option<String> {
+    pub fn char_style_named(&self, name: &str) -> Option<String> {
         self.char_styles
             .values()
             .filter(|s| s.name.eq_ignore_ascii_case(name))

@@ -9,6 +9,7 @@
 
 use crate::cell_paste::adopt_fragment;
 use crate::picture_insert::landing_place;
+use crate::put_in_place::OBJECT;
 use crate::{BridgeBlockPath, Engine};
 use crate::{bridge_to_engine_path, full_page_rect, ordered, to_bridge_pos};
 use bridge::{AnnouncementPriority, ChartKind, ChartLegendPlace, ErrorKind, Event};
@@ -194,12 +195,13 @@ impl Engine {
         let (start, end) = ordered(sel.anchor, sel.caret);
         /* A story's tree on its page: a chart is made to fit there. */
         let doc = self.with_selection_page(engine::DocumentTree::clone);
-        let (mut base, at) = match self.replace_base(NAME, &doc, &start, end) {
-            Ok(base) => base,
+        let mut place = match self.cleared_place(NAME, &doc, (&start, end), OBJECT) {
+            Ok(place) => place,
             Err(e) => return *e,
         };
-        let pos = landing_place(&mut base, at);
-        let room = base.text_area_at(&pos.path);
+        let pos = landing_place(&mut place.base, place.at);
+        place.at = to_bridge_pos(pos.clone());
+        let room = place.base.text_area_at(&pos.path);
         let (w, h) = NEW_CHART_EMU;
         let size = engine::shrink_to_fit(w, h, room.width_emu, room.page_height_emu);
         /* The names of its files are free in the whole document: a story's
@@ -215,11 +217,14 @@ impl Engine {
             charts: new.charts,
             ..HtmlAdoption::default()
         };
-        let _no_notes = adopt_fragment(&mut base, files);
-        let Some((tree, _)) = base.insert_object_at(&pos, new.object) else {
+        let _no_notes = adopt_fragment(&mut place.base, files);
+        let Some((tree, _)) = place.base.insert_object_at(&pos, new.object) else {
             let why = "the caret does not address a paragraph";
             return refused(ErrorKind::NotInParagraph, why);
         };
+        let base = place.base.clone();
+        let armed = self.pending_format.clone();
+        let tree = self.settled_in_place(tree, &doc, place, OBJECT.len(), armed);
         self.commit_new_object(tree, &base, to_bridge_pos(pos), "Chart inserted")
     }
 }

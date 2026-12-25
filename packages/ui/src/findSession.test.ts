@@ -76,6 +76,8 @@ describe('findSession', () => {
             goToMatch: call('goToMatch'),
             replaceMatch: call('replaceMatch'),
             replaceAllMatches: call('replaceAllMatches'),
+            undo: call('undo'),
+            redo: call('redo'),
         };
         session = createRoot((end) => {
             dispose = end;
@@ -165,7 +167,7 @@ describe('findSession', () => {
         await last('find').answer(results(2, 0));
         await last('getFindHighlights').answer({
             type: 'FIND_HIGHLIGHTS',
-            pages: [{ page: 0, rects: [{ x: 1, y: 2, w: 3, h: 4 }] }],
+            pages: [{ page: 0, rects: [{ x: 1, y: 2, w: 3, h: 4 }], current: [] }],
         });
         expect(session.highlights(0, 1)).toHaveLength(1);
         const [searches, drawings] = [of('find').length, of('getFindHighlights').length];
@@ -192,20 +194,50 @@ describe('findSession', () => {
                         { x: 10, y: 20, w: 30, h: 16 },
                         { x: 80, y: 20, w: 30, h: 16 },
                     ],
+                    current: [],
                 },
             ],
         });
         expect(last('getFindHighlights').args.slice(1), 'the pages on screen').toEqual([1, 1]);
         selected = [{ x: 10, y: 1020, w: 30, h: 20 }];
-        expect(session.highlights(1, 1)).toEqual([{ x: 80, y: 20, w: 30, h: 16 }]);
+        expect(session.highlights(1, 1)).toEqual([
+            { x: 80, y: 20, w: 30, h: 16, current: false },
+        ]);
         expect(session.highlights(1, 2), 'two device px to a CSS px').toEqual([
-            { x: 40, y: 10, w: 15, h: 8 },
+            { x: 40, y: 10, w: 15, h: 8, current: false },
         ]);
         expect(session.highlights(0, 1)).toEqual([]);
         zoom = 2;
         expect(session.highlights(1, 1), 'until they are asked for again').toEqual([
-            { x: 160, y: 40, w: 60, h: 32 },
+            { x: 160, y: 40, w: 60, h: 32, current: false },
         ]);
+    });
+
+    it('points out the current match in a field until the selection is another one', async () => {
+        session.pageVisible(0, true);
+        session.show('find');
+        session.type('cat');
+        await last('goToMatch').answer(moved());
+        await last('find').answer(results(2, 1));
+        await last('getFindHighlights').answer({
+            type: 'FIND_HIGHLIGHTS',
+            pages: [
+                {
+                    page: 0,
+                    rects: [{ x: 10, y: 20, w: 30, h: 16 }],
+                    current: [{ x: 80, y: 20, w: 30, h: 16 }],
+                },
+            ],
+        });
+        /* The whole field is selected: neither match is the selection. */
+        selected = [{ x: 10, y: 20, w: 100, h: 16 }];
+        expect(session.highlights(0, 1)).toEqual([
+            { x: 10, y: 20, w: 30, h: 16, current: false },
+            { x: 80, y: 20, w: 30, h: 16, current: true },
+        ]);
+        const drawings = of('getFindHighlights').length;
+        session.selectionChanged();
+        expect(of('getFindHighlights'), 'at once').toHaveLength(drawings + 1);
     });
 
     it('its own moves are no news', async () => {
@@ -309,7 +341,7 @@ describe('findSession', () => {
         for (const drawing of of('getFindHighlights')) {
             await drawing.answer({
                 type: 'FIND_HIGHLIGHTS',
-                pages: [{ page: 0, rects: [{ x: 1, y: 2, w: 3, h: 4 }] }],
+                pages: [{ page: 0, rects: [{ x: 1, y: 2, w: 3, h: 4 }], current: [] }],
             });
         }
         session.painted();
@@ -321,6 +353,44 @@ describe('findSession', () => {
         expect(session.outcome(), 'an undo is news').toBeUndefined();
         vi.advanceTimersByTime(SETTLE_MS);
         expect(of('find')).toHaveLength(searches + 1);
+    });
+
+    it('takes a replacement back while it is the last thing done in the pane', async () => {
+        const answered = async (what: Sent['what'], document_revision: number, replaced = 0) => {
+            session.documentChanged();
+            const more = { document_revision, replaced: { replaced, skipped: 0 } };
+            await last(what).answer(moved(at(0), more));
+        };
+        session.show('replace');
+        session.type('cat');
+        session.setReplacement('dog');
+        await last('find').answer(results(3, 0));
+        expect(session.history('undo'), 'what was typed is the box\'s').toBe(false);
+
+        for (const revision of [2, 3]) {
+            session.replace();
+            await answered('replaceMatch', revision, 1);
+        }
+        session.replace();
+        await answered('replaceMatch', 3, 1);
+        expect(session.history('redo')).toBe(false);
+        for (const revision of [4, 5]) {
+            expect(session.history('undo')).toBe(true);
+            await answered('undo', revision);
+        }
+        expect(session.history('undo'), 'the third put the same text again').toBe(false);
+        expect(session.history('redo')).toBe(true);
+        await answered('redo', 6);
+        expect(of('undo')).toHaveLength(2);
+
+        /* Something else is the last thing done now. */
+        session.setReplacement('dogs');
+        expect(session.history('undo')).toBe(false);
+        session.replaceAll();
+        await answered('replaceAllMatches', 7, 2);
+        for (const settled of of('goToMatch')) await settled.answer(moved());
+        session.documentChanged();
+        expect(session.history('undo'), 'the document was edited').toBe(false);
     });
 
     it('stops when it is closed, and survives an engine that stopped', async () => {

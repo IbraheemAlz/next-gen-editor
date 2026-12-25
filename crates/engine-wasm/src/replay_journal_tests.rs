@@ -30,16 +30,16 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
 }
 
 /// A live engine plus its event log, journalled like the worker does.
-struct Session {
-    e: Engine,
+pub(super) struct Session {
+    pub(super) e: Engine,
     /// What the worker logs since #708.
-    journal: Vec<Command>,
+    pub(super) journal: Vec<Command>,
     /// The commands as sent (what it logged before).
     raw: Vec<Command>,
 }
 
 impl Session {
-    fn new(e: Engine) -> Self {
+    pub(super) fn new(e: Engine) -> Self {
         Session {
             e,
             journal: Vec::new(),
@@ -49,7 +49,7 @@ impl Session {
 
     /// Apply `cmd` live, then journal it (the reply goes out first in the
     /// worker; nothing else reaches the engine in between).
-    fn run(&mut self, cmd: Command) -> Event {
+    pub(super) fn run(&mut self, cmd: Command) -> Event {
         let evt = apply(&mut self.e, cmd.clone());
         if cmd.meta().logged {
             let ok = !matches!(evt, Event::Error { .. });

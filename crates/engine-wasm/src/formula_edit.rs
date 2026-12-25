@@ -16,6 +16,7 @@
 //! ([`Engine::build_up_typed`]), so the first Ctrl+Z gives the typed line back.
 
 use super::*;
+use crate::put_in_place::OBJECT;
 use bridge::{EquationAlign, EquationPos, EquationState};
 use engine::FORMULA_LEN;
 use engine::math::{MathFormula, MathJustify};
@@ -974,14 +975,15 @@ impl Engine {
             _ => (start, linear.to_owned()),
         };
         let doc = self.with_selection_doc(Clone::clone);
-        let replaced = crate::replaced_text_style(&doc, &start, &end);
-        let (base, at) = match self.replace_base("InsertEquation", &doc, &start, end) {
-            Ok(base) => base,
+        let mut place = match self.cleared_place("InsertEquation", &doc, (&start, end), OBJECT) {
+            Ok(place) => place,
             Err(e) => return *e,
         };
-        let path = bridge_to_engine_path(at.path.clone());
-        let look = replaced.map(|r| r.outside);
-        let display = base.formula_has_the_line(&path, at.offset, at.offset);
+        let pos = to_engine_pos(place.at.clone());
+        let look = place.look.take().map(|r| r.outside);
+        let display = place
+            .base
+            .formula_has_the_line(&pos.path, pos.offset, pos.offset);
         let mut editor = MathEditor::new(display, MathJustify::default());
         let made = editor.insert_linear(&linear).and_then(|()| editor.close());
         let Ok((formula, selection)) = made else {
@@ -994,14 +996,14 @@ impl Engine {
         let object = format_docx::formula_from(0, format_docx::new_formula(&formula));
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
-        let pos = to_engine_pos(at.clone());
-        let Some((doc, behind)) = base.insert_formula_at(&pos, object, review) else {
+        let Some((tree, behind)) = place.base.insert_formula_at(&pos, object, review) else {
             return Event::error_kind(
                 bridge::ErrorKind::NotInParagraph,
                 "InsertEquation: the caret is in no paragraph",
             );
         };
-        let doc = self.formula_as_typed(&base, &pos, look, doc, &behind);
+        let tree = place.in_its_control(tree, &doc, OBJECT.len());
+        let doc = self.formula_as_typed(&place.base, &pos, look, tree, &behind);
         let place = EquationCaret {
             path: engine_to_bridge_path(behind.path),
             at: behind.offset - FORMULA_LEN,

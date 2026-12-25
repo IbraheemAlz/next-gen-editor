@@ -322,10 +322,6 @@ pub enum Command {
     SplitParagraph {
         at: Option<LogicalPos>,
     },
-    MergeParagraph {
-        left: ParagraphId,
-        right: ParagraphId,
-    },
     /// Insert a picture (`fit`: its natural size, or shrunk to the text
     /// column / page) in the story being edited, one undo step. Issue #897 —
     /// without an `at` it goes where typing would go: at the engine's caret,
@@ -1808,12 +1804,14 @@ pub enum Command {
         to: MatchTarget,
     },
 
-    /// Issue #845 — replace the match the selection covers exactly; the
-    /// caret is then behind the new text, so `GoToMatch { to: Next }` goes
-    /// on from it. Changes nothing when the selection is no match. The new
-    /// text takes the formatting of the first character it replaces and,
-    /// unless `query.match_case`, its capitals; review mode records it.
-    /// One undo step of its own. Replies `SelectionChanged` with `replaced`.
+    /// Issue #845 — replace the current match: the one `GoToMatch` went to,
+    /// for as long as its selection stands (issue #1040), else the one the
+    /// selection covers. The caret is then behind the new text, so
+    /// `GoToMatch { to: Next }` goes on from it. Changes nothing when the
+    /// selection is no match. The new text takes the formatting of the first
+    /// character it replaces and, unless `query.match_case`, its capitals;
+    /// review mode records it. One undo step of its own. Replies
+    /// `SelectionChanged` with `replaced`.
     ReplaceMatch {
         query: FindQuery,
         replacement: String,
@@ -3726,13 +3724,6 @@ pub struct TextEffectsPatch {
     pub scale_pct: Option<f32>,
     #[tsify(optional)]
     pub position_pt: Option<f32>,
-}
-
-/// Stable identifier for a paragraph in the document model.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-pub struct ParagraphId {
-    pub id: u32,
 }
 
 /// How an inserted image is sized relative to the text area it lands in

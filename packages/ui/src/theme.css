@@ -65,6 +65,9 @@
     --nge-color-comment-highlight-resolved: rgba(148, 163, 184, 0.18);
     /* Issue #845 — every match of a search (multiplied over the page). */
     --nge-color-find-highlight: rgba(255, 235, 59, 0.80);
+    /* Issue #1040 — the current one, where the selection covers more. */
+    --nge-color-find-current:      rgba(255, 171, 64, 0.90);
+    --nge-color-find-current-edge: #c2570c;
     --nge-color-backdrop:     rgba(15, 23, 42, 0.45);  /* behind a dialog */
     --nge-color-desk:         #e8eaed;  /* around the pages */
 

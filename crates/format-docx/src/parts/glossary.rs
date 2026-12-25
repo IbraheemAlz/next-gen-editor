@@ -2,12 +2,9 @@
 //! glossary entry its `<w:placeholder><w:docPart w:val>` names, in the
 //! character style `PlaceholderText`.
 
-use engine::SpanStyle;
+use engine::{DocumentTree, SpanStyle};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-
-use crate::parts::styles::parse_styles_xml;
-use crate::style_resolver::StyleResolver;
 
 /// Where Word keeps the entries.
 pub const GLOSSARY_PART: &str = "word/glossary/document.xml";
@@ -66,25 +63,19 @@ pub fn placeholder_text(glossary: &[u8], name: &str) -> Option<String> {
     }
 }
 
-/// The look of a placeholder: the style `PlaceholderText` of `styles.xml`
-/// by name (a regenerated run writes `<w:rStyle>`), or Word's grey when
-/// the document has no such style.
-pub fn placeholder_style(styles_xml: Option<&[u8]>) -> SpanStyle {
-    let named = styles_xml
-        .and_then(|xml| parse_styles_xml(xml).ok())
-        .and_then(|table| {
-            StyleResolver::new(&table)
-                .builtin_character_style(PLACEHOLDER_STYLE, "Placeholder Text")
-        });
-    match named {
-        Some(style) => SpanStyle {
-            char_style: Some(PLACEHOLDER_STYLE.to_owned()),
-            ..style
-        },
-        None => SpanStyle {
-            color: Some([0x66, 0x66, 0x66, 0xFF]),
-            ..SpanStyle::default()
-        },
+/// The look of a placeholder: `doc`'s own style for it, as Word writes it
+/// (`<w:rStyle>` and nothing beside it), or Word's grey where the document has
+/// none.
+pub fn placeholder_style(doc: &DocumentTree) -> SpanStyle {
+    let by_id = doc.char_styles.get(PLACEHOLDER_STYLE);
+    let id = by_id
+        .map(|s| s.id.clone())
+        .or_else(|| doc.char_style_named("Placeholder Text"));
+    let color = id.is_none().then_some([0x66, 0x66, 0x66, 0xFF]);
+    SpanStyle {
+        char_style: id,
+        color,
+        ..SpanStyle::default()
     }
 }
 
@@ -115,12 +106,27 @@ mod tests {
 
     #[test]
     fn the_placeholder_takes_the_documents_style_or_grey() {
-        let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="character" w:styleId="PlaceholderText"><w:name w:val="Placeholder Text"/><w:rPr><w:color w:val="112233"/></w:rPr></w:style></w:styles>"#;
-        let s = placeholder_style(Some(styles.as_bytes()));
-        assert_eq!(s.char_style.as_deref(), Some("PlaceholderText"));
-        assert_eq!(s.color, Some([0x11, 0x22, 0x33, 0xFF]));
-        let s = placeholder_style(None);
-        assert_eq!(s.char_style, None);
-        assert_eq!(s.color, Some([0x66, 0x66, 0x66, 0xFF]));
+        let grey = Some([0x66, 0x66, 0x66, 0xFF]);
+        for (id, name) in [
+            ("PlaceholderText", "Placeholder Text"),
+            ("Platzhaltertext", "Placeholder Text"),
+            ("Other", "Other"),
+        ] {
+            let mut doc = DocumentTree::from_text("");
+            let style = engine::char_styles::CharacterStyle {
+                id: id.into(),
+                name: name.into(),
+                run: SpanStyle {
+                    color: Some([0x11, 0x22, 0x33, 0xFF]),
+                    ..SpanStyle::default()
+                },
+                ..Default::default()
+            };
+            doc.char_styles.insert(id.into(), style);
+            let named = (id != "Other").then(|| id.to_owned());
+            let look = placeholder_style(&doc);
+            let color = named.is_none().then_some(grey).flatten();
+            assert_eq!((look.char_style, look.color), (named, color), "{id}");
+        }
     }
 }

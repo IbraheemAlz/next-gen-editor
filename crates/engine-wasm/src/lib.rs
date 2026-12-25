@@ -105,6 +105,8 @@ mod comment_marks;
 mod content_controls;
 mod control_gate;
 mod control_text;
+/// Issue #1040 — which match of a search is the current one.
+mod current_match;
 /// Issue #255 — text a table cell has no room for.
 mod cut_lines;
 mod document_fonts;
@@ -193,6 +195,8 @@ mod picture_insert;
 /// Issue #853 — where the pictures of tables and notes stand.
 mod picture_rects;
 mod plain_paste;
+/// Issue #1046 — what is put in takes the place of what is selected.
+mod put_in_place;
 #[cfg(test)]
 mod stand_in_tests;
 #[cfg(test)]
@@ -663,6 +667,10 @@ struct EngineSnapshotV1 {
     /// where the live one did. Absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     caret_in_result: Option<caret_in_result::CaretInResult>,
+    /// Issue #1040 — [`Engine::match_gone_to`]: a replayed `ReplaceMatch`
+    /// changes the match the live one did. Absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_gone_to: Option<current_match::MatchGoneTo>,
     /// Issue #127 — what the file says of itself ([`file_says`]). Absent while
     /// an opened file and the history say it all.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1909,8 +1917,8 @@ pub struct Engine {
     /// Phase 3 (#39) — the body selection captured on
     /// `EnterHeaderFooter`, restored (clamped) on `ExitHeaderFooter`.
     stashed_body_selection: Option<SelectionState>,
-    /// Issue #845 — the last search ([`find_replace`]).
-    find_memo: RefCell<Option<find_replace::FindMemo>>,
+    /// Issues #845 / #1040 — the last search, and the match it went to.
+    find: find_replace::FindState,
     /// Issue #43 — the shell-injected `(year, month, day)` DATE fields
     /// resolve against (`Command::SetRenderDate`, dispatched by the
     /// worker right after INIT). `None` keeps cached field text — the
@@ -2191,7 +2199,7 @@ fn assemble_engine(
         detached_package: RefCell::new(None),
         active_story: StoryTarget::Body,
         stashed_body_selection: None,
-        find_memo: RefCell::new(None),
+        find: Default::default(),
         render_date: None,
         file_says: Default::default(),
         render_clock: None,
@@ -11220,10 +11228,10 @@ fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     near.map_or_else(|| bpos_top(0, 0), to_bridge_pos)
 }
 
-/// Append a non-empty `[s, e)` slice of `text` as an accessibility run.
-/// `text_end` is where the last one ends: text that goes on there and reads
-/// the same joins it (issue #852 — a change of direction, or of colour, is
-/// nothing to read out).
+/// Append a non-empty `[s, e)` slice of `text`, of a document with `theme`, as
+/// an accessibility run. `text_end` is where the last one ends: text that goes
+/// on there and reads the same joins it (issue #852 — a change of direction, or
+/// of colour, is nothing to read out).
 fn push_run(
     runs: &mut Vec<A11yRun>,
     text_end: &mut u32,
@@ -11240,7 +11248,7 @@ fn push_run(
         /* Issue #730 — a run in a symbol font reads as the characters
         its codes stand for (U+F0B7 in Symbol: `•`); the stored text
         is untouched. */
-        text: engine::run_content::displayed_run_text(Some(style), piece).into_owned(),
+        text: engine::run_content::displayed_run_text(style, theme, piece).into_owned(),
         bold: style.bold.unwrap_or(false),
         italic: style.italic.unwrap_or(false),
         underline: style
@@ -12391,6 +12399,10 @@ impl Engine {
         if self.placed_ends.is_some() && self.live_placed_ends().is_none() {
             self.placed_ends = None;
         }
+        /* Issue #1040 — and the match a search went to. */
+        if self.match_gone_to().is_none() {
+            self.find.gone_to = None;
+        }
         /* Issue #260 — a handler builds its `SelectionChanged` reply
         before the bump above lands, so stamp the revision the command
         actually left the document at. Issue #387 — and whether the
@@ -12915,7 +12927,6 @@ impl Engine {
                 self.do_give_shape_text()
             }
             Command::SplitParagraph { at } => self.do_split_paragraph(at),
-            Command::MergeParagraph { .. } => phase3_stub("MergeParagraph"),
             Command::InsertImage {
                 at,
                 image,
@@ -14714,6 +14725,7 @@ impl Engine {
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
             caret_in_result: self.caret_in_result().cloned(),
+            match_gone_to: self.match_gone_to().cloned(),
             file_says: self.file_says.captured(self.mutation_seq, undo_cursor > 0),
             parts: Default::default(),
         }
@@ -14942,6 +14954,7 @@ impl Engine {
         self.revalidate_selection_session();
         self.in_result =
             caret_in_result::InResult::restored(s.caret_in_result, self.undo.revision());
+        self.find.gone_to = s.match_gone_to;
         RestoreReport {
             package_lost,
             bounds_repaired,
@@ -22293,20 +22306,19 @@ impl Engine {
         is snapped - capped at the paragraph's length, floored to a char
         boundary - so the caret below, `at.offset + cached.len()`, is never
         formed from a raw `u32::MAX` (the 24 `rpc_command` overflows). */
-        let story = if self.story_active() {
-            match self.story_doc() {
-                Some(t) => Some(t),
-                None => return self.story_vanished(),
-            }
-        } else {
-            None
-        };
-        let at = match Self::resolve_edit_pos_in(
-            story.as_ref().unwrap_or_else(|| self.undo.current()),
-            "InsertField",
-            at,
-        ) {
+        let story = self.active_story.part();
+        if story.is_some() && self.story_doc().is_none() {
+            return self.story_vanished();
+        }
+        let before = self.selection_doc();
+        let at = match Self::resolve_edit_pos_in(&before, "InsertField", at) {
             Ok(p) => p,
+            Err(e) => return *e,
+        };
+        /* Issue #1046 — over the selection, like everything that goes in. */
+        let ((start, end), at_caret) = self.replaced_at(at);
+        let place = match self.cleared_place("InsertField", &before, (&start, end), "0") {
+            Ok(place) => place,
             Err(e) => return *e,
         };
         /* Issue #77 — the cached text is the value the environment resolves
@@ -22328,37 +22340,33 @@ impl Engine {
             in every language of Word. */
             bridge::FieldKind::ChapterTitle => ("STYLEREF 1", "1"),
         };
-        let cached = story
-            .as_ref()
-            .unwrap_or_else(|| self.undo.current())
-            .inserted_field_value(&to_engine_pos(at.clone()), instruction, &self.field_env())
+        let pos = to_engine_pos(place.at.clone());
+        let look = place.look.as_ref().map(|l| &l.outside);
+        let cached = place
+            .base
+            .inserted_field_value(&pos, instruction, look, &self.field_env())
             .or_else(|| {
-                let (home, at) = (self.live_story(), to_engine_pos(at.clone()));
-                let doc = self.undo.current();
-                doc.inserted_style_ref_value(&home, &at, instruction)
+                let home = self.live_story();
+                let whole = match &story {
+                    Some(part) => write_story(self.undo.current(), part, &place.base),
+                    None => place.base.clone(),
+                };
+                whole.inserted_style_ref_value(&home, &pos, instruction)
             })
             .unwrap_or_else(|| placeholder.to_string());
-        /* `at.offset` is the snapped offset (<= the paragraph's byte
-        length), so the sums below are bounded by memory that exists and
-        cannot wrap. */
-        if let Some(temp) = story {
-            let new_doc = temp.insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
-            let new_doc = self.recorded_insertion(new_doc, &temp, &at, cached.len());
-            let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
-            let caret = BridgeLogicalPos {
-                path: at.path,
-                offset: at.offset + cached.len() as u32,
-            };
+        let new_doc = place.base.insert_field_at(pos, instruction, &cached);
+        let new_doc = self.recorded_insertion(new_doc, &place.base, &place.at, cached.len());
+        /* `place.at` was validated (<= the paragraph's byte length), so the
+        sum is bounded by memory that exists and cannot wrap. */
+        let caret = BridgeLogicalPos {
+            offset: place.at.offset + cached.len() as u32,
+            ..place.at.clone()
+        };
+        let armed = self.pending_format.clone().filter(|_| at_caret);
+        let new_doc = self.settled_in_place(new_doc, &before, place, cached.len(), armed);
+        if story.is_some() {
             return self.commit_story_edit(&new_doc, caret);
         }
-        let doc = self.undo.current();
-        let new_doc = doc.insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
-        let new_doc = self.recorded_insertion(new_doc, doc, &at, cached.len());
-        let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
-        let caret = BridgeLogicalPos {
-            path: at.path,
-            offset: at.offset + cached.len() as u32,
-        };
         self.invalidate_layout_snapshot();
         self.commit_edit(new_doc, caret)
     }
@@ -22579,44 +22587,33 @@ impl Engine {
         text: &str,
         armed: Option<TypingFormat>,
     ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
-        let end = self.typing_replace_end(doc, start, end, text);
-        let replaced = replaced_text_style(doc, start, &end);
-        let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        let (base, start) = self.replace_base("InsertText", doc, start, end)?;
-        let was_empty = paragraph_is_empty(&base, &start);
+        let place = self.cleared_place("InsertText", doc, (start, end), text)?;
+        let start = place.at.clone();
         /* Issue #731 — text typed into an empty paragraph with no
         direction of its own makes it explicitly RTL when the text's first
         strong character is (the IME commit and a one-line paste come
         through here too). Same undo step as the text. */
-        let direction = typed_direction_at(&base, &start.path, text);
+        let direction = typed_direction_at(&place.base, &start.path, text);
         let at = to_engine_pos(start.clone());
-        let replaced = replaced.or_else(|| Some(self.typing_look_on_page(&base, &at)?.into()));
         let (author, date) = (self.review_author.clone(), self.current_review_date());
         let new_doc = if self.tracking_changes {
-            base.tracked_insert_text(at.clone(), text, author.clone(), date.clone())
+            let (author, date) = (author.clone(), date.clone());
+            place
+                .base
+                .tracked_insert_text(at.clone(), text, author, date)
         } else {
-            base.insert_text(at.clone(), text)
+            place.base.insert_text(at.clone(), text)
         };
         /* Issue #1132 — a correction goes into the field's result. */
-        let new_doc = self.typed_into_result(new_doc, doc, (&from, &to), &at, text);
-        /* Issue #1120 — over a content control's first words: its text. */
-        let new_doc = doc.text_in_its_control(new_doc, (&from, &to), &at, text.len() as u32);
+        let replaced = (&place.from, &place.to);
+        let new_doc = self.typed_into_result(new_doc, doc, replaced, &at, text);
         /* Issue #662 — with review mode on the direction is recorded too. */
         let review = self.tracking_changes.then_some(engine::ReviewStamp {
             author: &author,
             date: &date,
         });
         let new_doc = with_typed_direction(new_doc, &start.path, &start.path, direction, review);
-        let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
-        /* Sticky formatting (Backlog #11, issue #296): the style armed at the
-        caret goes over the inserted run. Typing does NOT disarm it — it
-        stays armed across consecutive keystrokes so a whole typed run shares
-        the style, and is dropped only when the caret moves. */
-        new_doc = char_style::with_typing_format(new_doc, &start, text.len(), armed);
-        /* Issue #293 — text typed into an empty paragraph formats its mark. */
-        if was_empty {
-            new_doc = new_doc.mark_follows_text(&at.path, review);
-        }
+        let new_doc = self.settled_in_place(new_doc, doc, place, text.len(), armed);
         Ok((new_doc, start))
     }
 
@@ -26923,7 +26920,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -27802,7 +27799,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -27890,7 +27887,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -27969,7 +27966,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -28136,7 +28133,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -28891,7 +28888,7 @@ mod tests {
                 detached_package: RefCell::new(None),
                 active_story: StoryTarget::Body,
                 stashed_body_selection: None,
-                find_memo: RefCell::new(None),
+                find: Default::default(),
                 render_date: None,
                 file_says: Default::default(),
                 render_clock: None,
@@ -32740,7 +32737,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
-            find_memo: RefCell::new(None),
+            find: Default::default(),
             render_date: None,
             file_says: Default::default(),
             render_clock: None,
@@ -38264,6 +38261,10 @@ mod run_content_tests;
 #[cfg(test)]
 mod symbol_font_tests;
 
+/// Issue #766 — ... in a font only a style names, in every place.
+#[cfg(test)]
+mod symbol_cascade_tests;
+
 /// Issues #861 / #790 / #763 — no typed or opened character is blank.
 #[cfg(test)]
 mod visible_text_tests;
@@ -40358,6 +40359,14 @@ mod live_place_tests;
 /// Issues #1024 / #903 — what every command does with a picture selected.
 #[cfg(test)]
 mod object_selection_tests;
+
+/// Issue #1046 — ... and with text or the prompt of a control selected.
+#[cfg(test)]
+mod insert_over_selection_tests;
+
+/// Find and Replace in Arabic and mixed lines, in every place.
+#[cfg(test)]
+mod find_arabic_tests;
 
 /// Issue #1388 — a picture reached from the text by keys, and the keys from there.
 #[cfg(test)]

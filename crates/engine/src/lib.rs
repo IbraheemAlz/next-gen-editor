@@ -833,6 +833,10 @@ pub mod snapshot_parts;
 pub mod sort;
 /// Issue #1317 — `STYLEREF`: the chapter a page is in.
 pub mod style_ref;
+/// Issue #766 — what the text shows where a symbol font draws it.
+mod symbol_text;
+#[cfg(test)]
+mod symbol_text_tests;
 /// Issue #398 — the encoding of a text file.
 pub mod text_encoding;
 #[cfg(test)]
@@ -6627,102 +6631,6 @@ impl Paragraph {
         snap_offset(&self.text, offset)
     }
 
-    /// Issue #730 — the bytes `[lo, hi)` of the text as a reader sees them:
-    /// a run set in a symbol font (Symbol, Wingdings, …) shows the Unicode
-    /// character each of its codes stands for (`U+F0B7` in Symbol reads
-    /// `•`, [`run_content::displayed_run_text`] — the ONE table), every
-    /// other byte as stored. The stored text is untouched; this is what the
-    /// a11y mirror and the clipboard's plain text carry. Borrowed when no
-    /// span in the range is a symbol font. `lo` / `hi` must be char
-    /// boundaries ([`Self::snap_offset`]).
-    pub fn displayed_slice(&self, lo: usize, hi: usize) -> std::borrow::Cow<'_, str> {
-        let Some(plain) = self.text.get(lo..hi) else {
-            return std::borrow::Cow::Borrowed("");
-        };
-        let mut shown: Option<String> = None;
-        let mut done = lo;
-        for run in &self.spans {
-            let (s, e) = ((run.start as usize).max(lo), (run.end as usize).min(hi));
-            if s < done || s >= e {
-                continue;
-            }
-            let Some(seg) = self.text.get(s..e) else {
-                continue;
-            };
-            if let std::borrow::Cow::Owned(mapped) =
-                run_content::displayed_run_text(Some(&run.style), seg)
-            {
-                let buf = shown.get_or_insert_with(|| String::with_capacity(hi - lo));
-                buf.push_str(&self.text[done..s]);
-                buf.push_str(&mapped);
-                done = e;
-            }
-        }
-        match shown {
-            Some(mut buf) => {
-                buf.push_str(&self.text[done..hi]);
-                std::borrow::Cow::Owned(buf)
-            }
-            None => std::borrow::Cow::Borrowed(plain),
-        }
-    }
-
-    /// Issue #730 — [`Self::displayed_slice`] with every `<w:sym>` anchor
-    /// in the range read as its Unicode character too (a clipboard's plain
-    /// text), every form field as what it shows (#275) and every formula as
-    /// its linear text (#858); `objects` says what the other objects are. ONE
-    /// pass: the edits move bytes, so they cannot be applied one after the
-    /// other over stored offsets.
-    pub fn displayed_slice_with_symbols(
-        &self,
-        lo: usize,
-        hi: usize,
-        objects: ObjectText<'_>,
-    ) -> std::borrow::Cow<'_, str> {
-        const SENTINEL: char = text_input::OBJECT_SENTINEL;
-        let mut edits: Vec<(usize, String)> = self
-            .inline_objects
-            .iter()
-            .filter_map(|o| {
-                let at = snap_offset(&self.text, o.at) as usize;
-                let shown = match &o.kind {
-                    InlineKind::Symbol { font, char } => {
-                        run_content::symbol_char(font, char).to_string()
-                    }
-                    InlineKind::FormField { field } => field.shown_text(),
-                    InlineKind::Math { formula } => formula.linear_text(),
-                    kind => objects.of(kind)?,
-                };
-                Some((at, shown))
-            })
-            .filter(|(at, _)| {
-                (lo..hi.min(self.text.len())).contains(at)
-                    && self
-                        .text
-                        .get(*at..)
-                        .is_some_and(|t| t.starts_with(SENTINEL))
-            })
-            .collect();
-        if edits.is_empty() {
-            return objects.without_orphans(self.displayed_slice(lo, hi));
-        }
-        crate::sort::by_key(&mut edits, |(at, _)| *at);
-        let mut out = String::with_capacity(hi.saturating_sub(lo));
-        let mut cursor = lo;
-        for (at, replacement) in edits {
-            if at < cursor {
-                continue;
-            }
-            out.push_str(&self.displayed_slice(cursor, at));
-            out.push_str(&replacement);
-            cursor = at + SENTINEL.len_utf8();
-        }
-        if cursor < hi {
-            out.push_str(&self.displayed_slice(cursor, hi));
-        }
-        objects.without_orphans(std::borrow::Cow::Owned(out))
-    }
-
     /// Byte range `[start, end)` of the word holding caret position
     /// `offset` — issue #598, the ONE word model ([`words`]): a text,
     /// punctuation or object unit plus the separators after it, so a
@@ -10836,18 +10744,24 @@ impl DocumentTree {
 
     /// Issue #782 — the value a field with `instruction` inserted at `at`
     /// ([`Self::insert_field_at`]) shows under `env`, its names in the
-    /// language of the run it lands in. `None` when `env` does not resolve
+    /// language of the run it lands in, which has the formatting `look` when
+    /// it takes the place of other text. `None` when `env` does not resolve
     /// the kind (a page number) or `at` addresses no paragraph.
     pub fn inserted_field_value(
         &self,
         at: &LogicalPos,
         instruction: &str,
+        look: Option<&SpanStyle>,
         env: &FieldEnv,
     ) -> Option<String> {
         /* A digit says nothing about the script, so the text beside the
         insertion point decides it ([`StyleCascade::field_language`]). */
-        let probe = self.insert_field_at(at.clone(), instruction, "0");
+        let mut probe = self.insert_field_at(at.clone(), instruction, "0");
         let start = self.paragraph_at_path(&at.path)?.snap_offset(at.offset);
+        if let Some(look) = look {
+            let first = LogicalPos::new(at.path.clone(), start);
+            probe = probe.set_span_style(first, start + 1, look.clone());
+        }
         let para = probe.paragraph_at_path(&at.path)?;
         let field = para
             .fields
