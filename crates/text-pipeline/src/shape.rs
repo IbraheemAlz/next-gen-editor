@@ -280,6 +280,10 @@ mod clean_cut_tests;
 mod shape_plan_tests;
 
 #[cfg(test)]
+#[path = "sign_row_tests.rs"]
+mod sign_row_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
