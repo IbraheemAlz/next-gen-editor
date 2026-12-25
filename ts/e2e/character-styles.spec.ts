@@ -268,7 +268,7 @@ test('clearing the formatting takes the style too; the Format Painter carries it
     expect((await save(page)).styles).toContain('w:styleId="Code"');
 });
 
-test('a copy keeps its character style, in another document too when that knows it', async ({
+test('a copy keeps its character styles, in another document too', async ({
     page,
     context,
 }) => {
@@ -292,8 +292,8 @@ test('a copy keeps its character style, in another document too when that knows 
     ];
     expect((await save(page)).runs).toEqual([...runs, ...runs]);
 
-    /* Another document has Word's Emphasis, not the first one's Code: that
-       text keeps its look. */
+    /* Another document has Word's Emphasis, not the first one's Code: the style
+       comes along with its text (issue #1301). */
     await openText(
         page,
         storedDocx(documentXml('<w:p><w:r><w:t xml:space="preserve">Other </w:t></w:r></w:p>')),
@@ -302,10 +302,8 @@ test('a copy keeps its character style, in another document too when that knows 
     await press(page, 'Control+End', 'Control+v');
     await expect.poll(texts).toBe(1);
     const other = await save(page);
-    expect(other.runs).toEqual([
-        [null, 'Other ', ''],
-        ...runs.slice(0, 3),
-        [null, 'main', expect.stringMatching(/<w:b\/>.*C00000/s)],
-    ]);
+    expect(other.runs).toEqual([[null, 'Other ', ''], ...runs]);
     expect(other.styles).toContain('w:styleId="Emphasis"');
+    const code = other.styles.slice(other.styles.indexOf('w:styleId="Code"'));
+    expect(code.slice(0, code.indexOf('</w:style>'))).toMatch(/<w:b\/>.*C00000/s);
 });

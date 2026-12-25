@@ -22,9 +22,13 @@ async function writeNote(page: Page, kind: string, text: string, picture = false
     const close = page.getByRole('button', { name: `Close ${kind} editing` });
     await expect(close).toBeVisible();
     await page.keyboard.type(text);
-    if (picture) await insertPng(page, RED);
+    if (picture) {
+        await insertPng(page, RED);
+        /* It is selected, and its tab opens with it. */
+        await expect(page.getByRole('tab', { name: 'Picture', selected: true })).toBeVisible();
+    }
     await settle(page);
-    await close.click();
+    await (await ribbonTool(page, 'References', `Close ${kind} editing`)).click();
     await expect(close).toHaveCount(0);
     await settle(page);
 }

@@ -169,6 +169,26 @@ test('the Picture tab opens with the picture, but not over Review', async ({ pag
     expect(outline(await savedXml(page))).toEqual(['new old [picture] end', 'after']);
 });
 
+/* The tab's row was measured before it was there: for a frame it was empty, and the
+ * page jumped up under the pointer. */
+test('the page stands still while the Picture tab opens', async ({ page }) => {
+    await start(page, LTR + AFTER);
+    await page.evaluate(() => {
+        const heights: number[] = [];
+        (window as any).__heights = heights;
+        new ResizeObserver(([ribbon]) => heights.push(ribbon!.contentRect.height)).observe(
+            document.querySelector('.nge-ribbon')!,
+        );
+    });
+    for (let i = 0; i < 2; i++) {
+        await after(page, 'Shift+ArrowRight');
+        await openNow(page, 'Picture');
+        await after(page, 'ArrowLeft');
+        await openNow(page, 'Home');
+    }
+    expect(await page.evaluate(() => (window as any).__heights)).toHaveLength(1);
+});
+
 test('in Arabic text the arrows point the other way', async ({ page }) => {
     await start(page, RTL + AFTER, { ahead: 0 });
     /* From the start of the line, its right end, to the picture. */

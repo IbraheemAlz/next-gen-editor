@@ -74,26 +74,28 @@ export const LinkCard: Component = () => {
         /* Counts what the user did, so a reply cannot bring back the card of
            a link they have already left. */
         let acts = 0;
-        let down: { x: number; y: number } | undefined;
+        /* The press, and where on its page it was: a bar above the page that
+           comes or goes moves the page away before the click. */
+        let down: { x: number; y: number; sheet: DOMRect | undefined } | undefined;
         const inCard = (e: Event): boolean =>
             e.target instanceof Node && cardEl?.contains(e.target) === true;
         const onDown = (e: PointerEvent): void => {
             if (inCard(e)) return;
             acts += 1;
-            down = { x: e.clientX, y: e.clientY };
+            const sheet = pageOf(e.target)?.getBoundingClientRect();
+            down = { x: e.clientX, y: e.clientY, sheet };
             hide();
         };
         const onClick = (e: MouseEvent): void => {
             const from = down;
             down = undefined;
             const on = pageOf(e.target);
-            if (from === undefined || on === undefined || e.button !== 0 || e.detail > 1) return;
+            if (!from?.sheet || on === undefined || e.button !== 0 || e.detail > 1) return;
             if (e.shiftKey || e.ctrlKey || e.metaKey) return;
             if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > CLICK_SLOP_PX) return;
             const act = acts;
-            const origin = on.getBoundingClientRect();
-            const x = e.clientX - origin.left;
-            const y = e.clientY - origin.top;
+            const x = from.x - from.sheet.left;
+            const y = from.y - from.sheet.top;
             /* The query is queued behind the click's caret placement: once it
                answers, the caret or the picture the state shows is the
                clicked one. A press that placed none (outside the story being
