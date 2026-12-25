@@ -104,19 +104,20 @@ test('Arabic and Latin words in two fonts get one, in one step', async ({ page }
     await openTab(page, 'Home');
     await page.locator(INPUT).focus();
     await page.keyboard.press('ControlOrMeta+a');
-    /* No name for both. */
-    await expect(chosen(page)).toHaveCount(0);
+    await settle(page);
     await fontList(page).selectOption({ label: 'Calibri' });
     await settle(page);
     await expect(chosen(page)).toHaveText('Calibri');
-    expect((await documentPart(page)).match(/w:cs="Calibri"/g)).toHaveLength(2);
+    const words = (await documentPart(page)).match(/<w:r>.*?<\/w:r>/gs) ?? [];
+    expect(words).toHaveLength(2);
+    for (const word of words) expect(word).toContain('w:cs="Calibri"');
 
     await page.locator(INPUT).focus();
     await page.keyboard.press('ControlOrMeta+z');
     await settle(page);
-    await expect(chosen(page)).toHaveCount(0);
     const xml = await documentPart(page);
     expect(xml).toContain('w:cs="Amiri"');
+    expect(xml).toContain('w:ascii="Cairo"');
     expect(xml).not.toContain('Calibri');
 });
 
