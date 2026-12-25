@@ -21,6 +21,15 @@ export interface PageCount {
     /** Whether that is all of them. `false`: the engine lays out only what
      *  the view has needed, the document has at least this many pages. */
     complete: boolean;
+    /** How many the document has, where that is known though not all are laid
+     *  out now: a zoom lays out what is in view and changes no page (#1475). */
+    total?: number | undefined;
+}
+
+/** Issue #1475 — what a user is told of the pages: all of them as soon as their
+ *  number is known, else those laid out so far. */
+export function documentPages(count: PageCount | undefined): PageCount | undefined {
+    return count?.total === undefined ? count : { laid: count.total, complete: true };
 }
 
 /** Rounding slack (device px) between a caret and its page's edge. */

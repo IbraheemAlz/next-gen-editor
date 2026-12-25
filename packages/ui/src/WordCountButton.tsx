@@ -5,7 +5,7 @@
  * shows the same words.
  */
 import { Show, type Component } from 'solid-js';
-import { createEditorCommands, createEditorState } from '@nge/core';
+import { createEditorCommands, createEditorState, documentPages } from '@nge/core';
 import { createPopover } from './createPopover';
 import { Icon } from './icons';
 import { t } from './language';
@@ -21,7 +21,7 @@ export const WordCountButton: Component = () => {
         onOpen: () => void cmd.requestStats(),
     });
     const pages = () => {
-        const count = state.pageCount();
+        const count = documentPages(state.pageCount());
         return count && `${shown(count.laid)}${count.complete ? '' : '+'}`;
     };
     return (

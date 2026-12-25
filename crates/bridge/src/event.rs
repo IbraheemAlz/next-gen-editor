@@ -346,6 +346,12 @@ pub enum Event {
         document_height: f32,
         /// Phase 6b — number of paginated pages the renderer drew so far.
         page_count: u32,
+        /// Issue #1475 — how many pages the document has, where that is known:
+        /// a layout reached its end, and nothing but the scale has changed
+        /// since. `page_count` may be less then. Additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        total_pages: Option<u32>,
         /// Audit gap C.H1 — pagination state on this paint. `true` when
         /// every body block was consumed; `false` when the paginator
         /// stopped early under a `viewport_budget` so the scrollbar
