@@ -26,7 +26,8 @@ use layout::{
 use pdf_writer::types::{FunctionShadingType, LineCapStyle, LineJoinStyle, MaskType};
 use pdf_writer::writers::Resources;
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use text_pipeline::{LoadedFont, OutlineCmd};
 
 /// One entry of a page's resource dictionary, by its place in the lists of
 /// [`DrawingResources`].
@@ -34,7 +35,21 @@ use std::collections::BTreeSet;
 enum Used {
     State(usize),
     Pattern(usize),
+    Letter(usize),
 }
+
+/// A letter as a shape, its em [`LETTER_EM`] units high.
+#[derive(Debug, Clone, PartialEq)]
+struct Letter {
+    outline: Vec<OutlineCmd>,
+    /// Filled and gone round with a line, or filled only.
+    bold: bool,
+}
+
+pub(crate) const LETTER_EM: f32 = 1000.0;
+
+/// A glyph of a font, bold or not.
+pub(crate) type LetterKey = (String, u16, bool);
 
 /// An `ExtGState`.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +84,10 @@ pub(crate) struct DrawingResources {
     pub(crate) outer: Transform,
     states: Vec<State>,
     patterns: Vec<Gradient>,
+    letters: Vec<Letter>,
+    /// Where each asked for stands among them; `None`: there is nothing of it
+    /// to see.
+    known_letters: HashMap<LetterKey, Option<usize>>,
     pages: Vec<BTreeSet<Used>>,
     /// Paints made opaque that now hide something.
     flattened: usize,
@@ -206,6 +225,8 @@ impl DrawingResources {
             outer: Transform::IDENTITY,
             states: Vec::new(),
             patterns: Vec::new(),
+            letters: Vec::new(),
+            known_letters: HashMap::new(),
             pages: Vec::new(),
             flattened: 0,
             covered: None,
@@ -280,11 +301,32 @@ impl DrawingResources {
         format!("Pt{i}")
     }
 
+    /// The name on this page of the shape of a letter, in the colour the page
+    /// paints it with. `None` for one without ink.
+    pub(crate) fn letter(&mut self, key: &LetterKey, face: &LoadedFont) -> Option<String> {
+        let i = match self.known_letters.get(key) {
+            Some(known) => *known,
+            None => {
+                let outline = face.glyph_outline(key.1, LETTER_EM).unwrap_or_default();
+                let i = (!outline.is_empty()).then_some(self.letters.len());
+                self.letters.extend(i.map(|_| Letter {
+                    outline,
+                    bold: key.2,
+                }));
+                self.known_letters.insert(key.clone(), i);
+                i
+            }
+        }?;
+        self.note(Used::Letter(i));
+        Some(format!("Lt{i}"))
+    }
+
     /// Allocate and write every object, and answer the ids the pages name.
     pub(crate) fn write(&self, pdf: &mut Pdf, alloc: &mut dyn FnMut() -> Ref) -> WrittenResources {
         let mut out = WrittenResources {
             states: Vec::with_capacity(self.states.len()),
             patterns: Vec::with_capacity(self.patterns.len()),
+            letters: Vec::with_capacity(self.letters.len()),
         };
         for state in &self.states {
             let id = alloc();
@@ -310,10 +352,26 @@ impl DrawingResources {
             p.matrix(g.matrix.0);
             g.write_shading(p.function_shading(), function);
         }
+        for letter in &self.letters {
+            let id = alloc();
+            out.letters.push(id);
+            letter.write(pdf, id);
+        }
         out
     }
 
-    /// Name what page `page` uses in its resource dictionary.
+    /// The letters page `page` shows as shapes, among its XObjects.
+    pub(crate) fn letters_of(&self, page: usize, written: &WrittenResources) -> Vec<(String, Ref)> {
+        let used = self.pages.get(page).into_iter().flatten();
+        used.filter_map(|u| match *u {
+            Used::Letter(i) => Some((format!("Lt{i}"), written.letters[i])),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// Name what page `page` uses in its resource dictionary, but for
+    /// [`Self::letters_of`].
     pub(crate) fn write_page(
         &self,
         page: usize,
@@ -329,6 +387,7 @@ impl DrawingResources {
             match *u {
                 Used::State(i) => states.push((format!("Gs{i}"), written.states[i])),
                 Used::Pattern(i) => patterns.push((format!("Pt{i}"), written.patterns[i])),
+                Used::Letter(_) => {}
             }
         }
         if !states.is_empty() {
@@ -348,6 +407,65 @@ impl DrawingResources {
 pub(crate) struct WrittenResources {
     states: Vec<Ref>,
     patterns: Vec<Ref>,
+    letters: Vec<Ref>,
+}
+
+impl Letter {
+    /// A form without a colour of its own.
+    fn write(&self, pdf: &mut Pdf, id: Ref) {
+        let mut content = Content::new();
+        let (mut pen, mut start) = ([0.0_f32; 2], [0.0_f32; 2]);
+        let mut sides = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        let mut at = |p: [f32; 2]| {
+            let [x, y] = p.map(|v| (v * 10.0).round() / 10.0);
+            let [x0, y0, x1, y1] = sides;
+            sides = [x0.min(x), y0.min(y), x1.max(x), y1.max(y)];
+            [x, y]
+        };
+        for cmd in &self.outline {
+            match *cmd {
+                OutlineCmd::MoveTo(p) => {
+                    let [x, y] = at(p);
+                    content.move_to(x, y);
+                    (pen, start) = (p, p);
+                }
+                OutlineCmd::LineTo(p) => {
+                    let [x, y] = at(p);
+                    content.line_to(x, y);
+                    pen = p;
+                }
+                OutlineCmd::QuadTo(c, p) => {
+                    /* PDF knows cubics only. */
+                    let toward = |q: [f32; 2]| [0, 1].map(|i| q[i] + (c[i] - q[i]) * 2.0 / 3.0);
+                    let [a, b, [x, y]] = [toward(pen), toward(p), p].map(&mut at);
+                    content.cubic_to(a[0], a[1], b[0], b[1], x, y);
+                    pen = p;
+                }
+                OutlineCmd::CurveTo(c, d, p) => {
+                    let [a, b, [x, y]] = [c, d, p].map(&mut at);
+                    content.cubic_to(a[0], a[1], b[0], b[1], x, y);
+                    pen = p;
+                }
+                OutlineCmd::Close => {
+                    content.close_path();
+                    pen = start;
+                }
+            }
+        }
+        if self.bold {
+            content.fill_nonzero_and_stroke();
+        } else {
+            content.fill_nonzero();
+        }
+        let z = crate::deflate(&content.finish());
+        let mut form = pdf.form_xobject(id, &z);
+        form.filter(Filter::FlateDecode);
+        /* With room for the line that makes it bold. */
+        let [x0, y0, x1, y1] = sides;
+        let room = LETTER_EM / 10.0;
+        form.bbox(Rect::new(x0 - room, y0 - room, x1 + room, y1 + room));
+        form.resources();
+    }
 }
 
 /// The transparency group of a soft mask: the gradient's alpha as grey, over

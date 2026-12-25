@@ -1258,8 +1258,10 @@ pub fn export_pdf_document(
             .collect();
         engine::sort::natural(&mut names);
         names.dedup();
-        if !names.is_empty() {
+        let letters = drawings.letters_of(page_idx, &drawing_objs);
+        if !names.is_empty() || !letters.is_empty() {
             let mut xo = resources.x_objects();
+            xo.pairs(letters.iter().map(|(n, id)| (Name(n.as_bytes()), *id)));
             for name in names {
                 if let Some(x) = xobjs.iter().find(|x| &x.resource == name) {
                     xo.pair(Name(name.as_bytes()), x.id);
