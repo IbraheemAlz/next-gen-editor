@@ -309,6 +309,7 @@ fn a_picture_over_the_budget_travels_by_key_and_never_becomes_another_picture() 
     /* Another document's `nge_img_1` is another picture: dropped. */
     let mut b = Engine::new_headless(DocumentTree::from_text(""));
     insert_png(&mut b, pos(0, 0), png_bytes(2, 16));
+    select(&mut b, pos(0, 3), pos(0, 3));
     paste(&mut b, &html);
     assert_eq!(
         pictures(&b).len(),

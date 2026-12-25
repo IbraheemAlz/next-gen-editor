@@ -76,7 +76,7 @@ fn delete_picture(e: &mut Engine, at: u32) {
 }
 
 /// The paragraph: its text, its changes, its pictures' offsets.
-fn state(e: &Engine) -> (String, Vec<(RevisionKind, u32, u32)>, Vec<u32>) {
+pub(super) fn state(e: &Engine) -> (String, Vec<(RevisionKind, u32, u32)>, Vec<u32>) {
     let p = e.undo.current().nth_paragraph(0).expect("a paragraph");
     (
         p.text.clone(),

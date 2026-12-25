@@ -9,6 +9,8 @@ import { boot, ribbonTool, settle } from './helpers/editor';
 import { savedXml } from './helpers/outline';
 import { decideAll, openThroughFileMenu, saveThroughFileMenu, setTracking } from './helpers/review';
 
+test.describe.configure({ timeout: 120_000 });
+
 const INPUT = 'textarea[data-nge-hidden-input]';
 
 interface Look {

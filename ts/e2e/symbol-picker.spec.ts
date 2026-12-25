@@ -134,6 +134,8 @@ test('with a picture selected a symbol goes in behind it, as a typed letter does
     await clickRect(page, picture!.rect);
     await expect(page.locator('.image-handles')).toHaveCount(1);
 
+    /* The picture brought its own tab. */
+    await openTab(page, 'Insert');
     await trigger(page).click();
     await symbol(page, 'Rightwards arrow').click();
     await expect(page.locator('.image-handles')).toHaveCount(0);

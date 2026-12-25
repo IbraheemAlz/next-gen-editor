@@ -7,6 +7,7 @@ use super::object_selection_tests::{
     AT, CLICKED, LEN, PLACES, Place, document, ends, kind, line, ok, png, session,
 };
 use super::story_tab_tests::{apply, engine_with};
+use super::tracked_picture_tests::state;
 use super::*;
 use bridge::{Command as C, ImageBlob, ImageFit};
 
@@ -262,6 +263,41 @@ fn a_new_picture_takes_the_place_of_the_selected_one() {
                 }
             }
         }
+    }
+}
+
+/// With the changes recorded nothing is lost: the new picture stands where a
+/// letter typed over a word does, in front of the old one, which is marked as
+/// deleted, and a rejection leaves no trace. The next one takes the place of
+/// the one put in.
+#[test]
+fn with_the_changes_recorded_the_replaced_picture_stays() {
+    use engine::RevisionKind::{Delete, Insert};
+    let (doc, at) = place_in_a_line();
+    let doc = doc.insert_inline_image_at(at, png(), 914_400, 457_200);
+    let whole = |doc: &DocumentTree| {
+        let p = doc.nth_paragraph(0).expect("a line").clone();
+        (p.text, p.revisions, p.inline_objects)
+    };
+    let both = "ab\u{FFFC}\u{FFFC}cd";
+    let (new, old) = ((AT, AT + LEN), (AT + LEN, AT + 2 * LEN));
+    for pasted in [false, true] {
+        let mut e = selected_in(doc.clone());
+        ok(&mut e, C::ToggleTrackChanges { enabled: true });
+        for times in 1..=2 {
+            ok(&mut e, picture(pasted));
+            let (text, mut changes, _) = state(&e);
+            changes.sort_by_key(|c| c.1);
+            let expected = [(Insert, new.0, new.1), (Delete, old.0, old.1)];
+            assert_eq!(
+                (text.as_str(), changes),
+                (both, expected.to_vec()),
+                "{times}"
+            );
+            assert_eq!((kind(&e), ends(&e)), (CLICKED, new), "{times}");
+        }
+        ok(&mut e, C::RejectAllRevisions);
+        assert_eq!(whole(e.undo.current()), whole(&doc), "{pasted}");
     }
 }
 
