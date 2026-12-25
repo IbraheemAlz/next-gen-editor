@@ -63,7 +63,13 @@ import {
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
 import { KnownPasswords, sealedFor } from './file-passwords';
 import { readyToSealNow, setRowKey, tabRowKey, type RowKey } from './sealed-rows';
-import { changesDocument, LogTail, type LogNote, type SentCommand } from './log-tail';
+import {
+    changesDocument,
+    LogTail,
+    type LogNote,
+    type MissedMove,
+    type SentCommand,
+} from './log-tail';
 import { dropPageNote, hasChanges, leavePageNote, readPageNote, whenPageGoes } from './page-note';
 import {
     claimTabSession,
@@ -74,6 +80,7 @@ import {
     type TabSession,
 } from './tab-session';
 import { ANSWER_MS, SESSION_MS, within } from './time-limit';
+import { behindSelection, tickOf } from './told-selection';
 import { whileWriting } from './copy-store';
 import { namedPictures } from './large-copy';
 import { devHooksEnabled } from '../dev-hooks';
@@ -279,6 +286,9 @@ export interface RecoveryInfo {
     /** Issue #98 — changes to the document that are gone: the one the engine
      *  died in, and what could not be run again behind it. `0` = none. */
     lostCommands: number;
+    /** Issue #1464 — no engine followed the last click, or the last move of the cursor:
+     *  what was typed during the restart stands where it was before. */
+    typedElsewhere?: MissedMove;
     /** Issue #270 — why the recovery ran: a worker `trap`, or the Dev
      *  HUD's in-place `renderer-retry` (a planned respawn, no crash). */
     cause: RecoveryCause;
@@ -515,6 +525,8 @@ export class EngineClient {
     /** Issue #506 - the command each in-flight `dispatch` id carries, so
      *  `handle` can hand the pair to `replyObservers`. */
     private inflightCommands = new Map<number, SentCommand>();
+    /** The selection the engine told last. */
+    private selection: Event | undefined;
     /** Issue #98 - the rows of the event log that may not be stored yet: what
      *  a crash would take with it. */
     private readonly tail = new LogTail();
@@ -706,9 +718,11 @@ export class EngineClient {
         if (this.logSession === undefined) return false;
         const unknown = ahead.indexOf(undefined);
         const typed = (unknown < 0 ? ahead : ahead.slice(0, unknown)) as Command[];
+        /* Issue #1464 - as in `keysGo`. */
+        const beside = this.tail.strays(typed) ? behindSelection(this.selection) : undefined;
         const left = this.tail.leave(
             this.inflightCommands.values(),
-            typed.map((cmd) => ({ cmd })),
+            [...(beside ? [beside] : []), ...typed].map((cmd) => ({ cmd, held: true })),
             this.engineUp,
         );
         left.lost += ahead.length - typed.length;
@@ -1821,7 +1835,8 @@ export class EngineClient {
         };
     }
 
-    /** Issue #1386 - the report again, where more is lost than it said. */
+    /** Issue #1386 - the report again, where more is lost than it said, or issue #1464 -
+     *  what was typed meanwhile is not where it was meant to be. */
     onMoreLost(fn: (info: RecoveryInfo) => void): () => void {
         this.moreLostListeners.add(fn);
         return () => {
@@ -1839,26 +1854,61 @@ export class EngineClient {
     /** Issue #1386 - the pages are those somebody clicked on, now painted at `scale`:
      *  what the last engine never came to is posted. `undefined`: they are not, and
      *  nobody can say where it belongs. */
-    pagesStand(scale: number | undefined): void {
+    async pagesStand(scale: number | undefined): Promise<void> {
         const report = this.lastRecoveryInfo;
         if (!report || !this.tail.waits) return;
-        if (scale !== undefined) {
-            const cmds = this.tail.give();
-            const then = report.deviceScale ?? scale;
-            /* A click counts in the pixels of the screen it was made on. */
-            const elsewhere =
-                Math.abs(then - scale) > 0.001 ||
-                cmds.some(({ type }) => type === 'SET_DEVICE_SCALE' || type === 'SET_LAYOUT_CONFIG');
-            const at = (scale: number): Command[] =>
-                elsewhere ? [{ type: 'SET_DEVICE_SCALE', scale }] : [];
-            for (const cmd of [...at(then), ...cmds, ...at(scale)]) {
-                this.dispatch(cmd).catch(() => undefined);
-            }
+        if (scale === undefined) {
+            const lost = this.tail.giveUp();
+            if (lost > 0) this.reportMore({ lostCommands: report.lostCommands + lost });
             return;
         }
-        const lost = this.tail.giveUp();
-        if (lost === 0) return;
-        const info = { ...report, lostCommands: report.lostCommands + lost };
+        const { generations } = this;
+        const then = report.deviceScale ?? scale;
+        /* A click counts in the pixels of the screen it was made on. */
+        const elsewhere = Math.abs(then - scale) > 0.001 || this.tail.rescales;
+        const turnTo = (scale: number): void => {
+            if (elsewhere) this.dispatch({ type: 'SET_DEVICE_SCALE', scale }).catch(() => undefined);
+        };
+        turnTo(then);
+        while (this.tail.waits) {
+            let told: Promise<Event | undefined> | undefined;
+            for (const { cmd, click } of this.tail.give()) {
+                const answer = this.dispatch(cmd).catch(() => undefined);
+                if (!click) continue;
+                this.clicked(cmd); // Another crash may come before the answer.
+                told = answer;
+            }
+            if (!told) break;
+            /* Issue #1465 - it does what a click does, before anything that came behind it. */
+            const tick = tickOf(await told);
+            if (this.generations !== generations || this.recovering) return;
+            if (tick && !this.opening) this.dispatch(tick).catch(() => undefined);
+        }
+        turnTo(scale);
+    }
+
+    /** Issue #1465 - the press `cmd` was a click: the button came up where it went down. An
+     *  engine that comes to it only after a crash, or in the next page, then has to do what
+     *  the page does with the answer. */
+    clicked(cmd: Command): void {
+        for (const sent of this.inflightCommands.values()) if (sent.cmd === cmd) sent.click = true;
+    }
+
+    /** Issue #1464 - the keys that waited for this engine go to it now. When the last one
+     *  never followed a click, they stand where the cursor was before it: that is said, and
+     *  nothing that was selected there is typed over. */
+    keysGo(): void {
+        const missed = this.tail.keysGo(this.typedAhead());
+        if (missed === undefined) return;
+        /* Unless something on its way there leaves the selection behind. */
+        const beside = this.pendingEdits > 0 ? undefined : behindSelection(this.selection);
+        if (beside) this.dispatch(beside).catch(() => undefined);
+        this.reportMore({ typedElsewhere: missed });
+    }
+
+    private reportMore(more: Partial<RecoveryInfo>): void {
+        if (!this.lastRecoveryInfo) return;
+        const info = { ...this.lastRecoveryInfo, ...more };
         this.lastRecoveryInfo = info;
         for (const fn of this.moreLostListeners) fn(info);
     }
@@ -2220,7 +2270,7 @@ export class EngineClient {
         if (meta.mutates_doc) this.documentWritesSent += 1;
         if (write) this.pendingWrites += 1;
         /* Issue #1386 - what waits is for the document that goes. */
-        if (meta.new_document) this.pagesStand(undefined);
+        if (meta.new_document) void this.pagesStand(undefined);
         const settleOpen = meta.new_document ? this.trackOpen() : undefined;
         let r: WorkerReply;
         try {
@@ -2549,6 +2599,7 @@ export class EngineClient {
             this.passwordState = msg.evt.state;
             this.getReadyToSeal();
         }
+        if (msg.evt?.type === 'SELECTION_CHANGED') this.selection = msg.evt;
         const sent = msg.id === undefined ? undefined : this.inflightCommands.get(msg.id);
         /* Issue #445 - a password that was refused is nobody's: a replay must not
            look for it. */

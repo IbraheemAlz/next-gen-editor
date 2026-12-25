@@ -34,6 +34,8 @@ export type RecoveryNoticeKind =
     /* Issue #98 - the change the engine crashed in; issue #1370 - or what it had
        not come to when the page went away. */
     | 'change-lost'
+    /* Issue #1464 - typed during the restart, behind a click that was lost. */
+    | 'typed-elsewhere'
     /* Issue #503 - restore / replay held to Word's size and point limits. */
     | 'commands-refused'
     /* Issue #708 - replayed edits that needed the page layout. */
@@ -192,6 +194,21 @@ export function recoveryNotices(
                       'The editor crashed before it had made them, so the recovered document is missing them.',
                   ),
             action: t('Look at the place where you were working and repeat what is missing.'),
+        });
+    }
+    if (report.typedElsewhere !== undefined) {
+        notices.push({
+            kind: 'typed-elsewhere',
+            title: t('What you typed may be in the wrong place'),
+            detail:
+                report.typedElsewhere === 'click'
+                    ? t(
+                          'Your last click was lost when the editor restarted. What you typed meanwhile stands where the cursor was before that click.',
+                      )
+                    : t(
+                          'The last move of the cursor was lost when the editor restarted. What you typed meanwhile stands where the cursor was before that.',
+                      ),
+            action: t('Read it over, and move it if it belongs somewhere else.'),
         });
     }
     if (report.refusedCommands !== undefined && report.refusedCommands > 0) {
@@ -452,6 +469,8 @@ export function openElsewhereNotice(name: string | undefined): RecoveryNotice[] 
 export function recoveredWhole(report: RecoveryReport): boolean {
     return (
         report.cause !== 'session-restore' &&
-        recoveryNotices(report).every((n) => n.kind === 'renderer-downgrade')
+        recoveryNotices(report).every(
+            (n) => n.kind === 'renderer-downgrade' || n.kind === 'typed-elsewhere',
+        )
     );
 }

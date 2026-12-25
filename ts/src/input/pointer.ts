@@ -11,7 +11,8 @@
  * overlays. */
 import { bandOf, forMenu, formatPainterFor } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
-import type { Event as EngineEvent, Point, SelectionUnit } from '../engine/types';
+import { tickOf } from '../engine/told-selection';
+import type { Command, Event as EngineEvent, Point, SelectionUnit } from '../engine/types';
 import {
     PAGE_GAP_PT,
     PAGE_H_PT,
@@ -152,34 +153,33 @@ export function attachPointer(
        gesture-staleness guard here; single-hop placements are ordered
        by the queue itself (two single clicks always resolve before the
        dblclick's SELECT_WORD_AT that follows them). */
-    const placeCaret = (at: Point): Promise<EngineEvent | undefined> =>
-        client
-            .dispatch({ type: 'PLACE_CARET_AT_POINT', page: pageIdx, at })
-            .catch((e: unknown) => {
-                console.error('placeCaret failed', e);
-                return undefined;
-            });
+    const caretAt = (e: ClientPoint): Command => ({
+        type: 'PLACE_CARET_AT_POINT',
+        page: pageIdx,
+        at: toLocal(e),
+    });
+    const placeCaret = (cmd: Command): Promise<EngineEvent | undefined> =>
+        client.dispatch(cmd).catch((e: unknown) => {
+            console.error('placeCaret failed', e);
+            return undefined;
+        });
 
-    /* Issue #862 — a click on a check box ticks it. The press only selects
-       the box and its reply says so; the tick is the engine's own command,
-       sent when the click completes (a drag that starts on a box does not
-       tick it). It names the box, so whatever was typed in between cannot
-       send it astray. */
-    let press: { reply: Promise<EngineEvent | undefined>; x: number; y: number } | undefined;
+    /* Issue #862 — a click on a check box ticks it (`tickOf`), once it completes:
+       a drag that starts on a box does not. The client is told, too: a crash or a
+       reload may come before the answer (issue #1465). */
+    let press:
+        | { cmd: Command; reply: Promise<EngineEvent | undefined>; x: number; y: number }
+        | undefined;
     /* The last press was on a picture: its second click selects no word. */
     let pressedPicture = false;
     const tickPressedBox = (e: MouseEvent): void => {
         const p = press;
         press = undefined;
         if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_SLOP_PX) return;
+        client.clicked(p.cmd);
         void p.reply.then((evt) => {
-            const box = evt?.type === 'SELECTION_CHANGED' ? evt.control : undefined;
-            if (!box?.clicked || box.kind.type !== 'CHECK_BOX') return undefined;
-            return client.dispatch({
-                type: 'SET_CONTROL_VALUE',
-                at: box.range.start,
-                value: { type: 'CHECK' },
-            });
+            const tick = tickOf(evt);
+            return tick && client.dispatch(tick);
         });
     };
 
@@ -409,7 +409,7 @@ export function attachPointer(
         if (menu || e.button !== 0) {
             if (menu && !inSelection(e) && !pressPicture(e)) {
                 gesture += 1;
-                void placeCaret(toLocal(e));
+                void placeCaret(caretAt(e));
             }
             return;
         }
@@ -506,7 +506,8 @@ export function attachPointer(
         return true;
     };
     const pressText = (e: MouseEvent): void => {
-        press = { reply: placeCaret(toLocal(e)), x: e.clientX, y: e.clientY };
+        const cmd = caretAt(e);
+        press = { cmd, reply: placeCaret(cmd), x: e.clientX, y: e.clientY };
     };
 
     const onPointerMove = (e: PointerEvent): void => {

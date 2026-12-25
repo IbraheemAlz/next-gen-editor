@@ -417,7 +417,7 @@ export interface EngineClientLike {
     readonly lastRecovery?: RecoveryReport | undefined;
     onRecovery?(fn: (report: RecoveryReport) => void): () => void;
     /** Issue #1386 - optional: the last report again, with the `lostCommands` that
-     *  turned out to be lost only after it. */
+     *  turned out to be lost only after it, or (issue #1464) `typedElsewhere`. */
     onMoreLost?(fn: (report: RecoveryReport) => void): () => void;
     /**
      * Issue #486 - optional: `performance.now()` at which the most recent
@@ -549,6 +549,10 @@ export interface RecoveryReport {
      *  crashed in, and what could not be repeated behind it. Absent / `0` =
      *  none. */
     lostCommands?: number;
+    /** Issue #1464 - no engine followed the last click, or the last move of the
+     *  cursor by a key: what was typed during the restart is in the document, but
+     *  where the cursor was before. Nothing is lost by it. */
+    typedElsewhere?: 'click' | 'move';
     /** Issue #503 - values in the restored snapshot outside Word's
      *  font-size / page / paragraph limits that the restore clamped into
      *  them; issues #686 / #679 - plus the byte offsets it repaired
