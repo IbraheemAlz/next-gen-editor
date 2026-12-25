@@ -6118,15 +6118,6 @@ fn write_docx_parts(
                 written: &doc_xml,
             });
         }
-        let gone = GoneParts::plan(
-            &archive.other_entries,
-            names,
-            &rewritten,
-            media_plan.entries().chain(shown).collect(),
-            &mut part_rels.replaced,
-            &|rels| media_rels_rows.contains_key(rels),
-        )?;
-
         /* Issue #636 — the main part's new relationships and the package's
         new content types, each spliced once through the ONE row helper
         (`opc::rows`), whatever the source calls the root. */
@@ -6161,6 +6152,21 @@ fn write_docx_parts(
                     named: true,
                 }),
         );
+        /* The main part's own rows are out of `media_rels_rows` by now, and
+        with them come those of a new header, list or link. */
+        let gains = |rels: &str| match rels == names.main_rels.as_str() {
+            true => !main_rows.is_empty(),
+            false => media_rels_rows.contains_key(rels),
+        };
+        let gone = GoneParts::plan(
+            &archive.other_entries,
+            names,
+            &rewritten,
+            media_plan.entries().chain(shown).collect(),
+            &mut part_rels.replaced,
+            &gains,
+        )?;
+
         let main_rels_left = part_rels.replaced.remove(names.main_rels.as_str());
         let main_rels = add_relationships(
             &names.main_rels,

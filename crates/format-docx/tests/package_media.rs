@@ -3,6 +3,7 @@
 //! non-colliding id, and a `[Content_Types].xml` default when the
 //! extension is new — while every original entry stays byte-identical.
 
+use engine::numbering::ListSynthesisKind;
 use engine::{BlockPath, DocumentTree, ImageBlob, InlineKind, LogicalPos};
 use format_docx::opc::relationships::parse_relationships;
 use format_docx::{DocxArchive, check_document_xml_well_formed, read_docx, write_docx};
@@ -396,6 +397,44 @@ fn a_picture_deleted_from_a_header_leaves_the_file() {
     assert_eq!(media_names(&out), [FIRST, SECOND]);
     let rels = parse_relationships(entry(&out, "word/_rels/header1.xml.rels")).expect("rels");
     assert!(rels.by_id("rId2").is_none());
+}
+
+/// The picture was all that the text led to, and this save adds a header and a
+/// list. The part that held its row stays for theirs: without it nothing leads
+/// to the header, and its text is gone when the file is opened.
+#[test]
+fn what_is_new_is_led_to_when_the_last_picture_goes() {
+    let archive = read_docx(include_bytes!("fixtures/text_box_pictures.docx")).expect("read");
+    let mut doc = archive.document.clone();
+    doc.blocks = doc.blocks.iter().take(1).cloned().collect();
+    let out = entries(&write_docx(&archive, &doc).expect("write"));
+    assert!(media_names(&out).is_empty());
+    assert!(out.iter().all(|(name, _)| name != MAIN_RELS));
+
+    let start = LogicalPos {
+        path: BlockPath::top(0),
+        offset: 0,
+    };
+    let header = vec![engine::Block::Paragraph(engine::Paragraph {
+        text: "ترويسة".into(),
+        ..Default::default()
+    })];
+    let doc = doc
+        .toggle_list_on_range(start.clone(), start.clone(), ListSynthesisKind::Number)
+        .with_updated_header_part("ngeHf1", header)
+        .set_section_hf_default_ref_at(start, true, "ngeHf1");
+    let saved = write_docx(&archive, &doc).expect("write");
+    let rels = entries(&saved);
+    let rels = parse_relationships(entry(&rels, MAIN_RELS)).expect("rels parse");
+    assert!(rels.items.iter().all(|r| r.rel_type != IMAGE_REL));
+    let back = read_docx(&saved).expect("re-read").document;
+    let texts = back.headers.values().flatten().map(|b| match b {
+        engine::Block::Paragraph(p) => p.text.clone(),
+        engine::Block::Table(_) => String::new(),
+    });
+    assert_eq!(texts.collect::<Vec<_>>(), ["ترويسة"]);
+    let first = back.nth_paragraph(0).expect("a paragraph");
+    assert!(first.resolved_marker.is_some(), "the number of the list");
 }
 
 /// Issue #1443 — what else a person deletes from the text goes with it: a chart
