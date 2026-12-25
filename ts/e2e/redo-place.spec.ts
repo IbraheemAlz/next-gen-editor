@@ -2,11 +2,11 @@ import { test, expect, type Page } from '@playwright/test';
 import { bandBox } from './helpers/bands';
 import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 
-/* Issue #1259 — the last Ctrl+Y ends where the writing was when the undoing
- * began. It used to leave the caret in the footnote, header or text box the
- * steps had come through, and the next letters went in there unseen: "one
- * two three" with a note behind "two", all undone, all redone, "X" typed, and
- * the note read "myX note".
+/* Issue #1259 — the last Ctrl+Y ends behind what it brings back. It used to
+ * leave the caret in the footnote, header or text box the steps had come
+ * through, and the next letters went in there unseen: "one two three" with a
+ * note behind "two", all undone, all redone, "X" typed, and the note read "myX
+ * note".
  *
  * Only real keys and buttons. */
 

@@ -16856,6 +16856,9 @@ impl UndoStack {
         self.cursor + 1 < self.snapshots.len()
     }
 
+    /// How many documents the stack holds: the one it began with, one for
+    /// each step and one for each that was undone. So one more than there are
+    /// steps (issue #673).
     pub fn depth(&self) -> u32 {
         self.snapshots.len() as u32
     }

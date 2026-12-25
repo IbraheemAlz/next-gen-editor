@@ -258,7 +258,8 @@ pub enum JournalForm {
     /// replay.
     Named,
     /// Issue #1428 — an Undo or a Redo: journalled as sent when there was a
-    /// step to take, else as the selection it left (`Engine::journal_entry`).
+    /// step to take, else as the selection it left (`Engine::journal_entry`), or
+    /// as the end of the composition it took back (issue #1230).
     /// A recovery snapshot holds a part of the history, so a replay cannot see
     /// which of them did nothing.
     Step,

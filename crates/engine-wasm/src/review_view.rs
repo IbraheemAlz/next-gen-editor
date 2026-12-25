@@ -696,6 +696,7 @@ impl Engine {
                 selection: selection.map(|sel| self.selection_in(lens, &story, sel).0),
                 story: self.story_in(lens, &c.origin.story),
                 pending: c.origin.pending.clone(),
+                ..Default::default()
             },
         })
     }

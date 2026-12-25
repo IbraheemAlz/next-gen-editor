@@ -780,21 +780,6 @@ struct UndoCarets {
     /// amends this step instead of pushing one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     burst: Option<OpenBurst>,
-    /// Issue #1259 — where the user was when undoing began with this step,
-    /// the newest one, if that was not the story it ends in (a note is
-    /// written and left again): where the Redo of it ends, for nothing is
-    /// undone any more then.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    left_at: Option<Box<UndoPlace>>,
-}
-
-/// See [`UndoCarets::left_at`]: a selection, the story it is in, and the body
-/// selection waiting behind that.
-#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
-struct UndoPlace {
-    story: StoryTarget,
-    selection: SelectionState,
-    stash: Option<SelectionState>,
 }
 
 /// See [`UndoCarets::stash`].
@@ -820,6 +805,20 @@ struct BeforeStep {
     mark: Option<bool>,
     story: StoryTarget,
     stash: Option<SelectionState>,
+}
+
+/// Issue #1230 — what the undo step around a composition is told by its commit,
+/// where the command's own beginning and end say something else.
+#[derive(Default)]
+struct CommitCarets {
+    /// The end of the composed text, for the caret is where a click put it.
+    after: Option<SelectionState>,
+    /// The session behind a composition that was committed on the way into
+    /// another story: what the command that goes there found.
+    before: Option<BeforeStep>,
+    /// An Undo or a Redo ended a composition and took no step: what the log says
+    /// of it ([`Engine::journal_entry_for`]).
+    given_up: bool,
 }
 
 /// An in-progress IME composition (PHASE_4_HEADLESS_UI.md §6). Tracked
@@ -856,6 +855,15 @@ struct CompositionOrigin {
     story: StoryTarget,
     /// The sticky formatting armed at the caret (moving away drops it).
     pending: Option<TypingFormat>,
+    /// Issue #1230 — the typing burst it was begun in, whose undo step takes
+    /// the composed text.
+    run: Option<undo_burst::TypingRun>,
+    /// Issue #1230 — a command that ends a burst (a click) came since: what is
+    /// typed behind the commit is another one.
+    left: bool,
+    /// Issue #1230 — it was begun on a selected shape, which got its text for
+    /// it: the session before that.
+    shape: Option<Box<shape_insert::ShapeWithoutText>>,
 }
 
 impl CompositionState {
@@ -2140,6 +2148,8 @@ pub struct Engine {
     /// structure there ([`formula_edit`]), and how many characters of it are in
     /// the formula: built up in the next step.
     equation_builds: Option<(String, usize)>,
+    /// Issue #1230 — see [`CommitCarets`].
+    commit_carets: CommitCarets,
     /// Issue #445 — what a save protects the file with ([`file_password`]).
     file_password: file_password::FilePassword,
     /// Issue #447 — a recovery replays the journal ([`Self::do_recover`]):
@@ -2237,6 +2247,7 @@ fn assemble_engine(
         in_result: Default::default(),
         review: Default::default(),
         equation_builds: None,
+        commit_carets: Default::default(),
         file_password: Default::default(),
         replaying: false,
         caret_reading: None,
@@ -12274,6 +12285,18 @@ impl Engine {
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
         self.review.clock.begin();
+        /* Issue #1230 — the browser goes on with a composition this engine has
+        not seen the start of, after a crash above all: it starts here. */
+        if matches!(&cmd, Command::UpdateComposition { text, .. } if !text.is_empty())
+            && self.composition.is_none()
+            && !self.composition_flushed
+        {
+            let begin = Command::BeginComposition { at: None };
+            let begun = self.apply_whole(begin).await;
+            if matches!(begun, Event::Error { .. }) {
+                return begun;
+            }
+        }
         /* Issue #1322 — what the command leaves the caret at is said. */
         let heard = self.listen(&cmd);
         let evt = self.apply_whole(cmd).await;
@@ -12299,8 +12322,11 @@ impl Engine {
         let address = self.address_ended_by(&cmd);
         /* Issue #1305 — what is typed on a selected shape is its text, as in
         Word: the shape gets one first, in a step of its own. */
+        let mut shape = None;
         if self.is_typed_on_shape(&cmd) {
             let before = self.undo.revision();
+            shape = matches!(cmd, Command::BeginComposition { .. })
+                .then(|| Box::new(self.shape_without_text()));
             let evt = self.apply_one(Command::SplitParagraph { at: None }).await;
             /* Refused when nothing changed: a replayed command commits its
             edit and answers `NotReady`. */
@@ -12310,6 +12336,10 @@ impl Engine {
         }
         let revision = self.undo.revision();
         let evt = self.apply_one(cmd).await;
+        if let (Some(c), Some(mut shape)) = (self.composition.as_mut(), shape) {
+            shape.revision = revision;
+            c.origin.shape = Some(shape);
+        }
         /* Issue #898 — so does the structure that typing in a formula
         completes. */
         if let Some(typed) = self.equation_builds.take() {
@@ -12352,8 +12382,9 @@ impl Engine {
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
         let meta = cmd.meta();
+        let composes = undo_burst::composes(&cmd);
         let burst = self.burst_for(&cmd);
-        let continued = burst.is_some_and(|k| self.burst_continues(k));
+        let continued = self.amends_step(&cmd, burst);
         if continued {
             self.undo.coalesce_next_push();
         }
@@ -12372,6 +12403,7 @@ impl Engine {
         }
         /* An unlogged command (`Recover`) installs a whole session — the
         carets and bursts its replay recorded stay as they are. */
+        let was = self.commit_carets.before.take().unwrap_or(was);
         if meta.logged
             && !matches!(
                 cmd_kind,
@@ -12384,7 +12416,7 @@ impl Engine {
             burst,
             continued,
             step_before,
-            meta.logged && (meta.mutates_doc || meta.moves_selection),
+            meta.logged && (meta.mutates_doc || meta.moves_selection) && !composes,
         );
         if self.mutation_seq == seq_before && self.undo.revision() != revision_before {
             self.mutation_seq += 1;
@@ -12442,6 +12474,11 @@ impl Engine {
                 .or_else(|| self.selection.clone()),
             _ => self.selection.clone(),
         };
+        self.found(selection)
+    }
+
+    /// The session as it is, with `selection` for its own.
+    fn found(&self, selection: Option<SelectionState>) -> BeforeStep {
         BeforeStep {
             step: self.undo.current_step(),
             revision: self.undo.revision(),
@@ -12461,15 +12498,17 @@ impl Engine {
     /// it is in and the body selection behind that; when it amended the
     /// current step in place (`replace_current`), refresh the step's `after`.
     /// A command that had no selection records nothing (Undo then clamps the
-    /// live selection, the pre-#555 behaviour), and a step that has its entry
-    /// keeps it: a composition committed on the way out of its story
-    /// ([`Self::flush_composition_for_story_switch`]).
+    /// live selection, the pre-#555 behaviour).
     fn record_undo_carets(&mut self, was: BeforeStep) {
+        /* Issue #1230 — a composition a click left: Redo shows what it brings
+        back, as for every other step, not the place of the click. */
+        let ends = self.commit_carets.after.take();
+        let ends = ends.or_else(|| self.selection.clone());
         let Some(step) = self.undo.current_step() else {
             return;
         };
         if Some(step) != was.step {
-            if let (Some(before), Some(after)) = (was.selection, self.selection.clone()) {
+            if let (Some(before), Some(after)) = (was.selection, ends) {
                 let (story, stash) = (&self.active_story, &self.stashed_body_selection);
                 self.undo_carets.entry(step).or_insert_with(|| UndoCarets {
                     before,
@@ -12484,7 +12523,6 @@ impl Engine {
                     }),
                     story: was.story,
                     burst: None,
-                    left_at: None,
                 });
             }
             let undo = &self.undo;
@@ -12492,35 +12530,10 @@ impl Engine {
         } else if self.undo.revision() != was.revision
             && let Some(entry) = self.undo_carets.get_mut(&step)
             && *entry.story_after() == self.active_story
-            && let Some(after) = self.selection.clone()
+            && let Some(after) = ends
         {
             entry.after = after;
         }
-    }
-
-    /// Issue #1259 — undoing begins with the newest step: keep where the
-    /// user is, when that is another story than the one the step ends in
-    /// ([`UndoCarets::left_at`]).
-    fn note_undo_start(&mut self) {
-        if self.undo.can_redo() {
-            return;
-        }
-        let step = self.undo.current_step();
-        let Some(entry) = step.and_then(|id| self.undo_carets.get_mut(&id)) else {
-            return;
-        };
-        let elsewhere = entry.story_after().part() != self.active_story.part();
-        entry.left_at = self
-            .selection
-            .clone()
-            .filter(|_| elsewhere)
-            .map(|selection| {
-                Box::new(UndoPlace {
-                    story: self.active_story.clone(),
-                    selection,
-                    stash: self.stashed_body_selection.clone(),
-                })
-            });
     }
 
     /// Epic #555 row 35 — put back the selection an undo step recorded:
@@ -12529,13 +12542,11 @@ impl Engine {
     /// they had in the very tree the step goes to: `true` when they did, and
     /// there is nothing left to map ([`Self::story_validity_guard`]).
     ///
-    /// Issue #1259 — a redone step leads to its own place. When another story
-    /// is open than the one it began in, that one is left as Escape leaves it:
-    /// a note opened by one redone step must not take what is typed behind the
-    /// next one. The newest step leads back to where the undoing began
-    /// ([`UndoCarets::left_at`]). Undo keeps the story that is open (issues
-    /// #715 / #787), so a step made in another one only changes that one's
-    /// text, and the caller's clamp keeps the caret.
+    /// Issues #1259 / #1354 — a step leads to its own place, both ways, as in
+    /// Word for the web and Google Docs (measured, 25 December 2026). When
+    /// another story is open than the one it was made in, that one is left as
+    /// Escape leaves it and the step's opens: what is typed next must not go
+    /// into a note or a header nobody looks at.
     fn restore_undo_caret(&mut self, step: Option<u64>, redo: bool) -> bool {
         let Some(entry) = step.and_then(|id| self.undo_carets.get(&id)) else {
             return false;
@@ -12546,36 +12557,26 @@ impl Engine {
             (entry.story_after(), &entry.story, &entry.before)
         };
         let here = from.part() == self.active_story.part();
-        let stays_in_body = *to == StoryTarget::Body && !self.story_active();
-        if !here && !redo && !stays_in_body {
-            return false;
-        }
-        let left_at = entry.left_at.as_deref().filter(|_| redo);
-        let (story, sel, stash) = if let Some(place) = left_at {
-            (&place.story, &place.selection, place.stash.clone())
+        /* What waits in the body while the step's own story is open. */
+        let waits = if here || self.story_active() {
+            self.stashed_body_selection.clone()
         } else {
-            /* What waits in the body while the step's own story is open. */
-            let waits = if here || self.story_active() {
-                self.stashed_body_selection.clone()
-            } else {
-                self.selection.clone()
-            };
-            let waits = waits.filter(|_| here || *from != StoryTarget::Body);
-            let moved = entry.stash.as_deref().map(|s| match redo {
-                true => (&s.before, &s.after),
-                false => (&s.after, &s.before),
-            });
-            let stash = match moved {
-                Some((was, now)) if *was == waits => now.clone(),
-                /* Another one was left there since: it stays, clamped. */
-                _ => waits,
-            };
-            /* The same part, entered on another page: the user stays there. */
-            let story = match entry.story_after {
-                None if here => &self.active_story,
-                _ => to,
-            };
-            (story, sel, stash)
+            self.selection.clone()
+        };
+        let waits = waits.filter(|_| here || *from != StoryTarget::Body);
+        let moved = entry.stash.as_deref().map(|s| match redo {
+            true => (&s.before, &s.after),
+            false => (&s.after, &s.before),
+        });
+        let stash = match moved {
+            Some((was, now)) if *was == waits => now.clone(),
+            /* Another one was left there since: it stays, clamped. */
+            _ => waits,
+        };
+        /* The same part, entered on another page: the user stays there. */
+        let story = match entry.story_after {
+            None if here => &self.active_story,
+            _ => to,
         };
         let story = story.clone();
         let switched = !(here && self.active_story.same_kind(&story))
@@ -14103,14 +14104,25 @@ impl Engine {
     }
 
     fn do_undo(&mut self) -> Event {
+        /* Issue #673 — in the middle of a composition (Ctrl+Z behind a dead
+        key): it is in no step yet. It goes with the typing it belongs to; on
+        its own it is what there was to take back. */
+        let composed = self.composition.is_some();
+        let alone = !self.commits_in_its_run();
+        self.commit_carets.given_up = self.give_up_composition() && alone;
+        if self.commit_carets.given_up {
+            let _ = self.render_document(None);
+            return self.selection_changed();
+        }
         /* Issues #715 / #787 — where the open story is, read off the tree
         the step is taken from. */
         let mut history = self.story_history();
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
-        self.note_undo_start();
-        if self.undo.undo() && self.restore_undo_caret(step, false) {
+        let taken = self.undo.undo();
+        self.commit_carets.given_up = composed && !taken;
+        if taken && self.restore_undo_caret(step, false) {
             history = None;
         }
         /* Issue #346 — no `layout_cache.clear()` here, on purpose: the
@@ -14504,10 +14516,12 @@ impl Engine {
             hold: there is nothing to apply. */
             let (undoes, redoes) = (!self.undo.undoes_less(), self.undo.can_redo());
             let step = outside.step(&cmd, undoes, redoes);
+            if step != Step::Inside {
+                self.give_up_composition();
+            }
             match step {
                 Step::Inside => {}
-                /* This one takes back what there is of it, and notes where the
-                user is (#1259). */
+                /* This one takes back what there is of it. */
                 Step::Out => left = self.undo.current_step(),
                 Step::Outside => continue,
                 Step::Back => {
@@ -14523,6 +14537,9 @@ impl Engine {
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
             let reply = Box::pin(self.apply(cmd)).await;
+            if step == Step::Out {
+                self.went_out_of(left);
+            }
             let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
             live command (finiteness #407, text #467, EMU #459, font size
@@ -14998,11 +15015,15 @@ impl Engine {
     }
 
     fn do_redo(&mut self) -> Event {
+        let composed = self.composition.is_some();
+        self.give_up_composition();
         /* Issues #715 / #787 — see `do_undo`. */
         let mut history = self.story_history();
         /* Epic #555 row 35 — Redo restores the caret the step left, in the
         story it left it in (issue #1259). */
-        if self.undo.redo() && self.restore_undo_caret(self.undo.current_step(), true) {
+        let taken = self.undo.redo();
+        self.commit_carets.given_up = composed && !taken;
+        if taken && self.restore_undo_caret(self.undo.current_step(), true) {
             history = None;
         }
         /* Issue #346 — no cache clear: see `do_undo`. */
@@ -21306,9 +21327,10 @@ impl Engine {
         byte past the reference. */
         let doc = self.undo.current();
         let at = match Self::resolve_edit_pos_in(doc, &format!("Insert {what}"), at) {
-            Ok(p) => p,
+            Ok(p) => self.behind_composition(p),
             Err(e) => return *e,
         };
+        let doc = self.undo.current();
         let (new_doc, id) = doc.insert_note_at(to_engine_pos(at.clone()), kind);
         let new_doc = self.recorded_insertion(new_doc, doc, &at, OBJECT_LEN);
         let new_doc = hidden_view::shown_insertion(new_doc, &at, OBJECT_LEN);
@@ -21330,11 +21352,6 @@ impl Engine {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
-        /* Issue #728 — a live composition commits in the body before the
-        note is entered: where it was composed, so the reference follows
-        the composed text, and the caret shifts past it with the text. */
-        self.flush_composition_for_story_switch();
-        let caret = self.selection.as_ref().map_or(caret, |s| s.caret.clone());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21574,15 +21591,17 @@ impl Engine {
                 format!("Insert text box: size {width_emu}×{height_emu} EMU is out of range"),
             );
         }
-        let pos = to_engine_pos(at.clone());
-        let doc = self.undo.current();
-        if doc.paragraph_at_path(&pos.path).is_none() {
+        let host = bridge_to_engine_path(at.path.clone());
+        if self.undo.current().paragraph_at_path(&host).is_none() {
             return Event::error_kind(
                 bridge::ErrorKind::NotInParagraph,
                 "Insert text box: the caret does not address a paragraph",
             );
         }
-        let (new_doc, host, mut box_at) = doc.insert_text_box_at(pos, width_emu, height_emu);
+        let at = self.behind_composition(at);
+        let doc = self.undo.current();
+        let pos = to_engine_pos(at.clone());
+        let (new_doc, host, box_at) = doc.insert_text_box_at(pos, width_emu, height_emu);
         let anchor = BridgeLogicalPos {
             path: at.path.clone(),
             offset: box_at,
@@ -21608,30 +21627,6 @@ impl Engine {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
-        /* Issue #728 — a live composition commits in the body before the
-        box is entered (as for a note, `do_insert_note`); composed text in
-        front of the anchor moves it. */
-        if let Some(c) = &self.composition {
-            let from = self
-                .composition_commit_selection(c)
-                .map(|s| ordered(s.anchor, s.caret).0);
-            let host_len = |e: &Self| {
-                e.undo
-                    .current()
-                    .paragraph_at_path(&host)
-                    .map_or(0, |p| p.text.len() as i64)
-            };
-            let len_before = host_len(self);
-            self.flush_composition_for_story_switch();
-            if let Some(from) = from
-                && bridge_to_engine_path(from.path) == host
-                && from.offset <= box_at
-            {
-                box_at = u32::try_from(i64::from(box_at) + host_len(self) - len_before)
-                    .unwrap_or(box_at);
-            }
-        }
-        let caret = self.selection.as_ref().map_or(caret, |s| s.caret.clone());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -23555,6 +23550,7 @@ impl Engine {
                 }
                 (c.at, c.replaces, c.origin)
             }
+            None if text.is_empty() => return self.selection_changed(),
             None => {
                 let (at, replaces) = self.composition_anchor();
                 (at, replaces, self.composition_origin())
@@ -23595,13 +23591,20 @@ impl Engine {
             selection: self.selection.clone(),
             story: self.active_story.clone(),
             pending: self.pending_format.clone(),
+            run: self.typing_run(),
+            left: false,
+            shape: None,
         }
     }
 
     /// Issue #663 — whether the selection moved (or the edited story
     /// changed) since the composition `c` started.
     fn composition_moved(&self, c: &CompositionState) -> bool {
-        let ends = |s: &SelectionState| (s.anchor.clone(), s.caret.clone());
+        /* Issue #1230 — in a formula the range stays, the place in it moves. */
+        let ends = |s: &SelectionState| {
+            let place = matches!(s.kind, SelectionKind::Equation { .. }).then(|| s.kind.clone());
+            (s.anchor.clone(), s.caret.clone(), place)
+        };
         c.origin.story.part() != self.active_story.part()
             || self.selection.as_ref().map(ends) != c.origin.selection.as_ref().map(ends)
     }
@@ -23679,6 +23682,18 @@ impl Engine {
         c
     }
 
+    /// The composition comes to nothing, and so does the text a shape got for
+    /// it. Whether any of it was on the page.
+    fn give_up_composition(&mut self) -> bool {
+        let Some(c) = self.take_composition() else {
+            return false;
+        };
+        if let Some(shape) = c.origin.shape {
+            self.take_shape_text_back(*shape);
+        }
+        !c.text.is_empty()
+    }
+
     /// Issue #728 (clean-room cursor memo §10: the composition works
     /// inside the run at the caret) — a command that switches the edited
     /// story while a composition is live commits it first, into ITS OWN
@@ -23703,16 +23718,40 @@ impl Engine {
     fn flush_composition(&mut self) {
         let cmd = Command::EndComposition { commit: true };
         let was = self.before_step(&cmd);
-        let _ = match self.protection_gate(&cmd) {
+        /* Issue #1230 — into the typing it was begun in, as that would. */
+        if self.commits_in_its_run() {
+            self.undo.coalesce_next_push();
+        }
+        let gate = self.protection_gate(&cmd);
+        let _ = match gate.or_else(|| self.control_gate(&cmd)) {
             Some(handled) => handled,
             None => self.do_end_composition(true),
         };
+        self.undo.end_coalesce();
         self.record_undo_carets(was);
         /* Whatever the commit answered, the composition is over. */
         if self.take_composition().is_some() {
             let _ = self.render_document(None);
         }
         self.composition_flushed = true;
+        self.commit_carets.before = Some(self.found(self.selection.clone()));
+    }
+
+    /// Issue #728 — something goes in at `at` of the body, past every refusal,
+    /// and its own story is entered: a live composition commits first, in a
+    /// step in front of that one (issue #1230). `at` as it is then: behind the
+    /// composed text, where it was the caret one composed at.
+    fn behind_composition(&mut self, at: BridgeLogicalPos) -> BridgeLogicalPos {
+        let Some(c) = &self.composition else {
+            return at;
+        };
+        let composed_at = self
+            .composition_commit_selection(c)
+            .filter(|s| s.caret == at || s.anchor == at);
+        self.selection =
+            Some(composed_at.unwrap_or_else(|| object_selection::caret_at(at.clone())));
+        self.flush_composition_for_story_switch();
+        self.selection.as_ref().map_or(at, |s| s.caret.clone())
     }
 
     /// `Command::EndComposition` — commit the tracked composed text (when
@@ -23723,18 +23762,19 @@ impl Engine {
         if std::mem::take(&mut self.composition_flushed) {
             return self.selection_changed();
         }
-        match self.take_composition() {
-            Some(c) if commit && !c.text.is_empty() => {
-                let (at, text) = (c.at.clone(), c.text.clone());
-                self.commit_composition_with(c, move |e| e.do_insert_text_interactive(at, text))
-            }
-            _ => {
-                /* Cancelled or empty — repaint the committed document so
-                the canvas no longer shows it. */
-                let _ = self.render_document(None);
-                self.selection_changed()
-            }
+        let commits = |c: &CompositionState| commit && !c.text.is_empty();
+        if self.composition.as_ref().is_some_and(commits)
+            && let Some(c) = self.take_composition()
+        {
+            let (at, text) = (c.at.clone(), c.text.clone());
+            return self
+                .commit_composition_with(c, move |e| e.do_insert_text_interactive(at, text));
         }
+        self.give_up_composition();
+        /* Cancelled or empty — repaint the committed document so the canvas no
+        longer shows it. */
+        let _ = self.render_document(None);
+        self.selection_changed()
     }
 
     /// Issue #663 (clean-room cursor memo §10: the composition works inside
@@ -23779,11 +23819,14 @@ impl Engine {
         };
         let len_before = para_len(self);
         let revision_before = self.undo.revision();
-        self.selection = Some(origin);
+        self.selection = Some(origin.clone());
         self.pending_format = c.origin.pending;
         let committed = edit(self);
-        /* The caret left the run the formatting was armed in. */
+        self.commit_carets.after = self.selection.clone();
+        /* The caret left the run the formatting was armed in, and the line of
+        a formula that would be built up in front of it. */
         self.pending_format = None;
+        self.equation_builds = None;
         let Some(live) = live else {
             return committed;
         };
@@ -23795,6 +23838,9 @@ impl Engine {
         if self.undo.revision() == revision_before {
             self.selection = Some(live);
             return committed;
+        }
+        if self.past_composed(&live, &origin) {
+            return self.selection_changed();
         }
         if start.path != end.path {
             return committed;
@@ -26969,6 +27015,7 @@ mod tests {
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -27848,6 +27895,7 @@ mod tests {
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -27936,6 +27984,7 @@ mod tests {
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -28015,6 +28064,7 @@ mod tests {
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -28182,6 +28232,7 @@ mod tests {
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -28938,6 +28989,7 @@ mod tests {
                 in_result: Default::default(),
                 review: Default::default(),
                 equation_builds: None,
+                commit_carets: Default::default(),
                 file_password: Default::default(),
                 replaying: false,
                 caret_reading: None,
@@ -32789,6 +32841,7 @@ mod tests {
             in_result: Default::default(),
             review: Default::default(),
             equation_builds: None,
+            commit_carets: Default::default(),
             file_password: Default::default(),
             replaying: false,
             caret_reading: None,
@@ -40196,6 +40249,15 @@ mod a11y_link_tests;
 #[cfg(test)]
 mod undo_burst_tests;
 
+/// Issue #1230 — a letter from a dead key or an input method is typed like any
+/// other.
+#[cfg(test)]
+mod composed_typing_tests;
+
+/// Issues #643 / #673 — the small faults two readings of the code had listed.
+#[cfg(test)]
+mod small_faults_tests;
+
 /// Epic #555 — the TEXT rows of the cursor matrix (grapheme caret stops,
 /// word-move classes, the empty IME commit).
 #[cfg(test)]
@@ -40373,10 +40435,13 @@ mod plain_typing_tests;
 #[cfg(test)]
 mod undo_story_tests;
 
-/// Issue #1259 — a redone step leads to its own place, and the last one back
-/// to where the undoing began.
+/// Issue #1259 — a redone step leads to its own place.
 #[cfg(test)]
 mod redo_place_tests;
+
+/// Issue #1354 — and so does one that is taken back.
+#[cfg(test)]
+mod undo_place_tests;
 
 /// Issue #964 — commands that name no place, over a click and a selection.
 #[cfg(test)]
