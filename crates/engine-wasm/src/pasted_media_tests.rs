@@ -194,7 +194,7 @@ fn after_a_crash_they_are_there() {
 fn the_name_and_the_print_say_which() {
     let mut e = saying("There");
     let (img, picture) = large("nge_img_1", &png(1));
-    assert_eq!(paste(&mut e, &img, &[picture.clone()]), []);
+    assert_eq!(paste(&mut e, &img, std::slice::from_ref(&picture)), []);
     assert_eq!(e.undo.current().media.len(), 1);
     /* The document has it: under this name, and under another one. */
     assert_eq!(paste(&mut e, &img, &[]), []);

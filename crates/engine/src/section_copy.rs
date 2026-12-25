@@ -15,6 +15,8 @@
 //!   headers and footers it showed, also where it had them from the section in
 //!   front. It begins as the text behind that break did where it was copied:
 //!   a break that let the page go on still does.
+//! - Over a selection with a break in it both sides keep what they had: the
+//!   text in front its section up to there, the text behind its own.
 //! - A copied section that shows no header brings none, and the one there is
 //!   goes on.
 //!
@@ -496,6 +498,18 @@ impl DocumentTree {
         fragment: &[Block],
         review: Option<ReviewStamp<'_>>,
     ) -> (Self, LogicalPos) {
+        self.paste_fragment_over(self, at, fragment, review)
+    }
+
+    /// [`Self::paste_fragment`] into what is left of `whole` without the
+    /// selection the paste replaces.
+    pub fn paste_fragment_over(
+        &self,
+        whole: &Self,
+        at: LogicalPos,
+        fragment: &[Block],
+        review: Option<ReviewStamp<'_>>,
+    ) -> (Self, LogicalPos) {
         let front = fragment.split_last().map_or(&[][..], |(_, front)| front);
         let into = match self.rich_paste_target(&at) {
             Some((path, _)) if front.iter().any(ends_a_section) => path,
@@ -519,17 +533,18 @@ impl DocumentTree {
             }
             let behind = behind(fragment).map(|s| s.section_type);
             let own_way = from == 0 && review.is_none();
-            out.settle_pasted_breaks(self, first..*last, behind, own_way);
+            out.settle_pasted_breaks([whole, self], first..*last, behind, own_way);
         }
         (out, caret)
     }
 
     /// The breaks a paste into `before` put into `blocks`, and the section they
-    /// cut in two. `behind`: how the text behind them began in the copy;
-    /// `own_way`: the first of them may begin as it did there.
+    /// cut in two. `whole`: the document with what the paste replaces;
+    /// `behind`: how the text behind them began in the copy; `own_way`: the
+    /// first of them may begin as it did there.
     fn settle_pasted_breaks(
         &mut self,
-        before: &Self,
+        [whole, before]: [&Self; 2],
         blocks: std::ops::Range<u32>,
         behind: Option<SectionType>,
         own_way: bool,
@@ -538,13 +553,21 @@ impl DocumentTree {
         let Some(cut) = section_at(&sections, blocks.start) else {
             return;
         };
-        let began = sections[cut].section_type;
-        let behind = behind.unwrap_or(began);
+        let whole = whole.effective_sections();
+        let replaced = whole.len() > sections.len();
+        let ahead = if replaced { &whole } else { &sections };
+        let Some(front) = section_at(ahead, blocks.start) else {
+            return;
+        };
+        let began = ahead[front].section_type;
+        let behind = behind.filter(|_| !replaced);
+        let behind = behind.unwrap_or(sections[cut].section_type);
         /* What was cut here comes back as it was. Text in front of it goes on
         beginning as it does, and a rejection has from the first section how
         the text behind began. */
-        let as_it_was = own_way && behind == began && sections[cut].start_block == blocks.start;
-        let mut shown = shown_by(&sections[..=cut]);
+        let own_way = own_way && !replaced && behind == began;
+        let as_it_was = own_way && sections[cut].start_block == blocks.start;
+        let mut shown = shown_by(&ahead[..=front]);
         let mut there = shown.pop().unwrap_or_default();
         let mut front = shown.pop().unwrap_or_default();
         let around = (front.clone(), there.clone());
@@ -594,9 +617,10 @@ impl DocumentTree {
         }
         let even = before.settings.even_and_odd_headers;
         let painted = painted_hf_roles(sections[cut].title_pg, even);
+        let mut stays = shown_by(&sections[..=cut]).pop().unwrap_or_default();
         let mut kept = Bands::default();
         for (slot, _) in SLOTS {
-            let was = there.at(slot).take();
+            let was = stays.at(slot).take();
             if was == *front.at(slot) {
                 continue;
             }

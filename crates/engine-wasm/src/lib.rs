@@ -24111,7 +24111,8 @@ impl Engine {
         if begins.is_some() && !one {
             base = into.with_room_in_its_control(base, over, &from);
         }
-        let (new_doc, caret) = base.paste_fragment(to_engine_pos(start), &blocks_in, review);
+        let at = to_engine_pos(start);
+        let (new_doc, caret) = base.paste_fragment_over(&into, at, &blocks_in, review);
         /* Issue #1277 — the comments that were on it. */
         let new_doc = match commented {
             true => new_doc.with_pasted_comments(),

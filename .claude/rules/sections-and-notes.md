@@ -42,7 +42,8 @@ paths:
   (`format-docx/src/clipboard/section.rs`) and the headers and footers it SHOWS, each written once. In a fragment the last
   paragraph says how the text behind the last break begins. Pasted (`paste_fragment`): the text in front of the first break
   gets that break's page and begins as it did, the text behind the last one keeps the section it lands in, its headers
-  included. Only the text of the document takes a break, not a cell, a band, a note or a text box.
+  included. Over a selection with a break in it both sides keep what they had (`paste_fragment_over`, which gets the document
+  with that selection too). Only the text of the document takes a break, not a cell, a band, a note or a text box.
   A header of another document comes in as a part of its own (`with_pasted_bands`), one of this document is shared where it
   is not in the text any more, else copied. Refused in review mode, `link_bands_again` links what the paste had parted.
 - **Sections that share a page (#1003).** The page keeps the size, bands, vertical margins and number of the

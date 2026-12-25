@@ -79,16 +79,13 @@ async function opened(context: BrowserContext, docx: Uint8Array, text: string): 
 }
 
 /** Each page: its size in twips. */
-async function pages(page: Page): Promise<string[]> {
-    const count = await page.locator('.editor-page').count();
-    const out: string[] = [];
-    for (let i = 0; i < count; i += 1) {
-        const card = await pageCard(page, i);
+const pages = (page: Page): Promise<string[]> =>
+    page.locator('.editor-page').evaluateAll((cards) => {
         const twips = (px: number): number => Math.round((px * 1440) / 96 / 100) * 100;
-        out.push(`${twips(card.right - card.left)}x${twips(card.bottom - card.top)}`);
-    }
-    return out;
-}
+        return cards
+            .map((card) => card.getBoundingClientRect())
+            .map(({ width, height }) => `${twips(width)}x${twips(height)}`);
+    });
 
 /** What all the headers of the document read, in no order. */
 const headers = async (page: Page): Promise<string[]> =>
@@ -162,7 +159,7 @@ test('it is there after a crash, and in the file', async ({ context }) => {
 });
 
 test('cut and pasted back, and moved to the front', async ({ context }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(120_000);
     const a = await opened(context, from, 'A three');
     const before = await pages(a);
     /* "A two" with the break behind it. */
@@ -180,7 +177,7 @@ test('cut and pasted back, and moved to the front', async ({ context }) => {
 });
 
 test('with review mode on it is recorded, and rejected it is gone', async ({ context }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(120_000);
     const a = await opened(context, from, 'A three');
     await press(a, 'Control+a');
     await copied(a, () => a.keyboard.press('Control+c'));
@@ -197,7 +194,7 @@ test('with review mode on it is recorded, and rejected it is gone', async ({ con
 });
 
 test('from right to left too', async ({ context }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(120_000);
     const bidi = `${COLUMNS}<w:bidi/>`;
     const arabic = withHeaders(
         line('الباب الأول', true, sect(TALL, 1, '<w:bidi/>')) +

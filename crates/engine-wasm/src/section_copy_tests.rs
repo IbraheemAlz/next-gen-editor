@@ -432,3 +432,82 @@ fn the_empty_line_it_is_pasted_into_stays_right_to_left() {
         assert_eq!(now.mark_style, line.mark_style);
     }
 }
+
+/// Whatever is selected, from the start, the middle or the end of a paragraph:
+/// every letter arrives once, one step takes it back, and what was cut comes
+/// back with its pages and its headers.
+#[test]
+fn no_letter_is_lost_whatever_is_selected() {
+    let arabic = p("واحد اثنان").replacen("<w:p>", "<w:p><w:pPr><w:bidi/></w:pPr>", 1);
+    let body = [
+        p("one two"),
+        ending("", &section(TALL, Some(1), "", "")),
+        arabic,
+        ending("tail", &section(WIDE, Some(2), "", "")),
+        p(""),
+        p("last line"),
+        section(SQUARE, None, "", ""),
+    ];
+    let lines = |e: &Engine| -> Vec<String> {
+        let doc = e.undo.current();
+        let all = doc.blocks.iter().filter_map(engine::Block::as_paragraph);
+        all.map(|p| p.text.clone()).collect()
+    };
+    /* The place in the text with a line break behind each paragraph. */
+    let offset = |lines: &[String], (line, at): (u32, u32)| {
+        let front = lines[..line as usize].iter().map(|l| l.len() + 1);
+        front.sum::<usize>() + at as usize
+    };
+    let mut e = open(&package(&body.concat(), &["HEAD 1", "HEAD 2"]));
+    let (all, before) = (lines(&e), told(&e));
+    let text = all.join("\n");
+    let mut places = Vec::new();
+    for (line, said) in (0..).zip(&all) {
+        let mut at = vec![0, said.find(' ').unwrap_or(0) as u32, said.len() as u32];
+        at.dedup();
+        places.extend(at.into_iter().map(|at| (line, at)));
+    }
+    let empty = open(&into());
+    let (there, there_told) = (lines(&empty), told(&empty));
+    let there_text = there.join("\n");
+    for (n, &from) in places.iter().enumerate() {
+        for &to in &places[n + 1..] {
+            let which = format!("{from:?} to {to:?}");
+            select(&mut e, from, to);
+            let html = copied(&mut e).2;
+            let said = &text[offset(&all, from)..offset(&all, to)];
+            /* At a caret, and over text with a break in it. */
+            for (start, end) in [((1, 6), (1, 6)), ((0, 2), (2, 1))] {
+                let mut other = open(&into());
+                select(&mut other, start, end);
+                paste(&mut other, &html);
+                let front = &there_text[..offset(&there, start)];
+                let behind = &there_text[offset(&there, end)..];
+                assert_eq!(
+                    lines(&other).join("\n"),
+                    format!("{front}{said}{behind}"),
+                    "{which}"
+                );
+                ok(&mut other, Command::Undo);
+                assert_eq!(told(&other), there_told, "{which}");
+            }
+            let cut = Command::DeleteAtCaret {
+                forward: true,
+                by_word: false,
+            };
+            ok(&mut e, cut);
+            paste(&mut e, &html);
+            assert_eq!(lines(&e).join("\n"), text, "{which}");
+            assert_eq!(told(&e), before, "{which}");
+            ok(&mut e, Command::Undo);
+            ok(&mut e, Command::Undo);
+            assert_eq!(told(&e), before, "{which}");
+            if (from.0 + to.1) % 4 == 0 {
+                check(&into(), &|e| {
+                    select(e, (0, 2), (2, 1));
+                    paste(e, &html);
+                });
+            }
+        }
+    }
+}
