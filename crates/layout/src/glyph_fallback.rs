@@ -63,7 +63,7 @@ use text_pipeline::{
 
 /// Issue #1288 — the font Word draws a sign or a picture ([`is_sign`]) in that
 /// the text's own font does not have. Its lines are higher than most.
-const SIGNS: &str = "Segoe UI Symbol";
+pub(crate) const SIGNS: &str = "Segoe UI Symbol";
 
 /// Whether `c` is one of the miscellaneous symbols, the dingbats or the
 /// pictures. Boxes, arrows and mathematical signs Word takes from fonts whose

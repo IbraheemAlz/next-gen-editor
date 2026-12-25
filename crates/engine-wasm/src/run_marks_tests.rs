@@ -165,7 +165,9 @@ fn faces(e: &Engine) -> Vec<(String, String, Vec<f32>)> {
 /// What is typed looks the same in the saved file: every character keeps its
 /// face and its room, the digits between two Arabic words too, which stand on
 /// the line as a run of their own. On a new document, and on the page a host
-/// starts with `RenderPage`, which names no font.
+/// starts with `RenderPage`, which names no font: there the digits are Arabic
+/// text until the file, which names both fonts, has them in the Latin one
+/// (issue #1288).
 #[test]
 fn typed_text_keeps_its_faces_in_the_saved_file() {
     let editor = |doc: DocumentTree| {
@@ -203,7 +205,17 @@ fn typed_text_keeps_its_faces_in_the_saved_file() {
             password: None,
         };
         ok(&mut back, open);
-        assert_eq!(faces(&back), typed);
+        let back = faces(&back);
+        if new {
+            assert_eq!(back, typed);
+        } else {
+            let texts = |runs: &[(String, String, Vec<f32>)]| {
+                runs.iter().map(|run| run.0.clone()).collect::<Vec<_>>()
+            };
+            assert_eq!(texts(&back), texts(&typed));
+            let digits = back.iter().find(|run| run.0 == "12");
+            assert_eq!(digits.map(|run| &*run.1), Some("liberation"));
+        }
     }
 }
 

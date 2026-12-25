@@ -194,7 +194,11 @@ fn a_character_no_face_draws_paints_the_stand_in() {
     );
     let plain = Lay::new(&fonts).lay("a\u{25A1}b");
     assert!((para.lines[0].width - plain.lines[0].width).abs() < 0.01);
-    assert_eq!(para.lines[0].height, plain.lines[0].height);
+    /* The line of a check mark has room for the font Word draws it in (issue
+    #1288); any other box stands in the line of its text. */
+    assert!(para.lines[0].height > plain.lines[0].height);
+    let other = Lay::new(&fonts).lay("a\u{2388}b");
+    assert_eq!(other.lines[0].height, plain.lines[0].height);
 }
 
 /// Han, Thai, a private-use code and an emoji: every one of them is seen,
@@ -319,7 +323,7 @@ fn an_arabic_run_borrows_the_stand_in_and_keeps_its_line_height() {
     );
     assert_eq!(got[1].2, vec![stand_in(&fonts)]);
     let boxed = run_at(&para, 2);
-    assert_eq!(boxed.metrics_font.as_deref(), Some("amiri"));
+    assert_eq!(boxed.metrics_font.as_deref(), Some("Segoe UI Symbol"));
     assert_eq!(run_at(&para, 0).metrics_font, None);
     let plain = Lay::new(&fonts).rtl().lay("\u{0628} \u{062A}");
     assert_eq!(got[2].2, runs(&plain)[0].2[runs(&plain)[0].2.len() - 1..]);

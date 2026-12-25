@@ -5055,16 +5055,20 @@ fn push_caps_spans(
     }
     let slice = &para_text[lo..hi];
     let small_px = (layout::small_caps_size(base_px / scale) * scale).max(1.0);
-    let piece = |start: u32, end: u32, lower: bool| StyleSpan {
-        start,
-        end,
-        px_size: if lower { small_px } else { base_px },
-        caps_transform: true,
-        fx: layout::SpanFx {
-            line_px: template.fx.line_px.max(if lower { base_px } else { 0.0 }),
-            ..template.fx
-        },
-        ..template.clone()
+    let piece = |start: u32, end: u32, lower: bool| {
+        let capital_px = if lower { base_px } else { 0.0 };
+        StyleSpan {
+            start,
+            end,
+            px_size: if lower { small_px } else { base_px },
+            caps_transform: true,
+            fx: layout::SpanFx {
+                line_px: template.fx.line_px.max(capital_px),
+                capital_px,
+                ..template.fx
+            },
+            ..template.clone()
+        }
     };
     let mut sub_start = lo as u32;
     let mut sub_is_lower: Option<bool> = None;

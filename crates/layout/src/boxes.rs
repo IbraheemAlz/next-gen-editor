@@ -189,6 +189,9 @@ pub struct SpanFx {
     /// smaller than that: raised and lowered ones and small capitals. 0: the
     /// size of its letters.
     pub line_px: f32,
+    /// The size of the large letters, where this is a small one of small
+    /// capitals: raised together, they stand on one line. 0: it is none.
+    pub capital_px: f32,
     /// Issues #852 / #959 — how the run says its text is ordered (`<w:rtl/>`,
     /// [`text_pipeline::ParagraphBidi::of_runs`]). `None`: the span comes from
     /// no run (a chart's label), and UAX #9 orders its text.
@@ -225,6 +228,7 @@ impl Default for SpanFx {
             x_scale: 1.0,
             raise_px: 0.0,
             line_px: 0.0,
+            capital_px: 0.0,
             order: None,
             automatic: false,
             unkerned: false,

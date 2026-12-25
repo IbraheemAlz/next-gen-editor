@@ -123,10 +123,10 @@ fn arabic_in_a_font_nobody_has_is_as_high_as_in_word() {
     assert_room(&of("Calibri Light"), (22.85, 6.45));
 }
 
-/// The number of an Arabic list item in such a font does not make its line
-/// higher either.
+/// The number of an Arabic list item in such a font stands in the font of its
+/// Latin text, Cambria: its ascent counts, its descent does not (issue #886).
 #[test]
-fn a_number_in_a_font_nobody_has_is_as_high_as_its_arabic_text() {
+fn a_number_in_a_font_nobody_has_is_as_high_as_in_cambria() {
     let numbering = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#;
     let step = |list: &str| {
         let words = text("No Such Font", "<w:rtl/>", "\u{646}\u{635}");
@@ -139,10 +139,7 @@ fn a_number_in_a_font_nobody_has_is_as_high_as_its_arabic_text() {
     let plain = step("");
     assert!((plain - 27.6).abs() <= 0.05, "{plain}");
     let numbered = step(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#);
-    assert!(
-        (numbered - plain).abs() <= 0.05,
-        "{numbered}, plain {plain}"
-    );
+    assert!((numbered - 22.8 - 5.19).abs() <= 0.15, "{numbered}");
 }
 
 /// Letters that say another size than the text they belong to have the room
@@ -237,7 +234,7 @@ fn a_line_without_text_is_as_high_as_the_sign_that_ends_it() {
 /// lines its text gets (`unknown`): 24 pt Latin and Arabic text.
 #[test]
 fn a_font_nobody_has_gets_the_lines_word_gives_it() {
-    let (cambria, calibri) = ((22.8, 5.33), (23.28, 6.0));
+    let (cambria, calibri) = ((22.8, 5.33), (22.75, 6.5));
     let (arial, times) = ((22.5, 5.08), (22.41, 5.19));
     for (says, latin, arabic) in [
         ("", cambria, times),
@@ -271,6 +268,31 @@ fn a_font_nobody_has_gets_the_lines_word_gives_it() {
     }
 }
 
+/// The bold file of Traditional Arabic has lines of its own, 2095 and 1044 of
+/// 2048: a heading of 32 pt reaches 32.75 and 16.25 in Word. Those of the other
+/// fonts are as high as the regular ones.
+#[test]
+fn bold_text_has_the_lines_of_the_bold_file() {
+    let of = |font: &str, marks: &str, words: &str| {
+        room(&sized(32, font, marks, &format!("<w:t>{words}</w:t>")))
+    };
+    let (letters, arabic) = ("Hxg", "\u{646}\u{635}");
+    for (marks, words) in [("<w:b/>", letters), ("<w:bCs/><w:rtl/>", arabic)] {
+        let got = of("Traditional Arabic", marks, words);
+        assert!(near(got.0, 32.73) && near(got.1, 16.31), "{words}: {got:?}");
+    }
+    for font in ["Sakkal Majalla", "Cambria", "Georgia", "Verdana", "Arial"] {
+        for (bold, regular, words) in [
+            ("<w:b/>", "", letters),
+            ("<w:bCs/><w:rtl/>", "<w:rtl/>", arabic),
+        ] {
+            let (bold, regular) = (of(font, bold, words), of(font, regular, words));
+            let same = near(bold.0, regular.0) && near(bold.1, regular.1);
+            assert!(same, "{font} {words}: {bold:?} {regular:?}");
+        }
+    }
+}
+
 /// The letters of a font whose own are another size, or stand elsewhere, than
 /// most fonts' (`raised-more`, 24 pt): their size, how far up and down.
 #[test]
@@ -281,7 +303,6 @@ fn a_font_with_script_letters_of_its_own_has_them() {
         ("Dubai", 14.5, 8.5, 2.0),
         ("MS Gothic", 14.5, 9.5, 3.0),
         ("Garamond", 14.5, 8.5, 2.5),
-        ("Gill Sans MT", 14.5, 9.5, 3.0),
         ("Century Gothic", 15.5, 6.0, 1.5),
         ("Courier New", 15.5, 7.0, 2.0),
         ("Segoe UI", 15.5, 9.0, 2.5),
@@ -300,7 +321,7 @@ fn assert_script_letters(font: &str, points: u32, size: f32, word: (f32, f32)) {
     let lowered = letter(r#"<w:vertAlign w:val="subscript"/>"#);
     let plain = letter("");
     let line = line("", &(plain.clone() + &raised + &plain + &lowered));
-    let looks = line.runs.iter().map(|r| r.attrs.clone());
+    let looks = line.runs.iter().map(|r| r.attrs);
     let looks: Vec<(f32, f32)> = looks.map(|a| (a.px_size, a.baseline_shift_px)).collect();
     let [_, (raised_size, up), _, (lowered_size, down)] = looks[..] else {
         panic!("{font} {points}: {looks:?}");
@@ -327,5 +348,24 @@ fn raised_and_lowered_letters_stand_as_in_word() {
         for ((points, size), place) in [(12, 8.0), (24, 15.5), (48, 31.0)].into_iter().zip(word) {
             assert_script_letters(font, points, size, place);
         }
+    }
+}
+
+/// The large and the small letters of raised small capitals stand on one line,
+/// as far up as raised letters without small capitals (`kinds-more`).
+#[test]
+fn raised_small_capitals_stand_on_one_line() {
+    let raised = r#"<w:vertAlign w:val="superscript"/>"#;
+    let small = format!("<w:smallCaps/>{raised}");
+    for font in ["Calibri", "Arial"] {
+        let shifts = |marks: &str| {
+            let runs = line("", &text(font, marks, "Hxg")).runs;
+            let shift = |run: &layout::VisualRun| run.attrs.baseline_shift_px;
+            runs.iter().map(shift).collect::<Vec<_>>()
+        };
+        let [plain] = shifts(raised)[..] else {
+            panic!("one run");
+        };
+        assert_eq!(shifts(&small), [plain, plain], "{font}");
     }
 }

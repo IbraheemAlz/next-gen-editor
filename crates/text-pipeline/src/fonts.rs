@@ -9,8 +9,8 @@ use crate::script::{Script, script_of};
 use crate::shape::ShapePlans;
 use crate::stand_in::{FontTable, WITHOUT_ARABIC, stand_in};
 use crate::substitution::{
-    ScriptClass, Substitution, family_key, is_known, published_family, published_line_metrics,
-    published_script_offsets, substitution_for,
+    ScriptClass, Substitution, family_key, is_known, is_own, published_family, published_file,
+    published_line_metrics, published_script_offsets, substitution_for,
 };
 use rustybuzz::ttf_parser::Tag;
 use std::collections::HashMap;
@@ -1136,7 +1136,7 @@ impl FontStack {
         let metrics_id = row.metrics_from.and_then(|m| {
             self.pick_family(&family_key(m), Script::Latin, bold, italic, |_| true)
                 .map(|(id, _)| id.as_str())
-                .or_else(|| published_line_metrics(m).map(|_| m))
+                .or_else(|| published_file(m, bold))
         });
         Some(FamilyResolution {
             id,
@@ -1380,15 +1380,18 @@ impl FontStack {
                 Some(r) => (r.id, r.face, Some(r.matched), r.metrics_id),
                 None => {
                     let class = ScriptClass::of(script);
+                    let loaded = |fam: &str| self.by_family.contains_key(&family_key(fam));
                     /* Whose East Asian text it would be is another slot's. */
                     let instead = family
                         .filter(|fam| script != Script::EastAsian && !fam.trim().is_empty())
+                        .filter(|fam| !is_own(fam) || loaded(fam))
                         .map(|fam| self.stand_in_for(fam, class));
                     match instead.and_then(|fam| self.resolve_family(fam, script, bold, italic)) {
                         Some(r) => (r.id, r.face, None, r.metrics_id),
                         None => {
                             let lines_of = instead.or(family);
                             let lines_of = lines_of.and_then(|fam| published_family(fam, class));
+                            let lines_of = lines_of.and_then(|fam| published_file(fam, bold));
                             let (id, face) = self.default_face(script, bold, italic)?;
                             (id, face, None, lines_of)
                         }

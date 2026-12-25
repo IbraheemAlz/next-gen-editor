@@ -80,7 +80,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   stretches advances, offsets and the glyph itself (`GlyphRun::x_scale`:
   Canvas2D fills the outline, Vello a glyph transform, the PDF the text
   matrix), never the height. A raised / lowered run adds what it reaches
-  past the line AFTER the line-spacing multiple (`char_fx::growth`) and
+  past the line AFTER the line-spacing multiple (`line_pitch::from_faces`) and
   shifts through `baseline_shift_px`. The paragraph cache key hashes all of
   it (`hash_span_style`, exhaustive). `<w:em>` is transported, not laid out
   (#912).
@@ -592,10 +592,15 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   numbers where no shipped face measures like it (`substitution::PUBLISHED`,
   #474 / #1288, read off Word's lines), which count without any stand-in too
   (`published_family`: text in Aptos, Word's bullet in Symbol). A cut has its
-  family's (`table_name`: the longest known name its own begins with), an East
+  family's (`table_name`: the longest known name its own begins with), bold
+  Traditional Arabic its bold file's (`BOLD_FILES`; other bold files agree with
+  the regular ones), an East
   Asian font 1.3 times what it asks for, as Word has it. A `<w:sym>` is as high
-  as the font IT names, a sign or an emoji its text's font does not have as
-  Segoe UI Symbol (`glyph_fallback::SIGNS`), loaded or not. Ask
+  as the font IT names, a sign, a check box typed as a character or an emoji
+  its text's font does not have as Segoe UI Symbol (`glyph_fallback::SIGNS`),
+  loaded or not. Only a font of the document has such numbers: one of the
+  editor's own that is not loaded (`substitution::is_own`) is the default's
+  text with the default's lines. Ask
   `FontStack::line_metrics(id)`, never the face behind the id. Only `exact`
   is absolute. The configured
   `RenderConfig::line_height` sets no line's pitch any more (it is the
@@ -617,7 +622,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   knows how they look: as large as the font asks (`text_pipeline::script_scale`,
   0.65 of the text beside or 0.6), to the half point, and as far off the
   baseline (OS/2, `FontStack::script_offsets`), but no higher than the line of
-  the text beside and no lower (`script_shift`). A
+  the text beside and no lower (`script_shift`); raised small capitals stand
+  where the large ones do (`SpanFx::capital_px`). A
   `StyleSpan::baseline_shift_px` is therefore only the size of that text (raised
   positive, lowered negative); `TextAttrs::baseline_shift_px` is the distance.
 - The rule is the Windows one on purpose (Arabic documents are authored

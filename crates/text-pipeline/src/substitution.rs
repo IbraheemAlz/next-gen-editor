@@ -160,6 +160,7 @@ const PUBLISHED: &[(&str, i16, i16, [i16; 3])] = &[
     ("Papyrus", 2155, 1068, [977, 283, 1331]),
     ("Bahnschrift", 2036, 422, [716, 153, 1229]),
     ("Sylfaen", 2062, 635, [580, 0, 1229]),
+    ("Segoe UI", 2210, 514, [977, 283, 1331]),
     ("Segoe UI Symbol", 2210, 514, [977, 283, 1331]),
     ("Ebrima", 2261, 514, [977, 283, 1331]),
     ("Nirmala UI", 2210, 514, [977, 283, 1331]),
@@ -196,8 +197,23 @@ const PUBLISHED: &[(&str, i16, i16, [i16; 3])] = &[
     ("Arial Unicode MS Arabic", 2189, 555, [523, 152, 1331]),
 ];
 
+/// The bold files whose lines are not those of the regular file, as
+/// [`PUBLISHED`]. Those of Arial, Calibri, Cambria, Georgia, Sakkal Majalla and
+/// Verdana agree with theirs in the same PDF.
+const BOLD_FILES: &[(&str, i16, i16, [i16; 3])] =
+    &[("Traditional Arabic Bold", 2095, 1044, [928, 293, 1331])];
+
 fn published(family: &str) -> Option<&'static (&'static str, i16, i16, [i16; 3])> {
-    PUBLISHED.iter().find(|row| row.0 == family)
+    let mut rows = PUBLISHED.iter().chain(BOLD_FILES);
+    rows.find(|row| row.0 == family)
+}
+
+/// Whose published lines text in `family` has at this weight: its own, or those
+/// of its bold file.
+pub(crate) fn published_file(family: &str, bold: bool) -> Option<&'static str> {
+    let mut bolds = BOLD_FILES.iter().filter(|_| bold);
+    let own = bolds.find(|row| row.0.strip_suffix(" Bold") == Some(family));
+    own.or_else(|| published(family)).map(|row| row.0)
 }
 
 /// The line metrics [`PUBLISHED`] has for `family`, spelled as there.
@@ -232,6 +248,16 @@ fn table_name(family: &str) -> Option<&'static str> {
     let names = substituted.chain(PUBLISHED.iter().map(|row| row.0));
     let known = names.filter(|name| begins_with(family, name));
     known.max_by_key(|name| name.len())
+}
+
+/// Whether `family` is one of the editor's own, that stand in for others: by
+/// its name, or by the id the document model has for it
+/// (`engine::FontFamily::id`). While no face of it is loaded the default's shows
+/// its text with its own lines: nothing stands in for a stand-in.
+pub(crate) fn is_own(family: &str) -> bool {
+    let shown = SUBSTITUTIONS.iter().flat_map(|row| row.substitutes);
+    let mut names = shown.chain(&["liberation", "noto-naskh"]);
+    names.any(|name| same_family(name, family))
 }
 
 /// Whether the tables of this module know a font of this name.
@@ -319,7 +345,11 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
         metrics_from: Some("Georgia"),
         ..latin("Georgia", &["Gelasio"])
     },
-    latin("Segoe UI", &["Selawik"]),
+    /* Selawik has its lines, and asks for other raised letters. */
+    Substitution {
+        metrics_from: Some("Segoe UI"),
+        ..latin("Segoe UI", &["Selawik"])
+    },
     /* Arabic faces Word documents name (none has an OFL metric clone). */
     arabic("Simplified Arabic", NASKH, Some("Simplified Arabic")),
     arabic("Sakkal Majalla", NASKH, Some("Sakkal Majalla")),
@@ -356,7 +386,7 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
     arabic("Arial", NASKH, Some("Liberation Sans")),
     arabic("Times New Roman", NASKH, Some("Liberation Serif")),
     arabic("Tahoma", NASKH, Some("Tahoma")),
-    arabic("Segoe UI", NASKH, Some("Selawik")),
+    arabic("Segoe UI", NASKH, Some("Segoe UI")),
     arabic("Calibri", NASKH, Some("Carlito")),
     arabic("Calibri Light", NASKH, Some("Carlito")),
     arabic("Cambria", NASKH, Some("Liberation Serif")),

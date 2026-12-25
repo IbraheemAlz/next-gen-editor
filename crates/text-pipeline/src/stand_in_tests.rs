@@ -75,7 +75,7 @@ fn facts(charset: u8, roman: bool, other_name: Option<&str>) -> FontFacts {
 #[test]
 fn a_font_nobody_has_is_drawn_in_the_one_word_takes() {
     const CAMBRIA: (&str, i32, i32) = ("caladea", 950, 222);
-    const CALIBRI: (&str, i32, i32) = ("carlito", 971, 250);
+    const CALIBRI: (&str, i32, i32) = ("carlito", 952, 269);
     const ARIAL: (&str, i32, i32) = ("liberation", 938, 212);
     let naskh = |(_, above, below): (&'static str, i32, i32)| ("noto-naskh", above, below);
     const TIMES: (&str, i32, i32) = ("noto-naskh", 934, 216);

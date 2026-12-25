@@ -2242,7 +2242,7 @@ fn line_runs(
             let sf = SpanFace {
                 baseline_shift_px: script_shift(
                     sf.baseline_shift_px,
-                    sf.px_size,
+                    sf.px_size.max(span.fx.capital_px),
                     cfg.fonts,
                     &resolved,
                 ),
@@ -2271,6 +2271,16 @@ fn line_runs(
                     .map(|c| character_box(c, sf.px_size)),
             };
             if let Some((reads_as, (px_size, x_advance), x_offset)) = form_box {
+                /* Issue #1288 — a box that stands in the text itself has the
+                line of any other sign its font lacks. MS Gothic has it: the
+                box of a content control. */
+                let text = line_text.get(piece_range.start as usize - start..);
+                let text = text.unwrap_or_default();
+                let typed = piece.symbol.is_some_and(|c| text.starts_with(c));
+                let metrics_font = match typed && metrics_font.as_deref() != Some("MS Gothic") {
+                    true => Some(crate::glyph_fallback::SIGNS.to_string()),
+                    false => metrics_font,
+                };
                 runs.push(VisualRun {
                     glyphs: vec![PositionedGlyph {
                         x_advance,
@@ -2291,7 +2301,7 @@ fn line_runs(
                         baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
                         fx: span.fx.only_raised(),
                     },
-                    metrics_font: metrics_font.clone(),
+                    metrics_font,
                     reads_as: Some(ReadsAs::Symbol(reads_as)),
                     math: None,
                 });

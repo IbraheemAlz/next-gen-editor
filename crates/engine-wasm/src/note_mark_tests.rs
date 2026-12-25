@@ -47,9 +47,20 @@ fn near(got: Look, want: Look, what: &str) {
 }
 
 /// Superscript of text of `size` points: 0.65 of it to the half point, its
-/// top at the top of that text's line (Liberation Sans, issue #1288).
+/// top at the top of that text's line (Liberation Sans, whose line has its line
+/// gap above the letters, issue #1288).
 fn raised(size: f32) -> Look {
-    (layout::script_size(size, 0.65), size * 0.349_56)
+    let letter = layout::script_size(size, 0.65);
+    (
+        letter,
+        size * (1921.0 / 2048.0) - letter * (1854.0 / 2048.0),
+    )
+}
+
+/// Subscript of such text: as large, its foot at the foot of that text's line.
+fn lowered(size: f32) -> Look {
+    let letter = layout::script_size(size, 0.65);
+    (letter, (letter - size) * (434.0 / 2048.0))
 }
 
 /// The `<w:rPr>` of a mark, and what it looks like there.
@@ -61,7 +72,7 @@ fn spellings() -> Vec<(String, Look)> {
     vec![
         (sized(24, superscript), raised(12.0)),
         (sized(40, superscript), raised(20.0)),
-        (sized(24, subscript), (8.0, -0.89)),
+        (sized(24, subscript), lowered(12.0)),
         (sized(24, baseline), (12.0, 0.0)),
         (sized(24, ""), (12.0, 0.0)),
     ]
