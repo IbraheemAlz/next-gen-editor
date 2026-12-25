@@ -189,7 +189,8 @@ const take: BurstStep = { key: 'ArrowRight', shift: true };
 const typed = (key: string): BurstStep => ({ key, types: key });
 for (const [what, steps, first] of [
     ['a letter goes behind it', [take, typed('X')], 'one [picture]X two'],
-    ['two steps, then a letter', [take, take, typed('X')], 'one X two'],
+    /* The second step takes the space behind it, and that is typed over too. */
+    ['two steps, then a letter', [take, take, typed('X')], 'one Xtwo'],
     ['Delete', [take, { key: 'Delete' }], 'one  two'],
     ['Escape, then a letter', [take, { key: 'Escape' }, typed('X')], 'one [picture]X two'],
     ['back, then a letter', [take, { key: 'ArrowLeft' }, typed('X')], 'one X[picture] two'],

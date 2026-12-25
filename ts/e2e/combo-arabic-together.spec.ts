@@ -96,8 +96,8 @@ test('a comment on two words, then tracked changes: Reject All gives back the li
 
     await setTracking(page, true);
     await keys(page, 'Home', 'Control+ArrowLeft', 'Control+Shift+ArrowLeft');
-    /* The space behind the selected word stays (#723). */
-    await type(page, 'الطالب');
+    /* The space behind a word selected with the keys is typed over too (#723). */
+    await type(page, 'الطالب ');
     await keys(page, 'End');
     await type(page, ' أمس');
     await expect(reviewRows(page)).toHaveCount(2);

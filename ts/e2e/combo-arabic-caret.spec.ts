@@ -81,8 +81,9 @@ test('Ctrl+Left and Ctrl+Right stop at the same words, there and back, and Shift
     await keys(page, 'Control+Shift+ArrowLeft', 'Control+Shift+ArrowLeft');
     expect(await at(page, SENTENCE)).toBe(`[${SENTENCE.slice(0, 10)}]${SENTENCE.slice(10)}`);
     await oneStep(page, () => type(page, 'ز'));
-    /* A letter over whole words leaves the space behind them (#723). */
-    expect(await spoken(page)).toEqual([`rtl: ز ${SENTENCE.slice(10)}`]);
+    /* What the keys selected is typed over whole, the space behind it too; only a
+       double click leaves it (#723). */
+    expect(await spoken(page)).toEqual([`rtl: ز${SENTENCE.slice(10)}`]);
 });
 
 test('Home and End stay on their line where the text wraps, and a letter typed there belongs to it', async ({
