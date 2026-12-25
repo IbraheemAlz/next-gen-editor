@@ -27,6 +27,7 @@ import type {
     WordFormat,
 } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
+import { nextDocumentFor } from '@nge/core/next-document';
 import type { PictureLeftOut } from '@nge/core/paste-notes';
 import { clockFor } from './render-clock';
 import {
@@ -1130,12 +1131,30 @@ export class EngineClient {
      * an offer of its own, so Recover never drops work. If it cannot be set
      * aside, nothing is swapped: the live session comes back and the call
      * rejects.
+     *
+     * Issue #1464 - what is typed from the press on is for the document that
+     * is brought back, as behind File > Open (#259). It waits in the page: the
+     * engine that is stopped would take it along into its own document, and
+     * then there is none for up to 5.5 seconds.
      */
     async recoverPreviousSession(id?: string): Promise<void> {
         const target = id === undefined ? this.previous[0] : this.previous.find((p) => p.id === id);
         if (!target) return;
         if (this.recoveryPending) return this.recoveryPending.promise;
         if (this.recovering || this.retiring) return;
+        const arrived = nextDocumentFor(this).announce();
+        try {
+            await this.bringBack(target.id, (cause) => {
+                this.handOver(cause);
+                arrived(); // The shell knows that there is no engine: the keys go on waiting.
+            });
+        } finally {
+            arrived(); // Nothing was stopped: they go to the document that stays.
+        }
+    }
+
+    /** `start`: the next engine, for whichever log is the active one by then. */
+    private async bringBack(id: string, start: (cause: RecoveryCause) => void): Promise<void> {
         this.retiring = true;
         const generation = this.generations;
         let retired: WorkerReply;
@@ -1163,19 +1182,19 @@ export class EngineClient {
         if (unsaved || this.onlyDownloaded) {
             try {
                 if (!stored) throw new Error('the event log does not have every edit');
-                const copy = archiveLog(undefined, { leaving: target.id, replaced: !unsaved });
+                const copy = archiveLog(undefined, { leaving: id, replaced: !unsaved });
                 setAside = await within(SESSION_MS, 'the copy of the log', copy);
             } catch (e: unknown) {
                 console.error('[recovery] the current session could not be set aside', e);
                 if (unsaved) {
                     this.staysOpen(); // This page goes on with its own tail.
-                    this.handOver('engine-reload');
+                    start('engine-reload');
                     await done;
                     throw new Error(NOT_SET_ASIDE);
                 }
             }
         }
-        const restored = await restoreArchive(target.id).catch((e: unknown) => {
+        const restored = await restoreArchive(id).catch((e: unknown) => {
             console.error('[recovery] the previous session could not be restored', e);
             return false;
         });
@@ -1184,7 +1203,7 @@ export class EngineClient {
                and take back the copy of it just set aside. */
             if (setAside !== undefined) await discardArchive(setAside).catch(() => undefined);
             await this.publishArchive();
-            this.handOver('engine-reload');
+            start('engine-reload');
             return done;
         }
         await this.publishArchive();
@@ -1192,7 +1211,7 @@ export class EngineClient {
         this.mark = { clean: false };
         this.logSession = undefined;
         this.tail.reset(false);
-        this.handOver('session-restore');
+        start('session-restore');
         return done;
     }
 

@@ -6,6 +6,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Command, Event } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
+import { nextDocumentFor } from '@nge/core/next-document';
 
 vi.mock('./tab-session', () => ({
     claimTabSession: async () => ({ token: 't', db: 'engine-log', sweptArchives: 0 }),
@@ -793,6 +794,28 @@ describe('Recover previous document (#649)', () => {
         expect(await activeTexts()).toEqual(['current words']);
         /* The restored "old" session was unsaved by construction: set aside. */
         expect(client.previousSessions).toHaveLength(1);
+    });
+
+    it('#1464: from the press on, what is typed is for the document that comes back', async () => {
+        const { coming } = nextDocumentFor(client);
+        const atTheStart: boolean[] = [];
+        onCrash.mockImplementation(() => atTheStart.push(coming()));
+        expect(coming()).toBe(false);
+        const p = client.recoverPreviousSession(oldId);
+        expect(coming(), 'in the task of the press').toBe(true);
+        await retireAndRecover();
+        expect(atTheStart, 'until the shell knows that there is no engine').toEqual([true]);
+        expect(coming(), 'or a page that goes meanwhile would not take it along').toBe(false);
+        await p;
+    });
+
+    it('#1464: it goes to the engine that stays when this session cannot be set aside', async () => {
+        const { coming } = nextDocumentFor(client);
+        const p = client.recoverPreviousSession(oldId);
+        worker().reply((await posted('RETIRE')).id, { ok: false, unlogged: true });
+        await expect(p).rejects.toThrow(/could not be set aside/);
+        expect(coming()).toBe(false);
+        expect(onCrash).not.toHaveBeenCalled();
     });
 
     it('#1258: what comes back has its name, and the engine is told', async () => {
