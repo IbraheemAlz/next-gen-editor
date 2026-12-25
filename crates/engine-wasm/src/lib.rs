@@ -40541,8 +40541,9 @@ mod style_off_tests;
 #[cfg(test)]
 mod set_by_hand_tests;
 
-/// ... with what is drawn at letters, in every place a look goes (#1208).
-#[cfg(test)]
+/// ... with what is drawn at letters, in every place a look goes (#1208), the
+/// clipboard too (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
 mod letter_look_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
