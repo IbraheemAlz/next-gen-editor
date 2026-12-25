@@ -100,6 +100,31 @@ export function revealScroll(
     return { top, left };
 }
 
+/**
+ * Issue #1451 — what to bring into view of text that an edit leaves selected (an
+ * Undo, a sort), `first` and `last` being its first and its last line: all of
+ * it where it fits. Of more than that the view stays while a line shows
+ * (`undefined`), and goes to where it begins when none does.
+ */
+export function selectionBox(
+    view: ScrollView,
+    first: ViewBox,
+    last: ViewBox,
+    margin: number = CARET_REVEAL_MARGIN_PX,
+): ViewBox | undefined {
+    const bottom = last.top + last.height;
+    const seen =
+        Math.min(bottom, view.scrollTop + view.clientHeight) - Math.max(first.top, view.scrollTop);
+    const whole = bottom - first.top + 2 * margin <= view.clientHeight;
+    if (!whole && seen >= Math.min(first.height, view.clientHeight)) return undefined;
+    /* Sideways the end of the line that is nearer will do. */
+    const left = Math.min(
+        Math.max(first.left, view.scrollLeft + margin),
+        first.left + first.width,
+    );
+    return { ...first, left, width: 0, height: whole ? bottom - first.top : first.height };
+}
+
 /** Room (CSS px) kept above a page shown from its top, so its edge — the
  *  sign that this is where the page starts — stays in view. */
 export const PAGE_TOP_GAP_PX = 16;

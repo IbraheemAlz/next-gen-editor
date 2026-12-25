@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, scrollViewportTo, viewAtRest, viewportScroll } from './helpers/editor';
+import { caretVisible } from './helpers/selection';
 
 /* Issue #486 - the caret reveal (#387) is the CONSEQUENCE of a keyboard /
  * programmatic caret move; it must never undo a scroll the user made after
@@ -49,17 +50,6 @@ const caretAt = (idx: number) => ({
 
 async function scrollTop(page: Page): Promise<number> {
     return (await viewportScroll(page)).scrollTop;
-}
-
-/** Whether the caret overlay is fully inside the viewport's visible box. */
-async function caretVisible(page: Page): Promise<boolean> {
-    return page.evaluate(() => {
-        const v = document.querySelector<HTMLElement>('.editor-viewport')!.getBoundingClientRect();
-        const c = document.querySelector<HTMLElement>('.caret');
-        if (!c) return false;
-        const r = c.getBoundingClientRect();
-        return r.height > 0 && r.top >= v.top && r.bottom <= v.bottom;
-    });
 }
 
 async function bootLongDoc(page: Page): Promise<void> {

@@ -8,7 +8,6 @@ use crate::{
     BridgeImageBlob, BridgeLogicalPos, CaretAffinity, Engine, EngineBlockPath, EnginePos,
     SelectionKind, SelectionState, bridge_to_engine_path, engine_to_bridge_path, full_page_rect,
     hidden_view::{OBJECT_LEN, shown_insertion},
-    ordered,
     picture_commands::to_engine_framing,
     put_in_place::OBJECT,
     to_bridge_pos, to_engine_pos, write_story,

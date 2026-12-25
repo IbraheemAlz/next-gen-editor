@@ -5,8 +5,10 @@ import {
     deviceRatioFor,
     pageTopScroll,
     revealScroll,
+    selectionBox,
     type CaretPlacement,
     type ScrollView,
+    type ViewBox,
 } from './caretReveal';
 
 const view = (scrollTop = 0, scrollLeft = 0): ScrollView => ({
@@ -14,6 +16,43 @@ const view = (scrollTop = 0, scrollLeft = 0): ScrollView => ({
     scrollLeft,
     clientWidth: 800,
     clientHeight: 600,
+});
+
+describe('selectionBox (issue #1451)', () => {
+    const line = (top: number, left = 50, width = 400): ViewBox => ({ top, left, width, height: 20 });
+    /** Where the view goes, `null` when it stays. */
+    const goes = (v: ScrollView, first: ViewBox, last: ViewBox) => {
+        const box = selectionBox(v, first, last, 32);
+        return box ? revealScroll(v, box, 32) : null;
+    };
+
+    it('stays while a line of a long selection shows, wherever its ends are', () => {
+        expect(goes(view(3000), line(100), line(9000))).toBeNull();
+        /* One line at the lower edge, one at the upper. */
+        expect(goes(view(0), line(580), line(9000))).toBeNull();
+        expect(goes(view(3000), line(100), line(3000))).toBeNull();
+    });
+
+    it('goes to where a long selection begins when nothing of it shows', () => {
+        const down = goes(view(0), line(4000), line(9000));
+        expect(down).toEqual({ top: 4000 + 20 + 32 - 600, left: 0 });
+        expect(goes(view(9500), line(4000), line(9000))).toEqual({ top: 4000 - 32, left: 0 });
+        /* Half a line is none. */
+        expect(goes(view(0), line(590), line(9000))?.top).toBe(590 + 20 + 32 - 600);
+    });
+
+    it('shows all of a selection that fits', () => {
+        expect(goes(view(0), line(500), line(700))).toEqual({ top: 700 + 20 + 32 - 600, left: 0 });
+        expect(goes(view(600), line(500), line(700))).toEqual({ top: 500 - 32, left: 0 });
+        expect(goes(view(300), line(500), line(700))).toBeNull();
+    });
+
+    it('sideways stays on a line that is wider than the view, and goes to its nearer end', () => {
+        const wide = { ...line(100, 0, 3000) };
+        expect(goes(view(0, 1200), wide, wide)).toBeNull();
+        expect(goes(view(0, 0), line(100, 1500), line(100, 1500))?.left).toBe(1500 + 32 - 800);
+        expect(goes(view(0, 2500), line(100), line(100))?.left).toBe(450 - 32);
+    });
 });
 
 describe('revealScroll (issue #387)', () => {

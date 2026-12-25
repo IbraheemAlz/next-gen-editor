@@ -32,8 +32,9 @@ use super::*;
 /// that page or the next).
 const NAV_PAGES_AHEAD: usize = 1;
 
-/// Expansion rounds before the backstop full layout. Each round at least
-/// doubles the target, so 24 rounds span far more than any real document
+/// Expansion rounds before the backstop full layout. Each round but the one
+/// that aims at a block's place ([`Aim::Block`]) at least doubles the target, so
+/// 24 rounds span far more than any real document
 /// (the cold-open band × 2^24); a full layout always ends the loop sooner.
 const MAX_EXPAND_ROUNDS: u32 = 24;
 
@@ -95,6 +96,21 @@ impl PageRun {
     }
 }
 
+/// Issue #1451 — whether `kind` goes to the end of the selection it leaves, so
+/// that the pages are laid out down to it. The others leave it where nobody went:
+/// Ctrl+A, formatting, which may push it further down, and what is done to a
+/// selection that ends behind the pages already (`was_off`). A step of the
+/// history that selects long text again shows where it begins.
+pub(crate) fn goes_to_end(kind: bridge::CommandKind, was_off: bool) -> bool {
+    use bridge::CommandKind::{Redo, Undo};
+    let meta = kind.meta();
+    let shows_start = was_off || matches!(kind, Undo | Redo);
+    match meta.mutates_doc {
+        true => meta.moves_selection && !shows_start,
+        false => meta.reveals_caret,
+    }
+}
+
 /// `PageDown` and `PageUp`, with Shift too: the keys of a [`PageRun`].
 pub(crate) fn is_page_key(cmd: &Command) -> bool {
     matches!(
@@ -113,6 +129,21 @@ enum NavBuild {
     Band,
     /// A full layout: no cull target at all.
     Full,
+}
+
+/// What a growth of the band aims at ([`Engine::lazy_nav_expand_until`]). A
+/// round that falls short is followed by one twice as deep.
+#[derive(Clone, Copy)]
+enum Aim {
+    /// So deep, in layout pt at scale 1.
+    Depth(f32),
+    /// Issue #1451 — a top-level block, however far behind the band: as soon as
+    /// a round is deep enough for it, the place it stands at if the text up to
+    /// there is as tall as the text of the band. Twice as deep would lay out up
+    /// to as many pages behind it as there are in front.
+    Block(u32),
+    /// The whole document (`Ctrl+End`).
+    End,
 }
 
 /// Height of a laid band in device px (inter-page gaps included).
@@ -168,11 +199,38 @@ pub(crate) fn last_page_of_block(s: &LayoutSnapshot, block: u32) -> Option<usize
         .rposition(|paths| paths.iter().any(|p| top_block_of(p) == Some(block)))
 }
 
+/// The last band page a note or a text box of the body stands on.
+fn last_page_of_story(s: &LayoutSnapshot, story: &StoryTarget) -> Option<usize> {
+    let mut pages = s.pages.iter().zip(&s.page_paths);
+    pages.rposition(|(page, paths)| story.is_on(page, paths))
+}
+
+/// How deep, in device px, top-level block `block` ends: its last page's bottom
+/// edge, or, behind the band, the place [`Aim::Block`] takes it to stand at.
+fn block_depth_px(s: &LayoutSnapshot, block: u32, gap: f32) -> f32 {
+    if let Some(k) = last_page_of_block(s, block) {
+        return page_bottom_px(s, k, gap);
+    }
+    let last = s.facts.iter().rev().find_map(|f| f.blocks);
+    let laid = last.map_or(1.0, |(_, last)| last as f32 + 1.0);
+    band_height_px(s, gap) * ((block as f32 + 1.0) / laid).max(1.0)
+}
+
 /// Whether the band covers a caret inside top-level block `block`: the
 /// block's last page plus [`NAV_PAGES_AHEAD`] page(s) below it are laid
 /// and settled.
 fn band_covers_block(s: &LayoutSnapshot, block: u32) -> bool {
     last_page_of_block(s, block).is_some_and(|k| k + NAV_PAGES_AHEAD < settled_pages(s))
+}
+
+/// Whether the text of top-level block `block` goes on behind the pages of the
+/// band that are final. Asked at every key: it looks at the last page, not for
+/// the block. One that shows on no page (a hidden paragraph) is not behind them.
+fn goes_on_behind(s: &LayoutSnapshot, block: u32) -> bool {
+    let (laid, open) = s.facts.split_at(settled_pages(s));
+    let last = laid.iter().rev().find_map(|f| f.blocks);
+    let next = open.iter().find_map(|f| f.blocks);
+    last.is_none_or(|(_, last)| last < block) || next.is_some_and(|(first, _)| first <= block)
 }
 
 /// How far a line is from the depth `y`; `0.0` when `y` is on it.
@@ -259,12 +317,11 @@ impl Engine {
     }
 
     /// Grow the laid band until `covered` holds for it (or every block is
-    /// laid). `first_target_pt` is the first round's cull target in layout
-    /// pt at scale 1; it is floored at one `LAYOUT_BUFFER_PT` past both the
+    /// laid). `aim` gives the first round's cull target in layout pt at
+    /// scale 1; it is floored at one `LAYOUT_BUFFER_PT` past both the
     /// band's end and the current target, so a round is never a no-op bump
     /// (the #65 retry was one whenever its A4 guess fell short of the
-    /// existing target). Later rounds double the target. `None` asks for
-    /// the whole document straight away (`Ctrl+End`). Returns whether
+    /// existing target). Later rounds double the target. Returns whether
     /// `min_target_y` moved — the caller then repaints so the new pages
     /// reach the shell.
     ///
@@ -287,18 +344,17 @@ impl Engine {
     /// on `is_full_layout`), so lowering it costs no rebuild.
     fn lazy_nav_expand_until(
         &mut self,
-        first_target_pt: Option<f32>,
+        aim: Aim,
         covered: impl Fn(&LayoutSnapshot) -> bool,
     ) -> Result<bool, Box<Event>> {
         let scale = self.scale().max(f32::MIN_POSITIVE);
         let gap = render::scene::PAGE_GAP_PT * scale;
         let start = self.lazy_layout.min_target_y;
-        let mut build = if first_target_pt.is_some() {
-            NavBuild::Band
-        } else {
-            NavBuild::Full
+        let (mut build, mut want, mut block) = match aim {
+            Aim::Depth(first) => (NavBuild::Band, first, None),
+            Aim::Block(block) => (NavBuild::Band, 2.0 * start, Some(block)),
+            Aim::End => (NavBuild::Full, MAX_BAND_TARGET_PT, None),
         };
-        let mut want = first_target_pt.unwrap_or(MAX_BAND_TARGET_PT);
         let mut rounds = 0u32;
         let mut builds = 0u32;
         let mut stalled = false;
@@ -311,7 +367,7 @@ impl Engine {
                 NavBuild::Full => None,
             };
             self.ensure_layout_snapshot(scale, false, target)?;
-            let (done, full, band_pt, mark) = {
+            let (done, full, band_pt, mark, depth) = {
                 let snap = self.layout_snapshot.borrow();
                 let s = snap
                     .as_ref()
@@ -322,6 +378,7 @@ impl Engine {
                     full,
                     band_height_px(s, gap) / scale,
                     (s.pages.len(), s.info.remaining_blocks),
+                    block.map(|b| block_depth_px(s, b, gap) / scale + LAYOUT_BUFFER_PT),
                 )
             };
             let capped = !done && builds >= MAX_EXPAND_BUILDS;
@@ -347,6 +404,9 @@ impl Engine {
                 build = NavBuild::Full;
                 continue;
             }
+            if let Some(depth) = depth.filter(|&depth| depth < want) {
+                (want, block) = (depth, None);
+            }
             let floor = band_pt.max(self.lazy_layout.min_target_y) + LAYOUT_BUFFER_PT;
             self.lazy_layout.min_target_y = want.max(floor).min(MAX_BAND_TARGET_PT);
             want = (2.0 * self.lazy_layout.min_target_y).min(MAX_BAND_TARGET_PT);
@@ -369,10 +429,10 @@ impl Engine {
     }
 
     /// Issue #462 — make the band cover a caret at `pos`: its block's last
-    /// page plus [`NAV_PAGES_AHEAD`] settled page(s) below it. The first
-    /// round aims one `LAYOUT_BUFFER_PT` past the bottom of the caret's
-    /// page, so a walk down the document re-expands about once per buffer
-    /// of travel, not once per line.
+    /// page plus [`NAV_PAGES_AHEAD`] settled page(s) below it. It aims one
+    /// `LAYOUT_BUFFER_PT` past the bottom of the caret's page, so a walk
+    /// down the document re-expands about once per buffer of travel, not
+    /// once per line.
     pub(crate) fn lazy_nav_reach_pos(
         &mut self,
         pos: &BridgeLogicalPos,
@@ -386,38 +446,66 @@ impl Engine {
         self.lay_out_to_block(block)
     }
 
-    /// The caret in the text of the pages, where the page it stands on is laid
-    /// out.
-    pub(crate) fn laid_out_caret(&self) -> Option<BridgeLogicalPos> {
-        if self.story_active() {
-            return None;
+    /// Issue #1451 — lay out down to the caret that an answer is about to place,
+    /// or to the end of a selection if somebody went there ([`goes_to_end`]), else
+    /// to where it begins. An edit can leave the caret behind the pages laid out so
+    /// far (a long paste, page breaks in a row, an Undo, other paper): it is on no
+    /// page then, and nobody scrolls to a place that is not there. Every answer
+    /// that says where the selection is comes through here (`selection_reply`), so
+    /// no command has to think of it. A caret on the pages costs a look at the last
+    /// one.
+    pub(crate) fn lay_out_to_selection(&mut self, sel: &SelectionState) -> Result<(), Box<Event>> {
+        /* A replay has no pages. */
+        if self.layout_cfg.is_none() {
+            return Ok(());
         }
-        let caret = &self.selection.as_ref()?.caret;
-        let Some(BridgePathStep::Block { idx }) = caret.path.steps.first() else {
-            return None;
+        self.ensure_layout_snapshot(self.scale(), false, self.band_target())?;
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let goal = match self.lazy_layout.goes_to_end {
+            true => &sel.caret,
+            false => &start,
         };
-        last_page_of_block(self.layout_snapshot.borrow().as_ref()?, *idx)?;
-        Some(caret.clone())
+        if self.is_behind_pages(goal) {
+            let story = self.active_story.clone();
+            let laid_out = self.lazy_layout.min_target_y;
+            if story == StoryTarget::Body {
+                self.lazy_nav_reach_pos(&self.settled_pos(goal))?;
+            } else if let Some(band) = story.band() {
+                self.lazy_nav_reach_page(band.page)?;
+            } else {
+                self.lazy_nav_reach_shown(|s| last_page_of_story(s, &story))?;
+            }
+            if self.lazy_layout.min_target_y != laid_out {
+                self.maybe_repaint_result()?;
+            }
+        }
+        self.lazy_layout.ends_off_pages = self.is_behind_pages(&end);
+        Ok(())
+    }
+
+    /// Whether the line of `pos`, a place in the open story, is behind the pages
+    /// laid out so far, or on one that is not final.
+    fn is_behind_pages(&self, pos: &BridgeLogicalPos) -> bool {
+        let snap = self.layout_snapshot.borrow();
+        let Some(s) = snap.as_ref().filter(|s| !s.info.is_full_layout) else {
+            return false;
+        };
+        if let Some(band) = self.active_story.band() {
+            return band.page as usize >= s.pages.len();
+        }
+        if self.story_active() {
+            return last_page_of_story(s, &self.active_story).is_none_or(|k| k >= settled_pages(s));
+        }
+        match pos.path.steps.first() {
+            Some(&BridgePathStep::Block { idx }) => goes_on_behind(s, idx),
+            _ => false,
+        }
     }
 
     /// [`Self::lazy_nav_reach_pos`] for a body block, whichever story is
     /// being edited: the page a story hangs on (issue #866).
     pub(crate) fn lay_out_to_block(&mut self, block: u32) -> Result<bool, Box<Event>> {
-        let scale = self.scale().max(f32::MIN_POSITIVE);
-        let gap = render::scene::PAGE_GAP_PT * scale;
-        self.ensure_layout_snapshot(scale, false, Some(self.lazy_layout.min_target_y * scale))?;
-        let first = {
-            let snap = self.layout_snapshot.borrow();
-            let s = snap
-                .as_ref()
-                .expect("ensure_layout_snapshot populated the memo");
-            if s.info.is_full_layout || band_covers_block(s, block) {
-                return Ok(false);
-            }
-            last_page_of_block(s, block).map_or(0.0, |k| page_bottom_px(s, k, gap) / scale)
-                + LAYOUT_BUFFER_PT
-        };
-        self.lazy_nav_expand_until(Some(first), |s| band_covers_block(s, block))
+        self.lazy_nav_expand_until(Aim::Block(block), |s| band_covers_block(s, block))
     }
 
     /// Issue #845 — make the band reach whatever `shown` finds in it (it
@@ -433,7 +521,7 @@ impl Engine {
             shown(s)
                 .is_some_and(|k| s.info.is_full_layout || k + NAV_PAGES_AHEAD < settled_pages(s))
         };
-        self.lazy_nav_expand_until(Some(self.lazy_layout.min_target_y), covered)?;
+        self.lazy_nav_expand_until(Aim::Depth(self.lazy_layout.min_target_y), covered)?;
         Ok(self.layout_snapshot.borrow().as_ref().and_then(shown))
     }
 
@@ -448,7 +536,7 @@ impl Engine {
 
     /// Lay out the whole document, whichever story is being edited.
     pub(crate) fn lay_out_to_end(&mut self) -> Result<bool, Box<Event>> {
-        self.lazy_nav_expand_until(None, |_| false)
+        self.lazy_nav_expand_until(Aim::End, |_| false)
     }
 
     /// Issue #501 — scroll-driven growth through the same routine. A paint
@@ -481,7 +569,7 @@ impl Engine {
                 return Ok(false);
             }
         }
-        self.lazy_nav_expand_until(Some(want_pt), reaches)
+        self.lazy_nav_expand_until(Aim::Depth(want_pt), reaches)
     }
 
     /// Issue #65 — make the band reach body page `page_idx` (0-based). The
@@ -513,7 +601,7 @@ impl Engine {
         /* The clicked page must be COMPLETE (not the page the cull
         stopped in), or a click low on it would resolve onto the last
         laid line above. */
-        self.lazy_nav_expand_until(Some(first), |s| complete_pages(s) >= want_pages)
+        self.lazy_nav_expand_until(Aim::Depth(first), |s| complete_pages(s) >= want_pages)
     }
 
     /// The tallest page (layout pt) any section of the document uses.
@@ -626,7 +714,7 @@ impl Engine {
         if down && self.lazy_nav_active() {
             /* Settled pages down to one line past the target depth. */
             let need = target_y + cur_h;
-            self.lazy_nav_expand_until(Some(need / scale + LAYOUT_BUFFER_PT), |s| {
+            self.lazy_nav_expand_until(Aim::Depth(need / scale + LAYOUT_BUFFER_PT), |s| {
                 let complete = complete_pages(s);
                 complete > 0 && page_bottom_px(s, complete - 1, gap) >= need
             })?;
@@ -831,10 +919,8 @@ mod tests {
     /// as short as the shell can make it.
     fn small_band(engine: &mut Engine) {
         engine.lazy_layout = LazyLayoutState {
-            viewport_y: 0.0,
             viewport_h: 100.0,
-            min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
-            page_run: None,
+            ..LazyLayoutState::default()
         };
         engine.invalidate_layout_snapshot();
     }

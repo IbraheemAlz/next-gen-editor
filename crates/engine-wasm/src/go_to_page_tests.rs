@@ -44,10 +44,8 @@ fn lines_doc(n: usize) -> DocumentTree {
 /// budget. The document must be culled for the test to mean anything.
 fn culled(e: &mut Engine) {
     e.lazy_layout = LazyLayoutState {
-        viewport_y: 0.0,
         viewport_h: 100.0,
-        min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
-        page_run: None,
+        ..LazyLayoutState::default()
     };
     e.invalidate_layout_snapshot();
     e.ensure_layout_snapshot(

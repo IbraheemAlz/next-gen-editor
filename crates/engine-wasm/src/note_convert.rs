@@ -65,7 +65,6 @@ impl Engine {
         };
         self.announce(AnnouncementPriority::Polite, said);
         let story = self.story_history();
-        let on_a_page = self.laid_out_caret().is_some();
         self.push_edit(doc);
         self.invalidate_layout_snapshot();
         self.step_over(&inserted);
@@ -78,14 +77,6 @@ impl Engine {
         /* A mark in front of it moves the open text box. */
         self.story_validity_guard(story.as_ref());
         self.dirty.invalidate(full_page_rect(self.scale()));
-        /* Issue #1332 — notes that come to the foot of the pages push the
-        caret's line behind those laid out so far. */
-        let caret = self.selection.as_ref().map(|s| s.caret.clone());
-        if let Some(caret) = caret.filter(|_| on_a_page)
-            && let Err(e) = self.lazy_nav_reach_pos(&caret)
-        {
-            return *e;
-        }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }

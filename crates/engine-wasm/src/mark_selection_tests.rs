@@ -20,6 +20,17 @@ fn doc_of(body: &str) -> Vec<u8> {
     fixtures::settings_docx(body, A4, "", "")
 }
 
+/// The paragraphs `text`, a picture of one inch at `at` in the `block`-th.
+fn with_picture(text: &[&str], block: u32, at: u32) -> DocumentTree {
+    let png = engine::ImageBlob {
+        content_type: "image/png".into(),
+        data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
+    };
+    let place = EnginePos::new(EngineBlockPath::top(block), at);
+    DocumentTree::from_paragraphs(text.iter().map(|t| t.to_string()))
+        .insert_inline_image_at(place, png, 914_400, 914_400)
+}
+
 /// Three paragraphs of one line each.
 fn three() -> Engine {
     open(&doc_of(&[p("alpha"), p("beta"), p("gamma")].concat()))
@@ -201,14 +212,7 @@ fn hidden_text_and_a_floating_picture_at_the_ends_do_not_count() {
         open(&doc_of(&[p("alpha"), middle, p("gamma")].concat()))
     };
     let floating = |at: u32| {
-        let text = ["alpha", "beta", "gamma"].map(String::from);
-        let doc = DocumentTree::from_paragraphs(text);
-        let place = EnginePos::new(EngineBlockPath::top(1), at);
-        let png = engine::ImageBlob {
-            content_type: "image/png".into(),
-            data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
-        };
-        let doc = doc.insert_inline_image_at(place, png, 914_400, 914_400);
+        let doc = with_picture(&["alpha", "beta", "gamma"], 1, at);
         engine_with(with_object(&doc, 1, |io| io.anchor = Some(Box::default())))
     };
     let at = bpos_top(1, 0);
@@ -542,4 +546,113 @@ fn a_recovery_replays_the_drag_with_its_mark() {
     assert!(matches!(evt, Event::Recovered { .. }), "{evt:?}");
     assert_eq!(mark_size(&back, &at), Some(SMALL));
     assert_eq!(save(&mut back), save(&mut live));
+}
+
+/// What is coloured of the selection from `a` to `b`: from where to where on
+/// each line.
+fn coloured(e: &mut Engine, a: BridgeLogicalPos, b: BridgeLogicalPos) -> Vec<(f32, f32)> {
+    let range = BridgeLogicalRange {
+        start: a,
+        end: b.clone(),
+    };
+    spans(&apply(e, Command::SetSelection { range, caret: b }))
+}
+
+fn spans(reply: &Event) -> Vec<(f32, f32)> {
+    match reply {
+        Event::SelectionChanged { rects, .. } => rects.iter().map(|r| (r.x, r.x + r.w)).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Where the text of every line begins and ends, and how wide a mark behind it
+/// is coloured.
+fn texts(e: &Engine) -> Vec<(f32, f32, f32)> {
+    let geom = e.document_geometry().expect("geometry");
+    let text = |l: &LineGeom| {
+        let stops = || l.slots.iter().map(|s| s.x);
+        let (from, to) = (
+            stops().fold(l.start_x, f32::min),
+            stops().fold(l.start_x, f32::max),
+        );
+        let letters = l.runs.first().and_then(|r| r.caret);
+        (from, to, letters.map_or(l.height, |(a, b)| a + b) / 4.0)
+    };
+    geom.iter().map(text).collect()
+}
+
+/// A selected blank line shows its mark, or it looks as if it was not selected,
+/// and so does a paragraph that is selected from its first letter on: a space
+/// wide, behind the text, in a paragraph from right to left on its left side.
+#[test]
+fn the_selected_mark_can_be_seen() {
+    let bidi = |text: &str| p(text).replacen("<w:p>", "<w:p><w:pPr><w:bidi/></w:pPr>", 1);
+    let breaks = "<w:p><w:r><w:t>one</w:t><w:br/><w:br/><w:t>two</w:t></w:r></w:p>";
+    let body = [
+        &p("one"),
+        "<w:p/>",
+        &bidi("two"),
+        &bidi(""),
+        breaks,
+        "<w:p/>",
+    ]
+    .concat();
+    let mut e = open(&doc_of(&body));
+    let texts = texts(&e);
+    let behind = |line: usize| {
+        let (from, to, mark) = texts[line];
+        (from, to + mark)
+    };
+    let left_of = |line: usize| {
+        let (from, to, mark) = texts[line];
+        (from - mark, to)
+    };
+    let alone = |line: usize| (texts[line].0, texts[line].1);
+    let all = [
+        behind(0),
+        behind(1),
+        left_of(2),
+        left_of(3),
+        alone(4),
+        behind(5),
+        behind(6),
+    ];
+    assert_eq!(coloured(&mut e, bpos_top(0, 0), bpos_top(5, 0)), all);
+    assert!(all.iter().all(|(from, to)| to - from > 2.0), "{all:?}");
+
+    /* The selection ends in front of a mark, or begins inside the paragraph. */
+    let (_, end, _) = texts[0];
+    let word = coloured(&mut e, bpos_top(0, 0), bpos_top(0, 3));
+    assert_eq!(word, [alone(0)]);
+    let rest = coloured(&mut e, bpos_top(0, 1), bpos_top(2, 0));
+    assert_eq!((rest.len(), rest[0].1, rest[1]), (2, end, behind(1)));
+    assert!(coloured(&mut e, bpos_top(0, 3), bpos_top(1, 0)).is_empty());
+
+    /* The blank line between two line breaks, with its break and without. */
+    let sep = engine::text_input::LINE_BREAK.len_utf8() as u32;
+    let blank = coloured(&mut e, bpos_top(4, 0), bpos_top(4, 3 + sep));
+    assert_eq!(blank, [alone(4)]);
+    let blank = coloured(&mut e, bpos_top(4, 3 + sep), bpos_top(4, 3 + 2 * sep));
+    assert_eq!(blank, [behind(5)]);
+
+    /* Who selects the last mark sees it: Shift+End, Ctrl+A. */
+    caret_at(&mut e, bpos_top(0, 0));
+    let (direction, extend) = (MoveDirection::LineEnd, true);
+    let reply = apply(&mut e, Command::MoveCaret { direction, extend });
+    assert_eq!(spans(&reply), [behind(0)]);
+    let reply = spans(&apply(&mut e, Command::SelectAll));
+    assert_eq!((&reply[..7], reply[7]), (&all[..], behind(7)));
+}
+
+/// Behind a picture the mark is as wide as behind letters: the line is tall, a
+/// space on it is not.
+#[test]
+fn the_mark_behind_a_picture_is_no_wider() {
+    let mut e = engine_with(with_picture(&["", "word"], 0, 0));
+    let texts = texts(&e);
+    assert!(texts[0].1 - texts[0].0 > 50.0, "{texts:?}");
+    let all = spans(&apply(&mut e, Command::SelectAll));
+    let mark = |line: usize| all[line].1 - texts[line].1;
+    assert!(mark(1) > 2.0, "{all:?} {texts:?}");
+    assert!((mark(0) - mark(1)).abs() < 0.01, "{all:?} {texts:?}");
 }

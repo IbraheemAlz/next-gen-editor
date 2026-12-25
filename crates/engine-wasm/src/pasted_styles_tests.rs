@@ -483,7 +483,13 @@ fn a_crash_loses_nothing_of_it() {
     paste(&mut e, &html);
     let want = parts(&saved(&mut e));
     assert!(want["word/styles.xml"].contains("<w:suppressAutoHyphens/>"));
-    let mut back = recovered(snapshot, vec![Command::PasteHtml { html }]);
+    let mut back = recovered(
+        snapshot,
+        vec![Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        }],
+    );
     assert_eq!(parts(&saved(&mut back)), want);
     let snapshot = e.snapshot().expect("a snapshot");
     let mut back = recovered(snapshot, Vec::new());
@@ -499,7 +505,13 @@ fn a_protected_document_refuses_it() {
     ));
     let names = defined(&e);
     let html = text_of_the_offer();
-    let Event::Error { kind, .. } = apply(&mut e, Command::PasteHtml { html }) else {
+    let Event::Error { kind, .. } = apply(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    ) else {
         panic!("not refused");
     };
     assert_eq!(kind, Some(ErrorKind::Protected));

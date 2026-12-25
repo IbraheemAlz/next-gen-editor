@@ -26,20 +26,25 @@ async function open(page: Page, body: string): Promise<void> {
 
 /** The box of the line the caret is in, selected with the keyboard. */
 async function lineBox(page: Page): Promise<Rect> {
-    await page.keyboard.press('Home');
+    const caretAt = async (key: string): Promise<number> => {
+        await page.keyboard.press(key);
+        await settle(page);
+        return (await page.locator('.caret').first().boundingBox())!.x;
+    };
+    /* The width of the text is the caret's way over it: the highlight goes over
+     * the mark behind it too. */
+    const [end, home] = [await caretAt('End'), await caretAt('Home')];
     await page.keyboard.press('Shift+End');
     await settle(page);
     /* One rectangle per formatting run. */
     const rects = page.locator('.editor-page[data-page-index="0"] .selection-rect');
     await expect(rects).not.toHaveCount(0);
-    return rects.evaluateAll((els) => {
+    const { y, h } = await rects.evaluateAll((els) => {
         const all = els.map((el) => el.getBoundingClientRect());
-        const x = Math.min(...all.map((r) => r.left));
         const y = Math.min(...all.map((r) => r.top));
-        const right = Math.max(...all.map((r) => r.right));
-        const bottom = Math.max(...all.map((r) => r.bottom));
-        return { x, y, w: right - x, h: bottom - y };
+        return { y, h: Math.max(...all.map((r) => r.bottom)) - y };
     });
+    return { x: Math.min(end, home), y, w: Math.abs(end - home), h };
 }
 
 /** The caret at the very start of the document, by the keyboard. */

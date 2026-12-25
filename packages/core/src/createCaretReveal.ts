@@ -29,6 +29,10 @@
  *    a press on the scrollbar, a key pressed on the scroller itself, or a
  *    `scroll` event that is not the echo of the reveal's own write.
  *
+ * Issue #1451 — text that an edit leaves selected (Undo after Ctrl+A and Bold, a
+ * sort) is shown as a selection, not by its far end: a view that shows a part of
+ * it stays (`caretReveal.ts` `selectionBox`).
+ *
  * Issue #850 — "Go to page" is the one move that shows more than its caret:
  * the page is scrolled to from its TOP (`caretReveal.ts` `pageTopScroll`).
  * It lives here, not in a second scroller beside this one, so both obey the
@@ -55,6 +59,7 @@ import {
     keepBoxVisible,
     pageTopScroll,
     revealScroll,
+    selectionBox,
     type ViewBox,
 } from './caretReveal';
 import {
@@ -211,14 +216,23 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
 
     const margin = (): number => opts.margin ?? CARET_REVEAL_MARGIN_PX;
 
-    /** Scroll `box` into view. */
-    const apply = (viewport: HTMLElement, box: ViewBox): void => {
-        scrolling(viewport, () => keepBoxVisible(viewport, box, margin()));
-    };
-
     const boxFor = (viewport: HTMLElement): ViewBox | undefined => {
         const caret = untrack(state.caret);
         return caret ? opts.caretBox(caret, viewport) : undefined;
+    };
+
+    /** Where the selection begins if that is what to show, else the caret. */
+    const goalFor = (viewport: HTMLElement): ViewBox | undefined => {
+        const [first] = untrack(state.revealsSelection) ? untrack(state.rects) : [];
+        return first ? opts.caretBox(first, viewport) : boxFor(viewport);
+    };
+
+    /** Scroll `goal` into view, and the lines of the selection it begins. */
+    const apply = (viewport: HTMLElement, goal: ViewBox): void => {
+        const end = untrack(state.revealsSelection) ? untrack(state.rects).at(-1) : undefined;
+        const last = end && opts.caretBox(end, viewport);
+        const box = last ? selectionBox(viewport, goal, last, margin()) : goal;
+        if (box) scrolling(viewport, () => keepBoxVisible(viewport, box, margin()));
     };
 
     const enabled = (): boolean => !opts.enabled || untrack(opts.enabled);
@@ -310,7 +324,7 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         const viewport = opts.viewport();
         watch(viewport);
         if (!viewport) return;
-        const box = boxFor(viewport);
+        const box = goalFor(viewport);
         if (decideVerify(ledger, req, box !== undefined) === 'reveal' && box) {
             apply(viewport, box);
             if (box.estimated) estimated = req;
@@ -353,7 +367,7 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
                 const viewport = opts.viewport();
                 watch(viewport);
                 if (!viewport) return;
-                const box = boxFor(viewport);
+                const box = goalFor(viewport);
                 const verdict = decideSync(ledger, req, box !== undefined);
                 if (verdict === 'superseded') {
                     pending = undefined;

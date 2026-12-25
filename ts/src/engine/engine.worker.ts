@@ -2317,8 +2317,12 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                     broadcastPaintDims();
                 }
                 /* Issue #1068 - a save shows its own date (SAVEDATE), and what
-                   stands behind it on its line may have moved, the caret too. */
-                if (evt.type === 'DOCUMENT_SAVED') broadcastSelection();
+                   stands behind it on its line may have moved, the caret too.
+                   Issue #1451 - and a selection that goes on behind the pages
+                   shows on the new ones. */
+                if (evt.type === 'DOCUMENT_SAVED' || engine.selection_goes_on()) {
+                    broadcastSelection();
+                }
                 /* Issue #387 — a zoom / expand repaint moves every rect. */
                 broadcastPageMarks();
                 /* Issue #237 — the text is what it was, but footnotes that
@@ -2452,6 +2456,13 @@ function broadcastSelection(): void {
     if (!engine) return;
     try {
         const evt = engine.selection_event() as Event;
+        /* Issue #1451 - it lays out down to the caret: that page goes first. */
+        const geometrySeq = engine.paint_geometry_seq();
+        if (geometrySeq !== broadcastGeometrySeq) {
+            broadcastGeometrySeq = geometrySeq;
+            broadcastPaintDims();
+            broadcastPageMarks();
+        }
         if (evt.type === 'SELECTION_CHANGED') self.postMessage({ evt });
     } catch (e) {
         console.warn('[worker] selection_event failed', e);

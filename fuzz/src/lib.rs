@@ -1994,7 +1994,9 @@ mod tests {
             run_docx_roundtrip(&data);
             let bytes = docx_gen::build_docx(&mut Unstructured::new(&data))
                 .expect("the generator builds a package");
-            let err = format_docx::read_docx(&bytes).expect_err("refused, not opened");
+            let Err(err) = format_docx::read_docx(&bytes) else {
+                panic!("{seed}: opened, not refused");
+            };
             assert!(
                 matches!(&err, format_docx::DocxError::MalformedXml(d) if d.contains(class)),
                 "{seed}: {err:?}"

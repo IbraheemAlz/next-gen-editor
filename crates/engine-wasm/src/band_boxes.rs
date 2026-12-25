@@ -44,12 +44,14 @@ impl BandPart {
     }
 
     pub(super) fn is_on(&self, page: &PageBox) -> bool {
-        let shown = match self.header {
-            true => &page.header,
-            false => &page.footer,
-        };
-        shown.as_ref().and_then(|b| b.source_rid.as_deref()) == Some(&self.rid)
+        shows_part(page, self.header, &self.rid)
     }
+}
+
+/// Whether the header of `page`, or its footer, is the part `rid`.
+pub(super) fn shows_part(page: &PageBox, header: bool, rid: &str) -> bool {
+    let shown = if header { &page.header } else { &page.footer };
+    shown.as_ref().and_then(|b| b.source_rid.as_deref()) == Some(rid)
 }
 
 impl Band {
