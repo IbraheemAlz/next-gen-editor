@@ -10396,22 +10396,6 @@ fn caret_rect_geom(
     })
 }
 
-/// Issue #1142 — the text area the line of the caret stands in, in points of
-/// its page: what the ruler is over. None for turned text, which runs across it.
-fn text_area_at(
-    geom: &[LineGeom],
-    caret: &BridgeLogicalPos,
-    hint: LineHint,
-    scale: f32,
-) -> Option<bridge::BridgeTextArea> {
-    let line = caret_line(geom, caret, hint).filter(|l| l.turn.is_none())?;
-    let (left, width) = line.area;
-    Some(bridge::BridgeTextArea {
-        left_pt: left / scale,
-        width_pt: width / scale,
-    })
-}
-
 /// Affinity-aware x lookup. At a BiDi seam two slots share the same
 /// byte offset (logical end of one run + logical end of the next
 /// directional run); they sit at DIFFERENT x's. Pick whichever the
@@ -19410,6 +19394,32 @@ impl Engine {
         }
     }
 
+    /// Issue #1142 — the text area the line of the caret stands in, in points of
+    /// its page: what the ruler is over. Turned text runs across the ruler,
+    /// which is over the page then (issue #611: its box has the margins of the
+    /// side it is on).
+    fn caret_text_area(
+        &self,
+        geom: &[LineGeom],
+        caret: &BridgeLogicalPos,
+    ) -> Option<bridge::BridgeTextArea> {
+        let line = caret_line(geom, caret, self.caret_line_hint)?;
+        let (left, width) = if line.turn.is_none() {
+            line.area
+        } else {
+            let page = self.page_index_at_y(line.top()) as usize;
+            let snap = self.layout_snapshot.borrow();
+            let page = snap.as_ref()?.pages.get(page)?;
+            let left = page.margins.left;
+            (left, page.size.width - left - page.margins.right)
+        };
+        let scale = self.scale();
+        Some(bridge::BridgeTextArea {
+            left_pt: left / scale,
+            width_pt: width / scale,
+        })
+    }
+
     /// The reply to every selection move and edit: where the selection is
     /// and what the page shows there (issue #47: through the review view).
     fn selection_changed(&mut self) -> Event {
@@ -19523,7 +19533,7 @@ impl Engine {
             section_geometry: self
                 .section_geometry_for_caret(&sel.caret.path)
                 .map(|section| BridgeSectionGeometry {
-                    caret_area: text_area_at(&geom, &sel.caret, self.caret_line_hint, scale),
+                    caret_area: self.caret_text_area(&geom, &sel.caret),
                     ..section
                 }),
             cell_properties: self.cell_properties_for_caret(&sel.caret.path),

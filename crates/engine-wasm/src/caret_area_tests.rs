@@ -102,3 +102,61 @@ fn a_column_and_a_header() {
     apply(&mut e, header);
     about(area(&mut e), (72.0, 451.3));
 }
+
+/// Issue #611 — the page the caret is on, one with mirrored margins too: text
+/// that is turned runs across the ruler, which then shows the page.
+#[test]
+fn on_an_even_page_the_mirrored_margins_and_behind_turned_text_those_of_its_page() {
+    let margins = A4
+        .replace("w:right=\"1440\"", "w:right=\"720\"")
+        .replace("w:left=\"1440\"", "w:left=\"2880\"");
+    assert!(margins.contains("2880"), "{margins}");
+    let turned = |text: &str| {
+        format!(
+            "<w:tbl><w:tblPr><w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid>\
+             <w:gridCol w:w=\"1600\"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val=\"2000\" \
+             w:hRule=\"exact\"/></w:trPr><w:tc><w:tcPr><w:tcW w:w=\"1600\" w:type=\"dxa\"/>\
+             <w:textDirection w:val=\"btLr\"/></w:tcPr>{}</w:tc></w:tr></w:tbl>",
+            p(text)
+        )
+    };
+    let next = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>";
+    let body = [
+        p("one"),
+        turned("odd"),
+        next.to_owned(),
+        turned("even"),
+        p("two"),
+    ];
+    let mut e = open(&settings_docx(
+        &body.concat(),
+        &margins,
+        "<w:mirrorMargins/>",
+        "",
+    ));
+    let turned = |e: &mut Engine, block: u32| {
+        let steps = vec![
+            BridgePathStep::Block { idx: block },
+            BridgePathStep::Cell { row: 0, col: 0 },
+            BridgePathStep::Block { idx: 0 },
+        ];
+        let at = BridgeLogicalPos {
+            path: BridgeBlockPath { steps },
+            offset: 1,
+        };
+        let range = BridgeLogicalRange {
+            start: at.clone(),
+            end: at.clone(),
+        };
+        apply(e, Command::SetSelection { range, caret: at });
+    };
+    let width = 595.3 - 144.0 - 36.0;
+    caret(&mut e, 0, 1);
+    about(area(&mut e), (144.0, width));
+    turned(&mut e, 1);
+    about(area(&mut e), (144.0, width));
+    turned(&mut e, 3);
+    about(area(&mut e), (36.0, width));
+    caret(&mut e, 4, 1);
+    about(area(&mut e), (36.0, width));
+}
