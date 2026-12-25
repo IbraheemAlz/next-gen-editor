@@ -37,6 +37,7 @@ import {
 } from '@nge/core';
 import { commentBeside } from './commentConnector';
 import { NEW_COMMENT, answerOf, commentDraftsFor, placeAgain } from './commentDrafts';
+import { onSendKey, sendTitle } from './commentSendKey';
 import { commentFocusFor } from './commentFocus';
 import { createMenu } from './createMenu';
 import { createPopover } from './createPopover';
@@ -244,6 +245,7 @@ export function createNewComment(place?: (box: HTMLElement) => void) {
                     value={text()}
                     rows={3}
                     onInput={(e) => drafts.write(NEW_COMMENT, e.currentTarget.value)}
+                    onKeyDown={onSendKey(() => void submit())}
                 />
                 <div class="nge-review__draft-actions">
                     <button class="nge-btn" type="button" onClick={cancel}>
@@ -252,6 +254,7 @@ export function createNewComment(place?: (box: HTMLElement) => void) {
                     <button
                         class="nge-btn nge-btn--primary"
                         type="submit"
+                        title={sendTitle('Comment ({keys})')}
                         disabled={text().trim() === ''}
                     >
                         {t('Comment')}

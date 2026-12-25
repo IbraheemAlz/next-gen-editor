@@ -533,7 +533,7 @@ export const Ruler: Component<RulerProps> = (props) => {
     ) => {
         e.stopPropagation();
         e.preventDefault();
-        if (gate.locked()) return;
+        if (e.button !== 0 || gate.locked()) return;
         /* Seed `livePt` at the marker's CURRENT content-pt (not 0) so the
          * handle does not snap to the leading edge on grab. The first
          * pointermove overwrites this with the pointer position. */
@@ -549,7 +549,7 @@ export const Ruler: Component<RulerProps> = (props) => {
     const onTabPointerDown = (e: PointerEvent, index: number, stop: BridgeTabStop) => {
         e.stopPropagation();
         e.preventDefault();
-        if (gate.locked()) return;
+        if (e.button !== 0 || gate.locked()) return;
         /* Cache the current stops list as the "local" baseline so a
          * drag mutates this copy until release. A plain click (no
          * meaningful move) commits as a kind-cycle. */

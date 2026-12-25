@@ -2743,6 +2743,8 @@ export const ARABIC: Words = {
     Edit: 'تحرير',
     'Cancel (Esc)': 'إلغاء الأمر (Esc)',
     'Save ({keys})': 'حفظ ({keys})',
+    'Comment ({keys})': 'تعليق ({keys})',
+    'Reply ({keys})': 'رد ({keys})',
 
     /* Borders */
     '{edge}: the paragraphs differ': '{edge}: يختلف بين الفقرات',

@@ -54,6 +54,7 @@ import {
 } from '@nge/core';
 import { holdPlace } from './cardFocus';
 import { answerOf, answerTo, commentDraftsFor } from './commentDrafts';
+import { onSendKey, sendTitle } from './commentSendKey';
 import { commentFocusFor, onControl } from './commentFocus';
 import { anchorOf, compareComments, standsIn } from './commentPlace';
 import { CommentText, createCommentEdit } from './CommentText';
@@ -258,7 +259,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const sending = createRowsInFlight<string>();
     const submitAnswer = (c: CommentSnapshot) => {
         const text = answer(c)?.trim() ?? '';
-        if (text === '') return;
+        if (text === '' || replyGate.locked()) return;
         void sending.run(answerTo(c), async () => {
             const reply = await answerOf(
                 cmd.replyToComment(c.id, text, props.defaultAuthor ?? signature()),
@@ -426,6 +427,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                                     e.currentTarget.value,
                                                 )
                                             }
+                                            onKeyDown={onSendKey(() => submitAnswer(thread.root))}
                                         />
                                         <div class="nge-cm__reply-draft-actions">
                                             <button
@@ -438,6 +440,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                             <button
                                                 class="nge-btn nge-btn--primary nge-cm__action"
                                                 type="button"
+                                                title={replyGate.title(sendTitle('Reply ({keys})'))}
                                                 disabled={
                                                     !answer(thread.root)?.trim() ||
                                                     replyGate.locked()

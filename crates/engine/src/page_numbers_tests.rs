@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     BodyFragment, BodyPassthrough, BorderStroke, BorderStyle, FloatAnchor, LineHeight,
-    PageNumFormat, SectionProps, TabKind, TableCell, TableRow, TextBoxStory,
+    PageGeometry, PageNumFormat, SectionProps, TabKind, TableCell, TableRow, TextBoxStory,
 };
 
 fn at(block: u32, offset: u32) -> LogicalPos {
@@ -171,15 +171,38 @@ fn the_header_and_footer_styles_are_words() {
     let style = &doc.styles["Header"];
     assert_eq!((style.name.as_str(), style.next.clone()), ("header", None));
     assert_eq!(style.based_on.as_deref(), Some("Normal"));
-    let stops = style.para.tab_stops.iter().map(|t| (t.position_pt, t.kind));
-    let expected = [(234.0, TabKind::Center), (468.0, TabKind::Right)];
-    assert_eq!(stops.collect::<Vec<_>>(), expected);
     assert_eq!(
         style.para.line_height,
         Some(LineHeight::Auto { twips: 240 })
     );
     assert!(style.gallery.unhide_when_used && !style.gallery.q_format);
     assert!(doc.styles_dirty);
+}
+
+/// The middle and the end of the text, on the paper the document has. The
+/// margins of this document and a page on its side change nothing, as in Word.
+#[test]
+fn the_tab_stops_of_a_new_header_fit_the_paper() {
+    let narrow = PageGeometry::from_twips(11906, 16838, 720, 720, 720, 720, 720, 720);
+    let on_its_side = PageGeometry::from_twips(16838, 11906, 1440, 1440, 1440, 1440, 720, 720);
+    let label = PageGeometry::from_twips(2880, 1440, 0, 0, 0, 0, 0, 0);
+    for (page, twips) in [
+        (PageGeometry::a4(), [4513, 9026]),
+        (PageGeometry::letter(), [4680, 9360]),
+        (narrow, [4513, 9026]),
+        (on_its_side, [4513, 9026]),
+        (label, [1440, 2880]),
+    ] {
+        let mut doc = DocumentTree::from_text("body");
+        doc.body_section.geometry = page;
+        for id in ["Header", "Footer"] {
+            let (doc, _) = doc.with_style_for(id);
+            let stops = doc.styles[id].para.tab_stops.iter();
+            let stops = stops.map(|t| ((t.position_pt * 20.0).round() as i32, t.kind));
+            let expected = [(twips[0], TabKind::Center), (twips[1], TabKind::Right)];
+            assert_eq!(stops.collect::<Vec<_>>(), expected, "{id} on {page:?}");
+        }
+    }
 }
 
 #[test]

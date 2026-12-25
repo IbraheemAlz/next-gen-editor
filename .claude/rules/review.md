@@ -159,8 +159,12 @@ paths:
 
 ## Comments (issues #1180 / #1166 / #264 / #692 / #1201 / #465)
 
+- **Ctrl+Enter sends** what stands in the box, a new comment, a reply and a
+  correction alike (`commentSendKey.ts`); Enter alone begins a line. A new box
+  takes its `onSendKey` and its button the `sendTitle`. e2e:
+  `comment-send-key.spec.ts`.
 - A comment is corrected in its card ("Edit" beside the name, `CommentText.tsx`;
-  Ctrl+Enter keeps, Escape gives the old text back), a reply too:
+  Escape gives the old text back), a reply too:
   `Command::EditComment`, one undo step, never a tracked change; the author, the
   date and the thread stay. Anybody may correct any comment, as in Word.
 - What names a comment by its id (edit, reply, resolve, delete) works while a

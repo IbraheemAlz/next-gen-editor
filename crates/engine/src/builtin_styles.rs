@@ -25,9 +25,9 @@
 //! [`crate::char_styles`]).
 
 use crate::{
-    Alignment, DocumentTheme, DocumentTree, FontBinding, Indent, LineHeight, ParaProperties,
-    Paragraph, ParagraphStyle, RunFontBindings, SpanStyle, StyleCascade, TabKind, TabLeader,
-    TabStop, ThemeColorRef,
+    Alignment, DocumentTheme, DocumentTree, FontBinding, Indent, LineHeight, PageGeometry,
+    ParaProperties, Paragraph, ParagraphStyle, RunFontBindings, SpanStyle, StyleCascade, TabKind,
+    TabLeader, TabStop, ThemeColorRef,
 };
 
 /// Word's built-in paragraph-style ids a style menu offers before a
@@ -183,6 +183,27 @@ fn quoted(before_twips: i32, after_twips: Option<i32>, side_twips: i32) -> ParaP
     p
 }
 
+/// The tab stops of "Header" and "Footer": the middle and the end of the text
+/// of this paper, upright and with margins of an inch. 4680 and 9360 twips on
+/// Letter, 4513 and 9026 on A4.
+///
+/// Word for the web writes those for Letter on A4 too (measured), but its new
+/// header is a table of three cells and does not use them. Ours has no table:
+/// with them its middle part stands 3 mm to the side, and Word sets the right
+/// one into the margin.
+fn band_stops(page: &PageGeometry) -> Vec<TabStop> {
+    let stop = |position_pt, kind| TabStop {
+        position_pt,
+        kind,
+        leader: TabLeader::None,
+    };
+    let text_pt = (page.width.min(page.height) - 144.0).max(144.0);
+    vec![
+        stop(text_pt / 2.0, TabKind::Center),
+        stop(text_pt, TabKind::Right),
+    ]
+}
+
 /// The level a contents style (`TOC1`–`TOC9`) is for.
 fn toc_level(id: &str) -> Option<u8> {
     let level = id.strip_prefix("TOC")?.parse::<u8>().ok()?;
@@ -293,24 +314,17 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
             spaced(0, 100),
             SpanStyle::default(),
         ),
-        /* Issue #1050 — what Insert Page Numbers uses: a tab stop in the
-        middle and one at the right of Word's default text area. */
-        "Header" | "Footer" => {
-            let stop = |position_pt, kind| TabStop {
-                position_pt,
-                kind,
-                leader: TabLeader::None,
-            };
-            (
-                id.to_ascii_lowercase(),
-                ParaProperties {
-                    line_height: Some(LineHeight::Auto { twips: 240 }),
-                    tab_stops: vec![stop(234.0, TabKind::Center), stop(468.0, TabKind::Right)],
-                    ..spaced(0, 0)
-                },
-                SpanStyle::default(),
-            )
-        }
+        /* Issue #1050 — what Insert Page Numbers uses. Its tab stops depend
+        on the paper, [`DocumentTree::with_style_for`] knows it. */
+        "Header" | "Footer" => (
+            id.to_ascii_lowercase(),
+            ParaProperties {
+                line_height: Some(LineHeight::Auto { twips: 240 }),
+                tab_stops: band_stops(&PageGeometry::letter()),
+                ..spaced(0, 0)
+            },
+            SpanStyle::default(),
+        ),
         /* Issue #1069 — the text of a note: 10 pt, single lines, no gap. */
         "FootnoteText" | "EndnoteText" => (
             if id == "FootnoteText" {
@@ -432,6 +446,9 @@ impl DocumentTree {
                 let body = out.resolve_text_style(Some(&normal), None).font_size;
                 let step = body.unwrap_or(crate::word_defaults::NEW_SIZE_PT) * 20.0;
                 def.para.indent.start_twips = i32::from(level - 1) * step.round() as i32;
+            }
+            if matches!(id, "Header" | "Footer") {
+                def.para.tab_stops = band_stops(&self.body_section.geometry);
             }
             out.styles.insert(id.into(), def);
             /* Issue #801 — Word defines a heading, the title, the subtitle
