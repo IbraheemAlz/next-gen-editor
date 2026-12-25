@@ -24,15 +24,15 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
     block_on(e.apply(cmd))
 }
 
-fn command(v: &Value) -> Command {
+pub(super) fn command(v: &Value) -> Command {
     serde_json::from_value(v.clone()).unwrap_or_else(|why| panic!("{v}: {why}"))
 }
 
-fn send(e: &mut Engine, v: &Value) -> Event {
+pub(super) fn send(e: &mut Engine, v: &Value) -> Event {
     apply(e, command(v))
 }
 
-fn refusal(evt: &Event) -> Option<ErrorKind> {
+pub(super) fn refusal(evt: &Event) -> Option<ErrorKind> {
     match evt {
         Event::Error { kind, .. } => *kind,
         _ => None,
@@ -47,7 +47,7 @@ fn locked(evt: &Event) -> bool {
 }
 
 /// An answer for a failure message.
-fn brief(evt: &Event) -> String {
+pub(super) fn brief(evt: &Event) -> String {
     match evt {
         Event::Error { kind, message, .. } => format!("{kind:?} ({message})"),
         Event::SelectionChanged { .. } => "done".into(),
@@ -55,7 +55,7 @@ fn brief(evt: &Event) -> String {
     }
 }
 
-fn open(body: &str) -> Engine {
+pub(super) fn open(body: &str) -> Engine {
     opened(docx_with_body(body))
 }
 
@@ -91,7 +91,7 @@ fn opened(bytes: Vec<u8>) -> Engine {
     e
 }
 
-fn saved(e: &mut Engine) -> String {
+pub(super) fn saved(e: &mut Engine) -> String {
     let Event::DocumentSaved { bytes, .. } = apply(e, Command::SaveDocx) else {
         panic!("save");
     };
@@ -107,7 +107,7 @@ fn saved(e: &mut Engine) -> String {
 }
 
 /// The whole `<w:sdt>` with `id`, the controls in it included.
-fn sdt_bytes(xml: &str, id: u32) -> Option<String> {
+pub(super) fn sdt_bytes(xml: &str, id: u32) -> Option<String> {
     let at = xml.find(&format!("<w:id w:val=\"{id}\"/>"))?;
     let from = xml[..at].rfind("<w:sdt>").expect("its start");
     let mut depth = 0;
@@ -133,26 +133,26 @@ fn sdt_bytes(xml: &str, id: u32) -> Option<String> {
 
 /* ------------------------------ the document ----------------------------- */
 
-fn p(text: &str) -> String {
+pub(super) fn p(text: &str) -> String {
     format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
 }
 
 /// A control without a lock; [`lock`] gives it one.
-fn sdt(id: u32, content: &str) -> String {
+pub(super) fn sdt(id: u32, content: &str) -> String {
     format!(
         "<w:sdt><w:sdtPr><w:id w:val=\"{id}\"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"
     )
 }
 
-fn tc(content: &str) -> String {
+pub(super) fn tc(content: &str) -> String {
     format!("<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/></w:tcPr>{content}</w:tc>")
 }
 
-fn tr(cells: &[String]) -> String {
+pub(super) fn tr(cells: &[String]) -> String {
     format!("<w:tr>{}</w:tr>", cells.concat())
 }
 
-fn tbl(cols: usize, rows: &[String]) -> String {
+pub(super) fn tbl(cols: usize, rows: &[String]) -> String {
     format!(
         "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>{}</w:tblGrid>{}</w:tbl>",
         "<w:gridCol w:w=\"2000\"/>".repeat(cols),
@@ -192,14 +192,14 @@ fn body() -> String {
 
 /// Where a selection is made: the paragraph, and the bytes of it.
 #[derive(Clone, Copy, Debug)]
-struct Place {
+pub(super) struct Place {
     block: u32,
     cell: Option<(u32, u32)>,
     from: u32,
     to: u32,
 }
 
-const fn at(block: u32, cell: Option<(u32, u32)>, from: u32, to: u32) -> Place {
+pub(super) const fn at(block: u32, cell: Option<(u32, u32)>, from: u32, to: u32) -> Place {
     Place {
         block,
         cell,
@@ -250,7 +250,7 @@ impl Place {
     }
 }
 
-fn select(e: &mut Engine, at: Place) {
+pub(super) fn select(e: &mut Engine, at: Place) {
     let evt = apply(
         e,
         Command::SetSelection {
@@ -261,7 +261,7 @@ fn select(e: &mut Engine, at: Place) {
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
 }
 
-fn lock(e: &mut Engine, id: u32, val: &str) {
+pub(super) fn lock(e: &mut Engine, id: u32, val: &str) {
     let doc = e.undo.current().clone();
     let mut all = doc.content_controls().into_iter();
     let c = all
@@ -466,7 +466,7 @@ fn put_in(at: Place) -> Vec<Value> {
 
 /// Every command on the table at `block`, about its row `row` and its grid
 /// column `col`; a few of them ask the selection where they are.
-fn on_table(block: u32, row: u32, col: u32) -> Vec<Value> {
+pub(super) fn on_table(block: u32, row: u32, col: u32) -> Vec<Value> {
     let table = Place {
         block,
         cell: None,
@@ -750,12 +750,75 @@ fn the_line_around_a_control_can_be_aligned_from_outside_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Every table command at every cell of a table with one locked control in it:
-/// refused with nothing changed, or done with the control untouched, or done
-/// with the control gone as a whole, which its lock has to allow.
+/// The control of [`table_commands_leave_the_lock`].
+pub(super) const ID: u32 = 7;
+
+/// The kind of a command of these lists.
+pub(super) fn name_of(cmd: &Value) -> String {
+    command(cmd).kind().name().to_string()
+}
+
+/// Every table command at every cell of the 3 x 3 table behind the first
+/// paragraph of `body`, whose control [`ID`] stands around the `place`, under
+/// each of the locks: refused with nothing changed, or done with the control
+/// untouched, or done with the control gone as a whole, which its lock has to
+/// allow. The names of the commands that were done.
+pub(super) fn table_commands_leave_the_lock(place: &str, body: &str) -> BTreeSet<String> {
+    /* A locked merged cell whose first row goes says in the next one how many
+    rows it is over. */
+    let content = |xml: String| match place {
+        "cell" => xml.replace("<w:vMerge w:val=\"restart\"/>", ""),
+        _ => xml,
+    };
+    let mut allowed = BTreeSet::new();
+    for val in ["contentLocked", "sdtLocked", "sdtContentLocked"] {
+        let mut e = open(body);
+        lock(&mut e, ID, val);
+        let before = saved(&mut e);
+        let old = sdt_bytes(&before, ID).map(content);
+        let all = (0..9).flat_map(|i| {
+            let (row, col) = (i / 3, i % 3);
+            let cmds = on_table(1, row, col).into_iter();
+            cmds.map(move |cmd| (at(1, Some((row, col)), 0, 0), cmd))
+        });
+        for (cell, cmd) in all {
+            select(&mut e, cell);
+            let (step, seq) = (e.undo.current_step(), e.mutation_seq);
+            let evt = send(&mut e, &cmd);
+            let what = format!("{val} around the {place}: {cmd}: {}", brief(&evt));
+            if matches!(evt, Event::Error { .. }) {
+                assert_eq!(
+                    (e.undo.current_step(), e.mutation_seq),
+                    (step, seq),
+                    "{what}"
+                );
+                continue;
+            }
+            let now = saved(&mut e);
+            match sdt_bytes(&now, ID).map(content) {
+                None => {
+                    assert_eq!(val, "contentLocked", "went although locked: {what}");
+                    /* Its text goes with it, unless all cells of the table do. */
+                    let held = old.as_ref().is_some_and(|old| old.contains("fixed"));
+                    let left = now.contains("fixed") && now.contains("<w:tbl>");
+                    assert!(!(held && left), "the text lost its lock: {what}");
+                }
+                /* Its content is free, the control stays. */
+                Some(_) if val == "sdtLocked" => {}
+                new => assert_eq!(new, old, "{what}"),
+            }
+            allowed.insert(name_of(&cmd));
+            if e.undo.current_step() != step {
+                apply(&mut e, Command::Undo);
+            }
+        }
+        assert_eq!(saved(&mut e), before, "{val} around the {place}");
+    }
+    allowed
+}
+
 #[test]
 fn a_table_command_leaves_a_locked_control_alone_or_takes_it_whole() {
-    const ID: u32 = 7;
     let cells = |r: u32| [0, 1, 2].map(|c| tc(&p(&format!("cell {r}{c}")))).to_vec();
     let table = |place: &str| -> String {
         let mut rows = [0, 1, 2].map(cells);
@@ -787,60 +850,18 @@ fn a_table_command_leaves_a_locked_control_alone_or_takes_it_whole() {
             }
             + &p("below")
     };
-    let mut allowed: BTreeSet<(&str, String)> = BTreeSet::new();
+    let all: BTreeSet<String> = on_table(1, 0, 0).iter().map(name_of).collect();
     for place in ["text", "paragraph", "cell", "row", "rows", "table"] {
-        for val in ["contentLocked", "sdtLocked", "sdtContentLocked"] {
-            let mut e = open(&table(place));
-            lock(&mut e, ID, val);
-            let before = saved(&mut e);
-            let old = sdt_bytes(&before, ID);
-            let all = (0..9).flat_map(|i| {
-                let (row, col) = (i / 3, i % 3);
-                let cmds = on_table(1, row, col).into_iter();
-                cmds.map(move |cmd| (at(1, Some((row, col)), 0, 0), cmd))
-            });
-            for (cell, cmd) in all {
-                select(&mut e, cell);
-                let (step, seq) = (e.undo.current_step(), e.mutation_seq);
-                let evt = send(&mut e, &cmd);
-                let what = format!("{val} around the {place}: {cmd}: {}", brief(&evt));
-                if matches!(evt, Event::Error { .. }) {
-                    assert_eq!(
-                        (e.undo.current_step(), e.mutation_seq),
-                        (step, seq),
-                        "{what}"
-                    );
-                    continue;
-                }
-                match sdt_bytes(&saved(&mut e), ID) {
-                    None => assert_eq!(val, "contentLocked", "went although locked: {what}"),
-                    /* Its content is free, the control stays. */
-                    Some(_) if val == "sdtLocked" => {}
-                    new => assert_eq!(new, old, "{what}"),
-                }
-                allowed.insert((place, command(&cmd).kind().name().to_string()));
-                if e.undo.current_step() != step {
-                    apply(&mut e, Command::Undo);
-                }
+        let done = table_commands_leave_the_lock(place, &table(place));
+        /* Not a gate that refuses everything: beside the control each works. */
+        let mut names = all.clone();
+        match place {
+            "text" => {}
+            "paragraph" => {
+                /* Its cell would become a part of a line, and cut the control. */
+                names.remove("ConvertTableToText");
             }
-            assert_eq!(saved(&mut e), before, "{val} around the {place}");
-        }
-    }
-    /* Not a gate that refuses everything: beside the control each works. */
-    let names: BTreeSet<String> = on_table(1, 0, 0)
-        .iter()
-        .map(|c| command(c).kind().name().to_string())
-        .collect();
-    for place in ["text", "paragraph"] {
-        let done: BTreeSet<String> = allowed
-            .iter()
-            .filter(|(p, _)| *p == place)
-            .map(|(_, n)| n.clone())
-            .collect();
-        let mut names = names.clone();
-        if place == "paragraph" {
-            /* Its cell would become a part of a line, and cut the control. */
-            names.remove("ConvertTableToText");
+            _ => continue,
         }
         assert_eq!(done, names, "around the {place}");
     }

@@ -38861,6 +38861,9 @@ mod early_open_tests;
 /// Issues #190 / #849 — `EXPORT_PDF`'s notes, and the plain PDF a print is.
 #[cfg(test)]
 mod export_report_tests;
+/// Issue #1385 — a merged cell in or around a locked control.
+#[cfg(test)]
+mod merged_cell_lock_tests;
 /// Issue #1209 — a file that is no Word document at all.
 #[cfg(test)]
 mod no_word_file_tests;

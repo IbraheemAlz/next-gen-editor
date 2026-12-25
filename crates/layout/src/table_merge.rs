@@ -8,7 +8,10 @@
 //! - [`row_units`] — the rows such cells tie together.
 //! - [`part_rows`] / [`part_merged_cells`] — a page break inside such a group:
 //!   the cells merged across it go on below it, with the same fill and lines,
-//!   and the content that has no room above (issues #91 / #1053 / #168).
+//!   and the content that has no room above (issues #91 / #1053 / #168). A
+//!   picture and its line go on together, be it that nothing of the cell stays
+//!   above; the rows break where they do without it (issue #1359, measured in
+//!   Word).
 //!
 //! Every function is a bounded pass over its input, like those of
 //! [`crate::table_split`].
@@ -18,7 +21,8 @@ use std::borrow::Cow;
 
 use engine::VMergeRole;
 
-use crate::boxes::{GapRule, Point, TableCellBox, TableRowBox, stacked_height};
+use crate::boxes::{GapRule, LayoutBlock, Point, TableCellBox, TableRowBox, stacked_height};
+use crate::story_wrap::{begins_with_an_object, cut_above_objects};
 use crate::table_border::grow_below;
 use crate::table_split::{
     RowSplit, SplitRule, raised, restack_rows, shows, split_content, split_row_in_cells,
@@ -217,7 +221,9 @@ pub(crate) fn part_merged_cells(
             rest.content = Vec::new();
             rest.turn = None;
         } else if start.content_height() > room {
-            (start.content, rest.content, first) = split_content(&start.content, room, rule, gap);
+            let width = start.inner_width();
+            (start.content, rest.content, first) =
+                split_merged(&start.content, width, room, rule, gap);
         }
         rest.padding_top += lower;
         if spaced {
@@ -236,6 +242,23 @@ pub(crate) fn part_merged_cells(
         };
     }
     fit_merged_cells(&mut rows[cut..]);
+}
+
+/// [`split_content`] for a merged cell, whose rows part at `room` whatever it
+/// holds: a picture without room there goes on together with its line (issue
+/// #1359). On a page of its own that no picture fits, the cut falls as it does.
+fn split_merged(
+    content: &[LayoutBlock],
+    width: f32,
+    room: f32,
+    rule: SplitRule,
+    gap: GapRule,
+) -> (Vec<LayoutBlock>, Vec<LayoutBlock>, usize) {
+    let room = match rule {
+        SplitRule::EveryCell => cut_above_objects(content, width, room),
+        SplitRule::AnyCell => room,
+    };
+    split_content(content, room, rule, gap)
 }
 
 /// The room a break in front of row `cut` leaves for the content of `c`, which
@@ -265,7 +288,8 @@ fn shows_above(rows: &[TableRowBox], cut: usize, rule: SplitRule, gap: GapRule) 
                 /* Issue #1061 — all of its lines stand above the break. */
                 return rule == SplitRule::AnyCell || c.turned_fits(room);
             }
-            shows(&split_content(&top_aligned(&c.content), room, rule, gap).0)
+            let content = top_aligned(&c.content);
+            shows(&split_merged(&content, c.inner_width(), room, rule, gap).0)
         })
     };
     rows[..cut].iter().enumerate().any(shown)
@@ -407,7 +431,8 @@ pub(crate) fn part_rows(
 }
 
 /// Whether every cell that a break in front of row `cut` parted
-/// ([`part_rows`]) began above it, with a line.
+/// ([`part_rows`]) began above it, with a line. One whose first line goes with
+/// a picture may begin with nothing (issue #1359).
 pub(crate) fn begins_above(rows: &[TableRowBox], cut: usize) -> bool {
     let Some(below) = rows.get(cut) else {
         return false;
@@ -418,6 +443,7 @@ pub(crate) fn begins_above(rows: &[TableRowBox], cut: usize) -> bool {
     below.cells.iter().filter(goes_on).all(|c| {
         let start = merge_start(&rows[..cut], c.grid_col);
         start.is_some_and(|(r, i)| shows(&rows[r].cells[i].content))
+            || begins_with_an_object(&c.content, c.inner_width())
     })
 }
 

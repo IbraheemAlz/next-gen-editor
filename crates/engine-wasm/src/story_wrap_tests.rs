@@ -158,7 +158,7 @@ pub(super) fn lines_of(blocks: &[LayoutBlock], at: (f32, f32), out: &mut Vec<Rec
 }
 
 /// Every line of the page, its header's, its body's and its footer's.
-fn all_lines(page: &PageBox) -> Vec<Rect> {
+pub(super) fn all_lines(page: &PageBox) -> Vec<Rect> {
     let mut out = Vec::new();
     let left = page.margins.left;
     if let Some(band) = &page.header {

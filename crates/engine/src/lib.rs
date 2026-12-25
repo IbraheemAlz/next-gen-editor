@@ -8673,7 +8673,8 @@ impl Table {
     /// continuations). That continuation takes the merged cell's
     /// properties (its own `gridSpan` kept) and content - followed by its
     /// own, unless it is a content-free placeholder - and becomes the
-    /// restart, or a plain cell when the run is down to one row.
+    /// restart, or a plain cell when the run is down to one row. A content
+    /// control around the merged cell alone goes along (issue #1385).
     /// [`DocumentTree::delete_row`] mirrors the content move for comment
     /// anchors.
     pub fn remove_row_keeping_merges(&mut self, r: usize) {
@@ -8694,6 +8695,7 @@ impl Table {
                     .is_some_and(|k| row.cells[k].props.v_merge == VMergeRole::Continue)
             });
             let cell = &mut self.rows[r].cells[j];
+            envelope::hand_on(&merged, cell);
             let free = is_content_free_placeholder(cell);
             let own = std::mem::take(&mut cell.blocks);
             let mut props = merged.props;
@@ -16292,6 +16294,31 @@ impl DocumentTree {
                 collect_whole_paragraphs(&cell.blocks, &mut steps, depth + 1, &mut out);
                 steps.pop();
             }
+        }
+        out
+    }
+
+    /// Issue #1385 — [`Self::cell_rect_targets`] of the cells a command about
+    /// `rect` changes ([`Table::owners_in_rect`]): a merged cell's paragraphs,
+    /// whichever of its rows `rect` names.
+    pub fn owner_targets(&self, table: &BlockPath, rect: GridRect) -> Vec<RangeTarget> {
+        let Some(t) = self.table_at_path(table) else {
+            return Vec::new();
+        };
+        let depth = (table.steps.len() / 2) as u32;
+        let mut out = Vec::new();
+        let mut steps = table.steps.clone();
+        /* The owner of a cell that began further up comes before the others. */
+        let mut owners = t.owners_in_rect(rect);
+        owners.sort_unstable();
+        for (row, cell) in owners {
+            steps.push(PathStep::Cell {
+                row: row as u32,
+                col: cell as u32,
+            });
+            let blocks = &t.rows[row].cells[cell].blocks;
+            collect_whole_paragraphs(blocks, &mut steps, depth + 1, &mut out);
+            steps.pop();
         }
         out
     }

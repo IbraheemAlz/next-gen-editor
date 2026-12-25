@@ -66,6 +66,15 @@ pub(crate) fn asked_split(cmd: &Command) -> Option<(&BridgeBlockPath, CellSplit)
     Some((table_path, split))
 }
 
+fn rect_of(cells: &bridge::TableCellsPatch) -> GridRect {
+    GridRect {
+        top: cells.from_row,
+        left: cells.from_col,
+        bottom: cells.to_row,
+        right: cells.to_col,
+    }
+}
+
 fn one_cell(row: u32, col: u32) -> TableTouch {
     TableTouch::Cells(GridRect {
         top: row,
@@ -168,12 +177,7 @@ fn table_touches(cmd: &Command) -> Option<(&BridgeBlockPath, Vec<TableTouch>)> {
                 touches.push(T::Rows(r.from, r.to));
             }
             if let Some(c) = &patch.cells {
-                touches.push(T::Cells(GridRect {
-                    top: c.from_row,
-                    left: c.from_col,
-                    bottom: c.to_row,
-                    right: c.to_col,
-                }));
+                touches.push(T::Cells(rect_of(c)));
             }
             return Some((table_path, touches));
         }
@@ -410,7 +414,7 @@ impl Engine {
             }
             Command::SplitTable => {
                 let (table, rect) = self.selected_cells()?;
-                Some((table, TableTouch::RowInserted(rect.top)))
+                Some((table, TableTouch::Cut(rect.top)))
             }
             _ => None,
         };
@@ -434,10 +438,7 @@ impl Engine {
                 _ => None,
             }
             .filter(|c| c.horizontal.is_some())
-            .map(|c| {
-                let (rows, cols) = ((c.from_row, c.to_row), (c.from_col, c.to_col));
-                d.cell_rect_targets(&table, rows, cols)
-            })
+            .map(|c| d.owner_targets(&table, rect_of(c)))
             .unwrap_or_default();
             touches
                 .into_iter()

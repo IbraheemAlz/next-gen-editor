@@ -331,7 +331,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   another width is re-laid at that width (`layout::ColumnReflow` →
   engine-wasm `BodyColumnReflow`, `layout_paragraph_fragment`; verified:
   the fresh box must cover exactly the fragment's bytes, else it keeps
-  its lines); equal columns never re-lay. Sections that share a page: see
+  its lines); equal columns never re-lay. A table keeps its widths and its distance from the column's LEFT edge
+  wherever it goes on (measured in Word, #721). Sections that share a page: see
   `sections-and-notes.md` (#1003).
 - **A column break is a character of its own (issue #871):** U+000E
   (`engine::text_input::COLUMN_BREAK`), read from and written to
@@ -1250,8 +1251,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   measured), counted from the edge of the column or from the next object. The plan closes the narrow strips, the line
   composer knows nothing of it; its own limit (1.5 line heights) is for dropped letters and indents.
 - Limits: a band is laid out once per kind of page, so in a section with mirrored margins an object placed from the
-  page cuts the header's text as on the first page; a merged cell cut by a page ignores its objects; a note shows no
-  floating picture.
+  page cuts the header's text as on the first page; a note shows no floating picture.
 
 ## Formulas (issue #858)
 
