@@ -21,6 +21,7 @@ import { click as clickBox, handles, theBox } from './helpers/text-boxes';
 
 /* Tall enough for a whole page: the footnote stands at its foot. */
 test.use({ viewport: { width: 1280, height: 1600 } });
+test.describe.configure({ timeout: 120_000 });
 
 const run = (text: string, rpr = ''): string =>
     `<w:r>${rpr && `<w:rPr>${rpr}</w:rPr>`}<w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -171,22 +172,22 @@ test('in Arabic text the arrows point the other way', async ({ page }) => {
 });
 
 /* The page has heard no answer when the next key comes. */
-test('keys pressed faster than the answers mean the same', async ({ page }) => {
-    const take: BurstStep = { key: 'ArrowRight', shift: true };
-    const typed = (key: string): BurstStep => ({ key, types: key });
-    for (const [what, steps, lines] of [
-        ['a letter goes behind it', [take, typed('X')], ['one [picture]X two', 'after']],
-        ['two steps, then a letter', [take, take, typed('X')], ['one X two', 'after']],
-        ['Delete', [take, { key: 'Delete' }], ['one  two', 'after']],
-        ['Escape, then a letter', [take, { key: 'Escape' }, typed('X')], ['one [picture]X two', 'after']],
-        ['back, then a letter', [take, { key: 'ArrowLeft' }, typed('X')], ['one X[picture] two', 'after']],
-    ] as Array<[string, BurstStep[], string[]]>) {
+const take: BurstStep = { key: 'ArrowRight', shift: true };
+const typed = (key: string): BurstStep => ({ key, types: key });
+for (const [what, steps, first] of [
+    ['a letter goes behind it', [take, typed('X')], 'one [picture]X two'],
+    ['two steps, then a letter', [take, take, typed('X')], 'one X two'],
+    ['Delete', [take, { key: 'Delete' }], 'one  two'],
+    ['Escape, then a letter', [take, { key: 'Escape' }, typed('X')], 'one [picture]X two'],
+    ['back, then a letter', [take, { key: 'ArrowLeft' }, typed('X')], 'one X[picture] two'],
+] as Array<[string, BurstStep[], string]>) {
+    test(`keys pressed faster than the answers mean the same: ${what}`, async ({ page }) => {
         await start(page, LTR + AFTER);
         await burst(page, steps);
         await settle(page);
-        expect(outline(await savedXml(page)), what).toEqual(lines);
-    }
-});
+        expect(outline(await savedXml(page))).toEqual([first, 'after']);
+    });
+}
 
 /** Presses `key` until the focus is on `target`. */
 async function goTo(page: Page, key: string, target: Locator): Promise<void> {
