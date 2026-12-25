@@ -115,15 +115,18 @@ fn walk(e: &mut Engine, (direction, extend): (MoveDirection, bool), want: &[(usi
     );
 }
 
-/// The columns of [`newsletter`] in the order they are read, and where a line
-/// of `n` digits in one ends.
-fn read(rtl: bool) -> ([(f32, f32); 2], impl Fn((f32, f32), usize) -> f32) {
+/// The columns of [`newsletter`] in the order they are read.
+fn read(rtl: bool) -> [(f32, f32); 2] {
     let [left, right] = COLUMNS;
-    let end = move |column: (f32, f32), n: usize| match rtl {
+    if rtl { [right, left] } else { [left, right] }
+}
+
+/// Where a line of `n` digits in `column` ends.
+fn end_in(column: (f32, f32), n: usize, rtl: bool) -> f32 {
+    match rtl {
         true => column.1 - n as f32 * DIGIT,
         false => column.0 + n as f32 * DIGIT,
-    };
-    (if rtl { [right, left] } else { [left, right] }, end)
+    }
 }
 
 /// One step into a part with other columns: the same place on the page.
@@ -131,7 +134,8 @@ fn read(rtl: bool) -> ([(f32, f32); 2], impl Fn((f32, f32), usize) -> f32) {
 fn a_step_into_other_columns_keeps_the_place_on_the_page() {
     for (rtl, extend) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut e = newsletter(rtl);
-        let ([one, two], end) = read(rtl);
+        let [one, two] = read(rtl);
+        let end = |column, n| end_in(column, n, rtl);
         let (up, down) = ((Up, extend), (Down, extend));
         let short = end(TEXT, SHORT);
         for part in [0.2, 0.5, 0.8] {
@@ -165,7 +169,8 @@ fn a_step_into_other_columns_keeps_the_place_on_the_page() {
 fn a_step_into_other_columns_starts_from_the_caret() {
     for (rtl, extend) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut e = newsletter(rtl);
-        let ([one, two], end) = read(rtl);
+        let [one, two] = read(rtl);
+        let end = |column, n| end_in(column, n, rtl);
         let mid = |c: (f32, f32)| (c.0 + c.1) / 2.0;
         let (over_one, over_two) = (mid(one), mid(two));
         let (up, down) = ((Up, extend), (Down, extend));
