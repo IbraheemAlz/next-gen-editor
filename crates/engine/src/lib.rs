@@ -3921,6 +3921,7 @@ impl SpanStyle {
                 h_ansi: b.cs.clone(),
                 east_asia: b.cs.clone(),
                 cs: b.cs.clone(),
+                hints_east_asia: false,
             };
             (!view.is_empty()).then(|| Box::new(view))
         });
@@ -17162,8 +17163,8 @@ mod tests {
             font_bindings: Some(Box::new(theme::RunFontBindings {
                 ascii: Some(theme::FontBinding::Theme("minorHAnsi".into())),
                 h_ansi: Some(theme::FontBinding::Theme("minorHAnsi".into())),
-                east_asia: None,
                 cs: Some(theme::FontBinding::Theme("minorBidi".into())),
+                ..Default::default()
             })),
             ..Default::default()
         };

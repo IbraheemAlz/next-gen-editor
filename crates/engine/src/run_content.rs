@@ -18,6 +18,7 @@
 //! | `<w:dir>` … `</w:dir>`   | LRE / RLE … PDF          | a UAX #9 embedding             |
 //! | `<w:bdo>` … `</w:bdo>`   | LRO / RLO … PDF          | a UAX #9 override              |
 
+use crate::font_slots::FontHint;
 use crate::{FontClass, SpanStyle};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -242,13 +243,20 @@ pub fn displayed_run_text<'a>(style: Option<&SpanStyle>, text: &'a str) -> Cow<'
         let shown = named.resolve_font(None, class, None)?;
         SymbolFont::of_family(shown.family.display_name())
     };
+    let hint = style.map_or(FontHint::None, SpanStyle::font_hint);
+    let hinted = matches!(hint, FontHint::EastAsian { .. });
     match (font(FontClass::Latin), font(FontClass::HighAnsi)) {
         (None, None) => Cow::Borrowed(text),
-        (Some(ascii), Some(h_ansi)) if ascii == h_ansi => ascii.map_text(text),
+        (Some(ascii), Some(h_ansi)) if ascii == h_ansi && !hinted => ascii.map_text(text),
         (ascii, h_ansi) => {
+            let east_asia = match hinted {
+                true => font(FontClass::EastAsian),
+                false => h_ansi,
+            };
             let read = |c| {
-                let of_slot = match FontClass::of(c) {
+                let of_slot = match hint.class_of(c) {
                     FontClass::Latin => ascii,
+                    FontClass::EastAsian => east_asia,
                     _ => h_ansi,
                 };
                 of_slot.and_then(|f| f.map_char(c)).unwrap_or(c)

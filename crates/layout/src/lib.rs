@@ -76,6 +76,8 @@ pub mod shape;
 pub mod shape_geometry;
 pub mod shape_shadow;
 #[cfg(test)]
+mod space_break_tests;
+#[cfg(test)]
 mod squeeze_tests;
 pub mod story_wrap;
 #[cfg(test)]

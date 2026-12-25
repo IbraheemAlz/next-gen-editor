@@ -117,6 +117,31 @@ fn says(f: &Field, keyword: &str) -> bool {
     f.is_local() && first.is_some_and(|w| w.eq_ignore_ascii_case(keyword))
 }
 
+impl Paragraph {
+    /// Where the text is a number the page gives: the page's own, how many
+    /// there are, the same two of the section. In order; numbers side by side
+    /// are one stretch.
+    pub fn numbers_from_the_page(&self) -> Vec<std::ops::Range<u32>> {
+        let kinds = ["PAGE", "NUMPAGES", "SECTION", "SECTIONPAGES"];
+        let given = |f: &&Field| f.start < f.end && kinds.iter().any(|kind| says(f, kind));
+        let mut out: Vec<_> = self
+            .fields
+            .iter()
+            .filter(given)
+            .map(|f| f.start..f.end)
+            .collect();
+        crate::sort::by_key(&mut out, |r| r.start);
+        out.dedup_by(|next, kept| {
+            let joined = next.start <= kept.end;
+            if joined {
+                kept.end = kept.end.max(next.end);
+            }
+            joined
+        });
+        out
+    }
+}
+
 fn words(text: &str) -> impl DoubleEndedIterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())

@@ -662,6 +662,7 @@ pub fn theme_fonts_docx(theme_xml: &str) -> Vec<u8> {
             h_ansi: bind(latin),
             east_asia: bind(ea),
             cs: bind(cs),
+            ..Default::default()
         }))
     };
     let theme_color = |color: &str, tint: Option<&str>, shade: Option<&str>| {

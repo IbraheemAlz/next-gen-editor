@@ -14,14 +14,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use text_pipeline::{Alignment, FontStack, LoadedFont, ShapingDirection, shape_text};
 
-const NBSP: char = '\u{00A0}';
+pub(crate) const NBSP: char = '\u{00A0}';
 const PX: f32 = 10.0;
 
 fn face(id: &str, bytes: &[u8]) -> Arc<LoadedFont> {
     Arc::new(LoadedFont::parse(id.into(), bytes.to_vec()).expect("font"))
 }
 
-fn stack() -> FontStack {
+pub(crate) fn stack() -> FontStack {
     let mut faces = HashMap::new();
     faces.insert(
         "latin".to_string(),
@@ -59,7 +59,12 @@ fn span(len: usize) -> StyleSpan {
     }
 }
 
-fn lay(fonts: &FontStack, text: &str, max_width: f32, dir: ShapingDirection) -> ParagraphBox {
+pub(crate) fn lay(
+    fonts: &FontStack,
+    text: &str,
+    max_width: f32,
+    dir: ShapingDirection,
+) -> ParagraphBox {
     layout_paragraph(ParagraphConfig {
         text,
         fonts,
@@ -84,11 +89,11 @@ fn lay(fonts: &FontStack, text: &str, max_width: f32, dir: ShapingDirection) -> 
     })
 }
 
-fn width(fonts: &FontStack, s: &str) -> f32 {
+pub(crate) fn width(fonts: &FontStack, s: &str) -> f32 {
     shape_text(fonts.face("latin").unwrap(), s, ShapingDirection::Ltr, PX).total_advance
 }
 
-fn line_text<'a>(text: &'a str, para: &ParagraphBox, i: usize) -> &'a str {
+pub(crate) fn line_text<'a>(text: &'a str, para: &ParagraphBox, i: usize) -> &'a str {
     let l = &para.lines[i];
     let start = l.source_start as usize;
     let end = l

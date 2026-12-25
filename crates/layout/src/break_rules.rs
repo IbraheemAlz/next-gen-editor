@@ -85,11 +85,11 @@ pub struct NoteMark {
     pub own_mark_follows: bool,
 }
 
-/// Where a line of `text` may end: UAX #14, but never between a word and the
-/// number of a note behind it. The number is a character of its word to Word,
-/// and goes on to the next line with it (measured in its PDF); UAX #14 sees an
-/// object there, beside which a line may always end. `notes` in the order they
-/// stand in.
+/// Where a line of `text` may end: where `text_pipeline::break_opportunities`
+/// says so, but never between a word and the number of a note behind it. The
+/// number is a character of its word to Word, and goes on to the next line with
+/// it (measured in its PDF); UAX #14 sees an object there, beside which a line
+/// may always end. `notes` in the order they stand in.
 pub fn line_opportunities(text: &str, notes: impl IntoIterator<Item = NoteMark>) -> Vec<usize> {
     let mut breaks = text_pipeline::break_opportunities(text);
     let mut glued = Vec::new();

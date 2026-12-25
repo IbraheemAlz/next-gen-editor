@@ -116,6 +116,9 @@ mod export_report;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
 mod field_layout;
+/// Issue #1289 — on which side of an Arabic word the page number of a header
+/// stands.
+mod field_order;
 /// Issue #445 — the password of the open document's file.
 mod file_password;
 
@@ -4613,6 +4616,11 @@ struct StyleContext<'a> {
     /// Issue #163 — how many text boxes the paragraphs stand in
     /// ([`Self::in_box`]).
     boxes: u32,
+    /// Issue #1289 — the paragraphs are those of a header or a footer, its
+    /// cells and text boxes with them.
+    band: bool,
+    /// The faces the text is laid out in; none where a style is only read.
+    faces: Option<&'a FontStack>,
 }
 
 impl<'a> StyleContext<'a> {
@@ -4634,6 +4642,8 @@ impl<'a> StyleContext<'a> {
             note_self_mark: None,
             measuring: false,
             boxes: 0,
+            band: false,
+            faces: None,
             theme,
             theme_key: theme.map_or(0, |t| {
                 use std::hash::{Hash, Hasher};
@@ -4642,6 +4652,20 @@ impl<'a> StyleContext<'a> {
                 h.finish()
             }),
         }
+    }
+
+    /// Issue #1235 — the East Asian font `text` in `style` hints at is not
+    /// there. Word has one for every such run; without it a quote or a Greek
+    /// letter stays in the font of the letters around it.
+    fn hints_at_no_face(&self, style: &engine::SpanStyle, text: &str) -> bool {
+        let faces = self.faces.filter(|_| style.hints_east_asia());
+        faces.is_some_and(|faces| {
+            let font = style.hinted_font(self.theme, text);
+            let family = font.as_ref().map(font_family_id);
+            let script = text_pipeline::Script::Common;
+            let face = faces.resolve_detailed(script, family, false, false);
+            face.and_then(|face| face.matched).is_none()
+        })
     }
 
     /// The table styles, and the theme their colours are in.
@@ -4978,16 +5002,23 @@ fn build_style_spans(
     without `char_style`) takes the default character style over it. */
     let run_base = sctx.run_base(para.style_id.as_deref());
     let plain = sctx.text_style(&run_base, None);
+    let mut reading = field_order::Reading::of(para, sctx);
     let mut emit = |style: &engine::SpanStyle, run: std::ops::Range<u32>| {
-        push_run_spans(
-            &para.text,
-            style,
-            run,
-            sctx,
-            default_size,
-            scale,
-            &mut spans,
-        );
+        for (part, order) in reading.of_run(style, run) {
+            let from = spans.len();
+            push_run_spans(
+                &para.text,
+                style,
+                part,
+                sctx,
+                default_size,
+                scale,
+                &mut spans,
+            );
+            for span in &mut spans[from..] {
+                span.fx.order = Some(order);
+            }
+        }
     };
     for run in &para.spans {
         if run.start > cursor {
@@ -5016,6 +5047,14 @@ fn push_run_spans(
     out: &mut Vec<StyleSpan>,
 ) {
     let shown = text.get(run.start as usize..run.end as usize);
+    let unhinted;
+    let style = match sctx.hints_at_no_face(style, shown.unwrap_or("")) {
+        true => {
+            unhinted = style.clone().without_east_asian_hint();
+            &unhinted
+        }
+        false => style,
+    };
     style.font_stretches(sctx.theme, shown.unwrap_or(""), &mut |r, font| {
         let part = match shown {
             Some(_) => run.start + r.start as u32..run.start + r.end as u32,
@@ -6118,6 +6157,7 @@ fn lay_out_band_blocks(
     cache: &mut LayoutCache,
     plan: &layout::WrapPlan,
 ) -> Vec<LayoutBlock> {
+    let sctx = StyleContext { band: true, ..sctx };
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut stack = layout::StackCursor::new(sctx.gap_rule());
     let collapsed = sctx.hidden.collapsed(blocks);
@@ -8117,6 +8157,10 @@ fn with_paragraph_config<R>(
     sctx: StyleContext,
     lay_out: impl FnOnce(ParagraphConfig<'_>) -> R,
 ) -> R {
+    let sctx = StyleContext {
+        faces: Some(fonts),
+        ..sctx
+    };
     let base_direction = resolve_base_direction(para, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
     let inline_infos = build_inline_object_infos(para, fonts, cfg, scale, max_width, sctx);
@@ -15426,9 +15470,10 @@ impl Engine {
                 if f.text_box.is_none() {
                     continue;
                 }
-                let fields = fields.as_ref().map(|(of_text, of_bands)| match f.anchor {
-                    layout::FloatAnchorRef::Body { .. } => of_text,
-                    _ => of_bands,
+                let band = !matches!(f.anchor, layout::FloatAnchorRef::Body { .. });
+                let fields = fields.as_ref().map(|(of_text, of_bands)| match band {
+                    true => of_bands,
+                    false => of_text,
                 });
                 let mut frame_notes = Vec::new();
                 lay_text_box_frame(
@@ -15437,7 +15482,7 @@ impl Engine {
                         fonts,
                         cfg: &cfg,
                         scale,
-                        sctx,
+                        sctx: StyleContext { band, ..sctx },
                         page_number,
                         fields,
                     },
@@ -15452,14 +15497,14 @@ impl Engine {
                 }));
             }
             if let Some((of_text, of_bands)) = &fields {
-                let shapes = |fields| shape_layout::ShapeContext {
+                let shapes = |fields, band| shape_layout::ShapeContext {
                     fonts,
                     cfg: &cfg,
                     scale,
-                    sctx,
+                    sctx: StyleContext { band, ..sctx },
                     fields: Some(fields),
                 };
-                shape_layout::show_values(page, &shapes(of_text), &shapes(of_bands));
+                shape_layout::show_values(page, &shapes(of_text, false), &shapes(of_bands, true));
             }
         }
         notes
@@ -28167,6 +28212,8 @@ mod tests {
             ground: None,
             measuring: false,
             boxes: 0,
+            band: false,
+            faces: None,
         }
     }
 
@@ -28217,6 +28264,8 @@ mod tests {
             ground: None,
             measuring: false,
             boxes: 0,
+            band: false,
+            faces: None,
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -28260,6 +28309,7 @@ mod tests {
         let bind = |v: &str| Some(engine::FontBinding::Theme(v.into()));
         let run_defaults = engine::SpanStyle {
             font_bindings: Some(Box::new(engine::RunFontBindings {
+                hints_east_asia: false,
                 ascii: bind("minorHAnsi"),
                 h_ansi: bind("minorHAnsi"),
                 east_asia: bind("minorEastAsia"),
@@ -28300,6 +28350,8 @@ mod tests {
             ground: None,
             measuring: false,
             boxes: 0,
+            band: false,
+            faces: None,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {
@@ -40050,6 +40102,14 @@ mod pointed_side_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod visual_walk_tests;
 
+/// Issue #1289 — which side of an Arabic word a page number stands on.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod field_order_tests;
+
+/// Issue #1235 — `w:hint="eastAsia"` on the page.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod font_hint_tests;
+
 /* Issue #255 - text a row of an exact height has no room for. */
 #[cfg(test)]
 mod cut_lines_tests;
@@ -40083,6 +40143,14 @@ mod caret_step_tests;
 /// Issue #508 — a full stop stands beside its word, on its line and baseline.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod full_stop_tests;
+
+/// Epic #555 row 2 — the caret between the lam and the alef of لا.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod lam_alef_tests;
+
+/// Issue #1311 — a mark behind a space, in a table.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod mark_behind_space_tests;
 
 /// Issue #893 — typed addresses become links.
 #[cfg(test)]

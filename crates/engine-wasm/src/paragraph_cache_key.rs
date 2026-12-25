@@ -327,7 +327,8 @@ pub(crate) fn paragraph_layout_key(
         hyperlinks,
         revisions,
         // Evaluated into the text (`splice_resolved_fields_into`) before
-        // layout; the box only gets the ranges stamped on afterwards.
+        // layout; the box only gets the ranges stamped on afterwards. Which
+        // text is a page number (issue #1289) is hashed with the runs.
         fields: _,
         style_id,
         // Already folded into the resolved `props` (cascade ∪ overrides).
@@ -510,6 +511,10 @@ pub(crate) fn paragraph_layout_key(
         // Issue #163 — only says whether a box fits its text: the height
         // is hashed (`text_box_fit::keyed`).
         boxes: _,
+        // Issue #1289 — decides how a page number reads: hashed with the runs.
+        band: _,
+        // The caches empty when a face comes or goes.
+        faces: _,
     } = sctx;
     theme_key.hash(&mut h);
     sctx.automatic_color(para).hash(&mut h);
@@ -552,6 +557,13 @@ pub(crate) fn paragraph_layout_key(
         start.hash(&mut h);
         end.hash(&mut h);
         hash_run(style, &sctx, &run_base, &mut h);
+    }
+    /* Issue #1289 — how a run in the page number of a header reads. Mixed in
+    only where there is one, so every other paragraph keeps its key. */
+    let numbers = crate::field_order::numbers(para, sctx);
+    if !numbers.is_empty() {
+        0x1289_u16.hash(&mut h);
+        numbers.hash(&mut h);
     }
 
     /* Issue #69 (and #44) — inline objects are layout inputs, every one of

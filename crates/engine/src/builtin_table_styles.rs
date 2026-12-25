@@ -697,6 +697,7 @@ impl Lower<'_> {
                 h_ansi: theme("majorHAnsi"),
                 east_asia: theme("majorEastAsia"),
                 cs: theme("majorBidi"),
+                ..RunFontBindings::default()
             }));
         }
         run

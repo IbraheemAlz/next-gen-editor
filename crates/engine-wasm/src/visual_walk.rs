@@ -18,9 +18,10 @@
 //! A line read the way of its paragraph has one place for each place of its
 //! text; `Engine::visual_step_arrow` goes along it slot by slot.
 //!
-//! A letter without a width (the alef of لا, which most faces draw into the
-//! lam) leaves two places of the text at one place on the page. The caret there
-//! is behind both letters, whichever side it comes from ([`last_there`]).
+//! What has no width (a direction mark, a soft hyphen) leaves two places of the
+//! text at one place on the page. The caret there is behind it, whichever side
+//! it comes from ([`last_there`]). A letter always has a width, the alef of لا
+//! too (`grapheme_slots::share_widths`).
 
 use super::{
     BridgeLogicalPos, CaretAffinity, CaretSlot, LineGeom, LineHint, RunGeom, line_holding,
@@ -209,7 +210,7 @@ pub(super) fn stops(line: &LineGeom) -> Vec<Stop> {
         out.extend(at_place(all.len()));
     }
     /* A stretch without a width (a floating object between two numbers) leaves
-    two of them at one place: the later one of the text, as beside لا. */
+    two of them at one place: the later one of the text ([`last_there`]). */
     out.dedup_by(|next, kept| {
         let same = (next.x - kept.x).abs() <= ONE_PLACE;
         if same && next.byte > kept.byte {

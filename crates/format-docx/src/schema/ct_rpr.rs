@@ -433,8 +433,9 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             Arabic run naming `w:ascii="Times New Roman"
             w:cs="Simplified Arabic"` shapes its Latin with the first and
             its Arabic with the second (`w:cs` alone no longer becomes the
-            Latin face either). `w:hint` stays unmodeled — the writer
-            carries it over from the source element. */
+            Latin face either). Of `w:hint` only `eastAsia` is read, with
+            the bindings (issue #1235) — the writer carries the other values
+            over from the source element. */
             let cs_family = attr_val(e, b"w:cs").and_then(|n| family_from_docx(&n));
             let cs_modeled = cs_family.is_some();
             if let Some(fam) = cs_family {

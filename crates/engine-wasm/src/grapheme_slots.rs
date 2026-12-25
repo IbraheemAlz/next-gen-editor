@@ -9,6 +9,9 @@
 //! * a ligature (`fi` in a Latin face, `تب` in Amiri) is one glyph over
 //!   several grapheme clusters, so the caret skipped them all in one
 //!   press and no click could land between them;
+//! * a letter its face draws into the one in front of it (the alef of لا
+//!   in Noto Naskh Arabic; Amiri gives it a part of the sign, Cairo has a
+//!   ligature) has no width of its own, so both its sides were one place;
 //! * a base and its combining mark shape as two glyphs that share one
 //!   cluster byte, so the mark's glyph added a second stop for the SAME
 //!   byte at the base's far edge — where the next cluster starts;
@@ -22,7 +25,10 @@
 //! grapheme clusters evenly across its advance (no ligature caret table is
 //! read — the even split is what a font without `GDEF` ligature carets
 //! gets in Word too), and drops every stop that is not a UAX #29 extended
-//! grapheme cluster boundary of the paragraph text. Every geometry
+//! grapheme cluster boundary of the paragraph text. [`share_widths`] then
+//! gives a letter without a width its part of the sign it is in: two letters
+//! are two stops, however they are drawn (measured in Word for the web and in
+//! Google Docs, in three fonts). Every geometry
 //! consumer (hit-test, Left / Right, Up / Down, Home / End, selection
 //! rectangles, the caret rect) reads the result through
 //! `Engine::document_geometry`, so none of them can produce a position
@@ -36,6 +42,27 @@ use engine::VisibleText;
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// The text of a paragraph as the caret meets it.
+struct Seen<'p> {
+    text: VisibleText<'p>,
+    /// Its grapheme cluster boundaries, as stored offsets.
+    bounds: Vec<u32>,
+}
+
+impl<'p> Seen<'p> {
+    fn new(text: VisibleText<'p>) -> Self {
+        let bounds = caret_boundaries(&text);
+        Seen { text, bounds }
+    }
+
+    /// Whether a letter stands behind the stored offset `at`.
+    fn is_letter(&self, at: u32) -> bool {
+        let rest = self.text.text.get(self.text.to_visible(at) as usize..);
+        rest.and_then(|t| t.chars().next())
+            .is_some_and(char::is_alphabetic)
+    }
+}
+
 /// Rewrite the caret stops of every line in `geom` onto grapheme cluster
 /// boundaries (see the module docs). `doc` is the tree the lines' paths
 /// address (the body, or the active story). While the field-code view is
@@ -47,29 +74,30 @@ pub(super) fn snap_slots_to_graphemes(
     doc: &DocumentTree,
     field_code_view: bool,
 ) {
-    /* Boundaries of the paragraph the previous line belonged to: a
-    paragraph's lines are consecutive in the walk. */
-    let mut cached: Option<(super::BridgeBlockPath, Option<Vec<u32>>)> = None;
+    /* The paragraph the previous line belonged to: a paragraph's lines are
+    consecutive in the walk. */
+    let mut cached: Option<(super::BridgeBlockPath, Option<Seen<'_>>)> = None;
     for line in geom.iter_mut() {
         if !line.runs.iter().any(run_needs_snap) {
             continue;
         }
         if cached.as_ref().is_none_or(|(p, _)| *p != line.path) {
             let path = bridge_to_engine_path(line.path.clone());
-            let bounds = doc
+            let seen = doc
                 .paragraph_at_path(&path)
                 .filter(|p| !field_code_view || p.fields.is_empty())
                 .and_then(|_| CaretWalk::of(doc).text(&path))
-                .map(|seen| caret_boundaries(&seen));
-            cached = Some((line.path.clone(), bounds));
+                .map(Seen::new);
+            cached = Some((line.path.clone(), seen));
         }
-        let Some((_, Some(bounds))) = cached.as_ref() else {
+        let Some((_, Some(seen))) = cached.as_ref() else {
             continue;
         };
         let mut changed = false;
         for run in line.runs.iter_mut() {
-            changed |= snap_run(run, bounds);
+            changed |= snap_run(run, &seen.bounds);
         }
+        changed |= share_widths(&mut line.runs, seen);
         if changed {
             line.slots = line
                 .runs
@@ -196,6 +224,54 @@ fn snap_run(run: &mut RunGeom, bounds: &[u32]) -> bool {
     true
 }
 
+/// Give every letter that is drawn into the one in front of it an even part of
+/// that one's width. The two may stand in two runs, and a mark between them in a
+/// third (coloured apart, or typed later in review mode); a direction mark, a
+/// soft hyphen or an object without a width is no letter and stays where it is.
+/// `runs` as they are seen from left to right.
+fn share_widths(runs: &mut [RunGeom], seen: &Seen<'_>) -> bool {
+    /* Nearer to each other than this, two edges have nothing between them. */
+    const NOTHING: f32 = 0.01;
+    let goes_on = |a: &RunGeom, b: &RunGeom| match (a.rtl, b.rtl) {
+        (false, false) => a.src_end == b.src_start,
+        (true, true) => b.src_end == a.src_start,
+        _ => false,
+    };
+    let mut changed = false;
+    for chain in runs.chunk_by_mut(goes_on) {
+        let slots = chain.iter().flat_map(|r| &r.slots);
+        let mut places: Vec<(u32, f32)> = slots.map(|s| (s.byte, s.x)).collect();
+        engine::sort::by_key(&mut places, |&(byte, _)| byte);
+        places.dedup_by_key(|&mut (byte, _)| byte);
+        let is_drawn_in = |w: &[(u32, f32)]| {
+            let [(byte, x), (_, end)] = [w[0], w[1]];
+            (end - x).abs() <= NOTHING && seen.is_letter(byte)
+        };
+        let drawn_in: Vec<bool> = places.windows(2).map(is_drawn_in).collect();
+        let mut moved: Vec<(u32, f32)> = Vec::new();
+        for (letter, _) in drawn_in
+            .iter()
+            .enumerate()
+            .filter(|(_, drawn_in)| !**drawn_in)
+        {
+            let guests = drawn_in[letter + 1..].iter().take_while(|&&d| d).count();
+            if guests == 0 || !seen.is_letter(places[letter].0) {
+                continue;
+            }
+            let (from, to) = (places[letter].1, places[letter + guests + 1].1);
+            let part = (to - from) / (guests + 1) as f32;
+            moved.extend((1..=guests).map(|n| (places[letter + n].0, from + part * n as f32)));
+        }
+        for slot in chain.iter_mut().flat_map(|r| &mut r.slots) {
+            if let Ok(at) = moved.binary_search_by_key(&slot.byte, |&(byte, _)| byte) {
+                slot.x = moved[at].1;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +357,63 @@ mod tests {
         assert!(snap_run(&mut r2, &bounds));
         assert_eq!(stops(&r1), vec![(0.0, 0), (10.0, 1)]);
         assert_eq!(stops(&r2), vec![(60.0, 12)]);
+    }
+
+    fn seen(text: &str) -> Seen<'_> {
+        Seen::new(VisibleText::new(text, Vec::new()))
+    }
+
+    /// Runs read from right to left, as they are seen from left to right.
+    fn rtl<const N: usize>(mut runs: [RunGeom; N]) -> [RunGeom; N] {
+        runs.iter_mut().for_each(|r| r.rtl = true);
+        runs
+    }
+
+    /// The alef of لا as a glyph without a width (Noto Naskh Arabic).
+    #[test]
+    fn a_letter_drawn_into_the_one_in_front_of_it_gets_half_of_the_sign() {
+        /* Seen from left to right: م [0, 10], ا, ل [10, 30]. */
+        let mut runs = rtl([run(0, 6, &[(10.0, 4), (10.0, 2), (30.0, 0), (0.0, 6)])]);
+        assert!(share_widths(&mut runs, &seen("لام")));
+        let shared = vec![(10.0, 4), (20.0, 2), (30.0, 0), (0.0, 6)];
+        assert_eq!(stops(&runs[0]), shared);
+        assert!(!share_widths(&mut runs, &seen("لام")), "once");
+    }
+
+    /// The same with the alef in a run of its own, and with a mark of the lam
+    /// in a third one between them.
+    #[test]
+    fn the_two_letters_may_stand_in_two_runs() {
+        let alef = run(2, 6, &[(10.0, 4), (10.0, 2), (0.0, 6)]);
+        let lam = run(0, 2, &[(30.0, 0), (10.0, 2)]);
+        let mut runs = rtl([alef, lam]);
+        assert!(share_widths(&mut runs, &seen("لام")));
+        assert_eq!(stops(&runs[0]), vec![(10.0, 4), (20.0, 2), (0.0, 6)]);
+        assert_eq!(stops(&runs[1]), vec![(30.0, 0), (20.0, 2)]);
+
+        let alef = run(4, 6, &[(0.0, 4), (0.0, 6)]);
+        let fatha = run(2, 4, &[(0.0, 4)]);
+        let lam = run(0, 2, &[(30.0, 0)]);
+        let mut runs = rtl([alef, fatha, lam]);
+        assert!(share_widths(&mut runs, &seen("ل\u{64E}ا")));
+        assert_eq!(stops(&runs[0]), vec![(15.0, 4), (0.0, 6)]);
+        assert_eq!(stops(&runs[1]), vec![(15.0, 4)]);
+        assert_eq!(stops(&runs[2]), vec![(30.0, 0)]);
+    }
+
+    /// What has no width and is no letter stays at the place it is at: a
+    /// right-to-left mark; and so does a letter behind one, or behind a space.
+    #[test]
+    fn only_letters_share() {
+        for (text, slots) in [
+            ("ل\u{200F}م", [(10.0, 5), (10.0, 2), (30.0, 0), (0.0, 7)]),
+            (" \u{627}م", [(10.0, 3), (10.0, 1), (30.0, 0), (0.0, 5)]),
+        ] {
+            let end = text.len() as u32;
+            let mut runs = rtl([run(0, end, &slots)]);
+            assert!(!share_widths(&mut runs, &seen(text)), "{text:?}");
+            assert_eq!(stops(&runs[0]), slots, "{text:?}");
+        }
     }
 
     /// Single-byte clusters need no text and are never touched.

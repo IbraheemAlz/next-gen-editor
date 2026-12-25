@@ -21,7 +21,7 @@ fn level(own: &str, slots: [Option<FontBinding>; 3]) -> SpanStyle {
         ascii,
         h_ansi,
         east_asia,
-        cs: None,
+        ..Default::default()
     };
     SpanStyle {
         font_family: FontFamily::from_display_name(own),
