@@ -274,6 +274,52 @@ pub fn text_blocks(stream: &[u8]) -> Vec<Vec<u16>> {
     blocks
 }
 
+/// The codes a content stream shows, one after the other: each with the text
+/// matrix that was set last, and how far back from the end of the code before it
+/// it stands, in thousandths of an em (`TJ`); `None` for the first behind a `Tm`.
+pub fn placed_codes(stream: &[u8]) -> Vec<([f32; 6], Option<f32>, u16)> {
+    let mut out = Vec::new();
+    let (mut numbers, mut strings) = (Vec::new(), Vec::new());
+    let (mut matrix, mut first) = ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], true);
+    let mut depth = 0usize;
+    for tok in tokens(stream) {
+        match tok {
+            Tok::DictOpen => depth += 1,
+            Tok::DictClose => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            Tok::Str(raw) => {
+                let back: f32 = numbers.drain(..).sum();
+                strings.push((back, raw));
+            }
+            Tok::Word(w) if w == b"[" || w == b"]" => {}
+            Tok::Word(w) if is_number(&w) => {
+                let number = std::str::from_utf8(&w).ok().and_then(|w| w.parse().ok());
+                numbers.push(number.expect("a number"));
+            }
+            Tok::Word(op) => {
+                if op == b"Tm" {
+                    matrix = numbers[..].try_into().expect("six numbers");
+                    first = true;
+                }
+                if op == b"Tj" || op == b"TJ" {
+                    for (mut back, raw) in strings.drain(..) {
+                        let mut codes = Vec::new();
+                        push_codes(&mut codes, &raw);
+                        for code in codes {
+                            out.push((matrix, (!first).then_some(back), code));
+                            (back, first) = (0.0, false);
+                        }
+                    }
+                }
+                numbers.clear();
+                strings.clear();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// `true` for a numeric operand (`12`, `-3.5`, `.25`), not an operator.
 fn is_number(word: &[u8]) -> bool {
     word.first()
@@ -674,10 +720,14 @@ fn marked_pieces(stream: &[u8], cmaps: &[BTreeMap<u16, String>]) -> Vec<(Option<
                             _ => None,
                         });
                     }
-                    b"Tj" if !replaced => {
-                        if let Some(Tok::Str(raw)) = operands.last() {
-                            let mut codes = Vec::new();
-                            push_codes(&mut codes, raw);
+                    b"Tj" | b"TJ" if !replaced => {
+                        let mut codes = Vec::new();
+                        for operand in &operands {
+                            if let Tok::Str(raw) = operand {
+                                push_codes(&mut codes, raw);
+                            }
+                        }
+                        if !codes.is_empty() {
                             let piece = match font.and_then(|f| cmaps.get(f)) {
                                 Some(cmap) => decode_codes(&codes, cmap),
                                 None => "\u{fffd}".repeat(codes.len()),

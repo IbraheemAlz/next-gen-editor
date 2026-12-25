@@ -3,7 +3,7 @@
 //! of a line from left to right and turn a right-to-left line round.
 
 use super::test_support::{
-    content_streams, inflated_streams, searchable_text, text_blocks, to_unicode_cmaps,
+    content_streams, inflated_streams, placed_codes, searchable_text, text_blocks, to_unicode_cmaps,
 };
 use super::text_map_tests::{Para, export, page, spans, stack};
 use super::*;
@@ -37,31 +37,51 @@ fn widths(pdf: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-/// Each code of the page's one text object: where it starts, where the font
-/// says it ends, and what it stands for.
-pub(super) fn codes(pdf: &[u8]) -> Vec<(f32, f32, String)> {
+/// Every code of the page's first text object with the text matrix it is drawn
+/// under.
+pub(super) fn placed(pdf: &[u8]) -> Vec<([f32; 6], u16)> {
     let stream = content_streams(pdf)
         .into_iter()
         .find(|s| !text_blocks(s).is_empty())
         .expect("a page with text");
-    let shown: Vec<u16> = text_blocks(&stream).concat();
-    let text = String::from_utf8_lossy(&stream).into_owned();
-    let places: Vec<(f32, f32)> = text
-        .lines()
-        .filter_map(|l| l.strip_suffix(" Tm"))
-        .map(|m| {
-            let m: Vec<f32> = m.split(' ').map(|n| n.parse().expect("a number")).collect();
-            (m[4], m[0])
-        })
-        .collect();
-    assert_eq!(shown.len(), places.len(), "every code has its own place");
+    let widths = widths(pdf);
+    let mut end = 0.0;
+    let mut out = Vec::new();
+    for (mut matrix, back, code) in placed_codes(&stream) {
+        let em = PX * matrix[0];
+        if let Some(back) = back {
+            matrix[4] = end - back / 1000.0 * em;
+        }
+        end = matrix[4] + widths[usize::from(code)] / 1000.0 * em;
+        out.push((matrix, code));
+    }
+    out
+}
+
+/// [`codes`], one list for each object that shows some of them.
+pub(super) fn objects(pdf: &[u8]) -> Vec<Vec<(f32, f32, String)>> {
+    let streams = content_streams(pdf).into_iter();
+    let mut placed = streams.map(|s| placed_codes(&s)).filter(|p| !p.is_empty());
+    let placed = placed.next().expect("a page with text");
+    let mut out: Vec<Vec<_>> = Vec::new();
+    for ((_, back, _), code) in placed.into_iter().zip(codes(pdf)) {
+        if back.is_none() {
+            out.push(Vec::new());
+        }
+        out.last_mut().expect("the first has a place").push(code);
+    }
+    out
+}
+
+/// Each code of the page's one text object: where it starts, where the font
+/// says it ends, and what it stands for.
+pub(super) fn codes(pdf: &[u8]) -> Vec<(f32, f32, String)> {
     let (widths, map) = (widths(pdf), &to_unicode_cmaps(pdf)[0]);
-    shown
-        .iter()
-        .zip(places)
-        .map(|(&code, (x, scale))| {
-            let wide = widths[usize::from(code)] / 1000.0 * PX * scale;
-            (x, x + wide, map[&code].clone())
+    let placed = placed(pdf).into_iter();
+    placed
+        .map(|(matrix, code)| {
+            let wide = widths[usize::from(code)] / 1000.0 * PX * matrix[0];
+            (matrix[4], matrix[4] + wide, map[&code].clone())
         })
         .collect()
 }

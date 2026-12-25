@@ -157,6 +157,35 @@ fn no_character_is_condensed_past_its_own_width() {
     }
 }
 
+/// The room goes to the letter: a vowel sign in front of it in the run takes none,
+/// as in text without spacing, and stays over it (issue #1504).
+#[test]
+fn a_vowel_sign_takes_no_room_in_spaced_text() {
+    let ink = |l: &LineBox| {
+        let mut pen = 0.0;
+        let glyphs = l.runs.iter().flat_map(|r| &r.glyphs);
+        let at = glyphs.map(|g| {
+            pen += g.x_advance;
+            (g.cluster, g.x_advance, pen - g.x_advance + g.x_offset)
+        });
+        at.collect::<Vec<_>>()
+    };
+    let plain = ink(&line(ARABIC, SpanFx::default()));
+    for amount in [2.0, -1.0] {
+        let spaced = ink(&line(ARABIC, spaced(amount)));
+        let mut signs = 0;
+        for (a, b) in plain.windows(2).zip(spaced.windows(2)) {
+            if a[0].0 == a[1].0 {
+                assert_eq!((a[0].1, b[0].1), (0.0, 0.0), "{amount}: the sign");
+                assert!(near(b[1].1, a[1].1 + amount), "{amount}: its letter");
+                assert!(near(b[1].2 - b[0].2, a[1].2 - a[0].2), "{amount}");
+                signs += 1;
+            }
+        }
+        assert_eq!(signs, 1);
+    }
+}
+
 /// One face for everything: Calibri's stand-in, which glues `ffi`; or an
 /// Arabic one whose `liga` holds shadda with kasra.
 fn only(bytes: &[u8]) -> FontStack {

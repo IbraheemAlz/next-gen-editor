@@ -202,7 +202,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use tagging::{ArtifactKind, FigureMark};
 use text_map::RunSource;
-use text_pipeline::{FontStack, LoadedFont};
+use text_pipeline::{FontStack, LoadedFont, ShapingDirection};
 
 #[cfg(test)]
 mod cff_test_font;
@@ -227,6 +227,9 @@ mod line_font_tests;
 mod moved_glyphs;
 #[cfg(test)]
 mod moved_glyphs_tests;
+mod narrow_space;
+#[cfg(test)]
+mod narrow_space_tests;
 mod objstm;
 mod reading_order;
 #[cfg(test)]
@@ -2943,6 +2946,9 @@ fn show_run(
         slots: res.slots.get(&run.font),
     });
     let mut pen = 0.0_f32;
+    let mut held: Option<narrow_space::Object> = None;
+    let tight = run.direction == ShapingDirection::Rtl && run.attrs.fx.spacing_px < 0.0;
+    let mut furthest = f32::MIN;
     for cluster in text_map::run_clusters(run, src) {
         let slots = res.slots.get(&run.font);
         let cut_up = letter_slots::of(run, &cluster, slots, lender.as_ref());
@@ -2985,8 +2991,14 @@ fn show_run(
             }
             /* Condensed text can leave a sign, or the alef of a لا, less than
             no room: the letter behind it starts further left, and no code
-            stands to the right of the next one. */
-            let start = run_x + pen + glyph.x_advance.min(0.0);
+            stands to the right of the next one, not by a rounding either
+            (issue #1504: the sum is the one that letter is placed with). */
+            let start = run_x + pen.min(pen + glyph.x_advance);
+            /* Nor of one further on: the lam over a hah in Amiri. */
+            let short = match tight {
+                true => (furthest - start).max(0.0),
+                false => 0.0,
+            };
             let mut gx = run_x + pen + glyph.x_offset;
             /* Invert the y axis: PDF origin is bottom-left. `<w:vertAlign>`
             baseline shift lifts (positive) / drops (negative) the run. */
@@ -2997,11 +3009,50 @@ fn show_run(
                 res.notes.borrow_mut().non_finite += 1;
                 continue;
             }
+            /* Issue #797 — a glyph drawn beside the pen is shown at the pen, as
+            one that has the way there in it. */
+            let whole = piece.is_none() || glyph.x_advance <= 0.0;
+            let made = piece.and_then(|p| p.id);
+            let moved = made.or_else(|| {
+                let face = face.filter(|_| whole)?;
+                moved_glyphs::at_the_pen(run, glyph, short, face, fo)
+            });
+            if moved.is_some() {
+                gx = match made {
+                    None if short > 0.0 => furthest,
+                    _ => start,
+                };
+                gy = page_h - (baseline - run.attrs.baseline_shift_px);
+            }
+            furthest = furthest.max(gx);
+            let id = moved.unwrap_or(glyph.id);
+            let of_line = line_font.zip(lender.as_ref());
+            let of_line = of_line.and_then(|(l, from)| Some((l.code(from, id)?, (l.fo, l.size))));
+            /* Issue #327 — the subset's renumbered id, not the shaped one. */
+            let (code, needed) = of_line.unwrap_or_else(|| (fo.show_code(id), own));
+            let same_font = std::ptr::eq(needed.0, font.0) && needed.1 == font.1;
+            let byte = run.source_range.start + glyph.cluster;
+            let narrow = piece.and_then(|p| p.narrow);
+            let blank = face.is_some_and(|f| narrow_space::is_one(run, &cluster, glyph, f));
+            if let Some(mut last) = held.take() {
+                let goes_on = same_font && narrow.is_none() && actual.is_none();
+                let goes_on = goes_on && res.sem.is_none_or(|s| s.goes_on(byte));
+                let from = face.filter(|_| goes_on).map(|f| (fo, f, slots));
+                if from.is_some_and(|from| last.take((code, id), [gx, gy], blank, from)) {
+                    held = Some(last);
+                    codes += 1;
+                    if let Some(sem) = res.sem {
+                        sem.glyph(content, byte);
+                    }
+                    continue;
+                }
+                last.show(content);
+            }
             /* Issue #360 — a tagged export switches marked-content
             sequences where a hyperlink starts or ends (every glyph of a
             cluster shares its byte, so only the first can switch). */
             if let Some(sem) = res.sem {
-                sem.glyph(content, run.source_range.start + glyph.cluster);
+                sem.glyph(content, byte);
             }
             if let Some(text) = actual
                 && !span_open
@@ -3012,41 +3063,28 @@ fn show_run(
                     .actual_text(TextStr(text));
                 span_open = true;
             }
-            /* Issue #797 — a glyph drawn beside the pen is shown at the pen, as
-            one that has the way there in it. */
-            let whole = piece.is_none() || glyph.x_advance == 0.0;
-            let moved = piece.and_then(|p| p.id).or_else(|| {
-                let face = face.filter(|_| whole)?;
-                moved_glyphs::at_the_pen(run, glyph, face, fo)
-            });
-            if moved.is_some() {
-                gx = start;
-                gy = page_h - (baseline - run.attrs.baseline_shift_px);
-            }
-            let id = moved.unwrap_or(glyph.id);
-            let of_line = line_font.zip(lender.as_ref());
-            let of_line = of_line.and_then(|(l, from)| Some((l.code(from, id)?, (l.fo, l.size))));
-            /* Issue #327 — the subset's renumbered id, not the shaped one. */
-            let (code, needed) = of_line.unwrap_or_else(|| (fo.show_code(id), own));
-            if !std::ptr::eq(needed.0, font.0) || needed.1 != font.1 {
+            if !same_font {
                 content.set_font(Name(needed.0.resource.as_bytes()), needed.1);
                 font = needed;
             }
             /* Issue #855 — `<w:w>` stretches the glyph horizontally. */
-            let narrow = piece.and_then(|p| p.narrow);
             let high = own.1 / font.1;
             let wide = high * run.attrs.fx.x_scale * narrow.unwrap_or(1.0);
             content.set_text_matrix([wide, 0.0, shear * wide, high, gx, gy]);
-            if narrow.is_some() {
-                content.set_text_rendering_mode(TextRenderingMode::Invisible);
-            }
-            content.show(Str(&code.to_be_bytes()));
+            let object = narrow_space::Object::new((code, id), [gx, gy], font.1 * wide, blank);
             codes += 1;
             if narrow.is_some() {
+                content.set_text_rendering_mode(TextRenderingMode::Invisible);
+                object.show(content);
                 content.set_text_rendering_mode(ink);
+            } else {
+                held = Some(object);
             }
         }
         if span_open {
+            if let Some(last) = held.take() {
+                last.show(content);
+            }
             content.end_marked_content();
         }
         if let Some(sem) = res.sem {
@@ -3057,6 +3095,9 @@ fn show_run(
         if text_map::text_not_drawn(run, &cluster, face, stand_in) {
             res.notes.borrow_mut().not_drawn(cluster.source_text());
         }
+    }
+    if let Some(last) = held {
+        last.show(content);
     }
     if ink != TextRenderingMode::Fill {
         /* Text state persists across BT/ET — restore fill-only. */

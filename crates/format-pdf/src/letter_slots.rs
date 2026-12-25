@@ -244,6 +244,18 @@ pub(crate) fn of(
         });
         left += share;
     }
+    /* The glyph of condensed text begins left of the pen: so do the signs in
+    front of it, or they would stand behind the letter's code (issue #1504). */
+    let ahead = whole.x_offset.min(0.0);
+    if ahead < 0.0 && strokes.is_empty() {
+        for piece in &mut out {
+            piece.glyph.x_offset -= ahead;
+        }
+        let first = &mut out.first_mut()?.glyph;
+        first.x_offset += ahead;
+        first.x_advance += ahead;
+        out.last_mut()?.glyph.x_advance -= ahead;
+    }
     Some(out)
 }
 

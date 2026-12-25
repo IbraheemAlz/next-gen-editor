@@ -85,10 +85,15 @@ pub(crate) fn space_and_scale(
         }
         let spacing = fx.spacing_px.max(-width);
         if direction == ShapingDirection::Rtl {
-            if let Some(first) = cluster.first_mut() {
-                first.x_advance += spacing;
-                first.x_offset += spacing;
+            /* To the left of the cluster, and in the room of the letter: a vowel
+            sign in front of it takes none (issue #1504, a PDF tells the signs
+            from the letters by that). */
+            let letter = cluster.iter().position(|g| g.x_advance > 0.0);
+            let upto = letter.unwrap_or(0);
+            for g in &mut cluster[..=upto] {
+                g.x_offset += spacing;
             }
+            cluster[upto].x_advance += spacing;
         } else if let Some(last) = cluster.last_mut() {
             last.x_advance += spacing;
         }

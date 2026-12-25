@@ -34,7 +34,7 @@
 //! ([`crate::line_font`]).
 
 use crate::font_program::{Outlines, be16, be32, sfnt_table, with_tables};
-use crate::letter_slots::FaceSlots;
+use crate::letter_slots::{FaceSlots, share};
 use crate::text_map::{Cluster, Piece, UnicodeMap, is_vowel_sign, shows};
 use crate::{FAUX_ITALIC_SHEAR, FontObj};
 use layout::{PositionedGlyph, VisualRun};
@@ -135,19 +135,26 @@ fn room_of(run: &VisualRun, face: &LoadedFont, wide: f32) -> Option<Room> {
     }
 }
 
-/// The glyph of `face` to show for `glyph` of `run` at the pen, on the baseline;
-/// `None` for one that stands there already, or that `face` cannot have moved.
+/// The glyph of `face` to show for `glyph` of `run` at the pen, or `short` of it to
+/// the right, on the baseline; `None` for one that stands there already, or that
+/// `face` cannot have moved.
 pub(crate) fn at_the_pen(
     run: &VisualRun,
     glyph: &PositionedGlyph,
+    short: f32,
     face: &LoadedFont,
     fo: &FontObj,
 ) -> Option<u16> {
     let (file, id) = (face.face_rustybuzz(), GlyphId(glyph.id));
     let own = file.glyph_hor_advance(id).unwrap_or(0);
-    /* Kerning as Latin text has it is nothing to a reader. */
+    /* Kerning as Latin text has it is nothing to a reader; beside a letter as
+    narrow as a stacked hah of Amiri half a point is a space (issue #1504). */
     let em = face.units_per_em();
-    let usual = own.saturating_sub(em / 6)..=own.saturating_add(em / 20);
+    let more = match own {
+        0 => em / 20,
+        _ => (em / 20).min(own / 3),
+    };
+    let usual = own.saturating_sub(em / 6)..=own.saturating_add(more);
     let room = match room_of(run, face, glyph.x_advance)? {
         Room::Wide(wide) if usual.contains(&wide) => Room::Own,
         room => room,
@@ -158,15 +165,15 @@ pub(crate) fn at_the_pen(
     }
     let hangs =
         run.direction == ShapingDirection::Rtl && all.hangs(glyph.id, face, run.attrs.px_size);
-    /* The letters of condensed text stand left of the pen; the alef of a لا,
-    which takes no room, does not. */
-    let condensed = run.direction == ShapingDirection::Rtl
-        && run.attrs.fx.spacing_px < 0.0
+    /* The letters of condensed text stand left of the pen, and so do kerned ones
+    in spaced text; the alef of a لا, which takes no room, does not. */
+    let ahead = run.direction == ShapingDirection::Rtl
+        && run.attrs.fx.spacing_px != 0.0
         && glyph.x_offset < 0.0;
-    if room == Room::Own && glyph.y_offset == 0.0 && !hangs && !condensed {
+    if room == Room::Own && glyph.y_offset == 0.0 && !hangs && !ahead && short == 0.0 {
         return None;
     }
-    let right = glyph.x_offset - glyph.x_advance.min(0.0);
+    let right = glyph.x_offset - glyph.x_advance.min(0.0) - short;
     let by = way(run, face, [right, glyph.y_offset])?;
     /* Nothing to draw: a joiner has no width, and a space may be as wide as it
     likes. */
@@ -260,7 +267,7 @@ pub(crate) fn joined(
             if let Some(own) = own.filter(|_| parts.is_empty() && !glyph.synthetic) {
                 letters.remove(own);
                 pieces.push(Piece {
-                    id: at_the_pen(run, glyph, face, fo),
+                    id: at_the_pen(run, glyph, 0.0, face, fo),
                     ..Piece::of(glyph.clone())
                 });
                 pen = 0.0;
@@ -411,6 +418,22 @@ impl MovedGlyphs {
             (_, Added::Moved(moved)) => Some(moved.clone()),
             (_, Added::Taken(_)) => None,
         }
+    }
+
+    /// The room glyph `id` of `face`, one of these or its own, has in the file, in
+    /// ems.
+    pub(crate) fn room(&self, id: u16, face: &LoadedFont, slots: Option<&FaceSlots>) -> f32 {
+        let em = face.units_per_em();
+        let own = |id| {
+            let units = share(slots, id);
+            units.or_else(|| face.face_rustybuzz().glyph_hor_advance(GlyphId(id)))
+        };
+        let units = self.made_of(id, face).map(|made| match made.room {
+            Room::None => least_room(em),
+            Room::Own => own(made.parts[0].0).unwrap_or(0),
+            Room::Wide(units) => units,
+        });
+        f32::from(units.unwrap_or(0)) / f32::from(em)
     }
 
     /// What names the subset beside the ids in it: two documents may move their

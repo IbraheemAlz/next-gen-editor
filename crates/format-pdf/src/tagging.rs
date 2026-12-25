@@ -492,21 +492,10 @@ impl SemCtx<'_> {
     /// line written from right to left paints its beginning last, and the next
     /// line goes on from there.
     pub(crate) fn glyph(&self, c: &mut Content, byte: u32) {
-        let (id, open, open_after, formulas) = {
-            let st = self.st.borrow();
-            let formulas = st.tag.formulas.partition_point(|&at| at <= byte);
-            match st.tag.text_para {
-                Some(id) => (id, st.tag.open, st.tag.before, formulas),
-                None => return,
-            }
+        let Some((id, owner, link, before)) = self.place_of(byte) else {
+            return;
         };
-        let (owner, link) = self.text_owner(id, byte);
-        let before = match (link, self.sem.paragraph(id)) {
-            (None, Some(p)) => formulas + p.links.partition_point(|l| l.start <= byte),
-            (None, None) => formulas,
-            _ => 0,
-        };
-        if open != Some(owner) || open_after != before {
+        if !self.is_open(owner, before) {
             self.close_mc(c);
             if let Some(start) = link {
                 self.st
@@ -524,6 +513,35 @@ impl SemCtx<'_> {
         {
             *b = (*b).min(byte);
         }
+    }
+
+    /// `true` where the letter at `byte` begins no new sequence.
+    pub(crate) fn goes_on(&self, byte: u32) -> bool {
+        let place = self.place_of(byte);
+        place.is_none_or(|(_, owner, _, before)| self.is_open(owner, before))
+    }
+
+    fn is_open(&self, owner: Owner, before: usize) -> bool {
+        let tag = &self.st.borrow().tag;
+        tag.open == Some(owner) && tag.before == before
+    }
+
+    /// The paragraph whose text is written, whom its letter at `byte` belongs to,
+    /// where the link it is in begins, and how many formulas and links stand in
+    /// front of it. `None` outside a paragraph's text.
+    fn place_of(&self, byte: u32) -> Option<(u32, Owner, Option<u32>, usize)> {
+        let (id, formulas) = {
+            let st = self.st.borrow();
+            let formulas = st.tag.formulas.partition_point(|&at| at <= byte);
+            (st.tag.text_para?, formulas)
+        };
+        let (owner, link) = self.text_owner(id, byte);
+        let before = match (link, self.sem.paragraph(id)) {
+            (None, Some(p)) => formulas + p.links.partition_point(|l| l.start <= byte),
+            (None, None) => formulas,
+            _ => 0,
+        };
+        Some((id, owner, link, before))
     }
 
     /// What the text at `byte` of paragraph `id` belongs to: the hyperlink it

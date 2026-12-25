@@ -2,8 +2,8 @@
 //! line to the readers people have, and looks as it did.
 
 use super::font_program::{be16, be32, sfnt_table};
-use super::letter_slots_tests::{assert_widths_agree, codes};
-use super::test_support::{content_streams, inflated_streams, text_blocks, to_unicode_cmaps};
+use super::letter_slots_tests::{assert_widths_agree, codes, placed as shown};
+use super::test_support::{content_streams, inflated_streams, to_unicode_cmaps};
 use super::text_map_tests::{Para, export, page, page_with, span, stack};
 use super::*;
 use rustybuzz::ttf_parser::{Face, GlyphId, OutlineBuilder};
@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 const VERSE: &str = "الْحَمْدُ رَبِّ الْعَالَمِينَ، شُكْرًا جِدًا";
 
-fn in_face<'a>(face: &'a str, text: &'a str) -> Para<'a> {
+pub(super) fn in_face<'a>(face: &'a str, text: &'a str) -> Para<'a> {
     Para {
         face,
         ..Para::arabic(text)
@@ -20,24 +20,9 @@ fn in_face<'a>(face: &'a str, text: &'a str) -> Para<'a> {
 
 /// `text` without its vowel signs: two of them on one letter may be drawn by one
 /// glyph, or in the other order.
-fn letters(text: &str) -> String {
+pub(super) fn letters(text: &str) -> String {
     let sign = |c: char| matches!(c, '\u{64B}'..='\u{652}' | '\u{670}');
     text.chars().filter(|&c| !sign(c)).collect()
-}
-
-/// Every code of the page's first text object with its text matrix.
-fn shown(pdf: &[u8]) -> Vec<([f32; 6], u16)> {
-    let stream = content_streams(pdf)
-        .into_iter()
-        .find(|s| !text_blocks(s).is_empty())
-        .expect("a page with text");
-    let codes = text_blocks(&stream).concat();
-    let text = String::from_utf8_lossy(&stream).into_owned();
-    let matrices = text.lines().filter_map(|l| l.strip_suffix(" Tm")).map(|m| {
-        let numbers: Vec<f32> = m.split(' ').map(|n| n.parse().expect("a number")).collect();
-        <[f32; 6]>::try_from(numbers).expect("six numbers")
-    });
-    matrices.zip(codes).collect()
 }
 
 /// The font program of the file's one font.
