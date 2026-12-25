@@ -319,7 +319,8 @@ const PLACES: [&str; 6] = [
     "cell", "header", "footer", "footnote", "endnote", "text box",
 ];
 
-/// A new document, the caret in the place `name`.
+/// A new document, the caret in an empty line of the place `name`: the first
+/// one of a note has its number.
 fn caret_in(name: &str) -> Engine {
     let mut e = new_document();
     let text = "Here".to_owned();
@@ -343,6 +344,9 @@ fn caret_in(name: &str) -> Engine {
         },
     };
     ok(&mut e, enter);
+    if name.ends_with("note") {
+        ok(&mut e, Command::SplitParagraph { at: None });
+    }
     e
 }
 
