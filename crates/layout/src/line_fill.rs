@@ -293,7 +293,15 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                         return self.wrap(f, to, room, whole, previous);
                     }
                     let advance = self.probe.advance(start, f.placed..to);
-                    if !segment_fits(&self.probe, start, room, f.advance, f.placed, to, advance) {
+                    let fits = |f: &Filling| {
+                        segment_fits(&self.probe, start, room, f.advance, f.placed, to, advance)
+                    };
+                    let mut taken = fits(&f);
+                    if !taken && self.probe.kerns_spaces() {
+                        f.advance = self.reach(&f, to) - advance;
+                        taken = fits(&f);
+                    }
+                    if !taken {
                         if tab.is_none() && self.squeezes(&f, to, room) {
                             let mut fit = f.end(to, LineHyphen::None);
                             fit.squeezed = true;
@@ -379,6 +387,17 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         /* The spaces the line ends with without the word hang. */
         let short = width - (f.advance - self.probe.spaces(f.start, ended..f.placed));
         takes_by_squeezing(over, with, short, without)
+    }
+
+    /// Issue #108 — how far the line reaches with the text up to `to`: what
+    /// stands behind its last tab measured as one, with what the face moves
+    /// across a space.
+    fn reach(&self, f: &Filling, to: usize) -> f32 {
+        let (from, behind) = match f.tabs.last() {
+            Some(tab) => (tab.end.max(f.start), tab.text_from()),
+            None => (f.start, 0.0),
+        };
+        behind + self.probe.alone(f.start, from..to)
     }
 
     /// Issue #1160 — whether the ink of the text `[from..to)` is wider than

@@ -156,9 +156,9 @@ fn a_box_does_not_change_the_line_height() {
 /// out exactly as before the stand-in existed (recorded with it switched
 /// off). The 1000-paragraph Arabic / Latin fixture of the geometry pins in
 /// `lib.rs`, here with the shell's Arabic face; those pins have no Arabic
-/// face and so moved with #861. Issue #997 — an Arabic word is measured in its
-/// own direction, no longer 9 px too narrow, so the one that ends the first
-/// line opens the second; was `0xa06e_eb27_eff7_7559`.
+/// face and so moved with #861. Issue #108 — `مرحبا` ends the first line: Amiri,
+/// which has the digits of this engine, sets the 0 of `Paragraph 00999` closer to
+/// the space in front of it, and only the line as a whole tells.
 #[test]
 fn covered_text_does_not_move() {
     let path = concat!(
@@ -174,7 +174,7 @@ fn covered_text_does_not_move() {
     let (pages, _, _, _) = e.build_pages(2.0, false, None).expect("layout");
     assert_eq!(pages.len(), 84);
     let fp = layout::geometry_fingerprint(&pages);
-    assert_eq!(fp, 0x3f80_2330_e433_4d3f, "{fp:#x}");
+    assert_eq!(fp, 0xa06e_eb27_eff7_7559, "{fp:#x}");
 }
 
 const SYMBOLS2: &[u8] = include_bytes!("../../../ts/public/fonts/NotoSansSymbols2-Regular.ttf");

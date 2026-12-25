@@ -355,6 +355,8 @@ pub struct LoadedFont {
     /// Issue #1287 — made for the texts shaped so far.
     plans: ShapePlans,
     languages: OnceLock<Vec<LanguageForms>>,
+    /// See [`Self::kerns_spaces`].
+    kerns_spaces: OnceLock<bool>,
 }
 
 /// See [`LoadedFont::serial`].
@@ -429,6 +431,7 @@ impl LoadedFont {
             file,
             plans: ShapePlans::default(),
             languages: OnceLock::new(),
+            kerns_spaces: OnceLock::new(),
         };
         font.letters = named_only.then(|| Letters::of(&font));
         let plain = font.styled(font.is_bold(), font.is_italic());
@@ -475,6 +478,7 @@ impl LoadedFont {
             file,
             plans: ShapePlans::default(),
             languages: OnceLock::new(),
+            kerns_spaces: OnceLock::new(),
         }
     }
 
@@ -632,6 +636,13 @@ impl LoadedFont {
     /// Issue #1454 — whose letters it has forms for, read when a text asks.
     pub(crate) fn languages(&self) -> &OnceLock<Vec<LanguageForms>> {
         &self.languages
+    }
+
+    /// Issue #108 — whether a text in this face may be narrower or wider than
+    /// its words and spaces are together: a rule of the face moves letters
+    /// across a space.
+    pub fn kerns_spaces(&self) -> bool {
+        *(self.kerns_spaces).get_or_init(|| crate::space_kerning::kerns_spaces(self.file.face()))
     }
 
     /// Per-glyph horizontal advance widths in 1000-em units — the PDF font

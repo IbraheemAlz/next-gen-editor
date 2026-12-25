@@ -9,9 +9,11 @@ use rustybuzz::ttf_parser::opentype_layout::LayoutTable;
 use rustybuzz::{Face, Language, UnicodeBuffer};
 
 /// The languages fonts have forms for: the subtag of ISO 639 and OpenType's own
-/// name. Not Arabic: its letters are what a font sets without being told.
-const LANGUAGES: [(&str, &[u8; 4]); 32] = [
-    /* In Arabic letters. */
+/// name.
+const LANGUAGES: [(&str, &[u8; 4]); 33] = [
+    /* In Arabic letters. Amiri sets the first of two tehs closer in Arabic than
+    in a text it is told nothing of. */
+    ("ar", b"ARA "),
     ("ckb", b"KUR "),
     ("fa", b"FAR "),
     ("ks", b"KSH "),
