@@ -54,7 +54,7 @@ const STORIES: [&str; 6] = [
 /// A package with a paragraph `p` in the body, a table nested in a table of
 /// the header, the footer, a footnote, an endnote and a text box; `rels` says
 /// whether the story parts have rels of their own (`https://<part>/`).
-fn package(p: &str, rels: bool) -> Vec<u8> {
+pub(super) fn package(p: &str, rels: bool) -> Vec<u8> {
     let root = format!(
         r#"xmlns:w="{W}" xmlns:r="{R}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#
     );

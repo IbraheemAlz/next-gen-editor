@@ -1013,6 +1013,7 @@ fn read_entries_scoped(
     };
     package.share_with(&mut document.media);
     document.source_package = Some(std::sync::Arc::new(package));
+    document.add_paragraphs_behind_tables();
     if document.numbering.has_words() {
         document.restamp_lists();
     }

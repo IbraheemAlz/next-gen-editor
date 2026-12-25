@@ -385,12 +385,13 @@ fn a_paragraph_inside_a_cell_paragraph_is_refused() {
         "paragraph",
         "inside a paragraph",
     );
-    /* The same cell without the nested paragraph opens and keeps its text. */
+    /* The same cell without the nested paragraph opens and keeps its text (the
+    line below the table is that of issue #1452). */
     assert_eq!(
         zero_edit_round_trip(&package(&table_in_body(
             "<w:p><w:r><w:t>outer</w:t></w:r><w:r><w:t>tail</w:t></w:r></w:p>"
         ))),
-        Outcome::Kept("outertail".into())
+        Outcome::Kept("outertail\n".into())
     );
 }
 

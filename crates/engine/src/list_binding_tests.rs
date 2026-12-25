@@ -277,6 +277,22 @@ fn deep_markers(d: &DocumentTree) -> Vec<Option<String>> {
     out
 }
 
+/// Issue #1452 — so is the line the reader puts behind a table at the end.
+#[test]
+fn the_line_behind_a_table_counts_in_a_list_default_style() {
+    let (mut d, num_id) = doc();
+    let normal = d.styles.get_mut("Normal").expect("Normal");
+    normal.para.list_item = Some(ListItem { num_id, ilvl: 0 }.into());
+    let d = d.set_paragraph_style(at(0, 0), at(2, 0), None);
+    let mut d = d.insert_table(BlockPath::top(1), 1, 2);
+    d.blocks.truncate(2);
+    d.add_paragraphs_behind_tables();
+    let last = d.blocks[2].as_paragraph().expect("the line");
+    assert!(last.is_added());
+    let numbers = ["1.", "2.", "3.", "4."];
+    assert_eq!(deep_markers(&d), numbers.map(|n| Some(n.to_owned())));
+}
+
 /// Issue #630 x #560 — when the DEFAULT paragraph style binds a list,
 /// every paragraph the engine mints (a table's cells and escape
 /// paragraph, a new row / column, the cells a split restores, the first

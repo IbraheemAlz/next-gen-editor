@@ -78,6 +78,8 @@ pub use note_numbers::NotesRead;
 mod backspace;
 #[cfg(test)]
 mod backspace_tests;
+/// Issue #1452 — a story or a cell of a file that ends with a table.
+mod behind_tables;
 mod block_remap;
 #[cfg(test)]
 mod block_tally_tests;

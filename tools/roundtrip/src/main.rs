@@ -5022,8 +5022,8 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 generator: "handcrafted".into(),
                 phase_introduced: 5,
                 asserts: FixtureAsserts {
-                    paragraph_count: 1,
-                    paragraph_texts: vec!["intro".into()],
+                    paragraph_count: 2,
+                    paragraph_texts: vec!["intro".into(), String::new()],
                 },
                 roundtrip: RoundtripBounds {
                     document_xml_drift_bytes: sect_pr_compaction_delta(),
@@ -5037,8 +5037,8 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 generator: "handcrafted".into(),
                 phase_introduced: 5,
                 asserts: FixtureAsserts {
-                    paragraph_count: 1,
-                    paragraph_texts: vec!["intro".into()],
+                    paragraph_count: 2,
+                    paragraph_texts: vec!["intro".into(), String::new()],
                 },
                 roundtrip: RoundtripBounds {
                     document_xml_drift_bytes: sect_pr_compaction_delta(),
@@ -5052,8 +5052,8 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 generator: "handcrafted".into(),
                 phase_introduced: 5,
                 asserts: FixtureAsserts {
-                    paragraph_count: 1,
-                    paragraph_texts: vec!["intro".into()],
+                    paragraph_count: 2,
+                    paragraph_texts: vec!["intro".into(), String::new()],
                 },
                 roundtrip: RoundtripBounds {
                     document_xml_drift_bytes: sect_pr_compaction_delta(),
@@ -5067,8 +5067,8 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 generator: "handcrafted".into(),
                 phase_introduced: 5,
                 asserts: FixtureAsserts {
-                    paragraph_count: 1,
-                    paragraph_texts: vec!["intro".into()],
+                    paragraph_count: 2,
+                    paragraph_texts: vec!["intro".into(), String::new()],
                 },
                 roundtrip: RoundtripBounds {
                     document_xml_drift_bytes: sect_pr_compaction_delta(),
@@ -5082,8 +5082,8 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 generator: "handcrafted".into(),
                 phase_introduced: 5,
                 asserts: FixtureAsserts {
-                    paragraph_count: 1,
-                    paragraph_texts: vec!["مقدمة".into()],
+                    paragraph_count: 2,
+                    paragraph_texts: vec!["مقدمة".into(), String::new()],
                 },
                 roundtrip: RoundtripBounds {
                     document_xml_drift_bytes: sect_pr_compaction_delta(),
@@ -5277,8 +5277,8 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 generator: "handcrafted".into(),
                 phase_introduced: 10,
                 asserts: FixtureAsserts {
-                    paragraph_count: 1,
-                    paragraph_texts: vec!["intro".into()],
+                    paragraph_count: 2,
+                    paragraph_texts: vec!["intro".into(), String::new()],
                 },
                 roundtrip: RoundtripBounds {
                     document_xml_drift_bytes: sect_pr_compaction_delta(),
@@ -5368,8 +5368,8 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 generator: "handcrafted".into(),
                 phase_introduced: 12,
                 asserts: FixtureAsserts {
-                    paragraph_count: 1,
-                    paragraph_texts: vec!["intro".into()],
+                    paragraph_count: 2,
+                    paragraph_texts: vec!["intro".into(), String::new()],
                 },
                 roundtrip: RoundtripBounds {
                     document_xml_drift_bytes: sect_pr_compaction_delta(),
@@ -5780,10 +5780,12 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             name: "paragraph_spacing.docx",
             bytes: format_docx::test_fixtures::paragraph_spacing_docx(),
             entry: page_decor_fixture_entry(
-                /* The last text sits in the table's cell. */
+                /* The last text sits in the table's cell, and behind the table
+                there is an empty line (issue #1452). */
                 format_docx::test_fixtures::PARAGRAPH_SPACING_TEXTS[..12]
                     .iter()
                     .map(|t| t.to_string())
+                    .chain([String::new()])
                     .collect(),
             ),
         },

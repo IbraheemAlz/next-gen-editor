@@ -3881,6 +3881,9 @@ fn emit_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &LinkId
                 Some(spliced) => out.push_str(&spliced),
                 None => serialize_paragraph(para, out, hyperlink_rel_map),
             },
+            /* Issue #1452 — one the file does not have, in another place than
+            the one it was added in ([`emit_blocks`]). */
+            Ok("") => serialize_paragraph(para, out, hyperlink_rel_map),
             Ok(s) => out.push_str(s),
             Err(_) => serialize_paragraph(para, out, hyperlink_rel_map),
         }
@@ -4034,17 +4037,28 @@ fn anchor_pieces_are_faithful(
 /// [`EnvelopeStack`] keeps every envelope balanced whatever an edit did
 /// to its ends. The one loop every container uses — body, table cell,
 /// header / footer part, note story.
+///
+/// Issue #1452 — the paragraph the reader added behind a table that ends the
+/// container ([`Paragraph::is_added`]) is left out there, and there alone.
 fn emit_blocks<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     out: &mut String,
     hyperlink_rel_map: &LinkIds,
 ) {
     let mut envelopes = EnvelopeStack::new();
-    for block in blocks {
+    let mut blocks = blocks.into_iter().peekable();
+    let mut behind_a_table = false;
+    while let Some(block) = blocks.next() {
+        let last = blocks.peek().is_none();
+        let added = |p: &Paragraph| p.is_added() && !needs_splice(p);
+        let left_out = behind_a_table && last && block.as_paragraph().is_some_and(added);
+        behind_a_table = block.as_table().is_some();
         if let Some(bx) = block.body_xml() {
             envelopes.emit(&bx.before, out);
         }
-        emit_block(block, out, hyperlink_rel_map);
+        if !left_out {
+            emit_block(block, out, hyperlink_rel_map);
+        }
         if let Some(bx) = block.body_xml() {
             envelopes.emit(&bx.after, out);
         }
@@ -12713,6 +12727,11 @@ mod formula_change_tests;
 #[cfg(test)]
 #[path = "writer_link_tests.rs"]
 mod link_tests;
+
+/// Issue #1452 — the paragraph behind a table that ends a story or a cell.
+#[cfg(test)]
+#[path = "writer_behind_table_tests.rs"]
+mod behind_table_tests;
 
 /// Issues #1115 / #1117 — footnotes and endnotes.
 #[cfg(test)]

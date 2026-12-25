@@ -17,7 +17,7 @@ import { toldSelection, watchSelection } from './helpers/selection';
  * document's last paragraph: no cell selection, and the next keystroke
  * landed in `outro`. Now the span runs from the first paragraph in document
  * order inside the cell (inside the leading nested table) to the end of its
- * last one (inside a trailing nested table).
+ * last one (the empty line a trailing nested table gets, #1452).
  *
  * Setup only goes through `__dispatch`: the fixture opens from a `.docx`
  * (a cell that STARTS with a nested table cannot be typed: since #563 the
@@ -72,7 +72,8 @@ const GAMMA = [B(1), C(1, 0), B(0)];
 const INNER1 = [B(1), C(0, 1), B(0), C(0, 0), B(0)];
 const AFTER = [B(1), C(0, 1), B(1)];
 const DELTA = [B(1), C(1, 1), B(0)];
-const DEEP2 = [B(1), C(1, 1), B(1), C(0, 1), B(0)];
+/** The empty line below the nested table that the cell ends with (#1452). */
+const BEHIND = [B(1), C(1, 1), B(2)];
 
 const ORIGINAL = ['intro', 'alpha', 'inner1', 'inner2', 'after', 'gamma', 'delta', 'deep1', 'deep2', 'outro'];
 
@@ -192,7 +193,7 @@ test('Tab into a cell that starts with a nested table selects its content; typin
 test('typing over a Tab-selected cell that ends with a nested table replaces all of it (#561)', async ({ page }) => {
     await clickInto(page, GAMMA, 2);
     await page.keyboard.press('Tab');
-    await expectCellSelected(page, DELTA, DEEP2, 'deep2'.length);
+    await expectCellSelected(page, DELTA, BEHIND, 0);
     await page.keyboard.type('Z');
     await settle(page);
     expect(await paragraphs(page)).toEqual(['intro', 'alpha', 'inner1', 'inner2', 'after', 'gamma', 'Z', 'outro']);
@@ -219,10 +220,10 @@ test('Tab into a cell that ends with a nested table selects through it; Shift+Ta
 }) => {
     await clickInto(page, GAMMA, 2);
     await page.keyboard.press('Tab');
-    await expectCellSelected(page, DELTA, DEEP2, 'deep2'.length);
+    await expectCellSelected(page, DELTA, BEHIND, 0);
 
-    /* The selection's end sits inside the nested table, but the step is
-       taken from the selected CELL: back to (1,0), not to `deep1`. */
+    /* The step is taken from the selected CELL: back to (1,0), not to
+       `deep1`. */
     await page.keyboard.press('Shift+Tab');
     await expectCellSelected(page, GAMMA, GAMMA, 'gamma'.length);
 });
