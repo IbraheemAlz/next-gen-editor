@@ -51,6 +51,11 @@ impl PageAlign {
         }
     }
 
+    /// Whether the text of the page may go to another place when it is left.
+    pub(super) fn moves_text(&self) -> bool {
+        self.active != PageVAlign::Top || self.in_front.is_some_and(|v| v != PageVAlign::Top)
+    }
+
     /// The text goes on on the next page: this one is full.
     pub(super) fn fill_page(&mut self) {
         self.full = true;

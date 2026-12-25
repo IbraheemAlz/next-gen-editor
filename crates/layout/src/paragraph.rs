@@ -794,8 +794,30 @@ pub fn layout_paragraph_wrapped_with_cap(
     cutouts: &[crate::wrap::WrapCutout],
     band_cap: usize,
 ) -> WrappedParagraph {
+    layout_wrapped_in(cfg, cutouts, band_cap, None)
+}
+
+/// Issue #1360 — [`layout_paragraph_fragment`] around `cutouts`, which are in
+/// the space of the fragment's own lines.
+pub fn layout_fragment_wrapped(
+    cfg: ParagraphConfig<'_>,
+    cutouts: &[crate::wrap::WrapCutout],
+    band_cap: usize,
+    range: std::ops::Range<usize>,
+) -> WrappedParagraph {
+    let end = range.end.min(cfg.text.len());
+    let start = range.start.min(end);
+    layout_wrapped_in(cfg, cutouts, band_cap, Some(start..end))
+}
+
+fn layout_wrapped_in(
+    cfg: ParagraphConfig<'_>,
+    cutouts: &[crate::wrap::WrapCutout],
+    band_cap: usize,
+    fragment: Option<std::ops::Range<usize>>,
+) -> WrappedParagraph {
     if cutouts.is_empty() {
-        return layout_paragraph_in(cfg, None);
+        return layout_paragraph_in(cfg, fragment);
     }
     if cfg.text.is_empty() {
         let (content, rtl) = first_line_box(&cfg);
@@ -806,15 +828,18 @@ pub fn layout_paragraph_wrapped_with_cap(
         return whole;
     }
     if let Some(shown) = crate::hidden::Shown::of(&cfg) {
+        let fragment = fragment.map(|r| shown.range(r));
         return shown
             .compose(cfg, |cfg| {
-                layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
+                layout_wrapped_in(cfg, cutouts, band_cap, fragment)
             })
             .restored(&shown);
     }
     use crate::wrap::{MIN_SEGMENT_LINE_HEIGHTS, next_band_edge, segments_for_band};
 
-    let number = ShapedMarker::of(&cfg);
+    /* Only a fragment that starts the paragraph has its first line. */
+    let starts_paragraph = fragment.as_ref().is_none_or(|r| r.start == 0);
+    let number = starts_paragraph.then(|| ShapedMarker::of(&cfg)).flatten();
     let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
     let leading_off = if rtl {
@@ -831,7 +856,17 @@ pub fn layout_paragraph_wrapped_with_cap(
     let band_h = crate::wrap::nominal_band(cfg.line_height);
     let min_seg = MIN_SEGMENT_LINE_HEIGHTS * band_h;
     let filler = LineFiller::new(&cfg, number.as_ref().map(ShapedMarker::lead));
-    let soft = soft_break_segments(cfg.text);
+    let mut soft = soft_break_segments(cfg.text);
+    if let Some(range) = &fragment {
+        soft.retain_mut(|(lo, hi)| {
+            let empty = lo == hi;
+            (*lo, *hi) = ((*lo).max(range.start), (*hi).min(range.end));
+            *lo < *hi || (empty && lo == hi)
+        });
+        if soft.is_empty() {
+            soft.push((range.start, range.end));
+        }
+    }
 
     let mut lines: Vec<LineBox> = Vec::new();
     /* How far the first line's text stands behind the line's start. */
@@ -850,11 +885,11 @@ pub fn layout_paragraph_wrapped_with_cap(
         capped |= ignore_cuts;
         let cuts: &[crate::wrap::WrapCutout] = if ignore_cuts { &[] } else { cutouts };
         /* The number stands on the first line the paragraph gets to fill. */
-        let opens = lines.is_empty();
+        let opens = lines.is_empty() && starts_paragraph;
         let on_band = number.as_ref().filter(|_| opens).map(|n| &n.line);
         /* Issue #760 — the same first-line offset the unwrapped composer
         breaks with (`LineWidths`). */
-        let fl = widths.offset(lines.len());
+        let fl = widths.offset(lines.len() + usize::from(!starts_paragraph));
         let (cx0, cx1) = if rtl {
             (box_x0, (box_x1 - fl).max(box_x0))
         } else {

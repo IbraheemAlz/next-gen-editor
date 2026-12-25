@@ -342,11 +342,22 @@ pub struct BlockFingerprint {
 impl BlockFingerprint {
     pub fn of(block: &LayoutBlock, fresh: bool) -> Self {
         match block {
-            LayoutBlock::Paragraph(p) => Self {
-                units: p.lines.len() as u64,
-                is_table: false,
-                fresh,
-            },
+            /* Issue #1360 — around the objects of the next page's header the
+            rest of a paragraph may have as many lines as on this one: where
+            it begins tells the two apart. */
+            LayoutBlock::Paragraph(p) => {
+                let cut = p.flow.bands == crate::BesideBands::Cut;
+                let from = p
+                    .lines
+                    .first()
+                    .filter(|_| cut)
+                    .map_or(0, |l| l.source_start);
+                Self {
+                    units: p.lines.len() as u64 + (u64::from(from) << 32),
+                    is_table: false,
+                    fresh,
+                }
+            }
             /* Issue #91 — rows AND cell lines: a row continued inside
             its cells keeps its row count but strictly loses lines. */
             LayoutBlock::Table(t) => Self {

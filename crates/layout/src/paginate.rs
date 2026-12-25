@@ -45,6 +45,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 mod band_notes;
+pub(crate) mod beside_bands;
 mod column_refill;
 mod endnote_bands;
 mod flow_point;
@@ -598,6 +599,9 @@ pub struct Paginator<'r> {
     footer_notes: Vec<NoteCarry>,
     footer_room: f32,
     band_notes_placed: std::collections::HashSet<NoteAnchor>,
+    /// Issue #1360 — what the header and the footer of the page being filled
+    /// have in the way of its text, once it was asked for.
+    band_objects: Option<beside_bands::PageObjects>,
 }
 
 impl<'r> Paginator<'r> {
@@ -677,6 +681,7 @@ impl<'r> Paginator<'r> {
             footer_notes: Vec::new(),
             footer_room: 0.0,
             band_notes_placed: std::collections::HashSet::new(),
+            band_objects: None,
         };
         /* Issue #71 (design review B3) — page 1 opens BELOW its
         header band when the band is taller than the top margin. */
@@ -1669,6 +1674,9 @@ impl<'r> Paginator<'r> {
         the block is placed (`place_atomic`); one that moves on instead
         takes the join back (`undo_join`). */
         self.join_border_box(&mut block);
+        /* Issue #1360 — its lines run around what the header and the footer
+        have here. */
+        self.run_around_bands(&mut block);
 
         /* Issue #87 stage (c) — past the page cap nothing breaks pages
         any more: append atomically and accept the state. */
@@ -3222,6 +3230,7 @@ impl<'r> Paginator<'r> {
         });
         self.place_tables(&mut page, joined, role, keep_out);
         page.floats = crate::floats::resolve_page_floats(&page);
+        page.decor.band_objects = beside_bands::gone_around(&page);
         /* Issue #141 — the footnote band was reserved line by line
         before this flush, so it is final here: lift every in-front body
         float that reaches into it (separator gap included) back into the
@@ -4028,6 +4037,7 @@ pub fn split_paragraph_owned(
             space_before: 0.0,
             auto_before: false,
             page_break_before: false,
+            from_row: para.flow.from_row + head_height,
             ..para.flow
         },
         review_mark: tail_marks,

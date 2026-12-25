@@ -62,7 +62,7 @@ impl Twins {
         self.compare(what);
     }
 
-    fn compare(&mut self, what: &str) {
+    pub(crate) fn compare(&mut self, what: &str) {
         self.compare_pages(what);
         let delta = self.quick.build_a11y_delta();
         a11y_semantics_tests::apply_patches(&mut self.mirror, delta);
