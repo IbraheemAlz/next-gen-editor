@@ -43,7 +43,8 @@ async function choose(page: Page, menu: string, name: string): Promise<void> {
     await settle(page);
 }
 
-/** The names of a part's cells. */
+/** The names of a part's cells. The menu stands before the engine has said what
+ *  the document has. */
 const cells = (page: Page, part: string): Promise<Array<string | null>> =>
     page
         .getByRole('group', { name: part, exact: true })
@@ -101,7 +102,7 @@ test('a number format changes the whole list, with the mouse', async ({ page }) 
     await openMenu(page, 'Numbering options');
     await expect(cell(page, 'Numbering Library', 'A. B. C.')).toBeFocused();
     await expect(chosen(page)).toHaveCount(2);
-    expect(await cells(page, 'Document Number Formats')).toEqual(['A. B. C.']);
+    await expect.poll(() => cells(page, 'Document Number Formats')).toEqual(['A. B. C.']);
     await page.keyboard.press('Escape');
 
     await page.locator(INPUT).focus();
@@ -140,7 +141,9 @@ test('a selection takes its items out into a list of their own', async ({ page }
     await choose(page, 'Numbering options', '(I) (II) (III)');
     expect(await markers(page)).toEqual(['a)', '(I)', '(II)', 'b)']);
     await openMenu(page, 'Numbering options');
-    expect(await cells(page, 'Document Number Formats')).toEqual(['a) b) c)', '(I) (II) (III)']);
+    await expect
+        .poll(() => cells(page, 'Document Number Formats'))
+        .toEqual(['a) b) c)', '(I) (II) (III)']);
     /* One the document has already, for the item behind them. */
     await page.keyboard.press('Escape');
     await page.locator(INPUT).focus();

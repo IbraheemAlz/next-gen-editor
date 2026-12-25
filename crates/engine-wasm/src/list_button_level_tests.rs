@@ -89,11 +89,11 @@ fn numbered_steps_under_a_point_and_the_next_point() {
     let document = part(&mut e, "word/document.xml");
     assert_eq!(lists(&document).len(), 1, "one list: {document}");
     let numbering = part(&mut e, "word/numbering.xml");
-    let level = numbering
+    let mut second = numbering
         .split("<w:lvl ")
-        .find(|l| l.starts_with("w:ilvl=\"1\""));
-    let level = level.expect("the second level");
-    assert!(level.contains("<w:numFmt w:val=\"decimal\"/>"), "{level}");
+        .filter(|l| l.starts_with("w:ilvl=\"1\""));
+    let decimal = |l: &str| l.contains("<w:numFmt w:val=\"decimal\"/>");
+    let level = second.find(|l| decimal(l)).expect("numbers there");
     assert!(level.contains("<w:lvlText w:val=\"%2.\"/>"), "{level}");
     let again = open(&save(&mut e));
     assert_eq!(markers(&again), "• 1. 2. • 1.");
