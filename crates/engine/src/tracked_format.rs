@@ -52,6 +52,9 @@ pub(crate) struct Look<'a> {
     /// `None`: how it looks does not count ([`Self::as_written`]).
     cascade: Option<StyleCascade<'a>>,
     base: SpanStyle,
+    /// `base` without what the file is only assumed to look like
+    /// ([`DocumentTree::look_is_assumed`]); `None`: it says all of `base`.
+    said: Option<SpanStyle>,
 }
 
 /// The [`Look`]s of the paragraphs a command walks, each in its own place: a
@@ -59,6 +62,7 @@ pub(crate) struct Look<'a> {
 pub(crate) struct Looks<'a> {
     places: CellCascades<'a>,
     run_defaults: &'a SpanStyle,
+    assumed: bool,
 }
 
 impl<'a> Looks<'a> {
@@ -66,12 +70,18 @@ impl<'a> Looks<'a> {
         Self {
             places: CellCascades::of(doc),
             run_defaults: &doc.style_run_defaults,
+            assumed: doc.look_is_assumed(),
         }
     }
 
     /// The look of text in the paragraph at `path`, in the style `style_id`.
     pub(crate) fn at(&mut self, path: &BlockPath, style_id: Option<&str>) -> Look<'_> {
-        Look::new(self.places.at(path), self.run_defaults, style_id)
+        let here = self.places.at(path);
+        let nothing = SpanStyle::default();
+        Look {
+            said: (self.assumed).then(|| here.run(&nothing, style_id)),
+            ..Look::new(here, self.run_defaults, style_id)
+        }
     }
 }
 
@@ -86,6 +96,7 @@ impl<'a> Look<'a> {
         Self {
             cascade: Some(cascade),
             base: cascade.run(run_defaults, style_id),
+            said: None,
         }
     }
 
@@ -96,15 +107,26 @@ impl<'a> Look<'a> {
         Self {
             cascade: None,
             base: SpanStyle::default(),
+            said: None,
         }
     }
 
     pub(crate) fn of(&self, style: &SpanStyle) -> SpanStyle {
+        self.over(&self.base, style)
+    }
+
+    /// [`Self::of`] as far as the file says it: what decides whether a value
+    /// is written ([`Self::set_by_hand`]) and whether a change is one.
+    pub(crate) fn said_of(&self, style: &SpanStyle) -> SpanStyle {
+        self.over(self.said.as_ref().unwrap_or(&self.base), style)
+    }
+
+    fn over(&self, base: &SpanStyle, style: &SpanStyle) -> SpanStyle {
         let own = style.for_typing();
         let Some(cascade) = self.cascade else {
             return own;
         };
-        let mut s = cascade.text_style(&self.base, Some(&own));
+        let mut s = cascade.text_style(base, Some(&own));
         for flag in [
             &mut s.bold,
             &mut s.bold_cs,
@@ -253,10 +275,10 @@ impl Paragraph {
     /// mark again ([`Look`]) is no longer a change and goes, and the mark
     /// has that formatting again.
     pub(crate) fn drop_restored_mark_change(&mut self, look: &Look<'_>) {
-        let now = look.of(self.mark_style.as_deref().unwrap_or(&SpanStyle::default()));
+        let now = look.said_of(self.mark_style.as_deref().unwrap_or(&SpanStyle::default()));
         let restored = self.mark_revisions.iter().position(|r| {
             let was = || r.prev_attrs.clone().unwrap_or_default();
-            r.kind == RevisionKind::FormatChange && look.of(&was()) == now
+            r.kind == RevisionKind::FormatChange && look.said_of(&was()) == now
         });
         if let Some(i) = restored {
             let change = self.mark_revisions.remove(i);
@@ -359,7 +381,7 @@ impl Paragraph {
                 continue;
             }
             let recorded = r.prev_attrs.clone().unwrap_or_default();
-            let prev = look.of(&recorded);
+            let prev = look.said_of(&recorded);
             let mut bounds = vec![r.start, r.end, lo.max(r.start), hi.min(r.end)];
             for s in &self.spans {
                 bounds.extend([s.start, s.end]);
@@ -371,7 +393,7 @@ impl Paragraph {
             let mut pieces: Vec<(u32, u32, bool)> = Vec::new();
             for w in bounds.windows(2) {
                 let (a, b) = (w[0], w[1]);
-                let back = lo <= a && b <= hi && look.of(&self.style_at(a)) == prev;
+                let back = lo <= a && b <= hi && look.said_of(&self.style_at(a)) == prev;
                 match pieces.last_mut() {
                     Some(last) if last.1 == a && last.2 == back => last.1 = b,
                     _ => pieces.push((a, b, back)),

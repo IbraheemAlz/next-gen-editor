@@ -14,7 +14,9 @@
 //! of the table around it, the paragraph's style, the character style, the
 //! list. Only what a command names is asked about; whatever else a file says
 //! stays as it says it. Text goes through [`Look::set_by_hand`], a paragraph
-//! through [`crate::ParagraphPatch`].
+//! through [`crate::ParagraphPatch`]. A look the file does not say, only a
+//! program assumes, answers nothing: what is asked for is written (issue
+//! #1480, [`DocumentTree::look_is_assumed`]).
 //!
 //! What "off" is, in the model and in the file:
 //!
@@ -153,8 +155,8 @@ impl Look<'_> {
             char_style: named.clone(),
             ..s
         };
-        let shown = self.of(&in_style(own.clone()));
-        let beneath = self.of(&in_style(SpanStyle::default()));
+        let shown = self.said_of(&in_style(own.clone()));
+        let beneath = self.said_of(&in_style(SpanStyle::default()));
         macro_rules! settle {
             ($($($f:ident).+;)*) => { $(
                 if patch.$($f).+.is_some() {

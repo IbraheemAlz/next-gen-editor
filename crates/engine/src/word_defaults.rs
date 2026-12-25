@@ -114,7 +114,9 @@ fn new_paragraph_defaults() -> ParaProperties {
     para
 }
 
-/// The `<w:docDefaults>` of a package that has no styles part.
+/// The `<w:docDefaults>` of a package that has no styles part. What a person
+/// chooses in one is written, also where it is this
+/// ([`DocumentTree::look_is_assumed`]).
 pub fn without_a_styles_part() -> (ParaProperties, SpanStyle) {
     let run = SpanStyle {
         typography: Typography::OF_SILENCE,
@@ -124,6 +126,18 @@ pub fn without_a_styles_part() -> (ParaProperties, SpanStyle) {
 }
 
 impl DocumentTree {
+    /// Issue #1480 — is the look beneath the text one no part of the file
+    /// says ([`without_a_styles_part`])? A value a person sets is written
+    /// then, also where it shows already: another program assumes another
+    /// look. The first style a document gets brings the part that says it.
+    pub(crate) fn look_is_assumed(&self) -> bool {
+        let (para, run) = without_a_styles_part();
+        !self.styles_dirty
+            && self.styles.is_empty()
+            && self.style_defaults == para
+            && self.style_run_defaults == run
+    }
+
     /// A new document: one empty paragraph in Word's look for one (module
     /// docs).
     pub fn new_document() -> Self {
