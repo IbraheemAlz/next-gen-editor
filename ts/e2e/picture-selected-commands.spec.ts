@@ -52,14 +52,20 @@ test.describe('goes behind the selected picture', () => {
             expect(outline(await savedXml(page)), 'one step').toEqual(['first', 'be[picture]hind']);
         });
     }
+});
 
-    test('a second picture', async ({ page }) => {
-        await burst(page, await start(page));
-        await insertPng(page, GREEN, { width: 60, height: 40 });
-        await waitForImages(page, 2);
-        expect(outline(await savedXml(page))).toEqual(['first', 'be[picture][picture]hind']);
-        await expect(handles(page), 'the new one is selected').toHaveCount(1);
-    });
+/* Issue #965 - as Insert > Pictures does in Word for the web. */
+test('a second picture takes the place of the selected one, in one step', async ({ page }) => {
+    await burst(page, await start(page));
+    await insertPng(page, GREEN, { width: 60, height: 30 });
+    const height = async () => (await waitForImages(page, 1))[0]!.height_emu / 9525;
+    await expect.poll(height).toBe(30);
+    await expect(handles(page), 'the new one is selected').toHaveCount(1);
+    expect(outline(await savedXml(page))).toEqual(['first', 'be[picture]hind']);
+    await page.locator('textarea[data-nge-hidden-input]').focus();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect.poll(height).toBe(40);
+    await expect(handles(page)).toHaveCount(1);
 });
 
 /** What a paragraph control leaves in the `pPr` of the picture's paragraph. */
@@ -98,6 +104,8 @@ test.describe('is about the paragraph of the selected picture', () => {
         await expect(center).toHaveAttribute('aria-pressed', 'false');
         await burst(page, [...press, ...clicks([labelled('Align center')])]);
         await expect(center).toHaveAttribute('aria-pressed', 'true');
+        /* The picture brought its own tab. */
+        await openTab(page, 'Home');
         await styles.click();
         await page.getByRole('menuitemradio', { name: 'Heading 1' }).click();
         await expect(styles).toContainText('Heading 1');

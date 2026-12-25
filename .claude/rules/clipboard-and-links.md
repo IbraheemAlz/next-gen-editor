@@ -3,6 +3,7 @@ description: What crosses the clipboard and the HTML door, and links.
 paths:
   - "crates/engine/src/html*.rs"
   - "crates/engine/src/link*.rs"
+  - "crates/engine/src/{section_copy,rtf_pictures}*.rs"
   - "crates/format-docx/src/clipboard/**"
   - "crates/format-html/**"
   - "crates/engine-wasm/src/clipboard_*.rs"
@@ -49,12 +50,23 @@ paths:
   paragraphs is written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its
   settings.
 - **What a table's style makes of the text in a cell** (`html_cell_text`) stands on one `<span>` per paragraph;
-  `data-nge-given` lets our paste drop it where the table gets it from its style again.
+  `data-nge-given` lets our paste drop it where the table gets it from its style again. "Not bold"
+  in such a cell stays said while any part of the table's style is bold (`settle`): which part it is in shows at its end.
 - **How a paragraph looks (#1085) is `html_para_look`, both ways.** The CSS says everything it shows; `data-nge-own`
-  says which of it is the paragraph's own. A target that knows the style (by id and name, else by name; a Word
-  built-in it lacks comes along) takes only the own values, the rest is its style's there. Where the style is
+  says which of it is the paragraph's own. A target that knows the style (the next rule) takes only the own values,
+  the rest is its style's there. Where the style is
   unknown its look becomes direct formatting and the text's look comes on one span, `data-nge-given="style"`.
   Never store a CSS value as it is: `beyond` keeps what the target's style does not already give.
+- **A copy brings the styles its text is in (#1301, `html_styles.rs`),** with those they lean on (`basedOn`, `next`,
+  `link`) and their lists: a small package in `data-nge-styles` on its first element, written and read through the
+  filter of the objects (`format-docx/src/clipboard/styles.rs`). A style that says what Word says stays behind, and so
+  does the default one of each kind. A paste goes by the NAME: the target's style of that name, whatever it looks like;
+  in a document that comes from no file, Word's; else the one that came, under an id that is free there. Text, tables
+  and the text of objects ask `HtmlTarget::{paragraph_style, character_style, table_style}`, nobody else looks one up.
+  What nothing is in afterwards goes again (`without_idle_styles`). Its definition stays as its file wrote it
+  (`ParagraphStyle::source_xml`) and is saved like that, with what was changed since. A number that the style gave is the
+  style's matter here too: `data-nge-own` says `list:style`, and the paragraph has the list its style has here, or none.
+  Not measured in Word: the id.
 - **Whose CSS it is decides what counts** (`html_para_look::Origin`): word processors mean every value, a web page
   only its indents and the lines around a paragraph; its gaps and its line height are the page's. Google Docs counts
   lines from 1.2; Word for the web says the line height in `data-ccp-props` only. In a list the indents are the list's.
@@ -62,6 +74,8 @@ paths:
   #373 / #1107): text of the target that its mark still ends keeps the target's look, whatever was put in front of it. A
   paragraph that says nothing (empty, or only struck text) takes the whole look of what comes in, its mark's formatting
   too; review mode records that (`settle_replaced_look`), or a rejected paste would leave the paragraph formatted.
+  Behind whole lines (the copy ends with a mark: its last paragraph is empty) nothing comes into it, so it keeps its look,
+  empty or not (#1462: an empty Arabic line turned left-to-right).
 - **Items pasted into an item of another list of the document are items of that list** (`paste_list.rs`, #1244: Word's
   "Merge pasted lists with existing lists"; not measured): the paragraph at the caret decides, the outermost of the
   pasted items stand on its level, the others keep their distance. Between lines of text a list stays its own, so does
@@ -117,6 +131,14 @@ paths:
 - **A picture the clipboard has no room for stays in this browser (#837).** Its `<img>` names the copy; `copy-store.ts`
   (IndexedDB `nge-clipboard`) keeps one copy, 112 MiB and a day at most. The paste brings the bytes in the worker, in
   its own turn (`large-paste.ts`), so what is typed next stays behind it and the event log has the bytes, not a name.
+- **A picture beside the HTML is `PASTE_HTML.media` (#1125, `html_brought.rs`),** found by its key and fingerprint (a copy
+  of ours) or by the `src` of its `<img>`. The document's own picture goes first, under that key or byte for byte under
+  another one. 64 MiB one, 112 MiB the document, `data:` pictures counted too; what is over that stays out (`NoRoom`).
+- **Word's pictures come out of the RTF of the same copy (#806, `rtf_pictures.rs`),** and nothing else of it. Its HTML names
+  files no page can read; the shell has the worker read them (`RTF_PICTURES`, in pieces) before it sends the paste, so the
+  event log has pictures, not RTF, and keys typed meanwhile wait (`post-order.ts`). As many as there are places: one by one;
+  else the sizes decide, and only where there is one way to see it. Not there: a turned picture's turn, a drawing. Only a
+  `paste` event has the RTF: the Paste button says which keys to press (`BY_KEY`).
 - **An opened page says what it lacks:** `HtmlDocument::skipped` -> `DocumentLoaded.warnings`.
 - **A typed address** becomes a link when a sign that cannot go on with it follows (`link_typed.rs` is the rule,
   `typed_links.rs` the step): one typed character or Enter asks, a paste never does. The keystroke and the link are

@@ -34,7 +34,7 @@ const FONTS: [(&str, &str); 7] = [
     ),
     (
         r#"<w:rFonts w:eastAsia="SimSun" w:hint="eastAsia"/>"#,
-        r#"<w:rFonts w:eastAsia="SimSun"/>"#,
+        r#"<w:rFonts w:eastAsia="SimSun" w:hint="eastAsia"/>"#,
     ),
     (
         r#"<w:rFonts w:ascii="Arial" w:hAnsiTheme="minorHAnsi" w:eastAsia="Yu Mincho" w:eastAsiaTheme="minorEastAsia"/>"#,

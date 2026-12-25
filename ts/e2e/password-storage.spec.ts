@@ -296,7 +296,9 @@ test('once its tab is closed nobody else is offered a document with a password',
                     open.onerror = () => reject(open.error);
                     open.onsuccess = () => {
                         const db = open.result;
-                        const count = db.transaction('archive').objectStore('archive').count();
+                        const store = db.transaction('archive').objectStore('archive');
+                        /* The rows of its log are in there too, behind their entry (#1404). */
+                        const count = store.count(IDBKeyRange.upperBound([], true));
                         count.onsuccess = () => {
                             db.close();
                             resolve(count.result);

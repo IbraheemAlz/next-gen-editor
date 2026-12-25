@@ -220,7 +220,13 @@ fn a_picture_copied_by_its_sentinel_carries_its_media_key_and_cut_then_paste_res
     );
 
     /* Paste of the copied HTML puts the same picture back. */
-    let pasted = apply(&mut e, Command::PasteHtml { html: html.clone() });
+    let pasted = apply(
+        &mut e,
+        Command::PasteHtml {
+            html: html.clone(),
+            media: Vec::new(),
+        },
+    );
     assert_eq!(undo_depth(&pasted), before + 2, "the paste is one edit");
     let back = pictures(&e);
     assert_eq!(back.len(), 1, "{back:?}");

@@ -71,6 +71,13 @@ async function savedXml(page: Page): Promise<string> {
     return readZipEntry(new Uint8Array(saved!), 'word/document.xml');
 }
 
+/** Whether the document itself holds `text`; a copy says what the page shows. */
+const kept = (page: Page, text: string): Promise<boolean> =>
+    page.evaluate(async (text) => {
+        const evt = await (window as any).__dispatch({ type: 'SNAPSHOT', detach_package: true });
+        return new TextDecoder('latin1').decode(evt.bytes as Uint8Array).includes(text);
+    }, text);
+
 const textOf = (xml: string): string =>
     [...xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('');
 
@@ -210,7 +217,8 @@ test('an F9 replayed after a crash stamps the time the live F9 did (#751)', asyn
     await boot(page);
     await setClock(page, [2026, 12, 23], [9, 5, 0]);
     await openDocx(page, timeParagraph('1:11:11 am'));
-    expect(await documentText(page)).toBe('At 1:11:11 am');
+    /* As on the page (issue #854), whatever the file says. */
+    expect(await documentText(page)).toBe('At 9:05:00 am');
     await caretAt(page, top(0, 0));
 
     /* The worker traps right after acknowledging + logging the next command:
@@ -221,9 +229,10 @@ test('an F9 replayed after a crash stamps the time the live F9 did (#751)', asyn
     await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
         timeout: 30_000,
     });
-    /* The recovery ran later than the F9 did. */
+    /* The recovery ran later than the F9 did, and the page shows its own time
+       (issue #854): what the F9 has written is in the document. */
     await setClock(page, [2026, 12, 23], [14, 0, 0]);
-    expect(await documentText(page)).toBe('At 9:05:00 am');
+    expect(await kept(page, 'At 9:05:00 am')).toBe(true);
     /* And the recovered engine has a live clock again. */
     await pressF9(page);
     await expect.poll(() => documentText(page)).toBe('At 2:00:00 pm');
@@ -313,11 +322,12 @@ test('a page number inserted in a table cell takes the page of the cell (#126)',
 
     await insertField(page, 'Page Number');
     await expect(page.locator('.nge-fields__chip')).toHaveAttribute('title', 'PAGE');
-    await expect(cellText).toHaveText('Page 1');
+    /* The page it stands on, before F9 stores it (issue #854). */
+    await expect(cellText).toHaveText('Page 2');
 
     /* The caret is behind the field: typing continues the cell's text. */
     await page.keyboard.type(' ok');
-    await expect(cellText).toHaveText('Page 1 ok');
+    await expect(cellText).toHaveText('Page 2 ok');
 
     await pressF9(page);
     await expect(cellText).toHaveText('Page 2 ok');

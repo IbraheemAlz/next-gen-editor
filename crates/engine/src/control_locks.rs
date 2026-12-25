@@ -14,6 +14,8 @@
 //!   table it stands in.
 //! - What is in a free control inside a group is free, the rest of the group
 //!   is not.
+//! - A cell merged over rows is one cell, whichever of its rows a command
+//!   names (issue #1385), and lives on in the next row when its first one goes.
 //!
 //! A control that goes as a whole, with something around it, may go although
 //! its content is locked: that is what `sdtLocked` is for.
@@ -52,6 +54,8 @@ pub enum TableTouch {
     RowsMoved(u32, u32),
     /// A row comes in front of this one.
     RowInserted(u32),
+    /// The table becomes two in front of this row, and a merged cell there too.
+    Cut(u32),
     RowsGone(u32, u32),
     /// A column comes in beside this one and takes half its width.
     ColumnInserted(u32),
@@ -161,9 +165,57 @@ impl Site<'_> {
         }
     }
 
+    /// Whether what `change` does to the cells of `r` is done to this one too:
+    /// a merged cell is one, whichever of its places `r` names.
+    fn meets(&self, row: u32, cell: u32, r: GridRect) -> bool {
+        let own = self.table.cell_region(row, cell);
+        own.is_some_and(|own| {
+            overlap((own.left, own.right), (r.left, r.right))
+                && overlap((own.top, own.bottom), (r.top, r.bottom))
+        })
+    }
+
+    /// `change` with the merged cells it reaches whole.
+    fn whole(&self, change: TableTouch) -> TableTouch {
+        let whole = |r: GridRect| {
+            let r = r.normalized();
+            let cells = self.table.owners_in_rect(r).into_iter();
+            cells
+                .filter_map(|(row, cell)| self.table.cell_region(row as u32, cell as u32))
+                .fold(r, GridRect::union)
+        };
+        match change {
+            TableTouch::Cells(r) => TableTouch::Cells(whole(r)),
+            TableTouch::CellsMerged(r) => TableTouch::CellsMerged(whole(r)),
+            c => c,
+        }
+    }
+
+    /// Whether cell `cell` of `row` takes over a merged cell when the rows from
+    /// `x` to `y` go: its first row is among them, this one the next that stays.
+    fn inherits(&self, row: u32, cell: u32, (x, y): (u32, u32)) -> bool {
+        let own = || self.table.cell_region(row, cell);
+        row.checked_sub(1) == Some(y) && own().is_some_and(|own| (x..=y).contains(&own.top))
+    }
+
+    /// Whether the merged cell that cell `cell` of `row` is of goes on over the
+    /// upper edge of row `at`.
+    fn is_cut(&self, row: u32, cell: u32, at: u32) -> bool {
+        let own = self.table.cell_region(row, cell);
+        own.is_some_and(|own| own.top < at && at <= own.bottom)
+    }
+
     /// Whether `change` changes something a control at `place` holds.
     fn changes(&self, place: Place, change: TableTouch) -> bool {
         use TableTouch as C;
+        /* A merged cell reaches in over the first or the last row. */
+        let reaches_in = |rows: [u32; 2], hit: &dyn Fn(u32, u32) -> bool| {
+            rows.into_iter().any(|row| {
+                let cells = self.table.rows.get(row as usize);
+                let mut cells = 0..cells.map_or(0, |r| r.cells.len()) as u32;
+                cells.any(|cell| hit(row, cell))
+            })
+        };
         match place {
             Place::Around { .. } => true,
             Place::Rows(a, b) => match change {
@@ -172,10 +224,18 @@ impl Site<'_> {
                 C::Rows(x, y) => overlap((a, b), (x.min(y), x.max(y))),
                 C::RowsMoved(x, y) => a < b && overlap((a, b), (x.min(y), x.max(y))),
                 C::RowInserted(at) => a < at && at <= b,
-                C::RowsGone(x, y) => overlap((a, b), (x, y)),
+                C::Cut(at) => {
+                    (a < at && at <= b)
+                        || reaches_in([a, b], &|row, cell| self.is_cut(row, cell, at))
+                }
+                C::RowsGone(x, y) => {
+                    overlap((a, b), (x, y))
+                        || reaches_in([a, a], &|row, cell| self.inherits(row, cell, (x, y)))
+                }
                 C::Cells(r) | C::CellsMerged(r) => {
                     let r = r.normalized();
                     overlap((a, b), (r.top, r.bottom))
+                        || reaches_in([a, b], &|row, cell| self.meets(row, cell, r))
                 }
             },
             Place::Cells { row, from, to } => {
@@ -186,13 +246,18 @@ impl Site<'_> {
                     C::ColumnsGone(x, y) => overlap(cols, (x, y)),
                     C::Cells(r) | C::CellsMerged(r) => {
                         let r = r.normalized();
-                        r.top <= row && row <= r.bottom && overlap(cols, (r.left, r.right))
+                        (from..=to).any(|c| self.meets(row, c, r))
                     }
+                    /* One of several cells would go on without the control. */
+                    C::RowsGone(x, y) if x <= row && row <= y => {
+                        from < to && (from..=to).any(|c| self.is_handed_down((row, c), y))
+                    }
+                    C::RowsGone(x, y) => (from..=to).any(|c| self.inherits(row, c, (x, y))),
+                    C::Cut(at) => (from..=to).any(|c| self.is_cut(row, c, at)),
                     C::Properties
                     | C::Rows(..)
                     | C::RowsMoved(..)
                     | C::RowInserted(_)
-                    | C::RowsGone(..)
                     | C::Gone => false,
                 }
             }
@@ -219,7 +284,11 @@ impl Site<'_> {
             (Place::Around { .. }, _) => false,
             (_, C::Gone) => true,
             (Place::Rows(a, b), C::RowsGone(x, y)) => within((a, b), (x, y)),
-            (Place::Cells { row, .. }, C::RowsGone(x, y)) => x <= row && row <= y,
+            /* Around one merged cell it goes on with it in the next row. */
+            (Place::Cells { row, from, to }, C::RowsGone(x, y)) => {
+                let stays = from == to && self.is_handed_down((row, from), y);
+                x <= row && row <= y && !stays
+            }
             (Place::In { row, cell }, C::RowsGone(x, y)) => {
                 x <= row && row <= y && !self.is_handed_down((row, cell), y)
             }
@@ -243,7 +312,7 @@ impl Site<'_> {
             Place::Around { .. } => true,
             Place::Rows(a, b) => match change {
                 C::Rows(x, y) | C::RowsMoved(x, y) => within((x.min(y), x.max(y)), (a, b)),
-                C::RowInserted(at) => a < at && at <= b,
+                C::RowInserted(at) | C::Cut(at) => a < at && at <= b,
                 C::RowsGone(x, y) => within((x, y), (a, b)),
                 C::Cells(r) | C::CellsMerged(r) => {
                     let r = r.normalized();
@@ -465,9 +534,10 @@ impl DocumentTree {
                         continue;
                     };
                     let freed = || {
+                        let all = site.whole(change);
                         free_in_group(i, &c).iter().any(|inner| {
                             site.place(inner)
-                                .is_some_and(|place| site.holds_all(place, change))
+                                .is_some_and(|place| site.holds_all(place, all))
                         })
                     };
                     if c.content_locked && changes && !freed() {

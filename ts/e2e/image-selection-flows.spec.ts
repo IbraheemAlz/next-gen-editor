@@ -280,7 +280,7 @@ test.describe('going somewhere else lets go of the picture', () => {
 
     test('the Undo button: a step undone elsewhere is typed on where it was', async ({ page }) => {
         const picture = await open(page);
-        await page.keyboard.press('Escape');
+        await page.keyboard.press('ArrowRight');
         await expect(handles(page)).toHaveCount(0);
         await caretRectAt(page, block(1), 6);
         await page.keyboard.type(' page');
@@ -379,9 +379,8 @@ test.describe('no caret flash around the object selection (#506 item 3)', () => 
     async function pictureAndParkedCaret(page: Page): Promise<{ img: Img; parkedY: number }> {
         await insertPng(page, RED);
         const [img] = await waitForImages(page, 1);
-        await page.keyboard.press('Escape');
-        await expect(handles(page)).toHaveCount(0);
         await dispatch(page, { type: 'MOVE_CARET', direction: 'DocHome', extend: false });
+        await expect(handles(page)).toHaveCount(0);
         const parked = await caretBox(page);
         expect(parked).not.toBeNull();
         return { img: img!, parkedY: parked!.y };
@@ -402,7 +401,7 @@ test.describe('no caret flash around the object selection (#506 item 3)', () => 
         expect(samples.slice(0, first).every((s) => s.caret !== null)).toBe(true);
     });
 
-    for (const key of ['Delete', 'ArrowLeft', 'Escape'] as const) {
+    for (const key of ['Delete', 'ArrowLeft', 'ArrowRight'] as const) {
         test(`${key} on the selected picture never draws the stale caret`, async ({ page }) => {
             const { img, parkedY } = await pictureAndParkedCaret(page);
             await clickRect(page, img.rect);
@@ -481,7 +480,6 @@ test.describe('a picture of another story: one click enters it and selects (#506
         await originalSize(page);
         await insertPng(page, RED);
         await expect.poll(() => rids(page)).toEqual(['', '1@0', '1@0/1@0']);
-        await page.keyboard.press('Escape');
 
         /* Into the outer box: one click on its picture enters + selects. */
         await clickRect(page, (await byRid(page))['1@0']!.rect);

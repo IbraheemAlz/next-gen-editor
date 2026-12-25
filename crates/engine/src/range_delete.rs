@@ -1064,22 +1064,24 @@ impl DocumentTree {
             if lo >= hi {
                 continue;
             }
-            let seen = hidden.visible_at(self, &t.path, p);
-            for (lo, hi) in visible_pieces(seen.hidden(), lo as u32, hi as u32) {
-                /* Issue #730 — a symbol-font run and a `<w:sym>` read as
-                the character they stand for. */
-                let text = p.displayed_slice_with_symbols(lo as usize, hi as usize, objects);
-                let crossed = crossed(steps);
-                if stored && !crossed {
-                    out.push_str(&text);
-                    continue;
+            let crossed = crossed(steps);
+            hidden.reading_at(self, &t.path, |here| {
+                let seen = here.visible(p);
+                for (lo, hi) in visible_pieces(seen.hidden(), lo as u32, hi as u32) {
+                    /* Issue #730 — a symbol-font run and a `<w:sym>` read as
+                    the character they stand for. */
+                    let text = here.displayed_with_objects(p, lo as usize, hi as usize, objects);
+                    if stored && !crossed {
+                        out.push_str(&text);
+                        continue;
+                    }
+                    let plain = text.chars().map(crate::html_text::plain_char);
+                    out.extend(plain.map(|c| match c {
+                        '\n' | '\t' | PAGE_BREAK if crossed => ' ',
+                        other => other,
+                    }));
                 }
-                let plain = text.chars().map(crate::html_text::plain_char);
-                out.extend(plain.map(|c| match c {
-                    '\n' | '\t' | PAGE_BREAK if crossed => ' ',
-                    other => other,
-                }));
-            }
+            });
         }
         out
     }

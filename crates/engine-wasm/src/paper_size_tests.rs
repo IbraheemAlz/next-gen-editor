@@ -231,7 +231,7 @@ fn the_end_of_the_text_that_gets_its_own_paper_is_found_again() {
 
 /// Issue #1332 — other paper takes the line one works at below the pages laid
 /// out so far: they reach down to it again, and the answer says where it
-/// stands. A caret nobody has seen yet (Select All) lays out nothing.
+/// stands. An end nobody has gone to (Select All) lays out nothing.
 #[test]
 fn the_line_one_works_at_is_found_again_on_other_paper() {
     let mut e = long_engine();
@@ -270,7 +270,7 @@ fn the_line_one_works_at_is_found_again_on_other_paper() {
             line.y_top
         );
     }
-    put(&mut e, 2_000);
+    apply(&mut e, Command::SelectAll);
     apply(&mut e, on(612.0, 792.0));
     let laid = e.layout_snapshot.borrow();
     assert!(!laid.as_ref().expect("a layout").info.is_full_layout);

@@ -99,26 +99,42 @@ impl Engine {
             SelectionKind::Linear => ordered(sel.anchor, sel.caret),
             _ => (sel.caret.clone(), sel.caret),
         };
-        let (tree, at) = match self.replace_base("InsertReference", &tree, &start, end) {
-            Ok(base) => base,
+        let mut place = match self.cleared_place("InsertReference", &tree, (&start, end), "0") {
+            Ok(place) => place,
             Err(e) => return *e,
         };
-        let doc = match story.is_body() {
-            true => Some(tree),
-            false => doc.with_story_blocks(&story, tree.blocks.iter().cloned().collect()),
+        if let (Content::NoteMark, Some(look)) = (wire, &mut place.look) {
+            for look in [&mut look.in_link, &mut look.outside] {
+                look.vert_align = Some(engine::VertAlign::Superscript);
+            }
+        }
+        /* The document with the tree of the story in it that is edited. */
+        let whole = |doc: &DocumentTree, tree: DocumentTree| match story.is_body() {
+            true => tree,
+            false => write_story(doc, &story, &tree),
         };
+        let doc = whole(&doc, place.base.clone());
         let date = self.current_review_date();
         let review = self.tracking_changes.then_some(ReviewStamp {
             author: &self.review_author,
             date: &date,
         });
-        let done = doc.and_then(|doc| {
-            let place = (&story, &to_engine_pos(at));
-            doc.with_reference_field(place, &name, (content, link), &env, review)
+        let at = to_engine_pos(place.at.clone());
+        let done = doc.with_reference_field((&story, &at), &name, (content, link), &env, review);
+        let edited = done.and_then(|(doc, caret)| {
+            let put = match story.is_body() {
+                true => doc.clone(),
+                false => doc.story_tree(&story)?,
+            };
+            Some((doc, put, caret))
         });
-        let Some((doc, caret)) = done else {
+        let Some((doc, put, caret)) = edited else {
             return refuse(ErrorKind::NotInParagraph, "the caret is not in text");
         };
+        let len = caret.offset.saturating_sub(place.at.offset) as usize;
+        let armed = self.pending_format.clone();
+        let put = self.settled_in_place(put, &tree, place, len, armed);
+        let doc = whole(&doc, put);
         self.invalidate_layout_snapshot();
         let caret = to_bridge_pos(caret);
         /* Issue #862 — as after typing in a content control. */

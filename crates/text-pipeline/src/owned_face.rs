@@ -5,6 +5,7 @@
 //! session loaded stayed for ever, the font of a document closed long ago too
 //! (issue #1306). Here the two live and die together.
 
+use rustybuzz::Variation;
 use std::sync::Arc;
 
 pub(crate) struct OwnedFace {
@@ -27,6 +28,15 @@ impl OwnedFace {
         let all: &'static [u8] = unsafe { std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
         let face = rustybuzz::Face::from_slice(all, 0)?;
         Some(Self { face, bytes })
+    }
+
+    /// The same file, read at another place on the axes of its font (issue
+    /// #1329). The copy of the face reads the buffer the copied `Arc` keeps.
+    pub(crate) fn at(&self, place: &[Variation]) -> Self {
+        let mut face = self.face.clone();
+        face.set_variations(place);
+        let bytes = self.bytes.clone();
+        Self { face, bytes }
     }
 
     /// The face, for as long as it is borrowed from here.

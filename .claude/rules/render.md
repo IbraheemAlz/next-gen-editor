@@ -88,7 +88,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   measured in Word's PDF).** `engine::Typography`: `<w:kern>` (from which size
   on), `<w14:ligatures>`; `SpanFx::{unkerned, unjoined}` hand it to the shaper,
   for scripts outside the complex ones only (Arabic always joins and keeps lam
-  with alef). A FILE that says nothing means neither
+  with alef). Signs behind a Latin word in Arabic text are such text, read from
+  right to left: there kerning is switched off letter by letter
+  (`shape::PAST_EVERY_TEXT`, #1449), or rustybuzz 0.20.1 answers in the wrong
+  order. A FILE that says nothing means neither
   (`Typography::OF_SILENCE`, laid under its styles by
   `word_defaults::complete_run_defaults`); text no file speaks for has both.
   The number of a note follows its text (`shape_mark`), the numbers of lines in
@@ -120,7 +123,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   and the float-wrap composer both fill their lines through it (never add a
   second accumulation loop), so these rules hold for both. Where a line may
   end says `layout::line_opportunities` alone (table columns ask it too):
-  UAX #14, but the number of a note stays with the word in front of it.
+  UAX #14 and behind every ordinary space, also in front of a mark ("word !",
+  #1311: Word's rule, `text_pipeline::break_opportunities`; a no-break space
+  holds the two together), but the number of a note stays with the word in
+  front of it.
   (1) White space a line ends with HANGS (#702): a segment fits when its
   INK does (`segment_fits`), the alignment offset and the justify target
   use the ink (`hanging_advance` → `alignment_origin_x(.., hang, ..)`,
@@ -128,8 +134,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   it, the last line / a line before a soft break only what overflows; an
   RTL line's hanging space is its visually LEFTMOST part (UAX #9 L1), so
   its origin sits `hang` left of the aligned ink. The glyphs stay (caret,
-  hit-testing). (2) A forced in-word break lands only on
-  `forced_break_stops` (#703): a grapheme-cluster boundary that starts a
+  hit-testing). (2) A forced in-word break lands only on a
+  `probe::Stop::cut` (#703): a grapheme-cluster boundary that starts a
   shaped glyph cluster and does not part lam from alef; and a line
   committed while a segment is placed re-tests the rest of that segment
   on the fresh line — never defer it into the next segment's measurement
@@ -328,7 +334,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   another width is re-laid at that width (`layout::ColumnReflow` →
   engine-wasm `BodyColumnReflow`, `layout_paragraph_fragment`; verified:
   the fresh box must cover exactly the fragment's bytes, else it keeps
-  its lines); equal columns never re-lay. Sections that share a page: see
+  its lines); equal columns never re-lay. A table keeps its widths and its distance from the column's LEFT edge
+  wherever it goes on (measured in Word, #721). Sections that share a page: see
   `sections-and-notes.md` (#1003).
 - **A column break is a character of its own (issue #871):** U+000E
   (`engine::text_input::COLUMN_BREAK`), read from and written to
@@ -440,13 +447,19 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   document and set of loaded faces; an opened document is read whole, so an
   export waits for far pages too), and the registry loads what the family
   ships, all of one report with ONE repaint. What ships no such file (Amiri,
-  Carlito, Caladea, Gelasio, Selawik, Cairo, Scheherazade New) stays
-  thickened or slanted.
+  Caladea, Gelasio, Selawik, Scheherazade New) stays thickened or slanted;
+  `tools/style-fonts` takes the files in once they are on the computer. Cairo
+  has its styles in its one file (`own-fonts.md`).
   - A style file never draws a character its regular face lacks
     (`FontStack::walk_families`): two Liberation italics have private-use
     signs, and a page must not depend on which file came first.
   - What a user reads (the font box, the replaced fonts) is the family:
     `FontStack::regular_face`, never the id of a style file.
+  - The font lists have the names people know from Word (`fonts.json`
+    `stands_for`, on the face with the same widths; `harness-fonts` compares
+    them with the engine's table), and text gets that name. What draws the font
+    at the caret comes with the caret (`BridgeFontSources.*_stand_in`), all of
+    the document with `MissingGlyphs.substituted` when an edit brings a font.
   - A family that no loaded face is of is named the same way
     (`MissingGlyphs.families`, issue #1196): a font of the list that the boot
     does not load (Cairo) comes for a document, a paste or a watermark that
@@ -478,9 +491,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   time as a `shape_symbol` piece of its own (`unloaded_symbol_font` /
   `symbol_piece`, in `build_line` AND the `measure_text` probe — keep them in
   step; the stored bytes stay the run's `source_range`, so carets and hit
-  tests address the text), the a11y mirror / clipboard plain text read
-  through `Paragraph::displayed_slice` /
-  `run_content::displayed_run_text`, and PDF text extraction reads
+  tests address the text), the a11y mirror, the caret's reading, the
+  clipboard's plain text, a `.txt` file and the entries of a contents table read
+  through `HiddenText::displayed` / `run_content::displayed_run_text`, which
+  take the font of the WHOLE cascade with the page's own `font_stretches`
+  (issue #766, `engine/src/symbol_text.rs`; never a run's own formatting, and
+  in a cell through `reading_at` / `reading_layers`), and PDF text extraction reads
   `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
   symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
   exact text, issue #764). A mapped character no loaded face draws
@@ -630,6 +646,18 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   row, telemetry `ERROR / CANVAS_CONTEXT_LOST`). Not a `Command`: it is a
   worker-side canvas fact, never document state. A new path that draws on
   a page canvas outside `render_document` must clear its memo the same way.
+- **A page that is painted may not be shown (issue #1458).** A browser that
+  starts cold can take a canvas into a store that it reads back and never puts
+  on the screen: its graphics process was not up at the first letter. No event
+  says so and the worker cannot see it, so the document looks at its canvases
+  once the first page is painted (`ts/src/engine/page-shown.ts`, one pixel of
+  each: painted paper is opaque) and sends `RESHOW_PAGES` until it is there. A
+  canvas given a size, be it the one it has, gets a new store.
+- **A canvas can also lose its picture without a word (issue #1390).** So
+  the frame behind the loading screen (#54) and a return to the tab paint
+  pages that did not change: `EngineClient.repaintPages` makes the engine
+  forget what a run of canvases showed, then asks for a paint. An edit, a
+  scroll and a plain `REQUEST_PAINT` go on leaving out unchanged pages.
 - A clip covering the whole page is a no-op: every run intersects it, nothing
   is culled, so a full repaint is byte-identical to the unclipped path. Pure
   render refactors must keep the visual-diff goldens at 0.000 %.
@@ -705,6 +733,27 @@ hard failure so CI catches a new loop instead of a silent recovery.
   opening names. What is at a place of the text (span, object, hyphenation
   range) is looked up in its sorted list, never searched from the front. A
   test counts the glyphs shaped (`SHAPED_GLYPHS`).
+- **What is shaped once is not shaped again (#1293).** The shaper says at
+  every glyph whether the text on either side of it, shaped by itself, looks
+  as it does here (`ShapedGlyph::{ends_clean, begins_clean}`). `Probe::fits`
+  and `Probe::cut` read widths and the places of a forced break off the
+  opening and shape the last letters only, from a stop that is clean on both
+  sides and `UNSETTLED` stops in front of the end. What the shaper does not
+  say, and whoever changes `shape_stretch` or the probe keeps true:
+  - letters join across the border of two buffers, over marks too
+    (`text_pipeline::joined_across`);
+  - signs are set by the first letter of their buffer: a row of dots is wider
+    alone than in front of a name, so where it is cut depends on whether the
+    name was in sight (`Probe::is_settled`; how far an opening looks ahead is
+    not free to change);
+  - beside East Asian letters a sign behind an ASCII one is Latin, and by
+    itself it is not (`Probe::last_clean`, #415);
+  - a text alone on its line can have fewer directional runs, and other letters
+    its leading signs go by (`Probe::stands_alone`).
+
+  The way before is kept as `probe::before`, the yardstick: `CASES=2000 SEED=7
+  cargo test -p layout a_paragraph_is_what` lays random paragraphs out both
+  ways. `word_cost_tests` counts the work.
 - **What a face says about a kind of text is read once (#1287).** The lookups
   that a script, a direction and a set of features ask for cost more than
   shaping a word, and a word in many looks is shaped letter by letter:
@@ -881,12 +930,13 @@ hard failure so CI catches a new loop instead of a silent recovery.
   continued cell opens with the rest, `GapRule::added_before`. So a paragraph
   ends above the break only where its space-after has room too: when it has
   not, the last line goes on together with the space (in the body the line stays
-  and the space is cut at the page's end), and it leaves two lines on each side
-  under widow control as in the body (#172): `table_split::lines_that_stay`, by
-  the one rule `ParaFlow::lines_above`. On a page of the row's own the space
-  gives way, or the cut would never land. The #379 table key hashes the
-  resolved gaps, the rule and the widow switch, and the verified hit checks
-  them.
+  and the space is cut at the page's end). Widow control and "Keep lines
+  together" hold as in the body (#172 / #1450, Word's page):
+  `table_split::lines_that_stay`, by the one rule `ParaFlow::lines_above`. A
+  cell that could keep nothing above the break takes its whole row along; on a
+  page of the row's own the space and both switches give way, or the cut would
+  never land. The #379 table key hashes the resolved gaps, the rule and both
+  switches, and the verified hit checks them.
 - **A list marker never prints over its text (issue #819).** A list item
   with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
   its first line with the marker (`layout::marker`, see
@@ -1192,6 +1242,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **One loop, `layout::wrap`.** A finished page says what its objects cut out of each paragraph (`derive_plan`), the
   text is laid out again, until the two agree (`WrapConvergence`). The body runs round every object of its page, those
   of the header and footer too: it begins at its margin and the object stays (measured in Word's reading view).
+- **What a header or a footer holds is gone around while the page is filled** (`paginate/beside_bands.rs`, #1360): it is
+  known before the text is, so a paragraph, the rest of a split one and a chain that moves on are laid out around it
+  where they are placed (`ColumnReflow::relayout_beside`), and a letterhead of any length takes one pass. In the loop
+  one page settled per pass, and a paragraph cut for the next page fitted at the foot of this one again. The plan
+  leaves out what the paginator did (`ParaFlow::bands`); it still does a page of several columns or one that is
+  centred, a dropped letter and a paragraph over 24 KiB. A picture as large as the page is stood over.
 - **A header or footer, a table cell and a text box are pages of their own for that loop:** `layout::story_wrap` makes
   the page, engine-wasm `story_wrap::settle` drives it, and the function that lays the story out anyway takes the
   `WrapPlan`; never add a second one. In a band every object counts where it is painted, a logo placed from the page
@@ -1208,8 +1264,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   measured), counted from the edge of the column or from the next object. The plan closes the narrow strips, the line
   composer knows nothing of it; its own limit (1.5 line heights) is for dropped letters and indents.
 - Limits: a band is laid out once per kind of page, so in a section with mirrored margins an object placed from the
-  page cuts the header's text as on the first page; a merged cell cut by a page ignores its objects; a note shows no
-  floating picture.
+  page cuts the header's text as on the first page; a note shows no floating picture.
 
 ## Formulas (issue #858)
 
@@ -1523,3 +1578,17 @@ hard failure so CI catches a new loop instead of a silent recovery.
   re-laid out by `objstm::pack` (object stream + xref stream), so tests
   that search a tagged file for dictionary text go through
   `test_support::searchable_text`.
+- **The structure tree tells a text in the order it is read; the page keeps it as
+  it is painted (issue #1321).** A right-to-left line stands in the file from its
+  end. Every reader of the PAGE turns it round and needs it so: other codes'
+  order or a mark inside a line costs pdf.js the spaces between the words and
+  PDFium the vowel signs. A reader of the TREE takes the codes as they stand. So
+  where the two orders differ (`reading_order.rs` knows each cluster's place in
+  the source), the element says its text as `/ActualText`, and its sequences move
+  into a `Span` below it that says nothing and that the `/ParentTree` names:
+  MuPDF would turn a text it finds right above a sequence round once more. An
+  element with other children, or on two pages, has such a pair for each stretch
+  of text. Left-to-right text gets nothing and keeps its bytes. A new way to
+  write text calls `SemCtx::cluster_done`, or its words are missing there; tests
+  read the tree with `test_support::structure_tree`. Known price: Firefox gives a
+  screen reader that text a second time, as the paragraph's description.

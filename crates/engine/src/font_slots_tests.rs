@@ -21,7 +21,7 @@ fn level(own: &str, slots: [Option<FontBinding>; 3]) -> SpanStyle {
         ascii,
         h_ansi,
         east_asia,
-        cs: None,
+        ..Default::default()
     };
     SpanStyle {
         font_family: FontFamily::from_display_name(own),
@@ -336,9 +336,9 @@ fn a_picked_east_asian_font_takes_its_slot_too() {
 #[test]
 fn a_symbol_font_in_one_slot_is_read_in_that_slot_alone() {
     let style = level("Arial", [Some(Name), Some(Named(family("Symbol"))), None]);
-    let read = |text| crate::run_content::displayed_run_text(Some(&style), text).into_owned();
+    let read = |text| crate::run_content::displayed_run_text(&style, None, text).into_owned();
     assert_eq!(read("a\u{F0B7}b"), "a•b");
     let whole = picked("Symbol");
-    let read = |text| crate::run_content::displayed_run_text(Some(&whole), text).into_owned();
+    let read = |text| crate::run_content::displayed_run_text(&whole, None, text).into_owned();
     assert_eq!(read("a\u{F0B7}"), "α•");
 }

@@ -7,6 +7,7 @@
  */
 import { t, tList, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
+import { systemFamilies } from './systemFamilies';
 import type { FontRefusal, RefusedFont } from './types';
 
 /** What people call the writing. The first match names a character. */
@@ -57,10 +58,24 @@ export function describeMissingText(chars: string): string {
     return t('{text}, and {rest}', { text, rest });
 }
 
-/** The notice for the characters no font here has; none for no characters. */
+const quoted = (names: readonly string[]): string => tList(names.map((name) => `“${name}”`), 'en');
+
+/** The fonts for these characters that anybody may have for nothing. */
+const free = (chars: string): string[] =>
+    systemFamilies(chars).flatMap(
+        (names) => names.findLast((name) => /^Noto (?!Sans CJK)/.test(name)) ?? [],
+    );
+
+/** The notice for the characters no font here has; none for no characters.
+ *  Issue #907 - it takes a font file itself. */
 export function missingFontNotice(chars: string): RecoveryNotice | undefined {
     const what = describeMissingText(chars);
     if (what === '') return undefined;
+    const names = free(chars);
+    const choose = t(
+        'If you have a font file for it, choose it here. The editor keeps it in this browser for ' +
+            'the next time.',
+    );
     return {
         kind: 'missing-font',
         title: t('No font for the {what}', { what }),
@@ -69,14 +84,17 @@ export function missingFontNotice(chars: string): RecoveryNotice | undefined {
                 'the text itself is kept and saved.',
             { what },
         ),
-        action: t(
-            'If you have a font file for it, add it with “Add a font…” at the end of the font list. ' +
-                'Another application that has the font, such as Word, shows it in the saved file.',
-        ),
+        action:
+            names.length === 0
+                ? choose
+                : `${choose} ${tn(
+                      names.length,
+                      'A free font with these letters is {names}.',
+                      'Free fonts with these letters are {names}.',
+                      { names: quoted(names) },
+                  )}`,
     };
 }
-
-const quoted = (names: readonly string[]): string => tList(names.map((name) => `“${name}”`), 'en');
 
 const REFUSALS: Record<FontRefusal, (n: number, names: string) => string> = {
     Restricted: (n, names) =>
@@ -137,9 +155,12 @@ const readable = (name: string): string =>
         : name.replaceAll('-', ' ').replace(/(^| )\p{Ll}/gu, (start) => start.toUpperCase());
 
 /** Issue #907 - the fonts of the document that others stand in for
- *  (`FontRegistry.replaced()`), said while a click can bring them; none for
- *  none. */
-export function replacedFontNotice(names: readonly string[]): RecoveryNotice | undefined {
+ *  (`FontRegistry.replaced()`); none for none. The bar takes their files;
+ *  `askable`: the browser can be asked for the computer's fonts as well. */
+export function replacedFontNotice(
+    names: readonly string[],
+    askable: boolean,
+): RecoveryNotice | undefined {
     if (names.length === 0) return undefined;
     const more = names.length - NAMED;
     const shown = names.slice(0, NAMED).map((name) => `“${readable(name)}”`);
@@ -147,9 +168,19 @@ export function replacedFontNotice(names: readonly string[]): RecoveryNotice | u
     return {
         kind: 'replaced-fonts',
         title: t('This document uses {names}, shown with other fonts', { names: list }),
-        detail: t(
-            'Lines and pages may break elsewhere. If this computer has the fonts, the editor can ' +
-                'use them; the browser asks you once, and the fonts stay on this computer.',
+        detail: askable
+            ? t(
+                  'Lines and pages may break elsewhere. If this computer has the fonts, the ' +
+                      'editor can use them; the browser asks you once, and the fonts stay on this ' +
+                      'computer.',
+              )
+            : t('Lines and pages may break elsewhere.'),
+        action: tn(
+            names.length,
+            'If you have the font file, choose it here. The editor keeps it in this browser for ' +
+                'the next time.',
+            'If you have the font files, choose them here. The editor keeps them in this browser ' +
+                'for the next time.',
         ),
     };
 }

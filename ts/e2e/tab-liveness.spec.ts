@@ -47,7 +47,8 @@ async function primaryLog(
                     const tx = db.transaction(['meta', 'commands', 'archive'], 'readonly');
                     const marker = tx.objectStore('meta').get('clean');
                     const commands = tx.objectStore('commands').count();
-                    const archived = tx.objectStore('archive').count();
+                    const entries = IDBKeyRange.upperBound([], true);
+                    const archived = tx.objectStore('archive').count(entries);
                     tx.oncomplete = () => {
                         db.close();
                         const row = marker.result as { clean?: boolean } | undefined;

@@ -11,7 +11,7 @@
 //! is not about keeps its bytes, also where a run says something else than the
 //! last one.
 
-use engine::{GrabBag, InlineKind, InlineObject, SpanStyle};
+use engine::{InlineKind, InlineObject, SpanStyle};
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use std::ops::Range;
@@ -19,7 +19,7 @@ use std::ops::Range;
 use super::field_code::in_place;
 use super::ppr_splice::splice_rpr;
 use super::rpr_children;
-use crate::schema::ct_rpr::{mark_rpr_style, unmodeled_rpr_children};
+use crate::schema::ct_rpr::mark_rpr_style;
 
 /// The runs of the form field `obj`, in the formatting `style` (`None`: as
 /// they are) and as a place inside or outside a tracked deletion spells them.
@@ -75,12 +75,7 @@ fn formatted(runs: String, style: &SpanStyle) -> String {
 
 /// What the `<w:rPr>` of a run says, as the writer spells a style.
 fn recorded(rpr: &str) -> Vec<(u16, String)> {
-    let mut style = mark_rpr_style(rpr.as_bytes());
-    let fragments = unmodeled_rpr_children(rpr.as_bytes());
-    if !fragments.is_empty() {
-        style.grab_bag = Some(Box::new(GrabBag { fragments }));
-    }
-    rpr_children(&style).items
+    rpr_children(&mark_rpr_style(rpr.as_bytes())).items
 }
 
 /// Where each run of `xml` has its `<w:rPr>`: an empty range behind the start

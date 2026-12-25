@@ -132,6 +132,8 @@ const ROLES: Record<string, Role> = {
     'comment-highlight-active': 'page',
     'comment-highlight-resolved': 'page',
     'find-highlight': 'page',
+    'find-current': 'page',
+    'find-current-edge': 'page',
     backdrop: 'overlay',
     desk: 'overlay',
 };

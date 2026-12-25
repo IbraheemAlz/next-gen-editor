@@ -396,6 +396,7 @@ fn pastes_into_empty_paragraphs_decide_like_typing() {
         &mut e,
         Command::PasteHtml {
             html: "<p>مرحبا بالعالم</p>".into(),
+            media: Vec::new(),
         },
     );
     assert_eq!(own_direction(&e, &top(0)), Some(engine::TextDirection::Rtl));

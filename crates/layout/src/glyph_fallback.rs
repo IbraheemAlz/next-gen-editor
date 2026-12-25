@@ -176,6 +176,11 @@ fn fill<'f>(
                 for g in &mut glyphs {
                     g.cluster -= bytes.start as u32;
                 }
+                /* The letters in front were drawn in sight of the first. */
+                let first = glyphs.iter().map(|g| g.cluster).min();
+                let first = |g: &&mut ShapedGlyph| i > 0 && Some(g.cluster) == first;
+                let apart = glyphs.iter_mut().filter(first);
+                apart.for_each(ShapedGlyph::no_clean_cut);
                 vec![ShapedText {
                     resolved: text.resolved,
                     range,
@@ -279,6 +284,8 @@ impl<'f> GapContext<'f, '_> {
         };
         let shaped = shape_text_in_context(face, &text, self.direction, self.px_size, context);
         let mut glyphs = shaped.glyphs;
+        /* Which text goes to which face depends on all of it. */
+        glyphs.iter_mut().for_each(ShapedGlyph::no_clean_cut);
         if let Some(map) = map {
             for g in &mut glyphs {
                 g.cluster = map
@@ -542,6 +549,8 @@ impl<'f> StandIn<'f> {
     fn glyph_at(&self, cluster: u32) -> ShapedGlyph {
         ShapedGlyph {
             cluster,
+            ends_clean: false,
+            begins_clean: false,
             ..self.glyph.clone()
         }
     }

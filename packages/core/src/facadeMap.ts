@@ -73,7 +73,6 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     CHANGE_CASE: 'changeCase',
     FORMAT_SELECTION: 'formatSelection',
     SPLIT_PARAGRAPH: 'splitParagraph',
-    MERGE_PARAGRAPH: 'stub',
     INSERT_IMAGE: 'insertImage',
     RESIZE_IMAGE: 'resizeImage',
     MOVE_IMAGE: 'moveImage',

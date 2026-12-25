@@ -108,6 +108,12 @@ export interface EditorState {
      * it in place never scrolls.
      */
     caretRevealSeq: Accessor<number>;
+    /**
+     * Issue #1451 — whether the last such event told of text that an edit left
+     * selected: an Undo, a sort. The user was not on the way to the selection's
+     * end then, and a host shows the selection, not the caret.
+     */
+    revealsSelection: Accessor<boolean>;
     /** Per-line selection rectangles in device px. */
     rects: Accessor<Rect[]>;
     /** Resolved text attributes at the caret. */
@@ -521,9 +527,10 @@ export interface EditorState {
      * makes (a family it names that the editor does not ship, and the
      * loaded face standing in for it: Calibri -> Carlito, Simplified
      * Arabic -> Noto Naskh Arabic), sorted by slot then family; `[]` when
-     * nothing is substituted. Fed by `DOCUMENT_LOADED` and by every
-     * `FONT_LOADED` (a newly loaded face can start serving a family).
-     * Shared like `zoom`.
+     * nothing is substituted. Fed by `DOCUMENT_LOADED`, by every
+     * `FONT_LOADED` (a newly loaded face can start serving a family) and by a
+     * `MISSING_GLYPHS` that names a family an edit has brought. Shared like
+     * `zoom`.
      */
     fontSubstitutions: Accessor<FontSubstitution[]>;
     /**
@@ -917,6 +924,11 @@ function viewStateFor(engine: EngineHandle): ViewState {
             }
             if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'FONT_LOADED') {
                 setFontSubstitutions(evt.substituted ?? []);
+            } else if (evt.type === 'DOCUMENT_CLOSED') {
+                setFontSubstitutions([]);
+            } else if (evt.type === 'MISSING_GLYPHS' && evt.substituted) {
+                /* Issue #474 - a font that came with an edit. */
+                setFontSubstitutions(evt.substituted);
             }
             if (evt.type === 'SELECTION_CHANGED' && (evt.pictures_not_pasted?.length ?? 0) > 0) {
                 /* Issue #616 - only a paste that left pictures behind
@@ -1026,6 +1038,7 @@ export function createEditorState(): EditorState {
        page geometry of a paint is one step behind an edit or a zoom. */
     const [caretOn, setCaretOn] = createSignal<number | undefined>(undefined);
     const [caretRevealSeq, setCaretRevealSeq] = createSignal(0);
+    const [revealsSelection, setRevealsSelection] = createSignal(false);
     const [rects, setRects] = createSignal<Rect[]>([]);
     const [attrsAtCaret, setAttrsAtCaret] = createSignal<TextAttrs | undefined>(undefined);
     const [attrsMixed, setAttrsMixed] = createSignal<AttrsMixed | undefined>(undefined);
@@ -1152,8 +1165,12 @@ export function createEditorState(): EditorState {
                     revision: evt.document_revision,
                 };
                 const moved = caretMoved(lastPlacement, placement);
+                const edited = lastPlacement?.revision !== placement.revision;
                 lastPlacement = placement;
-                if (evt.reveal_caret === true && moved) setCaretRevealSeq((n) => n + 1);
+                if (evt.reveal_caret === true && moved) {
+                    setRevealsSelection(edited && evt.rects.length > 0);
+                    setCaretRevealSeq((n) => n + 1);
+                }
                 break;
             }
             case 'COMPOSITION_UPDATED': {
@@ -1173,7 +1190,10 @@ export function createEditorState(): EditorState {
                 };
                 const moved = caretMoved(lastPlacement, placement);
                 lastPlacement = placement;
-                if (moved) setCaretRevealSeq((n) => n + 1);
+                if (moved) {
+                    setRevealsSelection(false);
+                    setCaretRevealSeq((n) => n + 1);
+                }
                 break;
             }
             case 'UNDO_STATE_CHANGED': {
@@ -1222,6 +1242,7 @@ export function createEditorState(): EditorState {
         selection,
         caret,
         caretRevealSeq,
+        revealsSelection,
         rects,
         attrsAtCaret,
         attrsMixed,

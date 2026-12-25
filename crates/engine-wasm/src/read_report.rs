@@ -13,6 +13,7 @@
 //! occurrence order kept.
 
 use bridge::{ReadWarning, ReadWarningKind};
+use engine::DocumentTree;
 use engine::html::PictureSkip;
 use format_docx::{DamagedPart, DocxWarning};
 
@@ -104,11 +105,30 @@ pub(crate) fn pictures_not_loaded_warnings(skipped: &[(PictureSkip, u32)]) -> Ve
             PictureSkip::LinkedFile => "only linked to another file",
             PictureSkip::NoData => "without picture data",
             PictureSkip::Drawing | PictureSkip::TextBox => "a drawing that is not in the file",
+            PictureSkip::NoRoom => "too much for one document",
         }
         .to_string(),
         count,
     };
     skipped.iter().map(warning).collect()
+}
+
+/// Issues #1406 / #1408 — the drawings and charts of `doc` of which the page
+/// shows only a part, because there is more in them than is drawn of one: an
+/// entry for each kind.
+pub(crate) fn cut_short_warnings(doc: &DocumentTree) -> Vec<ReadWarning> {
+    let drawings = doc.media.values();
+    let drawings = drawings.filter(|blob| crate::foreign_pictures::is_cut_short(blob));
+    let charts = doc.charts.iter().flat_map(|charts| charts.values());
+    let charts = charts.filter(|chart| chart.cut_short);
+    let of = |(detail, count): (&str, usize)| ReadWarning {
+        kind: ReadWarningKind::CutShort,
+        part: None,
+        detail: detail.to_string(),
+        count: count as u32,
+    };
+    let all = [("a drawing", drawings.count()), ("a chart", charts.count())];
+    all.into_iter().filter(|(_, n)| *n > 0).map(of).collect()
 }
 
 #[cfg(test)]

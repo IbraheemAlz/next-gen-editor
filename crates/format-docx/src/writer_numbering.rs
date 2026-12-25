@@ -37,7 +37,7 @@ use engine::numbering::{
 use engine::{DocumentTree, ParaProperties};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The numbering part this save of `doc` writes; `source` is the part its
 /// lists were read from. `None` when that one stays as it is (or, with no
@@ -122,6 +122,11 @@ fn insertion(layout: &PartLayout, own: &[u8], after: &[&[u8]], text: String) -> 
             text,
         ),
     }
+}
+
+/// Issue #1301 — a part with the lists `ids` of `doc` alone.
+pub(crate) fn part_with(doc: &DocumentTree, ids: &BTreeSet<u32>) -> Vec<u8> {
+    built_part(&doc.numbering, &doc.numbering.for_save(None, ids))
 }
 
 /// The part from the model alone, every abstract definition in front of the

@@ -52,7 +52,13 @@ fn opened(name: &str) -> Engine {
     let row = |c: &[&str]| format!("<tr><td>{}</td><td>{}</td></tr>", c[0], c[1]);
     let rows: String = cells.chunks(2).map(row).collect();
     let html = format!("<table>{rows}</table>");
-    ok(&mut e, Command::PasteHtml { html });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     e
 }
 

@@ -12,6 +12,7 @@
 import { createEffect, onCleanup, onMount } from 'solid-js';
 import { attachPointer } from '../input/pointer';
 import type { EngineClient } from '../engine/engine-client';
+import { untilShown } from '../engine/page-shown';
 import { onDocumentSwap } from '../state/document-swap';
 import type { EngineStore } from '../state/engine-store';
 import { PAGE_H_PT, deviceRatio, paintScale } from '../state/engine-store';
@@ -33,11 +34,48 @@ export interface EditorCanvasProps {
     onStartFailed: (generation: number, error: unknown) => void;
 }
 
+/** Whether the browser has something to show on `canvas`: the paper under a painted
+ *  page is opaque. */
+function showsPaper(canvas: HTMLCanvasElement, scratch: CanvasRenderingContext2D): boolean {
+    scratch.clearRect(0, 0, 1, 1);
+    scratch.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+    return scratch.getImageData(0, 0, 1, 1).data[3] !== 0;
+}
+
+const windowInView = (): Promise<void> =>
+    new Promise((seen) => {
+        if (document.visibilityState === 'visible') seen();
+        else document.addEventListener('visibilitychange', () => seen(), { once: true });
+    });
+
 export function EditorCanvas(props: EditorCanvasProps) {
     let canvasRef: HTMLCanvasElement | undefined;
+    let gone = false;
     let resizeObserver: ResizeObserver | undefined;
     let detachPointer: (() => void) | undefined;
     let detachViewport: (() => void) | undefined;
+
+    /* Issue #1458 - the first page is painted: is it to be seen? The other pages of
+       a session that was brought back are painted in the same moment. */
+    const lookAtThePages = async (canvas: HTMLCanvasElement): Promise<void> => {
+        const pages = canvas.closest('.editor-pages') ?? canvas.parentElement!;
+        const scratch = document.createElement('canvas');
+        scratch.width = 1;
+        scratch.height = 1;
+        const ctx = scratch.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
+        const shown = await untilShown({
+            shows: () =>
+                [...pages.querySelectorAll<HTMLCanvasElement>('canvas.editor-canvas')].every(
+                    (page) => showsPaper(page, ctx),
+                ),
+            repaint: () => props.client.reshowPages(),
+            inView: windowInView,
+            gone: () => gone,
+        }).catch(() => 0); /* A crash: the next generation looks for itself. */
+        if (shown === undefined) console.error('[boot] the browser does not show the pages');
+        else if (shown > 0) console.info(`[boot] the pages were painted ${shown + 1} times`);
+    };
 
     onMount(async () => {
         const canvas = canvasRef!;
@@ -63,6 +101,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
             props.onStartFailed(props.generation, e);
             return;
         }
+        void lookAtThePages(canvas);
 
         /* Audit gap C.H1 — feed the engine's lazy-layout band. Scroll +
            viewport-resize ticks are rAF-coalesced into a `SET_VIEWPORT`
@@ -157,6 +196,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
     });
 
     onCleanup(() => {
+        gone = true;
         resizeObserver?.disconnect();
         detachViewport?.();
         detachPointer?.();

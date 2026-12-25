@@ -390,6 +390,37 @@ pub struct ParagraphConfig<'a> {
     pub breaks: BreakRules<'a>,
 }
 
+impl<'a> ParagraphConfig<'a> {
+    /// The same text in other spans, without a number: to measure it.
+    pub(crate) fn with_spans<'s>(&self, spans: &'s [StyleSpan]) -> ParagraphConfig<'s>
+    where
+        'a: 's,
+    {
+        ParagraphConfig {
+            text: self.text,
+            fonts: self.fonts,
+            inline_objects: self.inline_objects,
+            spans,
+            base_direction: self.base_direction,
+            max_width: self.max_width,
+            line_height: self.line_height,
+            line_height_exact: self.line_height_exact,
+            alignment: self.alignment,
+            indent_start_px: self.indent_start_px,
+            indent_end_px: self.indent_end_px,
+            first_line_indent_px: self.first_line_indent_px,
+            hanging_indent_px: self.hanging_indent_px,
+            marker_text: None,
+            px_size_for_marker: self.px_size_for_marker,
+            tab_stops_px: self.tab_stops_px,
+            default_tab_px: self.default_tab_px,
+            font_line: self.font_line,
+            hyphenation: self.hyphenation,
+            breaks: self.breaks,
+        }
+    }
+}
+
 /// Issue #329 — Word's line pitch for a paragraph of a `.docx` document
 /// (`<w:spacing w:lineRule>` `auto` / `atLeast`; `exact` stays on the
 /// configured pitch): a line's single height is the largest
@@ -449,6 +480,12 @@ fn layout_paragraph_in(
         return shown
             .compose(cfg, |cfg| layout_paragraph_in(cfg, fragment))
             .restored(&shown);
+    }
+    /* Issue #1189 — small text over words. */
+    if let Some(guided) = crate::guide::Guided::of(&cfg) {
+        return guided
+            .compose(cfg, |cfg| layout_paragraph_in(cfg, fragment))
+            .with_guides(&guided);
     }
     /* Whoever asks for the span or the object at a place looks it up. */
     debug_assert!(cfg.spans.windows(2).all(|w| w[0].end <= w[1].start));
@@ -775,6 +812,14 @@ impl WrappedParagraph {
             ..self
         }
     }
+
+    /// With the small texts over its words (issue #1189).
+    fn with_guides(self, guided: &crate::guide::Guided) -> Self {
+        Self {
+            paragraph: guided.over_words(self.paragraph),
+            ..self
+        }
+    }
 }
 
 /// Issue #82 / #347 — the defensive cap on composed bands: generous,
@@ -794,8 +839,30 @@ pub fn layout_paragraph_wrapped_with_cap(
     cutouts: &[crate::wrap::WrapCutout],
     band_cap: usize,
 ) -> WrappedParagraph {
+    layout_wrapped_in(cfg, cutouts, band_cap, None)
+}
+
+/// Issue #1360 — [`layout_paragraph_fragment`] around `cutouts`, which are in
+/// the space of the fragment's own lines.
+pub fn layout_fragment_wrapped(
+    cfg: ParagraphConfig<'_>,
+    cutouts: &[crate::wrap::WrapCutout],
+    band_cap: usize,
+    range: std::ops::Range<usize>,
+) -> WrappedParagraph {
+    let end = range.end.min(cfg.text.len());
+    let start = range.start.min(end);
+    layout_wrapped_in(cfg, cutouts, band_cap, Some(start..end))
+}
+
+fn layout_wrapped_in(
+    cfg: ParagraphConfig<'_>,
+    cutouts: &[crate::wrap::WrapCutout],
+    band_cap: usize,
+    fragment: Option<std::ops::Range<usize>>,
+) -> WrappedParagraph {
     if cutouts.is_empty() {
-        return layout_paragraph_in(cfg, None);
+        return layout_paragraph_in(cfg, fragment);
     }
     if cfg.text.is_empty() {
         let (content, rtl) = first_line_box(&cfg);
@@ -806,15 +873,25 @@ pub fn layout_paragraph_wrapped_with_cap(
         return whole;
     }
     if let Some(shown) = crate::hidden::Shown::of(&cfg) {
+        let fragment = fragment.map(|r| shown.range(r));
         return shown
             .compose(cfg, |cfg| {
-                layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
+                layout_wrapped_in(cfg, cutouts, band_cap, fragment)
             })
             .restored(&shown);
     }
+    if let Some(guided) = crate::guide::Guided::of(&cfg) {
+        return guided
+            .compose(cfg, |cfg| {
+                layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
+            })
+            .with_guides(&guided);
+    }
     use crate::wrap::{MIN_SEGMENT_LINE_HEIGHTS, next_band_edge, segments_for_band};
 
-    let number = ShapedMarker::of(&cfg);
+    /* Only a fragment that starts the paragraph has its first line. */
+    let starts_paragraph = fragment.as_ref().is_none_or(|r| r.start == 0);
+    let number = starts_paragraph.then(|| ShapedMarker::of(&cfg)).flatten();
     let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
     let leading_off = if rtl {
@@ -831,7 +908,17 @@ pub fn layout_paragraph_wrapped_with_cap(
     let band_h = crate::wrap::nominal_band(cfg.line_height);
     let min_seg = MIN_SEGMENT_LINE_HEIGHTS * band_h;
     let filler = LineFiller::new(&cfg, number.as_ref().map(ShapedMarker::lead));
-    let soft = soft_break_segments(cfg.text);
+    let mut soft = soft_break_segments(cfg.text);
+    if let Some(range) = &fragment {
+        soft.retain_mut(|(lo, hi)| {
+            let empty = lo == hi;
+            (*lo, *hi) = ((*lo).max(range.start), (*hi).min(range.end));
+            *lo < *hi || (empty && lo == hi)
+        });
+        if soft.is_empty() {
+            soft.push((range.start, range.end));
+        }
+    }
 
     let mut lines: Vec<LineBox> = Vec::new();
     /* How far the first line's text stands behind the line's start. */
@@ -850,11 +937,11 @@ pub fn layout_paragraph_wrapped_with_cap(
         capped |= ignore_cuts;
         let cuts: &[crate::wrap::WrapCutout] = if ignore_cuts { &[] } else { cutouts };
         /* The number stands on the first line the paragraph gets to fill. */
-        let opens = lines.is_empty();
+        let opens = lines.is_empty() && starts_paragraph;
         let on_band = number.as_ref().filter(|_| opens).map(|n| &n.line);
         /* Issue #760 — the same first-line offset the unwrapped composer
         breaks with (`LineWidths`). */
-        let fl = widths.offset(lines.len());
+        let fl = widths.offset(lines.len() + usize::from(!starts_paragraph));
         let (cx0, cx1) = if rtl {
             (box_x0, (box_x1 - fl).max(box_x0))
         } else {
@@ -1558,18 +1645,19 @@ fn bidi_of(text: &str, spans: &[StyleSpan], base: ShapingDirection) -> Paragraph
 /// text fits within `max_width` — the line's own width (issue #760,
 /// [`LineWidths`]) or issue #82's line segment.
 ///
-/// Issue #703 — only [`forced_break_stops`] qualify, never an arbitrary
-/// character boundary. The widest grapheme prefix that fits is found first;
-/// the stops are then read off a window shaped a few clusters past it, so a
-/// ligature reaching across the candidate is seen whole. When not even the
-/// first stop fits, that stop is taken so the composer always makes progress
-/// (the piece then overflows the line by itself — better than an infinite
-/// loop or a split cluster).
+/// Issue #703 — only the places a forced break may fall at qualify
+/// ([`crate::probe::Stop::cut`]), never an arbitrary character boundary. The
+/// widest grapheme prefix that fits is found first; the places are then read
+/// off a window shaped a few clusters past it, so a ligature reaching across
+/// the candidate is seen whole. When not even the first of them fits, that one
+/// is taken so the composer always makes progress (the piece then overflows
+/// the line by itself — better than an infinite loop or a split cluster).
 ///
 /// Issue #1160 — one line's worth of text is shaped as a whole
 /// ([`Probe::opening`]) and says about where the line is full; the prefixes
-/// around that place, each shaped by itself like the line it would make,
-/// decide.
+/// around that place, each by itself like the line it would make, decide.
+/// Issue #1293 — what of a prefix looks as it does in the whole is not shaped
+/// again ([`Probe::fits`], [`Probe::cut`]).
 ///
 /// Issue #767 — a stop at or past the end of the segment's INK (an
 /// unbreakable piece wider than the line — an in-line picture, one wide
@@ -1586,32 +1674,34 @@ pub(crate) fn char_break_fit_width(
     hard_end: usize,
     max_width: f32,
 ) -> usize {
+    #[cfg(test)]
+    if crate::probe::before::AS_BEFORE.get() {
+        return long_word_tests::cut_before(probe, line_start, start..hard_end, max_width);
+    }
     let cfg = probe.cfg;
     let opening = probe.opening(line_start, start..hard_end, max_width);
-    let prefixes = &opening.stops;
+    let stops = &opening.stops;
     let guess = opening.within(max_width);
     /* A joined letter at the end of a text can be wider than inside its word,
     by as much as a few of its neighbours: they are tried too. */
-    let around = |k: usize| prefixes.get(k).map_or(opening.range.end, |&(at, _)| at);
+    let around = |k: usize| stops.get(k).map_or(opening.range.end, |s| s.at);
     let joined = cfg.text[around(guess.saturating_sub(5))..around(guess)]
         .chars()
         .any(text_pipeline::is_complex_script);
     let back = if joined { 4 } else { 1 };
-    let full = first_misfit(prefixes.len(), guess, back, |k| {
-        probe.advance(line_start, start..prefixes[k].0) <= max_width
+    let full = first_misfit(stops.len(), guess, back, |k| {
+        probe.fits(line_start, &opening, k, max_width)
     });
-    let fit = full.checked_sub(1).map(|k| prefixes[k].0);
+    let fit = full.checked_sub(1).map_or(start, |k| stops[k].at);
     let overflow_at = around(full);
     let lookahead = grapheme_boundaries(&cfg.text[overflow_at..hard_end])
         .skip(1)
         .take(FORCED_BREAK_LOOKAHEAD)
         .last()
         .unwrap_or(0);
-    let stops = forced_break_stops(cfg, &probe.bidi, start, overflow_at + lookahead);
-    let at = fit
-        .and_then(|f| stops.iter().rev().find(|&&s| s <= f).copied())
-        .or(stops.first().copied())
-        .or(prefixes.first().map(|&(at, _)| at))
+    let at = probe
+        .cut(line_start, &opening, fit, overflow_at + lookahead)
+        .or(stops.first().map(|s| s.at))
         .unwrap_or(hard_end);
     if at >= probe.ink_end(start, hard_end) {
         hard_end
@@ -1653,54 +1743,6 @@ fn first_misfit(n: usize, guess: usize, mut back: usize, fits: impl Fn(usize) ->
 /// does not fit [`char_break_fit_width`] shapes, so a ligature that starts
 /// at or before the candidate break is seen whole.
 const FORCED_BREAK_LOOKAHEAD: usize = 4;
-
-/// Issue #703 — where a forced break may fall strictly inside
-/// `[start..end)`, ascending: a grapheme-cluster boundary
-/// ([`grapheme_boundaries`] — never between a base and its marks, inside a
-/// ZWJ sequence, a flag, before a variation selector) that also starts a
-/// glyph cluster of the range as [`build_line`] shapes it (never inside a
-/// ligature glyph) and does not part a lam from the alef after it (the
-/// mandatory lam-alef ligature, which a face may draw as two contextual
-/// glyphs — Amiri does). A range whose text shaped to no glyph at all (no
-/// face resolved) takes the grapheme boundaries alone.
-fn forced_break_stops(
-    cfg: &ParagraphConfig<'_>,
-    bidi: &ParagraphBidi,
-    start: usize,
-    end: usize,
-) -> Vec<usize> {
-    let line = build_line(cfg, bidi, start, end);
-    let mut clusters: Vec<usize> = line
-        .runs
-        .iter()
-        .flat_map(|r| {
-            r.glyphs
-                .iter()
-                .map(move |g| (r.source_range.start + g.cluster) as usize)
-        })
-        .collect();
-    clusters.sort_unstable();
-    clusters.dedup();
-    let graphemes: Vec<usize> = grapheme_boundaries(&cfg.text[start..end]).collect();
-    graphemes
-        .windows(2)
-        .map(|w| (start + w[0], start + w[1]))
-        .filter(|&(_, b)| b < end)
-        .filter(|&(_, b)| clusters.is_empty() || clusters.binary_search(&b).is_ok())
-        .filter(|&(prev, b)| {
-            /* The grapheme before `b` starts with its base letter. */
-            let base = cfg.text[prev..].chars().next();
-            let next = cfg.text[b..].chars().next();
-            !(base == Some(ARABIC_LAM) && next.is_some_and(|c| ARABIC_ALEFS.contains(&c)))
-        })
-        .map(|(_, b)| b)
-        .collect()
-}
-
-/// Issue #703 — U+0644 ARABIC LETTER LAM, and the alefs it forms the
-/// mandatory lam-alef ligature with (U+0622 / U+0623 / U+0625 / U+0627).
-const ARABIC_LAM: char = '\u{0644}';
-const ARABIC_ALEFS: [char; 4] = ['\u{0622}', '\u{0623}', '\u{0625}', '\u{0627}'];
 
 /// Issue #701 — one piece of a stretch of text: one script class
 /// (issues #359 / #104 / #249), one style span, and either no own-piece
@@ -1807,6 +1849,8 @@ fn plan_pieces<'o>(
             cursor = piece_end;
         }
     }
+    #[cfg(test)]
+    CUT_PIECES.set(CUT_PIECES.get() + out.len());
     out
 }
 
@@ -1908,6 +1952,16 @@ fn shape_stretch<'f, 'o>(
             j = i + k;
             group = shape(j);
         }
+        /* Issue #1293 — letters join across the border of two buffers, and
+        neither of them says so. */
+        let border = (pieces[i].range.start - abs) as usize;
+        if let Some(letter) = text_pipeline::joined_across(stretch, border) {
+            for (range, glyphs) in &mut group {
+                let at = |g: &text_pipeline::ShapedGlyph| (range.start - abs + g.cluster) as usize;
+                let apart = glyphs.iter_mut().filter(|g| at(g) <= letter);
+                apart.for_each(text_pipeline::ShapedGlyph::no_clean_cut);
+            }
+        }
         shaped.extend(group.into_iter().map(Some));
         i = j;
     }
@@ -1973,8 +2027,18 @@ fn shape_stretch<'f, 'o>(
     /* Issue #855 — character spacing and scale, over the glyphs of every
     face the text ended up in. */
     for shaped in &mut out {
-        if let ShapedPiece::Text { piece, glyphs, .. } = shaped {
+        if let ShapedPiece::Text {
+            piece,
+            range,
+            glyphs,
+            ..
+        } = shaped
+        {
             crate::char_fx::space_and_scale(glyphs, &piece.span.fx, direction);
+            /* Issue #1189 — the room a small text over the word asks for. */
+            if let Some(room) = &piece.span.fx.guide {
+                crate::guide::make_room(glyphs, range.start, room);
+            }
         }
     }
     out
@@ -1985,6 +2049,9 @@ thread_local! {
     /// Issue #1160 — how many glyphs [`shape_group`] has shaped: what a
     /// layout costs, whatever the machine.
     pub(crate) static SHAPED_GLYPHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Issue #1287 — and how many pieces of one formatting [`plan_pieces`]
+    /// has cut: what a layout costs whose formatting changes often.
+    pub(crate) static CUT_PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Issue #701 — shape `members` (consecutive text pieces of `stretch`
@@ -2163,6 +2230,44 @@ pub(crate) fn build_line(
         segment: 0,
         hyphen: crate::boxes::LineHyphen::None,
     }
+}
+
+/// Issue #1189 — `text` on a line of its own, in the looks `spans` and the
+/// direction `around`: its baseline and height are the caller's.
+pub(crate) fn set_line(
+    fonts: &FontStack,
+    text: &str,
+    spans: &[StyleSpan],
+    around: ShapingDirection,
+) -> LineBox {
+    let own = RunInputs {
+        fonts,
+        spans,
+        inline_objects: &[],
+    };
+    let order = bidi_of(text, spans, around).line(text, 0..text.len());
+    let runs = line_runs(&own, text, 0, &order);
+    LineBox {
+        width: line_advance(&runs),
+        origin: Point::default(),
+        baseline: 0.0,
+        height: 0.0,
+        spare: 0.0,
+        runs: runs.into(),
+        alignment: Alignment::Start,
+        source_start: 0,
+        segments: Vec::new(),
+        segment: 0,
+        hyphen: crate::boxes::LineHyphen::None,
+    }
+}
+
+/// Issue #1189 — the width of the narrowest line of `cfg`'s paragraph that has
+/// its band to itself.
+pub(crate) fn narrowest_line(cfg: &ParagraphConfig<'_>) -> f32 {
+    let content = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
+    let widths = LineWidths::of(cfg, content);
+    widths.avail(0).min(widths.avail(1))
 }
 
 /// What the runs of a line are made from, beside its text.
@@ -2858,15 +2963,25 @@ pub(crate) fn measure_text(
     total
 }
 
+/// One glyph of a measured text ([`measure_clusters`]).
+pub(crate) struct MeasuredGlyph {
+    /// The byte its cluster starts at.
+    pub at: usize,
+    pub advance: f32,
+    /// See [`text_pipeline::ShapedGlyph::ends_clean`].
+    pub ends_clean: bool,
+    pub begins_clean: bool,
+}
+
 /// Issue #1160 — the text `part` of `cfg`'s paragraph shaped like
-/// [`measure_text`] shapes it: `(byte, advance)` glyph by glyph, in the order
-/// of the text, behind what `out` holds.
+/// [`measure_text`] shapes it: glyph by glyph, in the order of the text, behind
+/// what `out` holds.
 pub(crate) fn measure_clusters(
     cfg: &ParagraphConfig<'_>,
     part: std::ops::Range<usize>,
     direction: ShapingDirection,
     lead: Option<(Script, bool)>,
-    out: &mut Vec<(usize, f32)>,
+    out: &mut Vec<MeasuredGlyph>,
 ) {
     let shaped = shape_stretch(
         cfg.fonts,
@@ -2879,15 +2994,20 @@ pub(crate) fn measure_clusters(
     );
     for unit in &shaped {
         match unit {
-            ShapedPiece::Object { piece, resolved } => {
-                let advance = object_advance(cfg.fonts, piece, resolved, direction);
-                out.push((piece.range.start as usize, advance));
-            }
+            /* No letter joins to what stands for an object. */
+            ShapedPiece::Object { piece, resolved } => out.push(MeasuredGlyph {
+                at: piece.range.start as usize,
+                advance: object_advance(cfg.fonts, piece, resolved, direction),
+                ends_clean: true,
+                begins_clean: true,
+            }),
             ShapedPiece::Text { glyphs, range, .. } => {
                 let from = out.len();
-                out.extend(glyphs.iter().map(|g| {
-                    let advance = painted_advance(cfg.inline_objects, range.start, g);
-                    ((range.start + g.cluster) as usize, advance)
+                out.extend(glyphs.iter().map(|g| MeasuredGlyph {
+                    at: (range.start + g.cluster) as usize,
+                    advance: painted_advance(cfg.inline_objects, range.start, g),
+                    ends_clean: g.ends_clean,
+                    begins_clean: g.begins_clean,
                 }));
                 /* Glyphs stand from left to right. */
                 if matches!(direction, ShapingDirection::Rtl) {
@@ -4475,3 +4595,8 @@ mod kashida_stroke_tests;
 #[cfg(test)]
 #[path = "long_word_tests.rs"]
 mod long_word_tests;
+
+/// Issues #1293 / #1287 — what a letter of a word longer than its line costs.
+#[cfg(test)]
+#[path = "word_cost_tests.rs"]
+mod word_cost_tests;

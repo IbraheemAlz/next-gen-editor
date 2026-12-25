@@ -29,7 +29,7 @@
 use std::sync::Arc;
 
 use crate::builtin_styles::LIST_PARAGRAPH;
-use crate::numbering::{ListCounter, NumFmt};
+use crate::numbering::{ListCounter, ListSynthesisKind, NumFmt};
 use crate::{
     BlockPath, DocumentTree, Indent, ListItem, Paragraph, ReviewStamp,
     mutate_changed_paragraphs_in_top, numbering, visit_rendered_paragraphs,
@@ -302,10 +302,12 @@ impl DocumentTree {
     /// every later paragraph of its list join the list of the closest
     /// PREVIOUS item (numbering order) that is in another list of the same
     /// kind ([`crate::numbering::NumberingDefinitions::same_list_kind`]),
-    /// each keeping its level. The numbers of the headings are not that list
-    /// for a text item (issue #972), nor a text list for a heading. `None`
-    /// when there is no such list, or no marker would change (the item's num
-    /// shares that list's count already; bullets).
+    /// each keeping its level. Where no list before it counts in the same
+    /// signs, the closest one that counts at all: behind `١.` `٢.` `٣.` and a
+    /// paragraph, `1.` goes on with `٤.`. The numbers of the headings are not
+    /// that list for a text item (issue #972), nor a text list for a heading.
+    /// `None` when there is no such list, or no marker would change (the
+    /// item's num shares that list's count already; bullets).
     pub fn continue_numbering_at(&self, path: &BlockPath) -> Option<Self> {
         let item = self.paragraph_at_path(path)?.list_item?;
         let bindings = self.rendered_list_bindings();
@@ -316,13 +318,17 @@ impl DocumentTree {
                 .is_some_and(|p| headings.level(p).is_some())
         };
         let of_headings = is_heading(path);
-        let target = bindings[..at].iter().rev().find_map(|(before, li)| {
-            li.filter(|li| {
-                li.num_id != item.num_id && self.numbering.same_list_kind(li.num_id, item.num_id)
+        let closest = |joins: &dyn Fn(u32) -> bool| {
+            bindings[..at].iter().rev().find_map(|(before, li)| {
+                li.filter(|li| li.num_id != item.num_id && joins(li.num_id))
+                    .filter(|_| is_heading(before) == of_headings)
+                    .map(|li| li.num_id)
             })
-            .filter(|_| is_heading(before) == of_headings)
-            .map(|li| li.num_id)
-        })?;
+        };
+        let counts =
+            |num_id| self.numbering.list_kind_of(num_id) == Some(ListSynthesisKind::Number);
+        let target = closest(&|n| self.numbering.same_list_kind(n, item.num_id))
+            .or_else(|| closest(&counts).filter(|_| counts(item.num_id)))?;
         self.renumbered_as(self.rebind_list_from(path, item.num_id, target)?)
     }
 

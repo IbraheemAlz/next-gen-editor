@@ -759,8 +759,10 @@ fn signed_twips(v: &str) -> Option<i32> {
 }
 
 /// `s` without what it says is off where `base`, what the text has without
-/// it, has it off already: foreign markup spells every default.
-pub(crate) fn settle(s: &mut SpanStyle, base: impl FnOnce() -> SpanStyle) {
+/// it, has it off already: foreign markup spells every default. `cells` is
+/// what the style of the table around it gives text in one cell or another:
+/// where any of that is on, "off" says something (issue #1301).
+pub(crate) fn settle(s: &mut SpanStyle, cells: &[SpanStyle], base: impl FnOnce() -> SpanStyle) {
     let off = [
         s.bold,
         s.bold_cs,
@@ -781,36 +783,38 @@ pub(crate) fn settle(s: &mut SpanStyle, base: impl FnOnce() -> SpanStyle) {
         return;
     }
     let base = base();
-    let flag = |own: &mut Option<bool>, base: Option<bool>| {
-        if *own == Some(false) && base != Some(true) {
+    let below = || cells.iter().chain([&base]);
+    let flag = |own: &mut Option<bool>, of: fn(&SpanStyle) -> Option<bool>| {
+        if *own == Some(false) && below().all(|b| of(b) != Some(true)) {
             *own = None;
         }
     };
-    flag(&mut s.bold, base.bold);
-    flag(&mut s.bold_cs, base.bold_cs);
-    flag(&mut s.italic, base.italic);
-    flag(&mut s.italic_cs, base.italic_cs);
-    flag(&mut s.strike, base.strike);
-    flag(&mut s.caps, base.caps);
-    flag(&mut s.small_caps, base.small_caps);
-    if s.color == Some(AUTOMATIC) && base.named_color().is_none() && base.color_theme.is_none() {
+    flag(&mut s.bold, |b| b.bold);
+    flag(&mut s.bold_cs, |b| b.bold_cs);
+    flag(&mut s.italic, |b| b.italic);
+    flag(&mut s.italic_cs, |b| b.italic_cs);
+    flag(&mut s.strike, |b| b.strike);
+    flag(&mut s.caps, |b| b.caps);
+    flag(&mut s.small_caps, |b| b.small_caps);
+    let colored = |b: &SpanStyle| b.named_color().is_some() || b.color_theme.is_some();
+    if s.color == Some(AUTOMATIC) && !below().any(colored) {
         s.color = None;
     }
-    let drawn = |line: Option<UnderlineStyle>| line.is_some_and(UnderlineStyle::is_visible);
-    if s.underline == Some(UnderlineStyle::None) && !drawn(base.underline) {
+    let drawn = |b: &SpanStyle| b.underline.is_some_and(UnderlineStyle::is_visible);
+    if s.underline == Some(UnderlineStyle::None) && !below().any(drawn) {
         s.underline = None;
     }
-    let plain = |own: &mut Option<i32>, base: Option<i32>| {
-        if *own == Some(0) && base.unwrap_or(0) == 0 {
+    let plain = |own: &mut Option<i32>, of: fn(&SpanStyle) -> Option<i32>| {
+        if *own == Some(0) && below().all(|b| of(b).unwrap_or(0) == 0) {
             *own = None;
         }
     };
-    plain(&mut s.advanced.spacing_twips, base.advanced.spacing_twips);
-    plain(
-        &mut s.advanced.position_half_pt,
-        base.advanced.position_half_pt,
-    );
-    if s.advanced.scale_pct == Some(100) && base.advanced.scale_pct.unwrap_or(100) == 100 {
+    plain(&mut s.advanced.spacing_twips, |b| b.advanced.spacing_twips);
+    plain(&mut s.advanced.position_half_pt, |b| {
+        b.advanced.position_half_pt
+    });
+    let full = |b: &SpanStyle| b.advanced.scale_pct.unwrap_or(100) == 100;
+    if s.advanced.scale_pct == Some(100) && below().all(full) {
         s.advanced.scale_pct = None;
     }
 }

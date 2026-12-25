@@ -1385,7 +1385,7 @@ mod tests {
         sources.ui.push(UiElement {
             file: "synthetic.tsx".into(),
             line: 3,
-            commands: vec!["MERGE_PARAGRAPH".into()],
+            commands: vec!["UNLOAD_FONT".into()],
             pending_issue: Some(999),
             badge_text: true,
         });
@@ -1402,7 +1402,7 @@ mod tests {
             "{v}"
         );
         assert!(
-            v.contains("badge cites #999 for MERGE_PARAGRAPH, meta cites #396"),
+            v.contains("badge cites #999 for UNLOAD_FONT, meta cites #376"),
             "{v}"
         );
         assert!(

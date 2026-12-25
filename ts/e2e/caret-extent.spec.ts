@@ -270,10 +270,17 @@ test('the caret is not drawn inside a selection, and stands at its end once it i
     await expect(drawn).toBeVisible();
     expect(await caret(page)).toEqual(end);
 
-    /* The end of an empty paragraph shows nothing: the caret stays. */
-    await caretOf(page, 1);
+    /* The end of a paragraph with text shows nothing: the caret stays. */
+    await page.keyboard.press('End');
     await page.keyboard.press('Shift+ArrowRight');
     await settle(page);
     await expect(page.locator('.selection-rect')).toHaveCount(0);
     await expect(drawn).toBeVisible();
+
+    /* That of a blank line does (#1451). */
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Shift+ArrowRight');
+    await settle(page);
+    await expect(page.locator('.selection-rect')).toHaveCount(1);
+    await expect(drawn).toBeHidden();
 });

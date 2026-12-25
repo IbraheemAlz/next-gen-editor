@@ -62,7 +62,7 @@ impl Twins {
         self.compare(what);
     }
 
-    fn compare(&mut self, what: &str) {
+    pub(crate) fn compare(&mut self, what: &str) {
         self.compare_pages(what);
         let delta = self.quick.build_a11y_delta();
         a11y_semantics_tests::apply_patches(&mut self.mirror, delta);
@@ -290,6 +290,7 @@ pub(crate) fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
             caret,
             Command::PasteHtml {
                 html: PASTED_NOTE.to_string(),
+                media: Vec::new(),
             },
         ],
         21 => vec![
@@ -462,6 +463,7 @@ fn a_pasted_note_renumbers_the_pages_behind_it() {
         steps.push(select(bpos_top(idx, 4), bpos_top(idx, 4)));
         steps.push(Command::PasteHtml {
             html: PASTED_NOTE.to_string(),
+            media: Vec::new(),
         });
     }
     steps.push(Command::Undo);

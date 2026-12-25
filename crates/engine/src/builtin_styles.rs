@@ -122,6 +122,7 @@ fn in_heading_fonts(run: SpanStyle, latin: bool) -> SpanStyle {
             h_ansi: latin().map(FontBinding::Theme),
             east_asia: bound("majorEastAsia"),
             cs: bound("majorBidi"),
+            ..RunFontBindings::default()
         })),
         ..run
     }
@@ -352,6 +353,7 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
         name,
         /* Issue #801 — `with_style_for` links it to its character half. */
         link: None,
+        source_xml: None,
     })
 }
 

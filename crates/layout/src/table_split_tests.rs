@@ -360,6 +360,57 @@ fn a_cut_leaves_two_lines_of_a_paragraph_on_each_side() {
     assert_eq!(parts(&[5, 5], false, 4), Some((vec![4, 4], vec![1, 1])));
 }
 
+/// Issue #1450 (Word's page) — "Keep lines together" in a cell: the paragraph
+/// goes on whole. What stands above it stays, the cell beside it is cut as
+/// ever, and a cell that would keep nothing takes the row along.
+#[test]
+fn a_cut_never_parts_a_kept_paragraph() {
+    type Paras<'a> = &'a [(usize, bool)];
+    let cell_of = |paras: &Paras| {
+        let plain: Vec<_> = paras.iter().map(|&(n, _)| (n, 0.0, 0.0)).collect();
+        let mut c = cell(&plain, 0.0);
+        for (b, &(_, keep)) in c.content.iter_mut().zip(*paras) {
+            if let LayoutBlock::Paragraph(p) = b {
+                p.flow.keep_lines = keep;
+            }
+        }
+        c
+    };
+    let lines = |r: &TableRowBox| -> Vec<Vec<usize>> {
+        let of = |b: &LayoutBlock| b.as_paragraph().expect("text").lines.len();
+        let cells = r.cells.iter();
+        cells.map(|c| c.content.iter().map(of).collect()).collect()
+    };
+    let parts = |cells: &[Paras], room: usize, rule: SplitRule| {
+        let r = row(cells.iter().map(cell_of).collect());
+        let split = split_row_in_cells(&r, room as f32 * 16.0 + 5.0, rule, GapRule::Larger)?;
+        Some((lines(&split.head), lines(&split.tail.expect("goes on"))))
+    };
+    let six = [(1, false); 6];
+    assert_eq!(parts(&[&[(6, true)], &six], 3, SplitRule::EveryCell), None);
+    assert_eq!(
+        parts(
+            &[&[(2, false), (6, true)], &[(8, false)]],
+            4,
+            SplitRule::EveryCell
+        ),
+        Some((vec![vec![2], vec![4]], vec![vec![6], vec![4]]))
+    );
+    assert_eq!(
+        parts(
+            &[&[(2, true), (4, false)], &[(6, false)]],
+            3,
+            SplitRule::EveryCell
+        ),
+        Some((vec![vec![2, 1], vec![3]], vec![vec![3], vec![3]]))
+    );
+    /* Longer than a page: on a page of the row's own it parts at any line. */
+    assert_eq!(
+        parts(&[&[(12, true)], &[(1, false)]], 8, SplitRule::AnyCell),
+        Some((vec![vec![8], vec![1]], vec![vec![4], vec![]]))
+    );
+}
+
 /// Issue #1357 — a row of 200 pt at least, 10 lines of 16 pt in it: the part
 /// below a break is as high as what the part above has left of the 200.
 #[test]

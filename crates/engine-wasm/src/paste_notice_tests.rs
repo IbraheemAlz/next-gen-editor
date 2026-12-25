@@ -65,6 +65,7 @@ fn paste(e: &mut Engine, html: &str) -> Event {
         e,
         Command::PasteHtml {
             html: html.to_string(),
+            media: Vec::new(),
         },
     )
 }
@@ -222,15 +223,12 @@ fn a_picture_inserted_at_the_live_selection_replaces_it_in_one_undo_step() {
     else {
         panic!("expected SelectionChanged");
     };
-    /* The picture is selected (issue #1024): what is typed or pasted next
-    goes behind it. */
+    /* The picture is selected (issue #1024): what is typed next goes behind
+    it. */
     assert_eq!((range.start, range.end), (pos(0, 1), pos(0, 4)));
     assert_eq!(
         selection_kind,
-        bridge::SelectionKind::Object {
-            inserted: true,
-            marked: false
-        }
+        bridge::SelectionKind::Object { marked: false }
     );
     ok(&mut e, Command::Undo);
     assert_eq!(first_text(&e), "abcdef");

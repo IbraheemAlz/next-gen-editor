@@ -85,6 +85,7 @@ const KEEP: BreakRules = BreakRules {
     expand_soft_break: false,
     squeeze_spaces: true,
     clearing: &[],
+    guides: &[],
 };
 
 /// The advances of every glyph of `line` that stands for `ch`.

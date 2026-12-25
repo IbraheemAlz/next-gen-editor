@@ -125,7 +125,7 @@ pub struct TextAttrs {
 /// A resolved rich-text style span — a paragraph byte range `[start, end)` with
 /// its fully-resolved style (paragraph defaults already applied).
 /// `layout_paragraph` splits shaping runs at these boundaries.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StyleSpan {
     pub start: u32,
     pub end: u32,
@@ -203,6 +203,9 @@ pub struct SpanFx {
     /// says anything about.
     pub unkerned: bool,
     pub unjoined: bool,
+    /// Issue #1189 — set by [`crate::guide`] only: small text stands over the
+    /// word the span is in.
+    pub guide: Option<crate::guide::GuideRoom>,
 }
 
 impl SpanFx {
@@ -211,6 +214,7 @@ impl SpanFx {
     pub(crate) fn only_raised(&self) -> Self {
         Self {
             raise_px: self.raise_px,
+            guide: self.guide,
             ..Self::default()
         }
     }
@@ -228,6 +232,7 @@ impl Default for SpanFx {
             automatic: false,
             unkerned: false,
             unjoined: false,
+            guide: None,
         }
     }
 }
@@ -902,6 +907,14 @@ impl LineBox {
         self.segments.get(self.segment).copied()
     }
 
+    /// Where the line starts on its baseline, in the box it stands in.
+    pub fn foot(&self) -> Point {
+        Point {
+            x: self.origin.x,
+            y: self.origin.y + self.baseline,
+        }
+    }
+
     /// What of the line must have room on a page: all of it but the extra
     /// space of its line spacing, which may hang over the end of the page.
     pub fn needs(&self) -> f32 {
@@ -937,7 +950,21 @@ impl LayoutField {
     /// (issue #782), a number in that of the text (#1123, `\* Ordinal`).
     /// `None`: nothing `env` knows, the stored result stands.
     pub fn value(&self, env: &engine::FieldEnv) -> Option<String> {
-        /* The field codes are the model's to read. */
+        match self.typed() {
+            typed @ (engine::TypedField::Date { .. } | engine::TypedField::Time { .. }) => {
+                typed.evaluate_in(&env.with_language(self.language))
+            }
+            typed => typed.evaluate_in(env),
+        }
+    }
+
+    /// Whether it says something else on every page.
+    pub fn is_of_the_page(&self) -> bool {
+        self.typed().is_of_the_page()
+    }
+
+    /// The field codes are the model's to read.
+    fn typed(&self) -> engine::TypedField {
         let field = engine::Field {
             start: self.byte_range.start,
             end: self.byte_range.end,
@@ -945,12 +972,7 @@ impl LayoutField {
             span: None,
             source: None,
         };
-        match field.typed() {
-            typed @ (engine::TypedField::Date { .. } | engine::TypedField::Time { .. }) => {
-                typed.evaluate_in(&env.with_language(self.language))
-            }
-            typed => typed.evaluate_in(env),
-        }
+        field.typed()
     }
 }
 
@@ -1105,6 +1127,27 @@ pub struct ParaFlow {
     /// Issue #1261 — the last paragraph of a table cell: its end is the
     /// cell's.
     pub ends_cell: bool,
+    /// Issue #1360 — how far down its paragraph this part of it begins: the
+    /// height of the text on the pages and in the columns in front.
+    pub from_row: f32,
+    /// Issue #1360 — how it stands to the objects of its page's header and
+    /// footer.
+    pub bands: BesideBands,
+}
+
+/// Issue #1360 — whether a paragraph was laid out around what the header and
+/// the footer of its page hold when it was placed there
+/// ([`crate::paginate`]'s `beside_bands`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BesideBands {
+    /// Nobody asked: the wrap plan says what they cut out of it
+    /// ([`crate::wrap::derive_plan`]).
+    #[default]
+    Unasked,
+    /// None of them is in its way.
+    Clear,
+    /// Its lines run around one.
+    Cut,
 }
 
 impl ParaFlow {
@@ -1195,11 +1238,16 @@ impl ParagraphBox {
         self.lines.is_empty() && self.size.height == 0.0
     }
 
-    /// Every line of letters the paragraph paints: its number's, then its
-    /// text's.
-    pub fn painted_lines(&self) -> impl Iterator<Item = &LineBox> {
+    /// Every line of letters the paragraph paints: its number's, then those of
+    /// its text, each followed by the small texts over its words (issue #1189).
+    /// With each the point its origin counts from.
+    pub fn painted_lines(&self) -> impl Iterator<Item = (&LineBox, Point)> {
         let number = self.marker.iter().map(|m| &m.line);
-        number.chain(&self.lines)
+        number.chain(&self.lines).flat_map(|line| {
+            let over = line.runs.guides().iter();
+            let over = over.map(|guide| (&guide.line, line.foot()));
+            std::iter::once((line, Point::default())).chain(over)
+        })
     }
 
     /// Issue #885 — the lines that hold the text: all of them but the one a
@@ -1887,6 +1935,9 @@ pub struct PageDecor {
     pub letters: Vec<usize>,
     /// Issue #185 — the blocks that are tables beside the text.
     pub beside: Vec<crate::TableBeside>,
+    /// Issue #1360 — where the objects of the header and the footer stood when
+    /// the text of the page was laid out around them.
+    pub band_objects: Vec<Point>,
 }
 
 impl PageDecor {
@@ -1922,9 +1973,19 @@ pub struct PageColumn {
     pub order: (usize, usize),
     /// Where it stands, content-relative.
     pub band: engine::ColumnBand,
-    /// How far its leading edge (the right one in a right-to-left section)
-    /// stands from that of the section's text area: 0 for the first column.
-    pub inset: f32,
+    /// The columns it is one of.
+    pub of: ColumnsBeside,
+}
+
+/// The columns that stand beside each other in one part of a page, wherever
+/// on it: those of a section are the same on all its pages.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ColumnsBeside {
+    pub count: usize,
+    /// How wide they are together, the gaps between them included.
+    pub width: f32,
+    /// There are several, and the text begins in the one on the right.
+    pub from_right: bool,
 }
 
 /// Issue #460 — stroke width of the `w:sep` line between columns (the
@@ -1965,23 +2026,25 @@ impl PageBox {
         let part = self.part_of(block_idx);
         let region = part.map(|i| (i, &self.decor.columns[i].layout));
         let (Some((part, layout)), Some(block)) = (region, self.blocks.get(block_idx)) else {
+            let width = self.size.width - self.margins.left - self.margins.right;
             return PageColumn {
                 order: (0, 0),
-                band: engine::ColumnBand {
-                    x: 0.0,
-                    width: self.size.width - self.margins.left - self.margins.right,
+                band: engine::ColumnBand { x: 0.0, width },
+                of: ColumnsBeside {
+                    count: 1,
+                    width,
+                    from_right: false,
                 },
-                inset: 0.0,
             };
         };
         let column = block.column_in(layout);
-        let (band, area) = (layout.column(column), layout.text_area());
         PageColumn {
             order: (part + 1, column),
-            band,
-            inset: match layout.is_rtl() {
-                true => band.right() - area.right(),
-                false => band.x - area.x,
+            band: layout.column(column),
+            of: ColumnsBeside {
+                count: layout.count(),
+                width: layout.text_area().width,
+                from_right: layout.is_multi() && layout.is_rtl(),
             },
         }
     }

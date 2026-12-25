@@ -166,6 +166,7 @@ impl StyleTable {
                 link: def.link.clone(),
                 is_default: self.default_character.as_ref() == Some(id),
                 gallery: def.gallery,
+                source_xml: None,
             };
             (id.clone(), style)
         };
@@ -733,6 +734,7 @@ impl StyleScratch {
                 bidi_visual: scratch.bidi_visual,
                 props,
                 parts,
+                source_xml: None,
             })
         });
         Some(StyleDef {

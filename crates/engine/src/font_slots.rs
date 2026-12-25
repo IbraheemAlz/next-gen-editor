@@ -5,8 +5,15 @@
 //! Word picks the font for every CHARACTER: `ascii` for plain Latin letters,
 //! `eastAsia` for Chinese, Japanese and Korean, `hAnsi` for the rest (an
 //! accented letter, Greek, a typographic quote, a private-use symbol). The
-//! ranges are Word's own ([MS-OI29500], Part 1 Section 17.3.2.26). What
-//! `w:hint="eastAsia"` moves between them is not modeled.
+//! ranges are Word's own ([MS-OI29500], Part 1 Section 17.3.2.26).
+//!
+//! **`w:hint="eastAsia"`** (issue #1235) moves what several scripts share from
+//! `hAnsi` to `eastAsia`: the quotes around Chinese words are as wide as the
+//! words. Some accented letters go along in Chinese text alone
+//! ([`FontHint::class_of`]). Every range was read off a page Word printed. One
+//! thing is left out: in text of another language Word also shows U+0100 to
+//! U+02AF ("ā") in a font made for Chinese (SimSun); a font's name does not say
+//! so, and here only the language decides.
 //!
 //! [MS-OI29500]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/aef3c9a6-5d6c-434b-90b7-85e761fd8e62
 
@@ -38,12 +45,69 @@ impl FontClass {
             _ => FontClass::HighAnsi,
         }
     }
+}
+
+/// What a run says about the characters several scripts share (module docs).
+#[derive(Clone, Copy)]
+pub(crate) enum FontHint {
+    None,
+    EastAsian {
+        /// The run's East Asian text is Chinese.
+        chinese: bool,
+    },
+}
+
+impl FontHint {
+    /// The slot `c` is shown in, in a run that is not marked as complex
+    /// script.
+    pub(crate) fn class_of(self, c: char) -> FontClass {
+        let class = FontClass::of(c);
+        match self {
+            FontHint::EastAsian { chinese }
+                if class == FontClass::HighAnsi && is_shared(c, chinese) =>
+            {
+                FontClass::EastAsian
+            }
+            _ => class,
+        }
+    }
 
     /// The slot of a stretch of text in one font: its first character's that
     /// has a look of its own.
-    pub fn leading(text: &str) -> FontClass {
+    fn leading(self, text: &str) -> FontClass {
         let first = text.chars().find(|&c| !takes_neighbours_font(c));
-        first.map_or(FontClass::Latin, FontClass::of)
+        first.map_or(FontClass::Latin, |c| self.class_of(c))
+    }
+}
+
+/// The characters `w:hint="eastAsia"` moves, `chinese` in Chinese text.
+fn is_shared(c: char, chinese: bool) -> bool {
+    match u32::from(c) {
+        0xA1
+        | 0xA4
+        | 0xA7..=0xA8
+        | 0xAA
+        | 0xAD
+        | 0xAF..=0xB4
+        | 0xB6..=0xBA
+        | 0xBC..=0xBF
+        | 0xD7
+        | 0xF7
+        | 0x02B0..=0x03CF
+        | 0x0400..=0x04FF
+        | 0x2000..=0x27BF
+        | 0x2E80..=0x2EFF
+        | 0xE000..=0xF8FF
+        | 0xFB00..=0xFB1C => true,
+        0xE0..=0xE1
+        | 0xE8..=0xEA
+        | 0xEC..=0xED
+        | 0xF2..=0xF3
+        | 0xF9..=0xFA
+        | 0xFC
+        | 0x0100..=0x02AF
+        | 0x1E00..=0x1EFF => chinese,
+        _ => false,
     }
 }
 
@@ -143,7 +207,7 @@ impl SpanStyle {
                 let tag = text.chars().find_map(text_pipeline::complex_script_tag);
                 (FontClass::ComplexScript, tag.or(Some("Arab")))
             }
-            false => (FontClass::leading(text), self.east_asian_script(text)),
+            false => (self.font_hint().leading(text), self.east_asian_script(text)),
         };
         self.resolve_font(theme, class, script).map(|f| f.family)
     }
@@ -162,7 +226,7 @@ impl SpanStyle {
         if self.forces_complex_script() || !self.may_change_font_in(text) {
             return each(0..text.len(), self.font_of(theme, text).as_ref());
         }
-        let script = self.east_asian_script(text);
+        let (hint, script) = (self.font_hint(), self.east_asian_script(text));
         let font = |class| self.resolve_font(theme, class, script).map(|f| f.family);
         let ascii = font(FontClass::Latin);
         let h_ansi = font(FontClass::HighAnsi);
@@ -176,7 +240,7 @@ impl SpanStyle {
             if cluster.chars().all(takes_neighbours_font) {
                 continue;
             }
-            let shown = match FontClass::leading(cluster) {
+            let shown = match hint.leading(cluster) {
                 FontClass::EastAsian => &east_asia,
                 FontClass::HighAnsi => &h_ansi,
                 FontClass::Latin | FontClass::ComplexScript => &ascii,
@@ -198,6 +262,39 @@ impl SpanStyle {
             .or_else(|| east_asian_script(text))
     }
 
+    pub(crate) fn font_hint(&self) -> FontHint {
+        if !self.hints_east_asia() {
+            return FontHint::None;
+        }
+        let lang = self.lang.as_deref().and_then(|l| l.east_asia.as_deref());
+        let script = lang.and_then(script_tag_for_lang);
+        FontHint::EastAsian {
+            chinese: matches!(script, Some("Hans" | "Hant")),
+        }
+    }
+
+    /// Issue #1235 — the text says `w:hint="eastAsia"`.
+    pub fn hints_east_asia(&self) -> bool {
+        let slots = self.font_bindings.as_deref();
+        slots.is_some_and(|b| b.hints_east_asia)
+    }
+
+    /// The font that hint leads to in `text`; `None` without one.
+    pub fn hinted_font(&self, theme: Option<&DocumentTheme>, text: &str) -> Option<FontFamily> {
+        let script = self.east_asian_script(text);
+        let font = || self.resolve_font(theme, FontClass::EastAsian, script);
+        self.hints_east_asia().then(font)?.map(|f| f.family)
+    }
+
+    /// This style without the hint of [`Self::hints_east_asia`].
+    pub fn without_east_asian_hint(mut self) -> SpanStyle {
+        if let Some(slots) = self.font_bindings.as_deref_mut() {
+            slots.hints_east_asia = false;
+        }
+        self.font_bindings.take_if(|slots| slots.is_empty());
+        self
+    }
+
     /// This formatting patch, its font being that of East Asian text too:
     /// a font named alone is not ([`merge`]).
     pub fn with_east_asian_font(mut self) -> SpanStyle {
@@ -208,6 +305,7 @@ impl SpanStyle {
                 h_ansi: name.clone(),
                 cs: name.clone().filter(|_| self.font_family_cs.is_some()),
                 east_asia: name,
+                ..Default::default()
             }));
         }
         self
@@ -223,9 +321,10 @@ impl SpanStyle {
         if text.is_ascii() || (latin_alike && b.east_asia.is_none()) {
             return false;
         }
+        let hint = self.font_hint();
         let (mut ascii, mut h_ansi, mut east_asia) = (false, false, false);
         for c in text.chars() {
-            let seen = match FontClass::of(c) {
+            let seen = match hint.class_of(c) {
                 FontClass::EastAsian => &mut east_asia,
                 FontClass::HighAnsi => &mut h_ansi,
                 FontClass::Latin | FontClass::ComplexScript => &mut ascii,
@@ -325,6 +424,7 @@ pub(crate) fn merge(base: LevelFonts, patch: LevelFonts, names_cs: bool) -> Leve
             Some(FontBinding::Theme(_)) if bare && names_cs => Some(FontBinding::Name),
             slot => slot,
         }),
+        hints_east_asia: here.hints_east_asia || below.hints_east_asia,
     };
     let (family, raw) = match (takes_own, here_own.is_some()) {
         (true, _) => (patch.family, patch.raw),
@@ -341,3 +441,7 @@ pub(crate) fn merge(base: LevelFonts, patch: LevelFonts, names_cs: bool) -> Leve
 #[cfg(test)]
 #[path = "font_slots_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "font_hint_tests.rs"]
+mod hint_tests;

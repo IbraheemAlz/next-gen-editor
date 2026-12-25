@@ -776,6 +776,23 @@ pub const SPLICE_SNIPPETS: &[&str] = &[
     "\u{202E}",
 ];
 
+/// Snippets that came later: each takes one of the last values of the byte that
+/// picks one, so what a committed reproducer picks stays what it was.
+const LATER_SNIPPETS: &[&str] = &[
+    "<w:r><w:ruby><w:rubyPr><w:hpsRaise w:val=\"-1e9\"/></w:rubyPr><w:rt><w:r><w:t>x</w:t></w:r></w:rt>\
+     <w:rubyBase><w:r><w:t>word</w:t></w:r></w:rubyBase></w:ruby></w:r>",
+    "<w:ruby>",
+    "<w:rubyBase>",
+    "</w:rubyBase></w:ruby></w:r>",
+];
+
+fn pick_snippet(u: &mut Unstructured) -> &'static str {
+    let byte = u.int_in_range(0..=u8::MAX).unwrap_or(0);
+    let from_the_end = usize::from(u8::MAX - byte);
+    let later = LATER_SNIPPETS.get(from_the_end);
+    later.unwrap_or(&SPLICE_SNIPPETS[usize::from(byte) % SPLICE_SNIPPETS.len()])
+}
+
 /// Issue #358 — the most fuzz-input bytes one raw splice copies.
 pub const MAX_RAW_SPLICE: usize = 48;
 
@@ -805,7 +822,7 @@ fn mutate_document_xml(u: &mut Unstructured, xml: String) -> Vec<u8> {
             }
             // Splice a snippet right after a `>` (a tag boundary)…
             0..=5 => {
-                let snippet = pick(u, SPLICE_SNIPPETS).as_bytes();
+                let snippet = pick_snippet(u).as_bytes();
                 let start = u.choose_index(bytes.len()).unwrap_or(0);
                 let at = bytes[start..]
                     .iter()
@@ -815,7 +832,7 @@ fn mutate_document_xml(u: &mut Unstructured, xml: String) -> Vec<u8> {
             }
             // …or anywhere.
             6 => {
-                let snippet = pick(u, SPLICE_SNIPPETS).as_bytes();
+                let snippet = pick_snippet(u).as_bytes();
                 let at = u.choose_index(bytes.len() + 1).unwrap_or(0);
                 bytes.splice(at..at, snippet.iter().copied());
             }

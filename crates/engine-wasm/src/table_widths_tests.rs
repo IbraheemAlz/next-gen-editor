@@ -207,6 +207,19 @@ fn hidden_text_breaks_no_word() {
     assert_eq!(lines(&t.rows[0].cells[0]), 1, "{:?}", t.columns);
 }
 
+/// A no-break space holds a number and its unit together; the column had room
+/// for the letters alone.
+#[test]
+fn a_column_has_room_for_the_space_no_line_ends_at() {
+    let words = ["10\u{A0}km", "a\u{A0}b\u{A0}c\u{A0}d"].map(text);
+    let cells: Vec<[&str; 1]> = words.iter().map(|w| [&w[..]]).collect();
+    let cells: Vec<(Width, &[&str])> = cells.iter().map(|c| (Width::Twips(20), &c[..])).collect();
+    let t = lay_out(&table("", &cells));
+    for cell in &t.rows[0].cells {
+        assert_eq!(lines(cell), 1, "{:?}", t.columns);
+    }
+}
+
 /// A file can ask for a column per cell and more: half of these are at their
 /// floor, and the round that finds them out compared every column with every
 /// one of them (minutes for this many).

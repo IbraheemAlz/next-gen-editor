@@ -4,6 +4,7 @@ paths:
   - "crates/engine/src/page_numbers*.rs"
   - "crates/engine-wasm/src/page_number_commands*.rs"
   - "crates/engine-wasm/src/field_layout.rs"
+  - "crates/engine-wasm/src/field_order*.rs"
   - "crates/engine-wasm/src/live_field*.rs"
   - "crates/engine-wasm/src/box_field_tests.rs"
   - "crates/engine-wasm/src/page_texts*.rs"
@@ -61,6 +62,13 @@ paths:
   number can push itself over the break and back). The blocks laid out that
   way are kept by the `Arc` of the stored one, or every key would lay the
   document out in full.
+- **A page number in a header or footer reads with the text in front of it**
+  (#1289, `field_order.rs`, read off Word's own PDF): behind an Arabic word
+  marked `<w:rtl/>` a `PAGE` / `NUMPAGES` whose runs say nothing stands on the
+  word's left, in a left-to-right line too. In the body, and for every other
+  field everywhere, it stands like typed digits without a mark: on the word's
+  right (#852). Only the ORDER is taken over, for the layout alone: neither the
+  look nor the file changes.
 - **What a field stores after an update is the page it stands on**
   (`field_layout::stands_in`), not the first page of its paragraph. The caret
   stays behind the text it stood behind (`pos_after_update`).

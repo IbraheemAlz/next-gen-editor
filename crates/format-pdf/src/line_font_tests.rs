@@ -93,7 +93,7 @@ fn shown(pdf: &[u8]) -> Vec<Shown> {
 
 /// What each piece of Firefox's viewer holds, from left to right: it begins a new
 /// one where the font or its size changes.
-fn pieces(pdf: &[u8]) -> Vec<String> {
+pub(super) fn pieces(pdf: &[u8]) -> Vec<String> {
     let maps = to_unicode_cmaps(pdf);
     let mut out: Vec<String> = Vec::new();
     let mut last = None;
@@ -125,7 +125,7 @@ fn on_the_line(page: &PageBox, text: &str) -> Vec<String> {
 }
 
 /// The ink of every glyph of the page's one line, as the layout has it.
-fn laid_out(page: &PageBox, stack: &FontStack) -> Vec<Option<[f32; 4]>> {
+pub(super) fn laid_out(page: &PageBox, stack: &FontStack) -> Vec<Option<[f32; 4]>> {
     let para = page.blocks[0].as_paragraph().expect("a paragraph");
     let line = &para.lines[0];
     let mut pen = 72.0 + para.origin.x + line.origin.x;
@@ -155,7 +155,7 @@ fn programs(pdf: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The file draws what the layout has, glyph for glyph.
-fn assert_ink(pdf: &[u8], wanted: &[Option<[f32; 4]>], about: &str) {
+pub(super) fn assert_ink(pdf: &[u8], wanted: &[Option<[f32; 4]>], about: &str) {
     let programs = programs(pdf);
     let found = shown(pdf);
     assert_eq!(found.len(), wanted.len(), "{about}");
@@ -175,7 +175,7 @@ fn assert_ink(pdf: &[u8], wanted: &[Option<[f32; 4]>], about: &str) {
 }
 
 /// `/W` of every font says what its program says.
-fn assert_widths_agree(pdf: &[u8], about: &str) {
+pub(super) fn assert_widths_agree(pdf: &[u8], about: &str) {
     let text = test_support::searchable_text(pdf);
     let lists = text.split("/W [0 [").skip(1);
     let programs = programs(pdf);

@@ -364,14 +364,17 @@ pub struct RunFontBindings {
     pub h_ansi: Option<FontBinding>,
     pub east_asia: Option<FontBinding>,
     pub cs: Option<FontBinding>,
+    /// Issue #1235 — `w:hint="eastAsia"`: the characters several scripts share
+    /// (a typographic quote, a dash, a Greek letter) are shown in the East
+    /// Asian font (`font_slots`). The other values say what no hint says and
+    /// stay with the source element.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hints_east_asia: bool,
 }
 
 impl RunFontBindings {
     pub fn is_empty(&self) -> bool {
-        self.ascii.is_none()
-            && self.h_ansi.is_none()
-            && self.east_asia.is_none()
-            && self.cs.is_none()
+        *self == Self::default()
     }
 
     /// Every theme binding as `(attribute, ST_Theme value)`, in the order
@@ -794,6 +797,7 @@ mod tests {
                 h_ansi: theme_b("minorHAnsi"),
                 east_asia: theme_b("minorEastAsia"),
                 cs: theme_b("minorBidi"),
+                ..Default::default()
             })),
             ..Default::default()
         }

@@ -696,6 +696,7 @@ impl Engine {
                 selection: selection.map(|sel| self.selection_in(lens, &story, sel).0),
                 story: self.story_in(lens, &c.origin.story),
                 pending: c.origin.pending.clone(),
+                ..Default::default()
             },
         })
     }
@@ -935,29 +936,9 @@ impl Engine {
         let found = {
             let snap = self.layout_snapshot.borrow();
             let Some(snap) = snap.as_ref() else { return };
-            let band = self.active_story.band();
             let shows = |n: &usize| {
-                let (page, paths) = (&snap.pages[*n], &snap.page_paths[*n]);
-                let note = |b: &layout::NoteBand, of: engine::NoteKind, no: i32| {
-                    let mut entries = b.entries.iter();
-                    entries.any(|e| e.kind == of && i32::try_from(e.id) == Ok(no))
-                };
-                if let Some(band) = &band {
-                    return band.part.is_on(page);
-                }
-                match &self.active_story {
-                    StoryTarget::Body | StoryTarget::Header { .. } | StoryTarget::Footer { .. } => {
-                        true
-                    }
-                    StoryTarget::Note { kind, id, .. } => {
-                        note(&page.footnotes, *kind, *id) || note(&page.endnotes, *kind, *id)
-                    }
-                    StoryTarget::TextBox { host, at, .. } => page.floats.iter().any(|f| {
-                        f.text_box.is_some()
-                            && f.at == *at
-                            && float_host_path(paths, f).as_ref() == Some(host)
-                    }),
-                }
+                self.active_story
+                    .is_on(&snap.pages[*n], &snap.page_paths[*n])
             };
             let mut at = self.active_story.clone();
             let from = page_of(&mut at).map_or(0, |p| *p as usize);

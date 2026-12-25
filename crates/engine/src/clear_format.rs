@@ -239,27 +239,13 @@ impl Paragraph {
         cleared
     }
 
-    /// The paragraph MARK cleared: its modeled formatting
-    /// (`Paragraph::mark_style`; it stays `Some`, so the writer
-    /// regenerates the mark instead of re-emitting the recorded one) and,
-    /// with `unmodeled`, the children only its recorded `<w:rPr>` spells.
-    /// Those stay while review mode records the change: a record made here
-    /// holds the mark's MODELED formatting and spells the unmodeled
-    /// children the mark has now (format-docx `with_mark_revisions`).
-    fn clear_mark(&mut self, unmodeled: bool) {
+    /// The paragraph MARK cleared like a run (`Paragraph::mark_style`; it
+    /// stays `Some`, so the writer regenerates the mark instead of re-emitting
+    /// the recorded one).
+    fn clear_mark(&mut self) {
         if let Some(mark) = self.mark_style.as_deref() {
             self.mark_style = Some(Box::new(cleared_run(mark)));
         }
-        if unmodeled {
-            self.clear_unmodeled_mark();
-        }
-    }
-
-    /// The children only the mark's recorded `<w:rPr>` spells, down to the
-    /// ones clearing keeps ([`Self::clear_mark`]).
-    pub(crate) fn clear_unmodeled_mark(&mut self) {
-        clear_mark_fragment(&mut self.direct_overrides.grab_bag);
-        clear_mark_fragment(&mut self.props.grab_bag);
     }
 
     /// `direct` as properties of this paragraph: its attachments stay, the
@@ -338,60 +324,6 @@ impl Paragraph {
         }
         self.take_properties(cascade, defaults, style_id, direct);
     }
-}
-
-/// The mark `<w:rPr>` in a `<w:pPr>` grab bag, down to the children
-/// [`KEPT_RUN_CHILDREN`] names. Only when an unmodeled child has to go: the
-/// modeled ones are the writer's to regenerate, and a fragment spelling
-/// nothing else stays byte-identical.
-fn clear_mark_fragment(bag: &mut Option<Box<GrabBag>>) {
-    let Some(b) = bag.as_deref_mut() else {
-        return;
-    };
-    b.fragments.retain_mut(|f| {
-        if !crate::para_change::is_mark_rpr_fragment(f) {
-            return true;
-        }
-        match with_kept_children(f, KEPT_RUN_CHILDREN) {
-            Some(kept) => {
-                *f = kept;
-                !f.is_empty()
-            }
-            None => true,
-        }
-    });
-    if b.fragments.is_empty() {
-        *bag = None;
-    }
-}
-
-/// `fragment` (one complete element) with only the child elements named in
-/// `kept`; empty when none is left. `None` when it already holds only those
-/// — or is no element this can read, which is then left alone.
-fn with_kept_children(fragment: &[u8], kept: &[&[u8]]) -> Option<Vec<u8>> {
-    let head = tag_end(fragment, 0)?;
-    if fragment[..head].ends_with(b"/>") {
-        return None;
-    }
-    let mut out = fragment[..head].to_vec();
-    let (mut at, mut any, mut dropped) = (head, false, false);
-    loop {
-        let lt = at + fragment.get(at..)?.iter().position(|&b| b == b'<')?;
-        if fragment[lt..].starts_with(b"</") {
-            out.extend_from_slice(&fragment[lt..]);
-            break;
-        }
-        let end = element_end(fragment, lt)?;
-        let child = &fragment[lt..end];
-        if kept.contains(&element_name(child)) {
-            out.extend_from_slice(child);
-            any = true;
-        } else {
-            dropped = true;
-        }
-        at = end;
-    }
-    dropped.then(|| if any { out } else { Vec::new() })
 }
 
 /// One past the `>` that closes the tag starting at `lt` (quoted `>`
@@ -500,7 +432,7 @@ impl DocumentTree {
                 *para = para.with_cleared_text(lo, hi);
                 /* An included paragraph is cleared whole, its mark too. */
                 if target.mark || (scope == ClearScope::All && included) {
-                    para.clear_mark(review.is_none());
+                    para.clear_mark();
                 }
             }
             match scope {

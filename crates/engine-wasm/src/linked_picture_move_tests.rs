@@ -79,7 +79,13 @@ fn cut(e: &mut Engine, block: u32, at: (u32, u32)) -> Copy {
 /// What a paste of `html` leaves out.
 fn paste(e: &mut Engine, block: u32, at: u32, html: &str) -> Vec<PictureNotPasted> {
     caret(e, block, at);
-    let evt = apply(e, Command::PasteHtml { html: html.into() });
+    let evt = apply(
+        e,
+        Command::PasteHtml {
+            html: html.into(),
+            media: Vec::new(),
+        },
+    );
     let Event::SelectionChanged {
         pictures_not_pasted,
         ..

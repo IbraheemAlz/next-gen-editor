@@ -107,6 +107,10 @@ discipline.
     (`cmd.goToPlace` is that), which tells the reveal; a comment, a note, a
     change and a match of Find are looked at, not read on from: they keep
     the smallest scroll. e2e: `ts/e2e/jump-near-top.spec.ts`.
+    Issue #1451: text that an EDIT leaves selected (`revealsSelection`: an
+    Undo after Ctrl+A and Bold, a sort) is shown as a selection, not by its
+    far end: a view that shows a line of it stays (`selectionBox`). A key
+    that selects goes to the caret.
   - `src/createZoomAnchor.ts` + `src/zoomAnchor.ts` — issue #312: a zoom
     keeps the caret (when its centre is in view, else the viewport centre)
     where it is. ONE trigger: `createEditorCommands().setZoom` calls

@@ -38,6 +38,8 @@ pub(super) struct ColumnText {
     /// Issue #1056 — references whose notes have no room: the columns end in
     /// front of the first one.
     pub refused: HashSet<NoteAnchor>,
+    /// Issue #1275 — the columns stand below other text of their page.
+    pub lower: bool,
 }
 
 impl ColumnText {
@@ -124,6 +126,7 @@ impl<'r> Paginator<'r> {
         flow.watchdog
             .set_walk_threshold(text.columns.count() as u32 + 1);
         flow.opens_column = text.front.is_some();
+        flow.stands_lower = text.lower;
         flow.front = text.front.clone();
         flow.keeps_cut_blocks = false;
         flow.refused.clone_from(&text.refused);
@@ -215,7 +218,9 @@ impl<'r> Paginator<'r> {
     /// * The text is taken as it came to the page: a paragraph or a table the
     ///   flow cut between two of these columns is whole again.
     /// * The first paragraph keeps its space-before in the first column; one
-    ///   that opens another column goes without its own (issue #1003).
+    ///   that opens another column goes without its own on top of a page
+    ///   (issue #1003), and stands as far below the paragraph in front of it
+    ///   where the columns open further down (issue #1275).
     /// * No column passes the room the page has above the notes and the footer
     ///   (issue #669). When nothing fits (a line taller than that), the
     ///   flow's placement stands, noted as `ColumnBalanceFallback`.
@@ -281,6 +286,7 @@ impl<'r> Paginator<'r> {
             front: front.filter(|_| start == 0).cloned(),
             refit: true,
             refused: HashSet::new(),
+            lower: self.opens_lower(),
         };
         Some((text, top))
     }

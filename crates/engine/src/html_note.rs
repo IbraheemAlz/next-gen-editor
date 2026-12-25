@@ -93,14 +93,7 @@ impl DocumentTree {
         notes.truncate(MAX_NOTES);
         let body = |at: NoteAnchor| {
             let story = StoryRef::of(StoryRoot::Note(at.kind, i32::try_from(at.id).ok()?));
-            let story = self.story_tree(&story)?;
-            let start = LogicalPos {
-                path: BlockPath::top(0),
-                offset: 0,
-            };
-            let all = story.range_targets(&start, &story.end_of_document());
-            let hidden = story.hidden_text().shown(with_hidden);
-            Some(story.slice(&all, hidden))
+            self.copied_story(&story, with_hidden)
         };
         let copy = |at| {
             Some(CopiedNote {
@@ -109,6 +102,19 @@ impl DocumentTree {
             })
         };
         notes.into_iter().filter_map(copy).collect()
+    }
+
+    /// The story at `at` as a copy of all of it has it, `with_hidden` with its
+    /// hidden text.
+    pub(crate) fn copied_story(&self, at: &StoryRef, with_hidden: bool) -> Option<Vec<Block>> {
+        let story = self.story_tree(at)?;
+        let start = LogicalPos {
+            path: BlockPath::top(0),
+            offset: 0,
+        };
+        let all = story.range_targets(&start, &story.end_of_document());
+        let hidden = story.hidden_text().shown(with_hidden);
+        Some(story.slice(&all, hidden))
     }
 }
 

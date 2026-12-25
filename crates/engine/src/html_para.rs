@@ -10,13 +10,14 @@ use crate::html_css::{declarations, value_of};
 use crate::html_list_read::{ItemTag, ListTag};
 use crate::html_para_look::{Declared, Origin};
 use crate::html_reader::Look;
+use crate::html_ruby::{NewGuides, OpenRuby};
 use crate::html_run::settle;
 use crate::html_tags::{attr, raw_attr};
 use crate::html_text::{Ending, LINE_BREAK, LineText};
 use crate::text_input::OBJECT_SENTINEL;
 use crate::{
     Alignment, CommentAnchor, Field, FieldSource, FieldSpan, Hyperlink, InlineObject,
-    ParaProperties, Paragraph, SpanStyle, StyleRun, TextDirection,
+    ParaProperties, Paragraph, SectionProps, SpanStyle, StyleRun, TextDirection,
 };
 use std::rc::Rc;
 use text_pipeline::{ShapingDirection, first_strong_direction};
@@ -269,6 +270,7 @@ pub(crate) fn finish_paragraph(
     let known = look.style.as_ref().and_then(|s| target.paragraph_style(s));
     /* Its own style and its table's say the rest here as they did there. */
     let styled = styled && known.is_some() == look.style.is_some();
+    let by_style = known.is_some() && look.declared.is_listed_by_style();
     let ours = look.declared.is_own();
     p.style_id = known.or_else(|| {
         let heading = look.heading.as_ref().filter(|_| !ours || !styled)?;
@@ -306,7 +308,12 @@ pub(crate) fn finish_paragraph(
     }
     p.props = p.direct_overrides.clone();
     if let Some(item) = item {
-        target.place_in_item(p, item);
+        target.place_in_item(p, item, by_style);
+        return;
+    }
+    if by_style {
+        let list = target.list_of_style(p);
+        target.cascade(p, list);
         return;
     }
     let word = look.mso_list.map(|mso| target.word_item(mso));
@@ -329,8 +336,10 @@ pub(crate) struct Para {
     fields: Vec<Field>,
     /// Issue #1035 — the ends of bookmarks.
     marks: Vec<(usize, BookmarkEnd)>,
-    /// Issue #1088 — the content controls in it.
+    /// Issue #1088 — the content controls in it, and the guides over its words
+    /// (issue #1189), with those that are not ours.
     pub controls: LineControls,
+    guides: NewGuides,
     /// The look of its `<o:p>`: Word writes the paragraph's mark as one.
     pub mark: Option<Rc<Look>>,
     /// The look of its last line break, the only thing a blank line has.
@@ -339,6 +348,8 @@ pub(crate) struct Para {
     clears: Vec<(usize, BreakClear)>,
     /// Issue #1277 — the ends of comments' texts.
     comments: Vec<(usize, CommentAnchor)>,
+    /// Issue #1207 — the section that ends with it.
+    pub section_end: Option<Box<SectionProps>>,
     /// White space in its `<o:p>`: the line of an empty paragraph, unless
     /// something follows in the paragraph.
     held: Option<(String, Rc<Look>)>,
@@ -399,6 +410,12 @@ impl Para {
     /// The text of `comment` begins or ends here.
     pub(crate) fn push_comment(&mut self, comment: CommentAnchor) {
         self.comments.push((self.text.len(), comment));
+    }
+
+    /// Issue #1189 — `small` stands over what `ruby` holds since its last one.
+    /// `false`: there is nothing it can stand over.
+    pub(crate) fn put_guide(&mut self, ruby: &mut OpenRuby, small: &str) -> bool {
+        self.guides.put(ruby, small, &self.text, &mut self.controls)
     }
 
     /// An object in the text, its anchor in `look`.
@@ -465,13 +482,13 @@ impl Para {
 
     /// The paragraph, its text finished; `None`: there was only white space
     /// between two elements. `block` is what the block element around it
-    /// makes of its text, `styled` as for [`finish_paragraph`], `item` the
-    /// list item it is in, `space` learns whether a space the page does not
-    /// show stood at its end.
+    /// makes of its text, `styled` as for [`finish_paragraph`], `cells` as for
+    /// [`settle`], `item` the list item it is in, `space` learns whether a
+    /// space the page does not show stood at its end.
     pub(crate) fn finish(
         mut self,
         block: &Look,
-        (para, styled): (&ParaLook, bool),
+        (para, styled, cells): (&ParaLook, bool, &[SpanStyle]),
         item: Option<(&mut ListTag, &mut ItemTag)>,
         target: &mut HtmlTarget<'_>,
         space: &mut bool,
@@ -524,7 +541,7 @@ impl Para {
             fields,
             style_id: None,
             direct_overrides: ParaProperties::default(),
-            section_end: None,
+            section_end: self.section_end,
             bookmarks: Vec::new(),
             body_xml: None,
             source_markup,
@@ -558,12 +575,15 @@ impl Para {
         /* What is off where the paragraph's style has it off says nothing. */
         for run in &mut p.spans {
             let named = run.style.char_style.clone();
-            settle(&mut run.style, || {
+            settle(&mut run.style, cells, || {
                 target.text_base(p.style_id.as_deref(), named.as_deref())
             });
         }
         p.spans.retain(|run| run.style != SpanStyle::default());
-        settle(&mut mark, || target.text_base(p.style_id.as_deref(), None));
+        let style = p.style_id.clone();
+        let base = |character: Option<&str>| target.text_base(style.as_deref(), character);
+        self.guides.finish(&mut p, base);
+        settle(&mut mark, cells, || base(None));
         if mark != SpanStyle::default() {
             p.mark_style = Some(Box::new(mark));
         }

@@ -130,7 +130,10 @@ paths:
   picture, shape, chart or formula that lost a part (the text breaks off in it,
   a tag or an attribute cannot be read, its start is gone) goes as a whole
   (`mend.rs`, #1422) and is reported as a missing picture; the text of its
-  boxes stays, behind the paragraph.
+  boxes stays, behind the paragraph. A setting (`<w:jc>`) that lost the start of
+  its `<w:pPr>`, or of the paragraph around that, gets it again: `SETTINGS` in
+  `mend.rs`, by the lists of `schema/ct_*.rs`, so a new setting belongs in those.
+  Sound markup goes through unchanged (a test over all fixtures).
   The limits hold as in any open. Each kind of loss is ONE warning
   (`DocxWarning::Damaged`, `DamagedPart`) that names the parts; a file without
   any text left is refused. The shell opens the result under a new name
@@ -635,7 +638,9 @@ paths:
   { Restart }` (`restart_list`) mints a num over the item's definition with a
   `<w:startOverride>` on the item's level and the deeper ones (the outer list
   keeps counting) and rebinds the item and every later item of its list;
-  `Continue` rebinds to an existing numId. `ShiftListIndent` moves a list whose
+  `Continue` rebinds to an existing numId: the closest list before it that
+  counts in the same signs, else the closest one that counts at all (#1461:
+  `1.` goes on behind `١. ٢. ٣.` with `٤.`). `ShiftListIndent` moves a list whose
   definition another num shares through the num's own `<w:lvlOverride><w:lvl>`
   (a definition of its own would take it out of the shared count). A num the
   session minted that no paragraph or style names is NOT saved
@@ -804,9 +809,12 @@ The `tools/roundtrip/` harness asserts:
 - The paragraph-mark `<w:pPr>/<w:rPr>` rides the pPr bag whole. Issue
   #369 — Word applies it to the mark (the pilcrow) ONLY: it is never
   folded into the paragraph's runs (a bold mark over plain runs reads
-  plain runs). Issue #293 — its modeled children are `Paragraph::mark_style`
+  plain runs). Issue #293 — it is `Paragraph::mark_style`
   (`schema::ct_rpr::mark_rpr_style`; `None` = not modeled, the bag is the
-  truth): typing into an empty paragraph inherits it, `split_at` gives an
+  truth), since issue #372 as whole as a run's look: what has no field
+  (language, kerning, `noProof`) is in ITS grab bag, and the fragment in the
+  pPr bag only says how the file spells it, never what the mark looks like.
+  Typing into an empty paragraph inherits it, `split_at` gives an
   EMPTY half the insertion formatting at the split point (Enter at the end
   of a bold / italic run types bold / italic in the new paragraph — Word
   for the web, checked live), `concat` keeps the surviving paragraph's.
@@ -819,7 +827,7 @@ The `tools/roundtrip/` harness asserts:
   #294, measured in Word and Google Docs) keeps the heading's own direction and
   own list binding and nothing else, and nothing armed goes along; every split
   (Enter, page and section break, Insert Table) comes through
-  `split_paragraph_at`. `ApplyStyle`
+  `split_paragraph`. `ApplyStyle`
   resets the text to the style (issue #747, `Paragraph::reset_direct_formatting_for_style`:
   a direct property more than half the characters carry, the mark counted
   as one, goes from every run and the mark; highlight, language, the grab
@@ -829,10 +837,9 @@ The `tools/roundtrip/` harness asserts:
   `styles_dirty`), bound to the document's theme where it has one (#795: a new
   definition is a `Tone` or `in_heading_fonts`, never an RGB). The writer re-emits the bag fragment while
   `mark_rpr_style(fragment) == mark_style` (also a condition of the
-  verified pPr passthrough), else regenerates it from `mark_style` keeping
-  the fragment's unmodeled children (`unmodeled_rpr_children`) and the
-  source spelling of unchanged ones; the #262 mark revision is re-injected
-  after. Harness: `tools/roundtrip` step 40 (`paragraph_format.rs` — with
+  verified pPr passthrough), else regenerates it from `mark_style` in the
+  source spelling of what did not change; the #262 mark revision is
+  re-injected after. Harness: `tools/roundtrip` step 40 (`paragraph_format.rs` — with
   the #292 merge and the #297 style names).
 - **When you model a new child:** add it to the `*_child_is_modeled`
   predicate *and* emit it through the `PrChildren` sink in `writer.rs`
@@ -1070,7 +1077,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `MarkerRole::Inside` (a further `<w:t>`, a `<w:pgNum/>`) and `Break` (a break,
   a hyphen, a tab in the source's spelling). Whoever walks markers BETWEEN runs
   asks `MarkerRole::stands_between_runs`. A phonetic guide (`<w:ruby>`) is a
-  wrapper around its word, the small text only bytes (#1189); it goes with the
+  wrapper around its word, the small text is read from its bytes
+  (`phonetic-guides.md`, #1189); it goes with the
   word, or with a link over a part of it. Harness: steps 331 to 334.
 - **Comment anchors (issue #243)** are *verified* markers
   (`SourceMarker::comment`, `schema::comment_anchors`): a
@@ -1211,7 +1219,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   from outside it), one around blocks, rows or cells its paragraphs; around a
   table it holds everything about the table, around some rows or cells what
   touches those. Locked content may go WHOLE with its row, column or table
-  (`contentLocked` says "not changed", `sdtLocked` "stays"). The line between
+  (`contentLocked` says "not changed", `sdtLocked` "stays"). A merged cell is
+  one cell, whichever of its rows a command names, and goes on with its control
+  in the next row when its first one goes (#1385). The line between
   two cells is both cells': a locked one keeps its side
   (`Table::fixed_cells`). WHAT a command
   changes is its `.reach(..)` in `bridge::meta` (no wildcard): the engine's
@@ -1287,7 +1297,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   semantics of a deletion / insertion; `Revision::move_name` = the
   enclosing range's `w:name`, which joins the two halves to one change;
   a table and each paragraph of its cells are read on their own, so the
-  walks hand each other the open ranges, `MoveRanges`, #1312)
+  walks hand each other the open ranges, `MoveRanges`, #1312; a paragraph
+  mark is in the range open at its `</w:p>`, else in that of the text in
+  front of it, where LibreOffice closes it)
   regenerated like `<w:ins>` / `<w:del>`
   (moveFrom content keeps `<w:t>`); two wrappers over the same range
   nest in source order. The `move*RangeStart/End` markers stay
@@ -1399,17 +1411,16 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `Paragraph::mark_revisions` (appended; `prev_attrs` = the old
   `mark_style`, `None` when it had none), dropped when a later change
   makes the mark LOOK as recorded (`tracked_format::Look`, the ONE text
-  fold; never for a record carrying unmodeled children). The reader lifts
+  fold). The reader lifts
   a mark `<w:rPrChange>` out of the mark rPr fragment like its `<w:ins/>`
-  (`split_mark_revisions` → `format_change::mark_format_change`: modeled
-  `prev_attrs`, unmodeled recorded children in its bag); the writer
-  re-injects it as the mark `<w:rPr>`'s LAST child
-  (`with_mark_revisions` → `rpr_change_xml`; an engine-made record also
-  spells the mark's current unmodeled children — the editor never
-  changes them). The resolver's mark walk accepts (record dropped) or
-  rejects (`mark_style` = the record's modeled fields) it; it travels with
-  the mark (split → right half). A mark format change tints no pilcrow.
-  Harness: `tools/roundtrip` step 68e.
+  (`split_mark_revisions` → `format_change::mark_format_change`); the
+  writer re-injects it as the mark `<w:rPr>`'s LAST child
+  (`with_mark_revisions` → `rpr_change_xml`). A record holds the whole look,
+  the engine's own too. The resolver's mark walk accepts (record dropped) or
+  rejects (`mark_style` = the record's look) it; a mark Enter makes of a mark
+  whose look is pending has a record of its own of the same change
+  (`pending_mark_look`), so a rejection finds it on both. A mark format change
+  tints no pilcrow. Harness: `tools/roundtrip` step 68e.
 - **Paragraph-property changes (issue #382).** `<w:pPrChange>` is
   `ParaProperties::change` (`engine::ParaPropsChange`, `para_change.rs`;
   an attachment like the bag — the direct level's, carried into `props`
@@ -1773,7 +1784,9 @@ and the unmodeled children of the styles it kept). With a source part
   `<w:uiPriority>` / `<w:rsid>` stay, a changed child adopts its source
   twin by meaning);
 - `<w:docDefaults>`, only when the defaults changed (regenerated whole);
-- a style the source does not have, appended before `</w:styles>`.
+- a style the source does not have, appended before `</w:styles>`: one that
+  came with a paste (`source_xml`, #1301) as its own file wrote it, with what
+  is another here or was changed since spliced in the same way.
 
 Only the LAST source element of an id is compared (the parsed table's).
 `build_styles_xml` remains the path for a package without `styles.xml`
@@ -1785,7 +1798,7 @@ part's own bytes are the source of truth, and format-docx's `StyleTable`
 models their id / name / type / `basedOn` for the read-time cascade. A
 clipboard fragment sends the source's part, patched once a style was edited
 (`build_fragment_docx`). Table styles are mirrored READ-ONLY (issue #356, below);
-the patch never writes them.
+the patch writes only those that are new.
 Harness: `tools/roundtrip` step 58 (`styles_patch.docx`);
 `tools/corpus-native`'s `style_check` (bold toggled on `Heading1` or the
 first paragraph style: only that element of `styles.xml` may change).
@@ -1919,8 +1932,14 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   run where its font changes: never ask one class for a whole run. A font from
   a tool claims `ascii` + `hAnsi` (+ `cs`), and `eastAsia` when it is loaded
   and has such letters (`Engine::picked_font`, `FontSlot::All`). A save spells
-  the slots the run names, no others. `w:hint` is kept and not read. Harness:
-  `tools/roundtrip` step 47f.
+  the slots the run names, no others. Harness: `tools/roundtrip` step 47f.
+- **`w:hint="eastAsia"` (#1235) sends what East Asian and Latin text share**
+  (quotes, Greek, Cyrillic, "×", with a Chinese `w:lang w:eastAsia` also "à")
+  into the East Asian font: `font_slots::FontHint`, the ranges of
+  [MS-OI29500]. On the page only once that font is loaded
+  (`StyleContext::hints_at_no_face`): Word always has one, here a stand-in
+  would draw the quotes of a Chinese file in a third font. Its other values
+  change nothing here and stay in the file.
 - Engine-authored formatting sets both (`SpanStyle::with_cs_twins`:
   `ApplyFormatting` and `ModifyStyle` with no `font_slot`, HTML paste);
   `font_slot` = `Latin` / `ComplexScript` narrows it
@@ -1938,7 +1957,8 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   source twin folds to the same model value keeps the source bytes
   (`<w:b w:val="false" />`); a
   changed `<w:rFonts>` / `<w:u>` keeps its unowned attributes
-  (`w:hint`, the name beside a `w:eastAsiaTheme` that stays, `w:color`); a
+  (a `w:hint` other than `eastAsia`, the name beside a `w:eastAsiaTheme` that
+  stays, `w:color`); a
   source child the model reads as nothing (`<w:rFonts w:hint="cs"/>`) is
   re-emitted (`w:color auto` is a value, #1070). `<w:rStyle>` is never
   resurrected.
@@ -2021,7 +2041,8 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 - `parts::chart` reads `word/charts/*.xml` into `engine::chart::ChartSpec`, held
   to `MAX_CHARTS` / `MAX_CHART_SERIES` / `MAX_CHART_POINTS` /
   `MAX_CHART_TEXT_CHARS` whatever the part claims (`c:ptCount` is never an
-  allocation); a damaged part is a chart without data, never a refused
+  allocation), and whoever opened the file is told (`ChartSpec::cut_short`,
+  `pictures.md`); a damaged part is a chart without data, never a refused
   document. The object keeps its `source_xml`, the part passes through with the
   package: a save is byte-identical, an edit elsewhere a pure insertion.
   A resized or dragged chart is patched like a shape (`drawing_patch`: its

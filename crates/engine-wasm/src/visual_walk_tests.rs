@@ -12,11 +12,11 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Where the caret is, and where it is drawn.
 #[derive(Clone, PartialEq)]
-struct Place {
-    at: BridgeLogicalPos,
+pub(super) struct Place {
+    pub(super) at: BridgeLogicalPos,
     /// The line it is on: its paragraph and where it starts.
-    line: BridgeLogicalPos,
-    x: f32,
+    pub(super) line: BridgeLogicalPos,
+    pub(super) x: f32,
     /// Inside the formula there.
     inside: Option<SelectionKind>,
 }
@@ -37,7 +37,7 @@ impl std::fmt::Debug for Place {
     }
 }
 
-fn place(e: &mut Engine) -> Place {
+pub(super) fn place(e: &mut Engine) -> Place {
     let mut sel = e.selection.clone().expect("a caret");
     /* With Shift: where the next press goes on from. */
     (_, sel.caret) = e.extension_ends().expect("a caret");
@@ -70,7 +70,7 @@ fn place(e: &mut Engine) -> Place {
 }
 
 /// What is wrong with a walk, in a sentence.
-type Walked<T> = Result<T, String>;
+pub(super) type Walked<T> = Result<T, String>;
 
 /// All that is wrong, at once.
 fn all_well(complaints: impl IntoIterator<Item = Walked<()>>) {
@@ -140,7 +140,7 @@ fn met(e: &Engine, places: &[Place]) -> Vec<(usize, u32)> {
 
 /// How sure the text is to have one place on the page for each of its own.
 #[derive(Clone, Copy, PartialEq)]
-enum Runs {
+pub(super) enum Runs {
     /// Marked by this editor: as the rules of Unicode order the text.
     AsTyped,
     /// Marked by whoever wrote the file.
@@ -165,7 +165,7 @@ fn to_the_end(e: &Engine, last: &Place, on: MoveDirection) -> Walked<()> {
 
 /// The whole story, there and back, plainly and with Shift. `rtl`: the way its
 /// paragraphs are read.
-fn there_and_back(e: &mut Engine, rtl: bool, runs: Runs, what: &str) -> Walked<()> {
+pub(super) fn there_and_back(e: &mut Engine, rtl: bool, runs: Runs, what: &str) -> Walked<()> {
     go_through(e, rtl, runs).map_err(|why| format!("{what}: {why}"))
 }
 
@@ -199,14 +199,22 @@ fn go_through(e: &mut Engine, rtl: bool, runs: Runs) -> Walked<()> {
         let met = met(e, &there);
         let all: BTreeSet<_> = met.iter().copied().collect();
         let text = places_of_the_text(e);
-        /* The alef of لا has no width in some faces: it is at the place of
-        the lam. */
+        /* What has no width and is no letter (a soft hyphen) is at the place of
+        what stands beside it. */
+        let is_letter = |at: &BridgeLogicalPos| {
+            let path = bridge_to_engine_path(at.path.clone());
+            e.with_selection_doc(|d| {
+                let rest = d.paragraph_at_path(&path)?.text.get(at.offset as usize..)?;
+                rest.chars().next()
+            })
+            .is_some_and(char::is_alphabetic)
+        };
         let drawn = |at: &BridgeLogicalPos| {
             let geom = e.geometry_at_caret(at).expect("the lines");
             let line = caret_line(&geom, at, LineHint::Following).expect("a line");
             let x = slot_x_for_byte(line, at.offset);
             let mut on_it = there.iter().filter(|p| p.line.offset == line.start_byte);
-            on_it.any(|p| p.at.path == at.path && (p.x - x).abs() < 0.5)
+            !is_letter(at) && on_it.any(|p| p.at.path == at.path && (p.x - x).abs() < 0.5)
         };
         let paths = e.with_selection_doc(doc_paragraph_paths);
         let mut missed = text.difference(&all).filter(|(n, at)| {
@@ -243,7 +251,7 @@ fn go_through(e: &mut Engine, rtl: bool, runs: Runs) -> Walked<()> {
     Ok(())
 }
 
-fn typed(e: &mut Engine, text: &str) {
+pub(super) fn typed(e: &mut Engine, text: &str) {
     for (n, line) in text.split('\n').enumerate() {
         if n > 0 {
             apply(e, Command::SplitParagraph { at: None });
@@ -255,7 +263,7 @@ fn typed(e: &mut Engine, text: &str) {
     }
 }
 
-fn read_all(e: &mut Engine, rtl: bool) {
+pub(super) fn read_all(e: &mut Engine, rtl: bool) {
     apply(e, Command::SelectAll);
     let direction = match rtl {
         true => Direction::Rtl,
@@ -270,7 +278,7 @@ fn read_all(e: &mut Engine, rtl: bool) {
     );
 }
 
-const LINES: [&str; 22] = [
+pub(super) const LINES: [&str; 22] = [
     "قال الأستاذ: لا إله إلا الله",
     "إلا",
     "سعر 25 ريال",

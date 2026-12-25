@@ -91,9 +91,17 @@ fn a_copy_of_a_field_is_brought_up_to_date_with_it() {
     let html = copied(&mut e);
     select(&mut e, (1, 3), (1, 3));
     ok(&mut e, Command::SplitParagraph { at: None });
-    ok(&mut e, Command::PasteHtml { html });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let p = paragraphs(&e);
-    assert_eq!(p[2].text, "Figure 3 on 2, 5");
+    /* As on the page (issue #854): the document has one page, not the two it
+    had when the field was brought up to date last. */
+    assert_eq!(p[2].text, "Figure 3 on 1, 5");
     assert_eq!(fields(&p[2]), own);
 
     ok(
@@ -176,7 +184,13 @@ fn a_moved_table_of_contents_is_one() {
 
     select(&mut e, (4, 3), (4, 3));
     ok(&mut e, Command::SplitParagraph { at: None });
-    ok(&mut e, Command::PasteHtml { html });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(regions(&e), [(5, 6)], "{:?}", texts(&e));
 
     /* Another heading: the moved one learns of it. */

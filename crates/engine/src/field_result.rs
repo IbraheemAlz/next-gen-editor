@@ -109,13 +109,18 @@ impl Paragraph {
     }
 
     /// Of [`Self::live_fields`] those that say their value by themselves, on
-    /// the page and in a saved file: not one whose result somebody corrected.
-    /// A number of the page is the page's, a tracked change in the stored one
-    /// or not (issue #1440): a footer stores one result for all of its pages.
+    /// the page and in a saved file ([`Self::updates_by_itself`]).
     pub fn self_updating_fields(&self) -> impl Iterator<Item = (usize, &Field)> {
-        self.live_fields().filter(|(_, f)| {
-            (!f.is_by_hand() && !self.has_change_inside(f)) || f.is_number_of_the_page()
-        })
+        self.live_fields()
+            .filter(|(_, f)| self.updates_by_itself(f))
+    }
+
+    /// Whether `field`, one of [`Self::live_fields`], says its value by itself:
+    /// not one whose result somebody corrected. A number of the page is the
+    /// page's, a tracked change in the stored one or not (issue #1440): a
+    /// footer stores one result for all of its pages.
+    pub fn updates_by_itself(&self, field: &Field) -> bool {
+        (!field.is_by_hand() && !self.has_change_inside(field)) || field.is_number_of_the_page()
     }
 
     /// The field that says its value by itself and keeps a correction, when

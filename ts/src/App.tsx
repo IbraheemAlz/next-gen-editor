@@ -40,7 +40,7 @@ import {
     selectedObject,
     type EngineStore,
 } from './state/engine-store';
-import { createMountedPages } from './state/mounted-pages';
+import { createMountedPages, pagesShown } from './state/mounted-pages';
 import { createPictureDesk } from './state/picture-desk';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
@@ -432,6 +432,28 @@ export function App() {
         onCleanup(() => mq?.removeEventListener('change', onDprChange));
     });
 
+    /* Issue #1390 — nor does the browser say what it lost while nobody looked:
+       whoever comes back to the tab gets the pages painted. Those in view at
+       once, the others one by one, for a key pressed now is not to wait. */
+    const repaintAll = async (): Promise<void> => {
+        const shown = pagesShown(store, () => viewportEl);
+        await client.repaintPages(shown);
+        const pages = store.pageGeometry()?.tops.length ?? 0;
+        for (let idx = 0; idx < pages; idx++) {
+            const inView = idx >= shown.first && idx <= shown.last;
+            if (!inView && pageMounted(idx)) await client.repaintPages({ first: idx, last: idx });
+        }
+    };
+    onMount(() => {
+        const onLookedAt = (): void => {
+            if (document.visibilityState !== 'visible' || booting()) return;
+            /* A worker that dies meanwhile has a successor with new canvases. */
+            void repaintAll().catch(() => undefined);
+        };
+        document.addEventListener('visibilitychange', onLookedAt);
+        onCleanup(() => document.removeEventListener('visibilitychange', onLookedAt));
+    });
+
     /* Issue #1135 - a start in another font than the one meant for it changes
        to that one when it comes. */
     let laidOutWith: string | undefined;
@@ -496,7 +518,8 @@ export function App() {
            Occluded/Timeout as "skip and try again"); nothing else
            repainted until the first mutation. Present one settle frame
            AFTER the overlay is gone, so `__paintIdle` means "a frame
-           was presented unoccluded" on both renderers. */
+           was presented unoccluded" on both renderers. Issue #1390 —
+           it is painted though nothing changed since. */
         /* Timeout-raced: Chrome throttles rAF in hidden tabs, and boot
            must not stall until the tab is foregrounded. */
         await new Promise<void>((r) => {
@@ -507,11 +530,7 @@ export function App() {
             });
         });
         const settle = await client
-            .dispatch({
-                type: 'REQUEST_PAINT',
-                viewport: { x: 0, y: 0, w: 0, h: 0 },
-                dirty: undefined,
-            })
+            .repaintPages(pagesShown(store, () => viewportEl))
             .catch((e: unknown) => ({ type: 'ERROR' as const, message: String(e) }));
         if (generation !== canvasGen()) return false;
         if (settle.type === 'ERROR') {

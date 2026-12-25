@@ -33,3 +33,15 @@ export async function expectNoSelectionTold(page: Page, what: string): Promise<v
     await answered(page);
     expect(await page.evaluate(() => (window as any).__told), what).toEqual([]);
 }
+
+/** Whether the caret is drawn inside the window (the whole of it, a caret below
+ *  the lower edge is none one sees). */
+export async function caretVisible(page: Page): Promise<boolean> {
+    return page.evaluate(() => {
+        const v = document.querySelector<HTMLElement>('.editor-viewport')!.getBoundingClientRect();
+        const c = document.querySelector<HTMLElement>('.caret');
+        if (!c) return false;
+        const r = c.getBoundingClientRect();
+        return r.height > 0 && r.top >= v.top && r.bottom <= v.bottom;
+    });
+}

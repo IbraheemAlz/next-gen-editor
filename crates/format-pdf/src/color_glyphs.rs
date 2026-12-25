@@ -23,10 +23,11 @@ use text_pipeline::{FontStack, LoadedFont};
 /// A colour face's id and one of its glyphs.
 pub(crate) type ColorKey = (String, u16);
 
-/// Every glyph run `page` paints, markers and line numbers included.
+/// Every glyph run `page` paints: markers, line numbers and the small texts
+/// over words (issue #1189) included.
 pub(crate) fn for_each_run(page: &PageBox, f: &mut impl FnMut(&VisualRun)) {
     let mut collect = |para: &ParagraphBox| {
-        for run in para.painted_lines().flat_map(|l| &l.runs) {
+        for run in para.painted_lines().flat_map(|(line, _)| &line.runs) {
             f(run);
         }
     };
@@ -192,6 +193,9 @@ pub(crate) fn show_text(
         content.set_text_matrix([advance / width, 0.0, 0.0, 1.0, x, y]);
         content.show(Str(&fo.show_code(space).to_be_bytes()));
         content.end_marked_content();
+        if let Some(sem) = res.sem {
+            sem.cluster_done(run, &cluster, 1);
+        }
     }
     if layer.is_some() {
         content.set_text_rendering_mode(TextRenderingMode::Fill);
@@ -244,9 +248,9 @@ pub(crate) fn paint(
             }
         }
     };
-    for line in para.painted_lines() {
-        let baseline = para_y + line.origin.y + line.baseline;
-        let mut x = para_x + line.origin.x;
+    for (line, from) in para.painted_lines() {
+        let baseline = para_y + from.y + line.origin.y + line.baseline;
+        let mut x = para_x + from.x + line.origin.x;
         for run in &line.runs {
             paint_run(run, x, baseline);
             x += run_advance(run);

@@ -107,6 +107,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `own-fonts.md`: Fonts inside a document, font files of one's own (issues #1306 / #1307)
 - `page-numbers.md`: Page numbers (issues #1050 / #1051 / #784)
 - `performance.md`: Speed of long documents (issues #922 / #870 / #829)
+- `phonetic-guides.md`: The small text over a word, ruby (issue #1189)
 - `render.md`: Render / layout rules
 - `review.md`: Review mode (issues #47 / #67 / #368 / #830 / #967 / #867)
 - `ribbon.md`: Ribbon rules

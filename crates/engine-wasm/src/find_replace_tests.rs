@@ -500,10 +500,8 @@ fn long() -> Engine {
         .body = vec![p("A needle at the foot.")];
     let mut e = engine_with(doc);
     e.lazy_layout = LazyLayoutState {
-        viewport_y: 0.0,
         viewport_h: 100.0,
-        min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
-        page_run: None,
+        ..LazyLayoutState::default()
     };
     e.invalidate_layout_snapshot();
     e

@@ -249,17 +249,12 @@ impl Paragraph {
     /// Issue #372 — after the mark's formatting changed (tracked or not):
     /// a mark `FormatChange` whose recorded formatting LOOKS like the
     /// mark again ([`Look`]) is no longer a change and goes, and the mark
-    /// has that formatting again. A record
-    /// that keeps unmodeled children (a source `<w:rPrChange>` recording
-    /// a `<w:lang>`, say — `prev_attrs`' grab bag) is never judged by
-    /// the modeled look alone: it stays until accepted or rejected.
+    /// has that formatting again.
     pub(crate) fn drop_restored_mark_change(&mut self, look: &Look<'_>) {
         let now = look.of(self.mark_style.as_deref().unwrap_or(&SpanStyle::default()));
         let restored = self.mark_revisions.iter().position(|r| {
-            r.kind == RevisionKind::FormatChange && {
-                let prev = r.prev_attrs.clone().unwrap_or_default();
-                prev.grab_bag.is_none() && look.of(&prev) == now
-            }
+            let was = || r.prev_attrs.clone().unwrap_or_default();
+            r.kind == RevisionKind::FormatChange && look.of(&was()) == now
         });
         if let Some(i) = restored {
             let change = self.mark_revisions.remove(i);
@@ -286,15 +281,9 @@ impl Paragraph {
     }
 
     /// Issue #372 — reject the mark formatting change `rev`: the mark
-    /// takes its recorded formatting back (modeled fields only — the
-    /// mark's unmodeled children ride the pPr grab bag, issue #293).
+    /// takes its recorded formatting back.
     pub(crate) fn reject_mark_format_change(&mut self, rev: &Revision) {
-        self.mark_style = rev.prev_attrs.as_ref().map(|prev| {
-            Box::new(SpanStyle {
-                grab_bag: None,
-                ..prev.clone()
-            })
-        });
+        self.mark_style = rev.prev_attrs.clone().map(Box::new);
         self.dirty = true;
     }
 

@@ -644,15 +644,15 @@ fn paragraph_with(f: MathFormula) -> Paragraph {
 #[test]
 fn a_formula_reads_as_its_linear_text() {
     let p = paragraph_with(formula(&|b| fraction(&t("1"), &t("2"))(b)));
-    assert_eq!(
-        p.displayed_slice_with_symbols(0, 7, ObjectText::Left),
-        "a 1/2 b"
-    );
-    assert_eq!(
-        p.displayed_slice_with_symbols(2, 5, ObjectText::Stored),
-        "1/2"
-    );
-    assert_eq!(p.displayed_slice_with_symbols(0, 2, ObjectText::Left), "a ");
+    let doc = DocumentTree::from_text("");
+    let read = |lo, hi, objects| {
+        let look = doc.hidden_text();
+        look.displayed_with_objects(&p, lo, hi, objects)
+            .into_owned()
+    };
+    assert_eq!(read(0, 7, ObjectText::Left), "a 1/2 b");
+    assert_eq!(read(2, 5, ObjectText::Stored), "1/2");
+    assert_eq!(read(0, 2, ObjectText::Left), "a ");
     let snapshot = rmp_serde::to_vec_named(&p).expect("a paragraph serializes");
     let back: Paragraph = rmp_serde::from_slice(&snapshot).expect("and deserializes");
     assert_eq!(back.inline_objects, p.inline_objects);

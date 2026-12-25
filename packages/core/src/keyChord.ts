@@ -92,3 +92,14 @@ export function shortcutChord(e: ChordKeyEvent): ShortcutChord {
     if (!(e.ctrlKey || e.metaKey) || typesAltGrCharacter(e)) return 'none';
     return e.altKey ? 'ctrl-alt' : 'ctrl';
 }
+
+/** Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z: the keys of the document's history,
+ *  also where the focus is beside the document. */
+export function historyShortcut(
+    e: ChordKeyEvent & { readonly shiftKey: boolean },
+): 'undo' | 'redo' | undefined {
+    if (shortcutChord(e) !== 'ctrl') return undefined;
+    const code = shortcutCode(e);
+    if (code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo';
+    return code === 'KeyY' && !e.shiftKey ? 'redo' : undefined;
+}

@@ -697,6 +697,7 @@ impl Lower<'_> {
                 h_ansi: theme("majorHAnsi"),
                 east_asia: theme("majorEastAsia"),
                 cs: theme("majorBidi"),
+                ..RunFontBindings::default()
             }));
         }
         run
@@ -826,6 +827,7 @@ pub fn builtin_table_style(id: &str, theme: Option<&DocumentTheme>) -> Option<Ta
         bidi_visual: None,
         props: StyledTableProps::default(),
         parts,
+        source_xml: None,
     })
 }
 
@@ -1101,18 +1103,28 @@ impl DocumentTree {
 
     fn define_table_style(&mut self, mut def: TableStyle) {
         if def.based_on.is_some() {
-            def.based_on = self.table_style_for(TABLE_NORMAL).map(str::to_owned);
-            let is_table = |b: &&Block| matches!(b, Block::Table(_));
-            if def.based_on.is_none()
-                && !self.stories().iter().any(|(_, b)| b.iter().any(is_table))
-                && let Some(normal) = builtin_table_style(TABLE_NORMAL, None)
-            {
-                def.based_on = Some(normal.id.clone());
-                self.table_styles.insert(normal.id.clone(), normal);
-            }
+            def.based_on = self.base_of_table_styles();
         }
         self.table_styles.insert(def.id.clone(), def);
         self.styles_dirty = true;
+    }
+
+    /// What a table style that comes into the document is based on: its
+    /// default one, or Word's where there is no table yet that it would change
+    /// (issue #925).
+    pub(crate) fn base_of_table_styles(&mut self) -> Option<String> {
+        if let Some(own) = self.table_style_for(TABLE_NORMAL) {
+            return Some(own.to_owned());
+        }
+        let is_table = |b: &&Block| matches!(b, Block::Table(_));
+        if self.stories().iter().any(|(_, b)| b.iter().any(is_table)) {
+            return None;
+        }
+        let normal = builtin_table_style(TABLE_NORMAL, None)?;
+        let id = normal.id.clone();
+        self.table_styles.insert(id.clone(), normal);
+        self.styles_dirty = true;
+        Some(id)
     }
 
     /// Issue #864 — give the table at `table_path` the style `style_id`

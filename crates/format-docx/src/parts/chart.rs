@@ -23,6 +23,7 @@ use engine::chart::{
 use engine::{Block, DocumentTheme, InlineKind, SchemeColor};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -226,6 +227,8 @@ fn tree(xml: &[u8]) -> Option<Node> {
 struct Env<'a> {
     theme: Option<&'a DocumentTheme>,
     accents: [[u8; 3]; 6],
+    /// [`ChartSpec::cut_short`].
+    cut_short: Cell<bool>,
 }
 
 impl Env<'_> {
@@ -244,7 +247,20 @@ impl Env<'_> {
                 *a = rgb;
             }
         }
-        Env { theme, accents }
+        Env {
+            theme,
+            accents,
+            cut_short: Cell::new(false),
+        }
+    }
+
+    /// `all` of something, as many as a chart draws: `most`.
+    fn up_to<T>(&self, most: usize, all: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
+        let cut_short = &self.cut_short;
+        all.enumerate().map_while(move |(i, one)| {
+            cut_short.set(cut_short.get() || i == most);
+            (i < most).then_some(one)
+        })
     }
 
     /// `a:schemeClr val`.
@@ -496,7 +512,7 @@ impl Env<'_> {
     /// `c:dLbls`; the `show*` flags read as OFF when the file leaves them
     /// out, as Word reads them.
     fn labels(&self, l: &Node) -> ChartLabels {
-        let own = l.children("dLbl").take(MAX_CHART_POINTS);
+        let own = self.up_to(MAX_CHART_POINTS, l.children("dLbl"));
         let mut points: Vec<PointLabel> = own.filter_map(|p| self.point_label(p)).collect();
         engine::sort::by_key(&mut points, |p| p.at);
         ChartLabels {
@@ -615,7 +631,7 @@ impl Env<'_> {
             .and_then(data_source);
         let (values, format) = match val {
             Some(cache) => (
-                numbers(cache),
+                self.numbers(cache),
                 cache
                     .child("formatCode")
                     .map_or(String::new(), |f| f.text.clone()),
@@ -628,12 +644,14 @@ impl Env<'_> {
                 .child("tx")
                 .map(|t| clean(&text_source(t)))
                 .unwrap_or_default(),
-            categories: s.child("cat").map(categories).unwrap_or_default(),
+            categories: (s.child("cat"))
+                .map(|cat| self.categories(cat))
+                .unwrap_or_default(),
             values,
             xs: s
                 .child("xVal")
                 .and_then(data_source)
-                .map(numbers)
+                .map(|cache| self.numbers(cache))
                 .filter(|xs| xs.iter().any(Option::is_some))
                 .unwrap_or_default(),
             labels: s
@@ -642,13 +660,12 @@ impl Env<'_> {
             cells: s
                 .extension("datalabelsRange")
                 .and_then(|r| r.child("dlblRangeCache"))
-                .map(|c| texts(c, None))
+                .map(|c| self.texts(c, None))
                 .unwrap_or_default(),
             format,
             shape: self.shape(s),
-            points: s
-                .children("dPt")
-                .take(MAX_CHART_POINTS)
+            points: self
+                .up_to(MAX_CHART_POINTS, s.children("dPt"))
                 .filter_map(|p| Some((p.index("idx")?, self.shape(p))))
                 .collect(),
             marker: s
@@ -658,9 +675,8 @@ impl Env<'_> {
             /* Word draws a line whose series does not say so smoothed (the
             element's schema default; the reference rendering agrees). */
             smooth: s.flag("smooth", true),
-            trendlines: s
-                .children("trendline")
-                .take(MAX_TRENDLINES)
+            trendlines: self
+                .up_to(MAX_TRENDLINES, s.children("trendline"))
                 .filter_map(|t| self.trendline(t))
                 .collect(),
             exploded: explosion(s).unwrap_or(0.0),
@@ -798,55 +814,58 @@ fn text_source(tx: &Node) -> String {
     }
 }
 
-/// `c:pt` children as an index → text list, bounded.
-fn points(cache: &Node) -> Vec<Option<&str>> {
-    let declared = cache.index("ptCount").unwrap_or(0) as usize;
-    let mut out: Vec<Option<&str>> = vec![None; declared.min(MAX_CHART_POINTS)];
-    for p in cache.children("pt") {
-        let Some(i) = p.attr("idx").and_then(|i| i.trim().parse::<usize>().ok()) else {
-            continue;
+impl Env<'_> {
+    /// `c:pt` children as an index → text list, bounded.
+    fn points<'n>(&self, cache: &'n Node) -> Vec<Option<&'n str>> {
+        let declared = cache.index("ptCount").unwrap_or(0) as usize;
+        let mut out: Vec<Option<&str>> = vec![None; declared.min(MAX_CHART_POINTS)];
+        for p in cache.children("pt") {
+            let Some(i) = p.attr("idx").and_then(|i| i.trim().parse::<usize>().ok()) else {
+                continue;
+            };
+            if i >= MAX_CHART_POINTS {
+                self.cut_short.set(true);
+                continue;
+            }
+            if i >= out.len() {
+                out.resize(i + 1, None);
+            }
+            out[i] = p.child("v").map(|v| v.text.as_str());
+        }
+        out
+    }
+
+    fn numbers(&self, cache: &Node) -> Vec<Option<f64>> {
+        let points = self.points(cache).into_iter();
+        points.map(|p| p.and_then(finite)).collect()
+    }
+
+    /// `c:cat`: the texts of the innermost level.
+    fn categories(&self, cat: &Node) -> Vec<String> {
+        if let Some(ml) = cat.at(&["multiLvlStrRef", "multiLvlStrCache"]) {
+            return (ml.child("lvl"))
+                .map(|l| self.texts(l, None))
+                .unwrap_or_default();
+        }
+        let Some(cache) = data_source(cat) else {
+            return Vec::new();
         };
-        if i >= MAX_CHART_POINTS {
-            continue;
-        }
-        if i >= out.len() {
-            out.resize(i + 1, None);
-        }
-        out[i] = p.child("v").map(|v| v.text.as_str());
+        self.texts(cache, cache.child("formatCode").map(|f| f.text.as_str()))
     }
-    out
-}
 
-fn numbers(cache: &Node) -> Vec<Option<f64>> {
-    points(cache)
-        .into_iter()
-        .map(|p| p.and_then(finite))
-        .collect()
-}
-
-/// `c:cat`: the texts of the innermost level.
-fn categories(cat: &Node) -> Vec<String> {
-    if let Some(ml) = cat.at(&["multiLvlStrRef", "multiLvlStrCache"]) {
-        return ml.child("lvl").map(|l| texts(l, None)).unwrap_or_default();
+    fn texts(&self, cache: &Node, format: Option<&str>) -> Vec<String> {
+        self.points(cache)
+            .into_iter()
+            .map(|p| match (p, format) {
+                (None, _) => String::new(),
+                (Some(t), Some(f)) => match finite(t) {
+                    Some(v) => format_number(f, v),
+                    None => clean(t),
+                },
+                (Some(t), None) => clean(t),
+            })
+            .collect()
     }
-    let Some(cache) = data_source(cat) else {
-        return Vec::new();
-    };
-    texts(cache, cache.child("formatCode").map(|f| f.text.as_str()))
-}
-
-fn texts(cache: &Node, format: Option<&str>) -> Vec<String> {
-    points(cache)
-        .into_iter()
-        .map(|p| match (p, format) {
-            (None, _) => String::new(),
-            (Some(t), Some(f)) => match finite(t) {
-                Some(v) => format_number(f, v),
-                None => clean(t),
-            },
-            (Some(t), None) => clean(t),
-        })
-        .collect()
 }
 
 /// Issue #947 — every series of a part, in the order of the file; `None` for
@@ -935,6 +954,7 @@ pub fn parse_chart_xml(xml: &[u8], theme: Option<&DocumentTheme>) -> ChartSpec {
     spec.plot_place = place(area);
     spec.data_table = area.child("dTable").map(|t| env.data_table(t));
     read_plots(&env, area, &mut spec);
+    spec.cut_short = spec.is_drawn() && env.cut_short.get();
     spec
 }
 
@@ -1020,15 +1040,19 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
         engine::sort::by_key(&mut nodes, |s| s.index("order").unwrap_or(u32::MAX));
         let mut labels = p.child("dLbls").map(|l| env.labels(l)).unwrap_or_default();
         let copies = nodes.len().clamp(1, MAX_CHART_SERIES);
-        labels.points.truncate(MAX_GROUP_LABELS / copies);
+        let most = MAX_GROUP_LABELS / copies;
+        let mut cut_short = labels.points.len() > most;
+        labels.points.truncate(most);
         let mut series: Vec<ChartSeries> = Vec::new();
         for (i, s) in nodes.into_iter().enumerate() {
             if kept >= MAX_CHART_SERIES {
+                cut_short = true;
                 break;
             }
             kept += 1;
             series.push(env.series(s, i, &labels));
         }
+        env.cut_short.set(env.cut_short.get() || cut_short);
         if !p.flag("marker", false) && matches!(kind, PlotKind::Line) {
             /* The plot shows no markers but the ones a series asks for. */
             for s in &mut series {
@@ -1374,6 +1398,9 @@ mod tests;
 #[cfg(test)]
 #[path = "chart_axes_tests.rs"]
 mod axes_tests;
+#[cfg(test)]
+#[path = "chart_cut_short_tests.rs"]
+mod cut_short_tests;
 #[cfg(test)]
 #[path = "chart_looks_tests.rs"]
 mod looks_tests;

@@ -342,11 +342,22 @@ pub struct BlockFingerprint {
 impl BlockFingerprint {
     pub fn of(block: &LayoutBlock, fresh: bool) -> Self {
         match block {
-            LayoutBlock::Paragraph(p) => Self {
-                units: p.lines.len() as u64,
-                is_table: false,
-                fresh,
-            },
+            /* Issue #1360 — around the objects of the next page's header the
+            rest of a paragraph may have as many lines as on this one: where
+            it begins tells the two apart. */
+            LayoutBlock::Paragraph(p) => {
+                let cut = p.flow.bands == crate::BesideBands::Cut;
+                let from = p
+                    .lines
+                    .first()
+                    .filter(|_| cut)
+                    .map_or(0, |l| l.source_start);
+                Self {
+                    units: p.lines.len() as u64 + (u64::from(from) << 32),
+                    is_table: false,
+                    fresh,
+                }
+            }
             /* Issue #91 — rows AND cell lines: a row continued inside
             its cells keeps its row count but strictly loses lines. */
             LayoutBlock::Table(t) => Self {
@@ -850,6 +861,36 @@ fn hash_block_from(h: &mut impl Hasher, b: &LayoutBlock, first: u32) {
     }
 }
 
+fn hash_runs(h: &mut impl Hasher, runs: &[crate::VisualRun]) {
+    (runs.len() as u64).hash(h);
+    for r in runs {
+        r.source_range.start.hash(h);
+        r.source_range.end.hash(h);
+        (r.glyphs.len() as u64).hash(h);
+        for g in &r.glyphs {
+            g.id.hash(h);
+            g.cluster.hash(h);
+            hash_f32(h, g.x_advance);
+            /* Issues #191 / #856 — only a framed picture or a drawing
+            adds anything. */
+            match &g.inline_picture {
+                Some(crate::InlinePicture::Framed(p)) => {
+                    hash_f32(h, p.frame.size.width);
+                    hash_f32(h, p.frame.size.height);
+                    hash_framing(h, &p.frame.framing);
+                    if let Some(d) = &p.drawn {
+                        d.key.hash(h);
+                    }
+                }
+                Some(crate::InlinePicture::Drawing(d)) => d.key.hash(h),
+                Some(crate::InlinePicture::Media(_)) | None => {}
+            }
+            hash_f32(h, g.x_offset);
+            hash_f32(h, g.y_offset);
+        }
+    }
+}
+
 fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox, first: u32) {
     hash_f32(h, p.origin.x);
     hash_f32(h, p.origin.y);
@@ -894,32 +935,14 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox, first: u32) {
             0x2d_u8.hash(h);
             l.hyphen.hash(h);
         }
-        (l.runs.len() as u64).hash(h);
-        for r in &l.runs {
-            r.source_range.start.hash(h);
-            r.source_range.end.hash(h);
-            (r.glyphs.len() as u64).hash(h);
-            for g in &r.glyphs {
-                g.id.hash(h);
-                g.cluster.hash(h);
-                hash_f32(h, g.x_advance);
-                /* Issues #191 / #856 — only a framed picture or a drawing
-                adds anything. */
-                match &g.inline_picture {
-                    Some(crate::InlinePicture::Framed(p)) => {
-                        hash_f32(h, p.frame.size.width);
-                        hash_f32(h, p.frame.size.height);
-                        hash_framing(h, &p.frame.framing);
-                        if let Some(d) = &p.drawn {
-                            d.key.hash(h);
-                        }
-                    }
-                    Some(crate::InlinePicture::Drawing(d)) => d.key.hash(h),
-                    Some(crate::InlinePicture::Media(_)) | None => {}
-                }
-                hash_f32(h, g.x_offset);
-                hash_f32(h, g.y_offset);
-            }
+        hash_runs(h, &l.runs);
+        /* Issue #1189 — nothing for a line without small text over a word. */
+        for guide in l.runs.guides() {
+            0x1189_u64.hash(h);
+            guide.word.hash(h);
+            hash_f32(h, guide.line.origin.x);
+            hash_f32(h, guide.line.origin.y);
+            hash_runs(h, &guide.line.runs);
         }
     }
     (p.page_break_after_line.len() as u64).hash(h);

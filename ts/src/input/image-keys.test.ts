@@ -138,26 +138,29 @@ describe('adjacentPicture (#789)', () => {
     /* The painter's order: floats after the text, pages mixed. */
     const listed = [order[5]!, order[1]!, order[6]!, order[0]!, order[3]!, order[2]!, order[4]!, boxed];
 
+    const beside = (all: KeyedImage[], from: KeyedImage, forward: boolean) =>
+        adjacentPicture(all, from, storyOfImage(from), forward);
+
     it('walks every picture of the story in document order, both ways', () => {
         for (const [i, from] of order.entries()) {
-            expect(adjacentPicture(listed, from, true), `next of ${i}`).toBe(order[i + 1]);
-            expect(adjacentPicture(listed, from, false), `previous of ${i}`).toBe(order[i - 1]);
+            expect(beside(listed, from, true), `next of ${i}`).toBe(order[i + 1]);
+            expect(beside(listed, from, false), `previous of ${i}`).toBe(order[i - 1]);
         }
     });
 
     it('stays inside the story: a box or a header has its own walk', () => {
         const second = { ...boxed, at: 20 };
         const all = [...listed, second, inHeader];
-        expect(adjacentPicture(all, boxed, true)).toBe(second);
-        expect(adjacentPicture(all, second, true)).toBeUndefined();
-        expect(adjacentPicture(all, inHeader, true)).toBeUndefined();
-        expect(adjacentPicture(all, inHeader, false)).toBeUndefined();
-        expect(adjacentPicture(all, order[6]!, true), 'the body ends there').toBeUndefined();
+        expect(beside(all, boxed, true)).toBe(second);
+        expect(beside(all, second, true)).toBeUndefined();
+        expect(beside(all, inHeader, true)).toBeUndefined();
+        expect(beside(all, inHeader, false)).toBeUndefined();
+        expect(beside(all, order[6]!, true), 'the body ends there').toBeUndefined();
     });
 
     it('the only picture has no neighbour', () => {
-        expect(adjacentPicture([order[0]!], order[0]!, true)).toBeUndefined();
-        expect(adjacentPicture([order[0]!], order[0]!, false)).toBeUndefined();
+        expect(beside([order[0]!], order[0]!, true)).toBeUndefined();
+        expect(beside([order[0]!], order[0]!, false)).toBeUndefined();
     });
 });
 

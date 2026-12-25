@@ -13,6 +13,19 @@ use bridge::{ErrorKind, ShapePreset};
 use format_docx::new_shape::{self, NewShape};
 use format_docx::shape_look::LookTheme;
 
+/// Issue #1230 — the session a composition on a selected shape was begun in,
+/// before the shape got a text for it.
+#[derive(Clone)]
+pub(super) struct ShapeWithoutText {
+    undo: engine::UndoStack,
+    carets: HashMap<u64, UndoCarets>,
+    selection: Option<SelectionState>,
+    story: StoryTarget,
+    stash: Option<SelectionState>,
+    /// The document's revision once it had one.
+    pub(super) revision: u64,
+}
+
 fn to_new_shape(shape: ShapePreset) -> (NewShape, &'static str) {
     match shape {
         ShapePreset::Line => (NewShape::Line, "Line inserted"),
@@ -129,6 +142,36 @@ impl Engine {
             Command::InsertText { at: None, .. } | Command::BeginComposition { at: None }
         );
         typed && self.selected_empty_shape().is_some()
+    }
+
+    /// Issue #1230 — the session as it is, for [`Self::take_shape_text_back`]:
+    /// nobody knows yet whether something will be composed.
+    pub(super) fn shape_without_text(&self) -> ShapeWithoutText {
+        ShapeWithoutText {
+            undo: self.undo.clone(),
+            carets: self.undo_carets.clone(),
+            selection: self.selection.clone(),
+            story: self.active_story.clone(),
+            stash: self.stashed_body_selection.clone(),
+            revision: self.undo.revision(),
+        }
+    }
+
+    /// Issue #1230 — a composition on a selected shape came to nothing: the
+    /// shape has no text and is selected again, and there is no step to undo.
+    /// Unless something else was edited meanwhile.
+    pub(super) fn take_shape_text_back(&mut self, was: ShapeWithoutText) {
+        if self.undo.revision() != was.revision {
+            return;
+        }
+        self.undo.go_back_to(was.undo);
+        self.undo_carets = was.carets;
+        self.active_story = was.story;
+        self.stashed_body_selection = was.stash;
+        self.selection = was.selection;
+        self.caret_affinity = CaretAffinity::default();
+        self.invalidate_layout_snapshot();
+        self.dirty.invalidate(full_page_rect(self.scale()));
     }
 
     /// Enter on a selected shape: it is a text box from now on, its words in

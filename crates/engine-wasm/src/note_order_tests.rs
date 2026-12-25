@@ -393,22 +393,22 @@ fn the_mirror_follows_the_pages_laid_out_later() {
     let first = reach(&e, 2.0);
     assert!((1..15).contains(&first), "{first}");
     e.build_a11y_delta();
-    assert!(!e.note_numbers_moved());
+    assert!(!e.mirror_is_behind());
     assert_eq!(says(&e), expected(first));
 
     let more = reach(&e, 15.0);
     assert!((first + 1..30).contains(&more), "{first} {more}");
-    assert!(e.note_numbers_moved());
+    assert!(e.mirror_is_behind());
     let patches = e.build_a11y_delta();
     let updates = |p: &A11yPatch| matches!(p, A11yPatch::Update { .. });
     assert!(patches.iter().all(updates), "{patches:?}");
     /* A paragraph with its mark, and the note. */
     assert_eq!(patches.len(), 2 * (more - first));
     assert_eq!(says(&e), expected(more));
-    assert!(!e.note_numbers_moved());
+    assert!(!e.mirror_is_behind());
 
     reach(&e, 100.0);
-    assert!(e.note_numbers_moved());
+    assert!(e.mirror_is_behind());
     e.build_a11y_delta();
     assert_eq!(says(&e), expected(30));
 }

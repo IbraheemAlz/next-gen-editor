@@ -2098,15 +2098,34 @@ impl Paragraph {
     }
 
     /// Where the byte `offset` is in `updated`, the same paragraph with other
-    /// results in its fields: as far behind the last field in front of it.
+    /// results in its fields: as far behind the last field in front of it, and
+    /// in a result as far from its beginning, if it is that long.
     pub fn offset_after_update(&self, updated: &Paragraph, offset: u32) -> u32 {
-        if self.fields.len() != updated.fields.len() {
-            return offset;
+        let all = |p: &Paragraph| p.fields.iter().map(|f| (f.start, f.end)).collect();
+        let (mut was, mut is): (Vec<_>, Vec<_>) = (all(self), all(updated));
+        if was.len() != is.len() {
+            /* Those inside a result went with it. */
+            (was, is) = (self.outer_results(), updated.outer_results());
         }
-        let pairs = self.fields.iter().zip(&updated.fields);
-        let in_front = pairs.filter(|(was, _)| was.end <= offset);
-        let last = in_front.max_by_key(|(was, _)| was.end);
-        last.map_or(offset, |(was, is)| is.end + (offset - was.end))
+        if was.len() != is.len() {
+            return updated.snap_offset(offset);
+        }
+        let pairs = || was.iter().zip(&is);
+        let in_front = pairs().filter(|(was, _)| was.1 <= offset);
+        let last = in_front.max_by_key(|(was, _)| was.1);
+        let at = last.map_or(offset, |(was, is)| is.1 + (offset - was.1));
+        let around = pairs().filter(|(was, _)| was.0 < offset && offset < was.1);
+        let ends = around.map(|(_, is)| is.1);
+        updated.snap_offset(ends.fold(at, u32::min))
+    }
+
+    /// The results of the local fields that stand in no other one's, in order.
+    fn outer_results(&self) -> Vec<(u32, u32)> {
+        let local = self.fields.iter().filter(|f| f.is_local());
+        let mut out: Vec<(u32, u32)> = local.map(|f| (f.start, f.end)).collect();
+        crate::sort::by_key(&mut out, |&(start, end)| (start, std::cmp::Reverse(end)));
+        out.dedup_by(|next, kept| next.1 <= kept.1);
+        out
     }
 }
 

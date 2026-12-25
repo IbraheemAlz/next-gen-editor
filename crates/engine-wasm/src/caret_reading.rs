@@ -15,6 +15,9 @@
 //! are not said: a screen reader echoes the keys itself.
 //!
 //! Every message costs its own paragraph and line, never the document.
+//!
+//! What is read is the page: a date is today's, whatever is stored of it
+//! (`Engine::near_as_shown`, issue #854), and the places are places in that.
 
 use super::*;
 use bridge::SpokenPart;
@@ -24,7 +27,7 @@ use engine::RevisionKind;
 /// bytes; of a longer one the words are counted.
 const READ_AT_MOST: u32 = 1000;
 /// Blocks a stretch may span and still be looked at letter by letter.
-const NEAR_BLOCKS: usize = 20;
+const NEAR_BLOCKS: u32 = 20;
 
 /// The reading, while it is on.
 #[derive(Default)]
@@ -137,8 +140,8 @@ pub(super) struct Heard {
     unit: Unit,
     selection: Option<SelectionState>,
     seq: u64,
-    /// The text before a deletion.
-    text: Option<DocumentTree>,
+    /// The text before a deletion, and the selection in it.
+    text: Option<(DocumentTree, SelectionState)>,
 }
 
 /// A message being put together.
@@ -561,8 +564,10 @@ impl<'d> Page<'d> {
                     None => out.text(&m.text, languages(&m.text)),
                 }
             } else {
-                let shown = p.displayed_slice(a as usize, b as usize);
-                let shown = shown.replace(engine::text_input::OBJECT_SENTINEL, "");
+                let shown = self.walk.hidden.reading_at(self.doc, s.path, |here| {
+                    here.displayed(p, a as usize, b as usize)
+                        .replace(engine::text_input::OBJECT_SENTINEL, "")
+                });
                 let languages = languages(&shown);
                 match single {
                     true => out.letter(&shown, languages),
@@ -580,7 +585,7 @@ impl<'d> Page<'d> {
         out: &mut Saying,
     ) -> bool {
         let block = |p: &engine::LogicalPos| match p.path.steps.first() {
-            Some(engine::PathStep::Block(i)) => *i as usize,
+            Some(engine::PathStep::Block(i)) => *i,
             _ => 0,
         };
         if block(to).abs_diff(block(from)) > NEAR_BLOCKS {
@@ -688,12 +693,26 @@ impl Engine {
         self.caret_reading.as_ref()?;
         let unit = Unit::of(cmd);
         let seq = self.mutation_seq;
-        Some(self.in_view(|e| Heard {
-            unit,
-            selection: e.selection.clone(),
-            seq,
-            text: (unit == Unit::Delete).then(|| e.selection_doc()),
+        Some(self.in_view(|e| {
+            let selection = e.selection.clone();
+            let deletes = selection.clone().filter(|_| unit == Unit::Delete);
+            let text = deletes.map(|mut sel| {
+                let doc = e.selection_doc();
+                let shown = e.selected_near(&doc, &mut sel);
+                (shown.unwrap_or(doc), sel)
+            });
+            Heard {
+                unit,
+                selection,
+                seq,
+                text,
+            }
         }))
+    }
+
+    /// The text at the ends of `sel`, and between them, as on the page.
+    fn selected_near(&self, doc: &DocumentTree, sel: &mut SelectionState) -> Option<DocumentTree> {
+        self.near_as_shown(doc, &mut [&mut sel.anchor, &mut sel.caret], NEAR_BLOCKS)
     }
 
     /// Say what the command left the caret at.
@@ -743,17 +762,28 @@ impl Engine {
         };
         let was = &reading.place;
         let story = self.active_story.part();
-        let caret = stored(&sel.caret);
-        let place = self.with_selection_doc(|doc| {
-            let page = Page::of(doc, story.is_none());
-            let mut now = page.place(story, &caret.path);
-            let selects = sel.anchor != sel.caret;
+        let place = self.with_selection_doc(|stored_doc| {
+            let elsewhere = was.story != story;
             let before = heard.selection.as_ref();
-            let elsewhere = was.story != now.story;
             let moved = elsewhere
                 || before.is_none_or(|b| {
                     b.anchor != sel.anchor || b.caret != sel.caret || b.kind != sel.kind
                 });
+            /* From here on places in the text as it reads on the page. */
+            let (mut sel, mut before) = (sel.clone(), before.cloned());
+            let shown = match before.as_mut().filter(|_| !edited && !elsewhere) {
+                Some(b) => {
+                    let of_both = [&mut sel.anchor, &mut sel.caret, &mut b.anchor, &mut b.caret];
+                    self.near_as_shown(stored_doc, &mut { of_both }, NEAR_BLOCKS)
+                }
+                None => self.selected_near(stored_doc, &mut sel),
+            };
+            let doc = shown.as_ref().unwrap_or(stored_doc);
+            let (sel, before) = (&sel, before.as_ref());
+            let caret = stored(&sel.caret);
+            let page = Page::of(doc, story.is_none());
+            let mut now = page.place(story, &caret.path);
+            let selects = sel.anchor != sel.caret;
             let here = |out: &mut Saying| page.places(was, &now, out);
             let mut marks = was.marks.clone();
             let mut reads_on = false;
@@ -813,8 +843,11 @@ impl Engine {
         out: &mut Saying,
     ) -> bool {
         let path = &caret.path;
-        let edge =
-            |at_end: bool| stored(&self.settled_pos(&story_edge_pos(page.doc, at_end))) == *caret;
+        let edge = |at_end: bool| {
+            let at = self.with_selection_doc(|doc| story_edge_pos(doc, at_end));
+            let caret = self.selection.as_ref().map(|s| &s.caret);
+            caret == Some(&self.settled_pos(&at))
+        };
         let of_story = |end: bool| match (page.body, end) {
             (true, false) => "start of the document",
             (true, true) => "end of the document",
@@ -846,7 +879,7 @@ impl Engine {
                 let len = page.doc.paragraph_at_path(path).map_or(0, |p| p.text.len());
                 let (lo, hi) = match unit {
                     Unit::Paragraph => (0, len as u32),
-                    _ => self.line_at_caret().unwrap_or((0, len as u32)),
+                    _ => self.line_at_caret(page).unwrap_or((0, len as u32)),
                 };
                 let said = out.parts.len();
                 page.read(Stretch { path, lo, hi }, &mut Marks::default(), true, out);
@@ -871,12 +904,18 @@ impl Engine {
         true
     }
 
-    /// The bytes of the line the caret is drawn on.
-    fn line_at_caret(&self) -> Option<(u32, u32)> {
+    /// The bytes of the line the caret is drawn on, as `page` has them.
+    fn line_at_caret(&self, page: &Page<'_>) -> Option<(u32, u32)> {
         let caret = &self.selection.as_ref()?.caret;
         let geom = self.geometry_at_caret(caret).ok()?;
         let line = caret_line(&geom, caret, self.caret_line_hint)?;
-        Some((line.start_byte, line.end_byte))
+        let path = bridge_to_engine_path(caret.path.clone());
+        let shown = page.doc.paragraph_at_path(&path)?;
+        self.with_selection_doc(|doc| {
+            let p = doc.paragraph_at_path(&path)?;
+            let at = |offset: u32| p.offset_after_update(shown, offset);
+            Some((at(line.start_byte), at(line.end_byte)))
+        })
     }
 
     /// What came into the selection, and what left it.
@@ -949,7 +988,7 @@ impl Engine {
         sel: &SelectionState,
         out: &mut Saying,
     ) {
-        let (Some(text), Some(before)) = (&heard.text, &heard.selection) else {
+        let Some((text, before)) = &heard.text else {
             return;
         };
         fn len(d: &DocumentTree, path: &EngineBlockPath) -> usize {

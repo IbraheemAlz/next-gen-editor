@@ -11,15 +11,15 @@ const TEXT_WIDTH: f32 = 480.0;
 
 /// A rectangle, in points: `across` and `down` name what they are measured
 /// from. The text keeps `apart` from it on both sides.
-struct Object<'a> {
-    size: (i32, i32),
-    across: (&'a str, i32),
-    down: (&'a str, i32),
-    apart: i32,
-    wrap: &'a str,
+pub(super) struct Object<'a> {
+    pub(super) size: (i32, i32),
+    pub(super) across: (&'a str, i32),
+    pub(super) down: (&'a str, i32),
+    pub(super) apart: i32,
+    pub(super) wrap: &'a str,
 }
 
-const LOGO: Object<'_> = Object {
+pub(super) const LOGO: Object<'_> = Object {
     size: (100, 60),
     across: ("column", 0),
     down: ("paragraph", 0),
@@ -28,7 +28,7 @@ const LOGO: Object<'_> = Object {
 };
 
 impl Object<'_> {
-    fn run(&self) -> String {
+    pub(super) fn run(&self) -> String {
         let emu = |pt: i32| pt * 12_700;
         let ((w, h), apart) = (self.size, emu(self.apart));
         let (w, h) = (emu(w), emu(h));
@@ -53,16 +53,16 @@ impl Object<'_> {
     }
 }
 
-fn words(n: usize) -> String {
+pub(super) fn words(n: usize) -> String {
     let text = "a letter of the office to all its readers ".repeat(n);
     format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
 }
 
-fn paragraph(props: &str, runs: &[String]) -> String {
+pub(super) fn paragraph(props: &str, runs: &[String]) -> String {
     format!("<w:p><w:pPr>{props}</w:pPr>{}</w:p>", runs.concat())
 }
 
-fn field(instruction: &str) -> String {
+pub(super) fn field(instruction: &str) -> String {
     format!(
         "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> {instruction} \
          </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1</w:t>\
@@ -89,7 +89,7 @@ fn table(width: i32, rows: &[&[String]]) -> String {
     )
 }
 
-fn open(body: &str, header: &str, footer: &str) -> Engine {
+pub(super) fn open(body: &str, header: &str, footer: &str) -> Engine {
     let (head, _) = SHAPES_DOCUMENT_XML.split_once("<w:body>").expect("a body");
     let part = |tag: &str, content: &str| {
         let head = head.replace("w:document", tag);
@@ -120,16 +120,16 @@ fn open(body: &str, header: &str, footer: &str) -> Engine {
     crate::tests::test_engine_with_doc(format_docx::read_docx(&docx).expect("read").document)
 }
 
-fn pages_of(e: &Engine) -> Vec<PageBox> {
+pub(super) fn pages_of(e: &Engine) -> Vec<PageBox> {
     let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
     assert_eq!(info.degradations, [], "nothing is given up");
     pages
 }
 
 /// `[x0, y0, x1, y1]` on the page.
-type Rect = [f32; 4];
+pub(super) type Rect = [f32; 4];
 
-fn lines_of(blocks: &[LayoutBlock], at: (f32, f32), out: &mut Vec<Rect>) {
+pub(super) fn lines_of(blocks: &[LayoutBlock], at: (f32, f32), out: &mut Vec<Rect>) {
     for block in blocks {
         let o = block.origin();
         let (x, y) = (at.0 + o.x, at.1 + o.y);
@@ -158,7 +158,7 @@ fn lines_of(blocks: &[LayoutBlock], at: (f32, f32), out: &mut Vec<Rect>) {
 }
 
 /// Every line of the page, its header's, its body's and its footer's.
-fn all_lines(page: &PageBox) -> Vec<Rect> {
+pub(super) fn all_lines(page: &PageBox) -> Vec<Rect> {
     let mut out = Vec::new();
     let left = page.margins.left;
     if let Some(band) = &page.header {
@@ -171,7 +171,7 @@ fn all_lines(page: &PageBox) -> Vec<Rect> {
     out
 }
 
-fn rect_of(f: &layout::FloatBox) -> Rect {
+pub(super) fn rect_of(f: &layout::FloatBox) -> Rect {
     let (at, size) = f.painted_rect();
     [at.x, at.y, at.x + size.width, at.y + size.height]
 }

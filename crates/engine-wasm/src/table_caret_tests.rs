@@ -139,7 +139,13 @@ fn doc_in(story: &Command) -> Engine {
     let mut e = engine_with(DocumentTree::from_text("body\nand its last line"));
     ok(&mut e, story.clone());
     let html = html.to_string();
-    ok(&mut e, Command::PasteHtml { html });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     e
 }
 

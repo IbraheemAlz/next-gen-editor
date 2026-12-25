@@ -365,10 +365,13 @@ fn tab_stops_are_told_and_changed() {
             "properties.tab_stops[1].position_pt",
         ),
     ] {
-        let said = e.apply_sync(Command::ModifyStyle {
-            style_id: "Own".into(),
-            properties: asked(stops),
-        });
+        let said = apply(
+            &mut e,
+            Command::ModifyStyle {
+                style_id: "Own".into(),
+                properties: asked(stops),
+            },
+        );
         let Event::Error { kind, message, .. } = said else {
             panic!("{said:?}");
         };
@@ -459,10 +462,13 @@ fn borders_are_told_and_changed() {
         left: Some(line(BridgeBorderStyle::Single, size, None, 4, false)),
         ..Default::default()
     };
-    let said = e.apply_sync(Command::ModifyStyle {
-        style_id: "Own".into(),
-        properties: asked(left(200), all),
-    });
+    let said = apply(
+        &mut e,
+        Command::ModifyStyle {
+            style_id: "Own".into(),
+            properties: asked(left(200), all),
+        },
+    );
     let Event::Error { kind, message, .. } = said else {
         panic!("{said:?}");
     };

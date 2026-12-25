@@ -1,13 +1,15 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, ribbonTool, scrollViewportTo, settle } from './helpers/editor';
 
-/* Issue #787 — Undo / Redo inside an open text box keep editing THAT box.
+/* Issue #787 — Undo / Redo of what was written in a text box stay in THAT box,
+ * whatever went on in front of it.
  *
  * The open box is addressed by its anchor, a position in the body, and the
  * undo stack is shared with the body. A Ctrl+Z that reaches a body edit made
  * before the box was entered moves the anchor: the next keystroke then went
- * into the box of the paragraph that took its place, or, when that one has
- * none, the box closed and the keystroke went into the body.
+ * into the box of the paragraph that took its place. Such a step now leads out
+ * of the box, to where it was made, as in Word for the web (issue #1354,
+ * `undo-place.spec.ts`).
  *
  * Every action under test is a real input: clicks into the page and into the
  * box, keys and Ctrl+Z / Ctrl+Y through the hidden textarea. `__dispatch`
@@ -100,7 +102,7 @@ async function enterFirstBox(page: Page, first: At): Promise<void> {
     await page.keyboard.press('Home');
 }
 
-test('Ctrl+Z past a merge in front of the open text box keeps it open (#787)', async ({ page }) => {
+test('Ctrl+Z past the typing in a box goes on where the text was merged (#787)', async ({ page }) => {
     test.setTimeout(60_000);
     const first = await twoBoxes(page);
 
@@ -116,16 +118,24 @@ test('Ctrl+Z past a merge in front of the open text box keeps it open (#787)', a
     await settle(page);
     await expectBoxes(page, ['Xone', 'two']);
 
-    /* Back past the typing and the merge, and type on. */
+    /* The typing goes in the box, the merge behind `alpha`. */
     await page.keyboard.press('Control+z');
+    await settle(page);
+    await expect(isOpen(page)).toBeVisible();
     await page.keyboard.press('Control+z');
     await settle(page);
     await expectParagraph(page, 1, 'beta');
-    await expect(isOpen(page)).toBeVisible();
+    await expect(isOpen(page)).toHaveCount(0);
+    await page.keyboard.type('!');
+    await settle(page);
+    await expectParagraph(page, 0, 'alpha!');
+    await expectBoxes(page, ['one', 'two']);
+
+    /* The box again, a paragraph further down now: its steps are its own. */
+    await enterFirstBox(page, first);
     await page.keyboard.type('Y');
     await settle(page);
     await expectBoxes(page, ['Yone', 'two']);
-
     await page.keyboard.press('Control+z');
     await page.keyboard.press('Control+y');
     await page.keyboard.type('Z');
@@ -134,7 +144,7 @@ test('Ctrl+Z past a merge in front of the open text box keeps it open (#787)', a
     await expectParagraph(page, 1, 'beta');
 });
 
-test('Ctrl+Z past an Enter in front of the open text box does not switch boxes (#787)', async ({
+test('Ctrl+Z of an Enter in front of the open text box goes into neither box (#787)', async ({
     page,
 }) => {
     test.setTimeout(60_000);
@@ -151,5 +161,6 @@ test('Ctrl+Z past an Enter in front of the open text box does not switch boxes (
     await expectParagraph(page, 1, 'beta');
     await page.keyboard.type('X');
     await settle(page);
-    await expectBoxes(page, ['Xone', 'two']);
+    await expectParagraph(page, 0, 'alphaX');
+    await expectBoxes(page, ['one', 'two']);
 });

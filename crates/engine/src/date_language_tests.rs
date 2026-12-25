@@ -317,6 +317,7 @@ fn an_inserted_field_takes_the_language_of_its_surroundings() {
         d.inserted_field_value(
             &crate::LogicalPos::new(crate::BlockPath::top(0), text.len() as u32),
             code,
+            None,
             &env(),
         )
     };

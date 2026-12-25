@@ -14,7 +14,7 @@
  * killing a page releases its locks like the browser does. The clock is
  * faked (`Date` + the heartbeat interval), so a page that never beats is a
  * page whose timers are throttled or frozen. */
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 
@@ -169,6 +169,31 @@ async function dbNames(): Promise<string[]> {
     return (await indexedDB.databases()).map((d) => d.name ?? '');
 }
 
+const bytesIn = (value: unknown): number =>
+    ArrayBuffer.isView(value)
+        ? value.byteLength
+        : value instanceof Object
+          ? Object.values(value).reduce((sum: number, part) => sum + bytesIn(part), 0)
+          : 0;
+
+/** From now on the storage takes no value of more than `max` bytes, as Chrome's takes
+ *  none over 127 MiB: the call returns, and then the transaction is aborted. */
+function takeNoValueOver(max: number): void {
+    const native = IDBObjectStore.prototype.put;
+    const refused = new Set<IDBTransaction>();
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+        this: IDBObjectStore,
+        ...args
+    ) {
+        const { transaction } = this;
+        if (bytesIn(args[0]) > max && !refused.has(transaction)) {
+            refused.add(transaction);
+            queueMicrotask(() => transaction.abort());
+        }
+        return native.apply(this, args);
+    });
+}
+
 beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     vi.setSystemTime(1_000_000);
@@ -187,6 +212,7 @@ beforeEach(async () => {
 afterEach(() => {
     for (const s of sessions) s.release();
     vi.useRealTimers();
+    vi.restoreAllMocks();
 });
 
 describe('isTabGone (the one liveness rule)', () => {
@@ -408,25 +434,32 @@ describe('planSweep (#443)', () => {
 });
 
 describe('closed tabs, seen by one that runs (#443)', () => {
-    /** What the entries of the ring were typed as, the newest first. */
-    const offered = async (): Promise<string[]> => {
-        const list = await log.listArchive();
-        log.setActiveLogDb('engine-log-reader');
-        const texts: string[] = [];
+    /** The archive as it lies in the database. */
+    async function inArchive<T>(ask: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
         const db = await new Promise<IDBDatabase>((resolve, reject) => {
             const open = indexedDB.open(log.PRIMARY_DB);
             open.onsuccess = () => resolve(open.result);
             open.onerror = () => reject(open.error);
         });
-        for (const { id } of list) {
-            const row = await new Promise<{ commands: Array<{ cmd: { text: string } }> }>((resolve) => {
-                const get = db.transaction('archive').objectStore('archive').get(id);
-                get.onsuccess = () => resolve(get.result);
-            });
-            texts.push(row.commands.map((c) => c.cmd.text).join(''));
-        }
+        const answer = await new Promise<T>((resolve) => {
+            const request = ask(db.transaction('archive').objectStore('archive'));
+            request.onsuccess = () => resolve(request.result);
+        });
         db.close();
-        return texts;
+        return answer;
+    }
+
+    /** What the entries of the ring were typed as, the newest first. */
+    const offered = async (): Promise<string[]> => {
+        const list = await log.listArchive();
+        log.setActiveLogDb('engine-log-reader');
+        const texts = list.map(async ({ id }) => {
+            const rows: Array<{ row: { cmd?: { text: string } } }> = await inArchive((store) =>
+                store.getAll(IDBKeyRange.bound([id], [id, []])),
+            );
+            return rows.map(({ row }) => row.cmd?.text ?? '').join('');
+        });
+        return Promise.all(texts);
     };
 
     /** Tabs that typed their names and were closed one after the other. */
@@ -522,6 +555,8 @@ describe('closed tabs, seen by one that runs (#443)', () => {
         const { db } = await protectedTab();
         await look(self);
         expect(await offered()).toEqual(['old 3', 'old 2', 'old 1']);
+        const entries = IDBKeyRange.upperBound([], true);
+        expect(await inArchive((store) => store.count(entries)), 'nor is it kept').toBe(3);
         expect(await tabs.waitingSessions(self)).toBe(0);
         expect(await dbNames()).not.toContain(db);
         expect((await log.listArchive()).every((a) => a.gaveWay === undefined)).toBe(true);
@@ -632,6 +667,71 @@ describe('closed tabs, seen by one that runs (#443)', () => {
         });
         expect(await look(self)).toBe(0);
         expect((await claim(newPage())).db).toBe(log.PRIMARY_DB);
+    });
+
+    /** A snapshot with `sizes.length` pictures in the log of database `db`. */
+    async function pictures(db: string, ...sizes: number[]): Promise<void> {
+        log.setActiveLogDb(db);
+        const parts = sizes.map((size, i) => ({ hash: `picture ${i}`, bytes: new Uint8Array(size) }));
+        await log.persistSnapshot(1, new Uint8Array(10), undefined, { parts });
+    }
+
+    it('a log larger than one value may be is offered, and whole (#1404)', async () => {
+        const self = await claim(newPage());
+        const [db] = await closedTabs('two photos');
+        await pictures(db!, 700, 700);
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        takeNoValueOver(1000);
+        expect(await look(self)).toBe(1);
+        expect(await offered()).toEqual(['two photos']);
+        expect(await dbNames()).not.toContain(db);
+
+        log.setActiveLogDb(self.db);
+        expect(await log.restoreArchive()).toBe(true);
+        const { commands, parts } = await log.loadRecoveryLog();
+        expect(commands.map((c) => c.cmd)).toEqual([insert('two photos')]);
+        expect([...parts!.values()].map((part) => part.length)).toEqual([700, 700]);
+    });
+
+    it('one that cannot be copied costs no offer its place, nor another closed tab (#1404)', async () => {
+        for (const text of ['old 1', 'old 2']) {
+            await unsavedLog(log.PRIMARY_DB, text);
+            await log.archiveLog();
+            vi.setSystemTime(Date.now() + 1000);
+        }
+        const self = await claim(newPage());
+        const [, large] = await closedTabs('small', 'too large');
+        await pictures(large!, 700);
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        takeNoValueOver(500);
+        expect(await look(self)).toBe(1);
+        expect(await offered()).toEqual(['small', 'old 2', 'old 1']);
+
+        await log.discardArchive((await log.listArchive())[0]!.id);
+        await closedTabs('later');
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        expect(await look(self)).toBe(1);
+        expect(await offered()).toEqual(['later', 'old 2', 'old 1']);
+        expect(await look(self)).toBe(0);
+        expect(await offered()).toEqual(['later', 'old 2', 'old 1']);
+        expect(await tabs.waitingSessions(self)).toBe(1);
+    });
+
+    it('one offer too many is what a page leaves that dies in a look: none is lost (#1404)', async () => {
+        const self = await claim(newPage());
+        for (const text of ['old 1', 'old 2', 'old 3', 'old 4']) {
+            await unsavedLog(self.db, text);
+            await log.archiveLog(self.db, { spare: true });
+            vi.setSystemTime(Date.now() + 1000);
+        }
+        await log.openEventLog('doc');
+        expect(await offered()).toHaveLength(4);
+        await closedTabs('just now');
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        expect(await look(self)).toBe(1);
+        expect(await offered()).toEqual(['just now', 'old 4', 'old 3']);
+        expect(await tabs.waitingSessions(self)).toBe(2);
+        expect((await log.listArchive()).every((a) => a.gaveWay === undefined)).toBe(true);
     });
 
     it('a tab in the background leaves it to the one somebody looks at', async () => {

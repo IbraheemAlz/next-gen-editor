@@ -117,13 +117,13 @@ fn a_heading_has_its_new_look_from_its_first_use_on() {
     assert!(!e.undo.can_undo());
     assert_eq!(defined(&e), ["Normal"]);
 
-    let before = e.undo_depth();
+    let before = e.undo.depth();
     done(apply(&mut e, change("Heading2", sized(30.0))));
-    assert_eq!(e.undo_depth(), before + 1);
+    assert_eq!(e.undo.depth(), before + 1);
     let style_id = Some("Heading2".to_owned());
     let range = None;
     done(apply(&mut e, Command::ApplyStyle { range, style_id }));
-    assert_eq!((size_at_caret(&mut e), e.undo_depth()), (30.0, before + 2));
+    assert_eq!((size_at_caret(&mut e), e.undo.depth()), (30.0, before + 2));
     /* The rest of it is Word's, its other half has the change too. */
     let now = report(&mut e, "Heading2");
     assert_eq!(now.attrs.color, word.attrs.color);

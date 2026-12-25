@@ -16,8 +16,38 @@ thread_local! {
 /// The first offset is always 0 (start of string) and the last is `text.len()`
 /// (end of string); per UAX #14, these are "line break opportunities" the
 /// caller can use as break candidates.
+///
+/// Issue #1311 — and behind every space, as in Word. UAX #14 holds a mark with
+/// its word over a space too (`word !`, LB13), and an opening bracket or quote
+/// with the word behind the space (LB14, LB15): such a mark took its word along
+/// to the next line. Who wants them together puts a no-break space there.
 pub fn break_opportunities(text: &str) -> Vec<usize> {
-    SEGMENTER.with(|segmenter| segmenter.segment_str(text).collect())
+    let known = SEGMENTER.with(|segmenter| segmenter.segment_str(text).collect::<Vec<_>>());
+    let mut behind_spaces = text
+        .match_indices(' ')
+        .map(|(space, _)| space + 1)
+        .filter(|&at| may_begin_a_line(&text[at..]))
+        .peekable();
+    let mut out = Vec::with_capacity(known.len());
+    for at in known {
+        while let Some(space) = behind_spaces.next_if(|&space| space <= at) {
+            if space < at {
+                out.push(space);
+            }
+        }
+        out.push(at);
+    }
+    out
+}
+
+/// Whether a line may begin with `rest`, the text behind a space: not with
+/// another space, with the character that ends the line anyway, or with one
+/// that says "no line ends here" (a word joiner).
+fn may_begin_a_line(rest: &str) -> bool {
+    !rest.starts_with([
+        ' ', '\n', '\u{B}', '\u{C}', '\r', '\u{85}', '\u{200B}', '\u{2028}', '\u{2029}',
+        '\u{2060}', '\u{FEFF}',
+    ])
 }
 
 /// Issue #703 — the extended grapheme-cluster boundaries of `text` (UAX
@@ -29,6 +59,10 @@ pub fn break_opportunities(text: &str) -> Vec<usize> {
 pub fn grapheme_boundaries(text: &str) -> impl Iterator<Item = usize> + '_ {
     GraphemeClusterSegmenter::new().segment_str(text)
 }
+
+#[cfg(test)]
+#[path = "line_break_tests.rs"]
+mod line_break_tests;
 
 #[cfg(test)]
 mod tests {

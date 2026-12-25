@@ -8,6 +8,9 @@ use crate::vector::{PathSeg, VectorPaint};
 mod test_files;
 use test_files::{Emf, Wmf, dib as bitmap};
 
+#[path = "cut_short_tests.rs"]
+mod cut_short_tests;
+
 const RED: [u8; 3] = [0xC0, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 0xFF];
 

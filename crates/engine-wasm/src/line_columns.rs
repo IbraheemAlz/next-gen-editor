@@ -4,11 +4,12 @@
 //! Text in newspaper columns runs down one column and on at the top of the
 //! next. Lines of two columns stand at the same height, so a search by height
 //! alone walked from one column into the other. Up and Down follow the text
-//! (`vertical_walk`); a page step looks in the column under the caret.
+//! (`vertical_walk`); a page step looks in the column under the caret. Which
+//! place of the next line they go to, [`Standing`] says.
 
 use super::*;
 use core::cmp::Ordering;
-use layout::PageColumn;
+use layout::{ColumnsBeside, PageColumn};
 use std::collections::BTreeMap;
 
 /// The column a laid-out line stands in. A header, a note and a text box are
@@ -21,9 +22,8 @@ pub(super) struct LineColumn {
     /// Its left and right edges, absolute.
     pub(super) left: f32,
     pub(super) right: f32,
-    /// [`PageColumn::inset`], counted from the left edge of the page: the
-    /// margins of a page can be the mirrored ones of the page in front.
-    inset: f32,
+    /// The columns it is one of.
+    of: ColumnsBeside,
     /// Issue #185 — of a line in a table beside the text.
     pub(super) beside: Option<BesideText>,
 }
@@ -88,7 +88,7 @@ impl LineColumn {
             order: (page, column.order),
             left: content_x + column.band.x,
             right: content_x + column.band.right(),
-            inset: content_x + column.inset,
+            of: column.of,
             beside: None,
         }
     }
@@ -116,15 +116,65 @@ impl LineColumn {
         (self.order.0, self.order.1.0)
     }
 
-    /// `x` of the column `from`, as far from the leading edge in this one: a
-    /// table cut between two columns or two pages has its cells at the same
-    /// places of both.
-    pub(super) fn carry(&self, x: f32, from: &Self) -> f32 {
-        x + self.inset - from.inset
+    /// Whether it is one of the same columns as `other`: in the same part of a
+    /// page, or on the page where the text of such a part goes on.
+    fn goes_with(&self, other: &Self) -> bool {
+        let alike = (self.of.count, self.of.from_right) == (other.of.count, other.of.from_right)
+            && (self.of.width - other.of.width).abs() < 0.5;
+        self.part() == other.part() || (self.page() != other.page() && alike)
+    }
+
+    /// `x` of the column `from`, as far in this one from the edge the text
+    /// begins at.
+    fn as_far_in(&self, x: f32, from: &Self) -> f32 {
+        let from_right = self.of.from_right || from.of.from_right;
+        let edge = |c: &Self| if from_right { c.right } else { c.left };
+        x + edge(self) - edge(from)
     }
 
     fn dist(&self, x: f32) -> f32 {
         (self.left - x).max(x - self.right).max(0.0)
+    }
+}
+
+/// Where the caret stands when Up or Down is pressed: the place it goes to in
+/// a line of any column.
+///
+/// - In the same columns, over to the next one or to the next page too: the
+///   place it remembers from the lines behind it, as far from the edge the text
+///   begins at. A table cut between two columns has its cells at the same
+///   places of both.
+/// - In a part of the page with other columns (a title over two of them, the
+///   text below them): the place on the page where the caret really is; what it
+///   remembered is forgotten. A column that does not reach there has it as far
+///   from its edge.
+///
+/// So does Word for the web, measured on 25 December 2026
+/// (`nge-100-columns.docx`, epic #555 row 40).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Standing {
+    pub(super) column: LineColumn,
+    /// [`SelectionState::ideal_x`], where a run of these keys is under way.
+    pub(super) remembered: Option<f32>,
+    /// Where it is drawn.
+    pub(super) drawn: f32,
+}
+
+impl Standing {
+    /// The place in a line of `column`.
+    pub(super) fn x_in(&self, column: &LineColumn) -> f32 {
+        let from = &self.column;
+        if column.goes_with(from) {
+            let x = self.remembered.unwrap_or(self.drawn);
+            return column.as_far_in(x, from);
+        }
+        /* What hangs over the edge of its own column, the spaces at the end of
+        a full line, is as far as that column goes. */
+        let on_page = self.drawn.max(from.left).min(from.right);
+        match column.dist(on_page) < 0.05 {
+            true => self.drawn,
+            false => column.as_far_in(self.drawn, from),
+        }
     }
 }
 
@@ -163,7 +213,7 @@ impl ColumnsUnder {
 
     /// The x, as far into the column of `line`.
     pub(super) fn x_in(&self, line: &LineGeom) -> f32 {
-        line.column.carry(self.x, &self.beside(line))
+        line.column.as_far_in(self.x, &self.beside(line))
     }
 }
 

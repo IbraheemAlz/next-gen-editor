@@ -65,6 +65,9 @@ pub struct Metafile {
     pub marks: Vec<Mark>,
     /// A hash of the file.
     pub key: u64,
+    /// The file draws more than is kept of one picture (the constants above):
+    /// the rest of it does not show, and whoever opened it is told.
+    pub cut_short: bool,
     bitmaps: Vec<dib::Dib>,
 }
 
@@ -303,7 +306,8 @@ impl<'a> Fields<'a> {
     fn points(self, at: usize, count: usize, wide: bool) -> Vec<(f64, f64)> {
         let size = if wide { 8 } else { 4 };
         let there = self.0.len().saturating_sub(at) / size;
-        (0..count.min(there).min(MAX_SEGMENTS))
+        /* One more than there is room for: a line of so many shows it. */
+        (0..count.min(there).min(MAX_SEGMENTS + 1))
             .filter_map(|i| {
                 let at = at + i * size;
                 let [x, y] = if wide {

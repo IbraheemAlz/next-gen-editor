@@ -1835,21 +1835,22 @@ fn fold_rpr_child(xml: &[u8]) -> Option<SpanStyle> {
             b.cs = None;
         }
         let pair = b.ascii == name && b.h_ansi == name;
-        let only_a_pair = pair && b.east_asia.is_none() && b.cs.is_none();
+        let only_a_pair = pair && b.east_asia.is_none() && b.cs.is_none() && !b.hints_east_asia;
         style.font_bindings = (!b.is_empty() && !only_a_pair).then_some(b);
     }
     Some(style)
 }
 
 /// Issue #249 — attributes of a modeled `<w:rPr>` child the model does not
-/// own: a CHANGED value keeps them (`w:hint` survives a font change, and the
-/// name Word caches beside an East Asian theme font as long as `regenerated`
-/// still has that; `w:color` an underline-style change). Everything else is
-/// owned — a stale `w:themeColor` must never override a new explicit colour.
-fn rpr_attr_is_unowned(elem: &[u8], attr: &[u8], regenerated: &str) -> bool {
+/// own: a CHANGED value keeps them (`w:hint` survives a font change, but for
+/// the `eastAsia` the model holds, and the name Word caches beside an East
+/// Asian theme font as long as `regenerated` still has that; `w:color` an
+/// underline-style change). Everything else is owned — a stale `w:themeColor`
+/// must never override a new explicit colour.
+fn rpr_attr_is_unowned(elem: &[u8], attr: &[u8], value: &[u8], regenerated: &str) -> bool {
     match elem {
         b"w:rFonts" if attr == b"w:eastAsia" => regenerated.contains(" w:eastAsiaTheme="),
-        b"w:rFonts" => attr == b"w:hint",
+        b"w:rFonts" => attr == b"w:hint" && value != b"eastAsia",
         b"w:u" => matches!(
             attr,
             b"w:color" | b"w:themeColor" | b"w:themeShade" | b"w:themeTint"
@@ -1937,7 +1938,7 @@ pub fn adopt_source_rpr_children(children: &mut Vec<(u16, String)>, source: &[u8
                 let extra: Vec<(Vec<u8>, Vec<u8>)> = twins[i]
                     .1
                     .iter()
-                    .filter(|(k, _)| rpr_attr_is_unowned(&name, k, xml))
+                    .filter(|(k, v)| rpr_attr_is_unowned(&name, k, v, xml))
                     .cloned()
                     .collect();
                 if !extra.is_empty() {

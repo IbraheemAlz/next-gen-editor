@@ -24,7 +24,9 @@
 //!   nothing hangs below the baseline: a decorative line of no height still
 //!   takes a line;
 //! * a list item's number reaches up like a picture: its ascent makes the line
-//!   higher, its descent does not (issue #886).
+//!   higher, its descent does not (issue #886);
+//! * small text over a word (issue #1189) makes the line higher by what it
+//!   reaches past the text, like a raised run (issue #855).
 
 use crate::boxes::{LineBox, VisualRun};
 use crate::paragraph::{FontLinePitch, ParagraphConfig};
@@ -95,6 +97,20 @@ fn face_of(fonts: &FontStack, run: &VisualRun) -> Option<(f32, f32)> {
     Some(metrics.scaled(run.attrs.px_size))
 }
 
+/// Issue #1189 — ascent and descent of the largest faces of `line`. `None`: no
+/// face of it is known.
+pub(crate) fn largest_face(fonts: &FontStack, line: &LineBox) -> Option<(f32, f32)> {
+    let runs = line.runs.iter().filter(|run| !run.glyphs.is_empty());
+    runs.filter_map(|run| face_of(fonts, run)).reduce(larger)
+}
+
+/// How far up from the baseline the small texts over the words of `line` reach
+/// (issue #1189).
+fn guides_reach(line: &LineBox) -> f32 {
+    let rooms = line.runs.iter().filter_map(|run| run.attrs.fx.guide);
+    rooms.fold(0.0_f32, |most, room| most.max(room.reach))
+}
+
 /// The room of a line whose height follows its faces (issue #329).
 fn from_faces(
     cfg: &ParagraphConfig<'_>,
@@ -149,6 +165,8 @@ fn from_faces(
     });
     /* Issue #855 — a raised or lowered run makes room on top of that. */
     let (above, below) = crate::char_fx::growth(&raised, (ascent, descent));
+    /* Issue #1189 — and so does small text over a word. */
+    let above = above.max(guides_reach(line) - ascent);
     let cut = pitch.multiple.min(1.0);
     let mut room = LineRoom {
         ascent: (ascent * cut + above).max(number * cut).max(picture),
@@ -189,6 +207,7 @@ fn from_nominal(cfg: &ParagraphConfig<'_>, line: &LineBox, number: Option<&LineB
             picture = picture.max(g.inline_object_height);
         }
     }
+    font.0 = font.0.max(guides_reach(line));
     let envelope = font.0 + font.1;
     let (ascent, descent) = if line_height <= 0.0 {
         (

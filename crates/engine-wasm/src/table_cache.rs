@@ -332,9 +332,9 @@ pub(crate) fn layered_paragraph_key(
         let (before, after) = paragraph_gap::gaps_px(para, place, scale, sctx);
         (before.to_bits(), after.to_bits()).hash(&mut h);
     }
-    /* Issue #879 — a cut row keeps two lines together where widow control
-    is on. */
-    sctx.widow_control(para).hash(&mut h);
+    /* Issues #879 / #1450 — a cut row keeps two lines together where widow
+    control is on, and all lines of a paragraph that says so. */
+    (sctx.widow_control(para), para.props.keep_lines_on()).hash(&mut h);
     /* Issue #126 — the cell box carries the field overlays the paginator
     evaluates per page as well: another field code over the same cached
     text is another box. */
@@ -899,6 +899,7 @@ fn cell_content_is_consistent(
             && (pb.flow.space_before, pb.flow.space_after)
                 == paragraph_gap::gaps_px(&p, place, scale, sctx)
             && pb.flow.widow_control == sctx.widow_control(&p)
+            && pb.flow.keep_lines == p.props.keep_lines_on()
     };
     let at = |i: usize| blocks.get(i);
     for (i, block) in blocks.iter().enumerate() {

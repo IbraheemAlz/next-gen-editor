@@ -116,7 +116,8 @@ export function insertPictures(
 }
 
 /** The same for `pictures` off the clipboard: like every paste they take the
- *  place of a selected picture, where an insert goes behind it (issue #789). */
+ *  place of whatever is selected, where an insert goes behind a shape, a text
+ *  box and a picture that floats (issues #789 / #965). */
 export function pastePictures(pictures: readonly ImageBlob[]): PictureInsert | undefined {
     const insert = insertPictures(pictures);
     return insert && { ...insert, command: { ...insert.command, pasted: true } };

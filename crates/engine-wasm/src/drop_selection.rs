@@ -14,11 +14,15 @@ impl Engine {
     /// `Command::HitTestInPage` — pixel → logical position with the point in
     /// the page's LOCAL device pixels, and the caret a press there would place.
     pub(super) fn do_hit_test_in_page(&mut self, page: u32, at: BridgePoint) -> Event {
-        let (pos, hint) = match self.hit_test_in_page_hinted(page, at) {
+        let (pos, hint, side) = match self.hit_test_in_page_hinted(page, at) {
             Ok(hit) => hit,
             Err(e) => return *e,
         };
         let (place, hint) = self.in_front_of_page_break(pos.clone(), hint);
+        let side = match place == pos {
+            true => side,
+            false => CaretAffinity::default(),
+        };
         let lines = self.page_point_to_document(page, at);
         let caret = lines
             .and_then(|at| self.geometry_at_point(at))
@@ -31,7 +35,7 @@ impl Engine {
                     &drawn,
                     self.caret_fallback_rect(),
                     CARET_WIDTH * self.scale(),
-                    CaretAffinity::default(),
+                    side,
                     hint,
                     |path| self.caret_mark_extents(path),
                 )
@@ -43,7 +47,7 @@ impl Engine {
     /// document: where a press there puts the caret of the open story.
     fn drop_place(&mut self, page: u32, at: BridgePoint) -> Result<BridgeLogicalPos, Box<Event>> {
         let found = self.in_view_event(|e| match e.hit_test_in_page_hinted(page, at) {
-            Ok((pos, hint)) => {
+            Ok((pos, hint, _)) => {
                 let (pos, _) = e.in_front_of_page_break(pos, hint);
                 Event::HitResult { pos, caret: None }
             }
@@ -156,7 +160,7 @@ impl Engine {
             let (from, _) = ordered(s.anchor.clone(), s.caret.clone());
             from
         });
-        let reply = self.do_paste_html(html);
+        let reply = self.do_paste_html(html, Vec::new());
         if self.undo.revision() == taken_at {
             /* Nothing came in: nothing has gone. */
             let (undo, selection) = before;

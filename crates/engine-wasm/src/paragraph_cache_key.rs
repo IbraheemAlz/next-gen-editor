@@ -327,7 +327,8 @@ pub(crate) fn paragraph_layout_key(
         hyperlinks,
         revisions,
         // Evaluated into the text (`splice_resolved_fields_into`) before
-        // layout; the box only gets the ranges stamped on afterwards.
+        // layout; the box only gets the ranges stamped on afterwards. Which
+        // text is a page number (issue #1289) is hashed with the runs.
         fields: _,
         style_id,
         // Already folded into the resolved `props` (cascade ∪ overrides).
@@ -337,6 +338,7 @@ pub(crate) fn paragraph_layout_key(
         // Bookmark anchors paint nothing and move no glyph.
         bookmarks: _,
         body_xml: _,
+        // But for the small texts over words, hashed at the end.
         source_markup: _,
         // Review-mark pilcrow tint: stamped onto the box after the cache
         // lookup (`review_mark_color`), paint-only.
@@ -509,6 +511,10 @@ pub(crate) fn paragraph_layout_key(
         // Issue #163 — only says whether a box fits its text: the height
         // is hashed (`text_box_fit::keyed`).
         boxes: _,
+        // Issue #1289 — decides how a page number reads: hashed with the runs.
+        band: _,
+        // The caches empty when a face comes or goes.
+        faces: _,
     } = sctx;
     theme_key.hash(&mut h);
     sctx.automatic_color(para).hash(&mut h);
@@ -551,6 +557,13 @@ pub(crate) fn paragraph_layout_key(
         start.hash(&mut h);
         end.hash(&mut h);
         hash_run(style, &sctx, &run_base, &mut h);
+    }
+    /* Issue #1289 — how a run in the page number of a header reads. Mixed in
+    only where there is one, so every other paragraph keeps its key. */
+    let numbers = crate::field_order::numbers(para, sctx);
+    if !numbers.is_empty() {
+        0x1289_u16.hash(&mut h);
+        numbers.hash(&mut h);
     }
 
     /* Issue #69 (and #44) — inline objects are layout inputs, every one of
@@ -699,7 +712,27 @@ pub(crate) fn paragraph_layout_key(
     let breaks = sctx.break_rules(&clearing);
     if breaks != layout::BreakRules::default() {
         0x603_u16.hash(&mut h);
-        breaks.hash(&mut h);
+        let layout::BreakRules {
+            expand_soft_break,
+            squeeze_spaces,
+            clearing,
+            // By the bytes that say them, next.
+            guides: _,
+        } = breaks;
+        (expand_soft_break, squeeze_spaces, clearing).hash(&mut h);
+    }
+    /* Issue #1189 — the small texts over words: the bytes that say them, and
+    what they look like as a run of the paragraph. Nothing for a paragraph
+    without one. */
+    for (word, bytes) in para.guided_words() {
+        0x1189_u16.hash(&mut h);
+        word.hash(&mut h);
+        bytes.hash(&mut h);
+        let guide = engine::phonetic_guide::PhoneticGuide::read(bytes);
+        for run in guide.iter().flat_map(|g| &g.runs) {
+            let own = format_docx::schema::ct_rpr::mark_rpr_style(&run.rpr);
+            hash_run(&own, &sctx, &run_base, &mut h);
+        }
     }
     h.finish()
 }

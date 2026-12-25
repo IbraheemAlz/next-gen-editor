@@ -9,10 +9,16 @@
 //! Issue #1337 — a footnote reads behind the block that refers to it, which
 //! is read again with it; headers, footers and endnotes stand behind the
 //! body, each a node of its own.
+//!
+//! Issue #854 — and what holds a field that says something else by now is
+//! read again too (`a11y_fields`).
 
 use super::*;
+use a11y_fields::{FieldTeller, ToldFields};
 use changed_stories::{ChangedStories, in_a_band};
+use engine::StoryRoot;
 use incremental_layout::same_rules;
+use shown_fields::ShownFields;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -24,6 +30,7 @@ pub(super) struct A11yMemory {
     markers: HashMap<engine::NoteAnchor, String>,
     /// Footnotes are numbered by the page, which only the layout knows.
     numbered_by_page: bool,
+    fields: ToldFields,
     nodes: Vec<A11yNode>,
     /// The first node of every body block, and of what follows the body.
     starts: Vec<usize>,
@@ -179,6 +186,11 @@ fn footnotes_among(nodes: &[A11yNode], out: &mut HashSet<engine::NoteAnchor>) {
     }
 }
 
+fn roots_of(notes: impl IntoIterator<Item = engine::NoteAnchor>) -> HashSet<StoryRoot> {
+    let root = |n: engine::NoteAnchor| StoryRoot::Note(n.kind, n.id as i32);
+    notes.into_iter().map(root).collect()
+}
+
 /// The address of a text box, its body block moved by `by`; `false` when the
 /// address does not begin with one (a box in a note or a header).
 fn shift_address(id: &mut String, by: i64) -> bool {
@@ -239,8 +251,10 @@ fn a11y_story(
     scope: A11yScope<'_>,
 ) -> A11yNode {
     let id_prefix = format!("{rid}:");
+    let place = engine::StoryRef::of(part_root(header, rid));
     let scope = A11yScope {
         id_prefix: &id_prefix,
+        place: &place,
         ..scope
     };
     A11yNode::Story(bridge::A11yStory {
@@ -248,6 +262,13 @@ fn a11y_story(
         rid: rid.to_string(),
         nodes: build_a11y_nodes_of(blocks, dirs, scope),
     })
+}
+
+fn part_root(header: bool, rid: &str) -> StoryRoot {
+    match header {
+        true => StoryRoot::Header(rid.to_owned()),
+        false => StoryRoot::Footer(rid.to_owned()),
+    }
 }
 
 impl A11yMemory {
@@ -274,10 +295,11 @@ impl Engine {
         (self.document_direction(), self.layout_base_direction())
     }
 
-    /// Run `read` with what every node of the mirror is read with: the note
-    /// `markers` and the footnotes `told` already.
+    /// Run `read` with what every node of the mirror is read with: what its
+    /// `fields` say, the note `markers` and the footnotes `told` already.
     fn read_a11y<R>(
         &self,
+        fields: &FieldTeller<'_>,
         markers: &HashMap<engine::NoteAnchor, String>,
         told: HashSet<engine::NoteAnchor>,
         read: impl FnOnce(A11yDirs<'_>, A11yScope<'_>, &A11yNotes<'_>) -> R,
@@ -298,6 +320,7 @@ impl Engine {
             styles: doc.style_cascade(),
             base,
             charts: doc.charts.as_deref(),
+            fields,
         };
         /* Issue #203 — the body walk carries the note context: reference
         marks read as their document-order markers, and each footnote's
@@ -332,7 +355,10 @@ impl Engine {
             self.painted_note_numbers(doc)
         };
         let mut starts = Vec::with_capacity(doc.blocks.len() + 1);
-        let nodes = self.read_a11y(&numbers.markers, HashSet::new(), |dirs, scope, notes| {
+        let shown = self.shown_fields(None);
+        let fields = FieldTeller::new(&shown);
+        let told = HashSet::new();
+        let nodes = self.read_a11y(&fields, &numbers.markers, told, |dirs, scope, notes| {
             let mut nodes = Vec::new();
             for (i, b) in doc.blocks.iter().enumerate() {
                 starts.push(nodes.len());
@@ -368,6 +394,7 @@ impl Engine {
             directions: self.a11y_directions(),
             numbered_by_page: NumberedByPage::of(doc).is_some(),
             markers: numbers.markers.clone(),
+            fields: ToldFields::new(fields.into_told(), &shown),
             nodes,
             starts,
             #[cfg(test)]
@@ -400,22 +427,33 @@ impl Engine {
 
     /// Issue #237 — whether the pages number the notes another way than the
     /// mirror says: laying out more of a document can, and that is no edit.
-    /// While field codes are shown the pages are not those of the document.
-    pub(super) fn mirror_shows_other_note_numbers(&mut self) -> bool {
+    /// Issue #854 — or say something else in a field. While field codes are
+    /// shown the pages are not those of the document.
+    pub(super) fn mirror_says_something_else(&mut self) -> bool {
+        if self.a11y_cache.is_none() {
+            return false;
+        }
         self.in_view(|e| {
-            let mirror = e.a11y_cache.as_ref().filter(|m| m.numbered_by_page);
+            let Some(mirror) = &e.a11y_cache else {
+                return false;
+            };
             let now = || e.painted_note_numbers(e.undo.current());
-            mirror.is_some_and(|m| !e.field_code_view && m.markers != now().markers)
+            let by_page = mirror.numbered_by_page && !e.field_code_view;
+            if by_page && mirror.markers != now().markers {
+                return true;
+            }
+            let numbers = mirror.fields.blocks_with_numbers();
+            mirror.fields.any_changed(&e.shown_fields(Some(numbers)))
         })
     }
 
     /// Issue #1071 — the delta when all that changed are some rows of one
-    /// table, `None` for anything else.
+    /// table, `None` for anything else. `fields`: what those in it said.
     fn a11y_rows_since(
         &self,
         last: &mut A11yMemory,
-        was: Range<usize>,
-        now: Range<usize>,
+        (was, now): (Range<usize>, Range<usize>),
+        (fields, shown): (ToldFields, &ShownFields<'_>),
     ) -> Option<Vec<A11yPatch>> {
         let doc = self.undo.current();
         if (was.len(), now.len()) != (1, 1) {
@@ -427,6 +465,10 @@ impl Engine {
         /* Issue #915 — a row that takes no room has none in the mirror. */
         let whole = |d: &DocumentTree, t| d.hidden_text().collapsed_rows(t).is_empty();
         if !whole(&last.doc, old) || !whole(doc, new) {
+            return None;
+        }
+        let beside = fields.beside_rows(&rows);
+        if beside.any_changed(shown) {
             return None;
         }
         let index = last.starts[was.start];
@@ -451,9 +493,20 @@ impl Engine {
             told.retain(|a| !here.contains(a));
         }
         let path = now.start.to_string();
-        let read = self.read_a11y(&last.markers, told, |dirs, scope, _| {
+        let teller = FieldTeller::new(shown);
+        let read = self.read_a11y(&teller, &last.markers, told, |dirs, scope, _| {
             a11y_rows(new, rows.clone(), dirs, scope, &path)
         });
+        let mut again = HashSet::new();
+        for cell in [&node.rows[rows.clone()], &read]
+            .into_iter()
+            .flatten()
+            .flat_map(|r| &r.cells)
+        {
+            footnotes_among(&cell.nodes, &mut again);
+        }
+        last.fields.put_back(beside);
+        last.fields.add(teller.into_told(), &roots_of(again), shown);
         let then = &node.rows[rows.clone()];
         let patches = match then == read {
             true => Vec::new(),
@@ -487,7 +540,16 @@ impl Engine {
         let by = doc.blocks.len() as i64 - last.doc.blocks.len() as i64;
         let shift = last.shift(behind, by);
 
-        let stories = ChangedStories::between(&last.doc, doc).and_then(|changed| {
+        /* What stands in a changed block is asked again with it. */
+        let changed = change.first..change.old_end;
+        let in_changed = last.fields.take_blocks(&changed, by);
+        let mut numbers = last.fields.blocks_with_numbers();
+        numbers.extend(change.first as u32..change.new_end as u32);
+        let shown = self.shown_fields(Some(numbers));
+        let (say_else, with_fields) = last.fields.to_read(&shown);
+
+        let stories = ChangedStories::between(&last.doc, doc).and_then(|mut changed| {
+            changed.join(with_fields);
             let blocks = blocks_with_footnotes(&changed, &last.doc, doc)?;
             Some((changed, blocks))
         });
@@ -510,12 +572,14 @@ impl Engine {
             let changed = a11y_delta::diff_a11y(&last.nodes, &now.nodes);
             return (now, shift.into_iter().chain(changed).collect());
         };
+        let blocks = (first..old_end, first..new_end);
         if stories.is_empty()
-            && let Some(rows) = self.a11y_rows_since(&mut last, first..old_end, first..new_end)
+            && say_else.is_empty()
+            && let Some(rows) = self.a11y_rows_since(&mut last, blocks, (in_changed, &shown))
         {
             return (last, shift.into_iter().chain(rows).collect());
         }
-        for block in with_notes {
+        for block in with_notes.into_iter().chain(say_else) {
             change.take_in(block);
         }
         let ChangedBlocks {
@@ -538,7 +602,8 @@ impl Engine {
             told.retain(|a| !here.contains(a));
         }
         let mut starts = Vec::with_capacity(new_end - first);
-        let nodes = self.read_a11y(&last.markers, told, |dirs, scope, _| {
+        let fields = FieldTeller::new(&shown);
+        let nodes = self.read_a11y(&fields, &last.markers, told, |dirs, scope, _| {
             let mut nodes = Vec::new();
             let blocks = doc.blocks.iter().enumerate();
             for (i, b) in blocks.skip(first).take(new_end - first) {
@@ -547,6 +612,12 @@ impl Engine {
             }
             nodes
         });
+        let mut again = HashSet::new();
+        footnotes_among(&last.nodes[from..behind], &mut again);
+        footnotes_among(&nodes, &mut again);
+        last.fields.take_blocks(&(first..new_end), 0);
+        last.fields
+            .add(fields.into_told(), &roots_of(again), &shown);
         let changed = a11y_delta::diff_a11y_behind(from, &last.nodes[from..behind], &nodes);
         let mut patches: Vec<A11yPatch> = shift.into_iter().chain(changed).collect();
 
@@ -562,7 +633,7 @@ impl Engine {
             last.read = new_end - first;
         }
         if !stories.is_empty() {
-            self.read_behind_the_body(&mut last, &stories, &mut patches);
+            self.read_behind_the_body(&mut last, &stories, &shown, &mut patches);
         }
         (last, patches)
     }
@@ -573,18 +644,23 @@ impl Engine {
         &self,
         last: &mut A11yMemory,
         changed: &ChangedStories,
+        shown: &ShownFields<'_>,
         patches: &mut Vec<A11yPatch>,
     ) {
         let doc = self.undo.current();
         let body = last.starts.last().copied().unwrap_or(0);
         for index in body..last.nodes.len() {
+            let fields = FieldTeller::new(shown);
+            let mut again = HashSet::new();
             let now = match &last.nodes[index] {
                 A11yNode::Story(s) => {
                     let part = (s.header, s.rid.clone());
                     let parts = if s.header { &doc.headers } else { &doc.footers };
                     let blocks = parts.get(&s.rid).filter(|_| changed.parts.contains(&part));
+                    again.insert(part_root(part.0, &part.1));
                     blocks.map(|blocks| {
-                        self.read_a11y(&last.markers, HashSet::new(), |dirs, scope, _| {
+                        let told = HashSet::new();
+                        self.read_a11y(&fields, &last.markers, told, |dirs, scope, _| {
                             a11y_story(part.0, &part.1, blocks, dirs, scope)
                         })
                     })
@@ -596,7 +672,9 @@ impl Engine {
                     };
                     if changed.notes.contains(&anchor) {
                         let marker = last.markers.get(&anchor).cloned().unwrap_or_default();
-                        self.read_a11y(&last.markers, HashSet::new(), |dirs, _, _| {
+                        again = roots_of([anchor]);
+                        let told = HashSet::new();
+                        self.read_a11y(&fields, &last.markers, told, |dirs, _, _| {
                             build_a11y_note(doc, anchor, &marker, dirs)
                         })
                     } else {
@@ -609,6 +687,7 @@ impl Engine {
                 | A11yNode::Comment(_) => None,
             };
             let Some(now) = now else { continue };
+            last.fields.add(fields.into_told(), &again, shown);
             let was = std::mem::replace(&mut last.nodes[index], now);
             let now = std::slice::from_ref(&last.nodes[index]);
             patches.extend(a11y_delta::diff_a11y_behind(index, &[was], now));

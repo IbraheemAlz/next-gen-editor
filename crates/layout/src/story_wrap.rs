@@ -11,8 +11,8 @@
 //! ([`cell_content_height`]).
 
 use crate::boxes::{
-    FloatAnchorRef, FloatBox, FloatGlyph, FloatOffsetPx, HeaderFooterBox, LayoutBlock, PageBox,
-    ParagraphBox, Size, stacked_height,
+    FloatAnchorRef, FloatBox, FloatGlyph, FloatOffsetPx, HeaderFooterBox, LayoutBlock, LineBox,
+    PageBox, ParagraphBox, Size, stacked_height,
 };
 use crate::floats::{collect_paragraph_floats, resolve_page_floats, story_frame_page};
 use crate::page::Margins;
@@ -115,15 +115,26 @@ fn stands_in_cell(f: &FloatGlyph) -> bool {
         && !of_the_page(at.v_offset)
 }
 
-fn objects_of(p: &ParagraphBox) -> impl Iterator<Item = &FloatGlyph> {
-    let runs = p.lines.iter().flat_map(|l| &l.runs);
-    runs.flat_map(|r| &r.glyphs)
-        .filter_map(|g| g.float.as_deref())
+/// The objects anchored in `p`, each with the line its anchor is in.
+fn objects_of(p: &ParagraphBox) -> impl Iterator<Item = (&LineBox, &FloatGlyph)> {
+    let runs = p
+        .lines
+        .iter()
+        .flat_map(|l| l.runs.iter().map(move |r| (l, r)));
+    runs.flat_map(|(l, r)| r.glyphs.iter().map(move |g| (l, g)))
+        .filter_map(|(l, g)| Some((l, g.float.as_deref()?)))
 }
 
 /// The objects that stand in a cell whose text is `width` wide, anchored in
 /// the paragraphs of its own (a table in it has cells of its own).
 fn cell_objects(blocks: &[LayoutBlock], width: f32) -> Vec<FloatBox> {
+    let objects = objects_with_lines(blocks, width).into_iter();
+    objects.map(|(object, _)| object).collect()
+}
+
+/// [`cell_objects`], each with the top and the bottom of the line its anchor
+/// is in.
+fn objects_with_lines(blocks: &[LayoutBlock], width: f32) -> Vec<(FloatBox, (f32, f32))> {
     let mut out = Vec::new();
     let size = Size { width, height: 0.0 };
     let mut page = None;
@@ -131,7 +142,7 @@ fn cell_objects(blocks: &[LayoutBlock], width: f32) -> Vec<FloatBox> {
         let LayoutBlock::Paragraph(p) = b else {
             continue;
         };
-        if !objects_of(p).any(stands_in_cell) {
+        if !objects_of(p).any(|(_, f)| stands_in_cell(f)) {
             continue;
         }
         let page = page.get_or_insert_with(|| story_frame_page(Vec::new(), size, 1));
@@ -139,7 +150,14 @@ fn cell_objects(blocks: &[LayoutBlock], width: f32) -> Vec<FloatBox> {
         let mut found = Vec::new();
         collect_paragraph_floats(page, p, 0.0, 0.0, 0.0, width, &anchor, &mut found);
         let found = found.into_iter().zip(objects_of(p));
-        out.extend(found.filter(|(_, f)| stands_in_cell(f)).map(|(at, _)| at));
+        out.extend(
+            found
+                .filter(|(_, (_, f))| stands_in_cell(f))
+                .map(|(at, (line, _))| {
+                    let top = p.origin.y + line.origin.y;
+                    (at, (top, top + line.height))
+                }),
+        );
     }
     out
 }
@@ -167,4 +185,36 @@ pub(crate) fn cuts_an_object(blocks: &[LayoutBlock], width: f32, y: f32) -> bool
         .iter()
         .map(takes)
         .any(|(top, end)| top < y && end > y)
+}
+
+/// Issue #1359 - the lowest cut of the cell not below `y` that goes through no
+/// object and parts none from the line its anchor is in: above both of them.
+pub(crate) fn cut_above_objects(blocks: &[LayoutBlock], width: f32, y: f32) -> f32 {
+    let spans: Vec<(f32, f32)> = objects_with_lines(blocks, width)
+        .iter()
+        .map(|(object, line)| {
+            let (top, end) = takes(object);
+            (top.min(line.0), end.max(line.1))
+        })
+        .collect();
+    let mut y = y;
+    /* Each object moves the cut up once at most. */
+    while let Some(&(top, _)) = spans.iter().find(|(top, end)| *top < y && *end > y) {
+        y = top;
+    }
+    y
+}
+
+/// Whether the first line of the cell goes with an object: one of the two has
+/// room only where the other one has it.
+pub(crate) fn begins_with_an_object(blocks: &[LayoutBlock], width: f32) -> bool {
+    let first = blocks.iter().find(|b| !b.is_collapsed());
+    let Some((p, line)) = first
+        .and_then(LayoutBlock::as_paragraph)
+        .and_then(|p| Some((p, p.lines.first()?)))
+    else {
+        return false;
+    };
+    let end = p.origin.y + line.origin.y + line.height;
+    cut_above_objects(blocks, width, end) < end
 }

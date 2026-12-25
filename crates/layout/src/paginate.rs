@@ -45,6 +45,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 mod band_notes;
+pub(crate) mod beside_bands;
 mod column_refill;
 mod endnote_bands;
 mod flow_point;
@@ -447,6 +448,9 @@ pub struct Paginator<'r> {
     /// Issue #823 — the cursor just moved to a new column or page and
     /// nothing is placed there yet.
     opens_column: bool,
+    /// Issue #1275 — text set into columns that stand below other text of
+    /// their page ([`Self::opens_lower`]).
+    stands_lower: bool,
     /// Accumulating page state.
     cur_blocks: Vec<LayoutBlock>,
     /// L2.3 (#8) — index in [`Self::cur_blocks`] where the current
@@ -595,6 +599,9 @@ pub struct Paginator<'r> {
     footer_notes: Vec<NoteCarry>,
     footer_room: f32,
     band_notes_placed: std::collections::HashSet<NoteAnchor>,
+    /// Issue #1360 — what the header and the footer of the page being filled
+    /// have in the way of its text, once it was asked for.
+    band_objects: Option<beside_bands::PageObjects>,
 }
 
 impl<'r> Paginator<'r> {
@@ -627,6 +634,7 @@ impl<'r> Paginator<'r> {
             reflow: None,
             cur_column_index: 0,
             opens_column: false,
+            stands_lower: false,
             cur_blocks: Vec::new(),
             cur_section_start_idx: 0,
             cur_section_top: None,
@@ -673,6 +681,7 @@ impl<'r> Paginator<'r> {
             footer_notes: Vec::new(),
             footer_room: 0.0,
             band_notes_placed: std::collections::HashSet::new(),
+            band_objects: None,
         };
         /* Issue #71 (design review B3) — page 1 opens BELOW its
         header band when the band is taller than the top margin. */
@@ -1229,6 +1238,32 @@ impl<'r> Paginator<'r> {
             .is_some_and(|top| top > self.opening_cur_y())
     }
 
+    /// The space above a paragraph with `before` that opens the column the
+    /// cursor has moved to, `above` the space below the one in front of it.
+    /// Issue #1275 (measured) — a column of its page below other text keeps
+    /// what stands between the two, on top of a page nothing is left.
+    fn opening_space(&self, above: f32, block: &LayoutBlock) -> f32 {
+        let lower = self.opens_lower() || self.stands_lower;
+        match block {
+            LayoutBlock::Paragraph(p)
+                if lower && self.cur_column_index > 0 && !p.flow.auto_before =>
+            {
+                self.gap_rule.added_before(above, p.flow.space_before)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Issue #1275 — a paragraph with `before` begins with a column break: what
+    /// stands above its text there. Asked in front of the break.
+    pub fn space_behind_column_break(&self, before: f32) -> f32 {
+        let another = usize::from(self.cur_column_index) + 1 < self.columns.count();
+        match another && (self.opens_lower() || self.stands_lower) {
+            true => self.gap_rule.added_before(self.cur_below, before),
+            false => 0.0,
+        }
+    }
+
     /// Put the cursor at the top of the column / page being opened: no
     /// block is above it, so no space-after is pending (issue #826).
     fn open_column(&mut self) {
@@ -1639,6 +1674,9 @@ impl<'r> Paginator<'r> {
         the block is placed (`place_atomic`); one that moves on instead
         takes the join back (`undo_join`). */
         self.join_border_box(&mut block);
+        /* Issue #1360 — its lines run around what the header and the footer
+        have here. */
+        self.run_around_bands(&mut block);
 
         /* Issue #87 stage (c) — past the page cap nothing breaks pages
         any more: append atomically and accept the state. */
@@ -2241,6 +2279,7 @@ impl<'r> Paginator<'r> {
         let in_front = self.cur_section_start_idx.saturating_sub(chain.start);
         let columns_in_front = (in_front > 0).then(|| self.columns_of(chain.start));
         let chain = self.detach_keep_chain(chain);
+        let above = self.cur_blocks.last().map_or(0.0, |b| b.flow_spacing().1);
         let moves_alone = chain.is_empty();
         let mut chain = chain.into_iter().peekable();
         let mut opens = true;
@@ -2248,7 +2287,7 @@ impl<'r> Paginator<'r> {
             self.columns = columns;
             self.turn_page(true);
             for b in chain.by_ref().take(in_front) {
-                self.push_moved(b, std::mem::take(&mut opens));
+                self.push_moved(b, std::mem::take(&mut opens).then_some(above));
             }
             self.start_section_here();
             self.open_column_region();
@@ -2262,12 +2301,12 @@ impl<'r> Paginator<'r> {
             opens = self.moved_on.is_empty();
         }
         let before = if moves_alone && opens {
-            0.0
+            self.opening_space(above, &block)
         } else {
             block_space_before(&block)
         };
         for b in chain {
-            self.push_moved(b, std::mem::take(&mut opens));
+            self.push_moved(b, std::mem::take(&mut opens).then_some(above));
         }
         Some(Repush {
             block,
@@ -2276,16 +2315,12 @@ impl<'r> Paginator<'r> {
         })
     }
 
-    /// Place a block of a moved keep-with-next chain; the one that `opens`
-    /// the column goes without its space-before.
-    fn push_moved(&mut self, block: LayoutBlock, opens: bool) {
-        let (before, after) = match &block {
-            LayoutBlock::Paragraph(p) => (
-                if opens { 0.0 } else { p.flow.space_before },
-                p.flow.space_after,
-            ),
-            LayoutBlock::Table(_) => (0.0, 0.0),
-        };
+    /// Place a block of a moved keep-with-next chain; the one that opens the
+    /// column, `opens` the space below what stood in front of it, has no more
+    /// above it than [`Self::opening_space`].
+    fn push_moved(&mut self, block: LayoutBlock, opens: Option<f32>) {
+        let (before, after) = block.flow_spacing();
+        let before = opens.map_or(before, |above| self.opening_space(above, &block));
         self.push_block_inner(block, before, after, false);
     }
 
@@ -3195,6 +3230,7 @@ impl<'r> Paginator<'r> {
         });
         self.place_tables(&mut page, joined, role, keep_out);
         page.floats = crate::floats::resolve_page_floats(&page);
+        page.decor.band_objects = beside_bands::gone_around(&page);
         /* Issue #141 — the footnote band was reserved line by line
         before this flush, so it is final here: lift every in-front body
         float that reaches into it (separator gap included) back into the
@@ -4001,6 +4037,7 @@ pub fn split_paragraph_owned(
             space_before: 0.0,
             auto_before: false,
             page_break_before: false,
+            from_row: para.flow.from_row + head_height,
             ..para.flow
         },
         review_mark: tail_marks,

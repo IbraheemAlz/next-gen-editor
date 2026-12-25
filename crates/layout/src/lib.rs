@@ -35,6 +35,8 @@ pub mod format_marks;
 #[cfg(test)]
 mod fragment_layout_tests;
 mod glyph_fallback;
+/// Issue #1189 — small text over a word.
+pub mod guide;
 mod hidden;
 pub mod hyphen;
 #[cfg(test)]
@@ -74,6 +76,8 @@ pub mod shape;
 pub mod shape_geometry;
 pub mod shape_shadow;
 #[cfg(test)]
+mod space_break_tests;
+#[cfg(test)]
 mod squeeze_tests;
 pub mod story_wrap;
 #[cfg(test)]
@@ -101,12 +105,12 @@ pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 pub use boxes::{
-    COLUMN_RULE_WIDTH, CellAnchorRef, CellGap, CellStep, ColumnRegion, ComplexScriptAttrs,
-    FloatAnchorRef, FloatBox, FloatGlyph, FloatLayer, FloatOffsetPx, FloatSpec, FloatWrap, FontId,
-    FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen,
-    LineSegment, LiveText, MAX_TABLE_LAYOUT_DEPTH, MarkerBox, NoteBand, PageBorderBox, PageBox,
-    PageColumn, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, ReadsAs,
-    ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
+    BesideBands, COLUMN_RULE_WIDTH, CellAnchorRef, CellGap, CellStep, ColumnRegion, ColumnsBeside,
+    ComplexScriptAttrs, FloatAnchorRef, FloatBox, FloatGlyph, FloatLayer, FloatOffsetPx, FloatSpec,
+    FloatWrap, FontId, FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LayoutField, LineBox,
+    LineHyphen, LineSegment, LiveText, MAX_TABLE_LAYOUT_DEPTH, MarkerBox, NoteBand, PageBorderBox,
+    PageBox, PageColumn, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph,
+    ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
     TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
     stacked_height,
 };
@@ -122,6 +126,7 @@ pub use drawing::{
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
 pub use format_marks::{BreakKind, BreakNames, Mark, MarkSheet, ParagraphSource};
+pub use guide::{GuideBox, WordGuide};
 pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;
@@ -141,8 +146,8 @@ pub use para_border::{
 };
 pub use paragraph::{
     FontLinePitch, InlineObjectInfo, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
-    WrappedParagraph, layout_paragraph, layout_paragraph_fragment, layout_paragraph_wrapped,
-    layout_paragraph_wrapped_with_cap, wrap_band_cap,
+    WrappedParagraph, layout_fragment_wrapped, layout_paragraph, layout_paragraph_fragment,
+    layout_paragraph_wrapped, layout_paragraph_wrapped_with_cap, wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};
@@ -167,5 +172,5 @@ pub use watchdog::{
 };
 pub use wrap::{
     FloatKey, WrapConvergence, WrapCutout, WrapPlan, WrapVerdict, cutouts_for_float, cuts_meet,
-    derive_plan, float_key, next_band_edge, plans_equal, segments_for_band,
+    cuts_of_fragment, derive_plan, float_key, next_band_edge, plans_equal, segments_for_band,
 };
