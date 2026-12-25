@@ -391,6 +391,9 @@ pub use list_format::{
 };
 /// Issue #1224 — headings that number themselves.
 mod heading_numbers;
+/// Issue #1478 — a list button below the first level of a list.
+#[cfg(test)]
+mod list_button_level_tests;
 #[cfg(test)]
 mod list_format_tests;
 pub use heading_numbers::{HeadingNumbering, HeadingNumbers};

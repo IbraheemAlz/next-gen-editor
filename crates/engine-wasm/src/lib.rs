@@ -632,6 +632,10 @@ struct EngineSnapshotV1 {
     /// [`Engine::word_selection`]; absent when there was none.
     #[serde(skip_serializing_if = "Option::is_none")]
     word_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #1490 — [`Engine::pressed_box`]; absent when the last press hit
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pressed_box: Option<content_controls::PressedBox>,
     /// Issue #774 — the selection around each `doc_history` entry's undo
     /// step (`Engine::undo_carets`, index-aligned; `None` where none was
     /// recorded), with the typing burst the CURRENT step still collects:
@@ -2183,6 +2187,11 @@ pub struct Engine {
     /// `caret_affinity`, so the many `SelectionState` literals stay
     /// untouched.
     mark_selection: Option<MarkSelection>,
+    /// Issue #1490 — the check box the last press hit: when the button comes up
+    /// where it went down, that one is ticked, whatever the page knows by then
+    /// ([`Engine::resolve_tick`]). Persisted like [`Self::word_selection`]: the
+    /// engine may die between the two.
+    pressed_box: Option<content_controls::PressedBox>,
     /// The range a double click, or a drag by words, selected last. It takes
     /// the space behind a word along, and what is typed over it leaves that
     /// space ([`Engine::typing_replace_end`]); whoever selected the space with
@@ -2309,6 +2318,7 @@ fn assemble_engine(
         paint_geometry_seq: 0,
         style_tables: Default::default(),
         mark_selection: None,
+        pressed_box: None,
         word_selection: None,
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
@@ -12416,6 +12426,10 @@ impl Engine {
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
         self.review.clock.begin();
+        /* Issue #1490 — the end of a click that hit no check box is nothing. */
+        let Some(cmd) = self.resolve_tick(cmd) else {
+            return Event::Pong;
+        };
         /* Issue #1230 — the browser goes on with a composition this engine has
         not seen the start of, after a crash above all: it starts here. */
         if matches!(&cmd, Command::UpdateComposition { text, .. } if !text.is_empty())
@@ -12740,6 +12754,7 @@ impl Engine {
     /// document has no password until its opener says so (issue #445).
     fn install_undo_stack(&mut self, stack: UndoStack) {
         self.undo = stack;
+        self.pressed_box = None;
         self.show_hidden_as_told();
         self.mutation_seq += 1;
         self.file_password = Default::default();
@@ -14540,6 +14555,7 @@ impl Engine {
         self.caret_line_hint = LineHint::default();
         self.mark_selection = None;
         self.word_selection = None;
+        self.pressed_box = None;
         self.pending_announcements.clear();
         self.caret_reading = None;
         self.forget_reported_glyphs();
@@ -14879,6 +14895,7 @@ impl Engine {
             mark_selection: self.live_mark_selection().cloned(),
             marked_paragraphs: self.live_mark().is_some_and(|m| m.by_paragraphs),
             word_selection: self.word_selection.clone(),
+            pressed_box: self.pressed_box.clone(),
             undo_carets,
             markup_view: self.markup_view(),
             shows_hidden_text: self.format_marks.shows_hidden_text(),
@@ -15093,6 +15110,7 @@ impl Engine {
             by_paragraphs: s.marked_paragraphs,
         });
         self.word_selection = s.word_selection;
+        self.pressed_box = s.pressed_box;
         /* Issue #615 — never persisted: a restored session extends from
         its (snapped) selection ends. */
         self.placed_ends = None;
@@ -18745,6 +18763,7 @@ impl Engine {
     /// keystroke that enters the serialized queue after the click is
     /// guaranteed to execute against the just-clicked caret.
     fn do_place_caret_at_point(&mut self, page_idx: u32, at: BridgePoint) -> Event {
+        self.pressed_box = None;
         /* Issue #80 — a press inside a note band switches the story
         (Word: the footnote area is just another place the caret can
         go); a press in the body while a note is open returns to the
@@ -18796,7 +18815,9 @@ impl Engine {
             end: end.clone(),
         };
         let reply = self.set_selection_drawn(range, end, side);
-        Self::mark_control_click(reply, point)
+        let reply = Self::mark_control_click(reply, point);
+        self.note_pressed_box(&reply);
+        reply
     }
 
     /// Issue #64 — `Command::ExtendSelectionToPoint`: hit-test + extend
@@ -19102,6 +19123,12 @@ impl Engine {
     ) -> (BridgeLogicalPos, BridgeLogicalPos) {
         let (path, (lo, hi)) = match unit {
             SelectionUnit::Word => {
+                /* Issue #1490 — a check box is no word: it stays selected as a
+                click selects it, without the space behind it. */
+                let near = hit_test_geom(geom, at.x, at.y);
+                if let Some(object) = self.clicked_object(&near, at) {
+                    return object;
+                }
                 let (path, target) = word_target_geom(geom, at.x, at.y);
                 let engine_path = bridge_to_engine_path(path.clone());
                 let unresolved = match target {
@@ -25115,7 +25142,8 @@ impl Engine {
     /// - `Bullet` / `Number` bind the range to a list
     ///   (`DocumentTree::toggle_list_on_range_joining`, issue #689: the
     ///   adjacent list of the same kind, else a new one over the stock
-    ///   abstract definition).
+    ///   abstract definition); below the first level of a list they change
+    ///   that level of it (issue #1478).
     fn do_toggle_list(&mut self, range: BridgeLogicalRange, kind: bridge::ListKind) -> Event {
         let synth = match kind {
             bridge::ListKind::Off => None,
@@ -25126,6 +25154,11 @@ impl Engine {
         nothing (Off on plain text, Bullet on items already in that list):
         no undo step, no repaint, no announcement. */
         let (start, end) = ordered(range.start, range.end);
+        if let Some(kind) = synth
+            && let Some(reply) = self.list_button_below(&(start.clone(), end.clone()), kind)
+        {
+            return reply;
+        }
         /* Issue #689 — a cell rectangle is ONE list: every piece after the
         first joins the list the first one chose. */
         let mut list = None;
@@ -27154,6 +27187,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            pressed_box: None,
             word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -28036,6 +28070,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            pressed_box: None,
             word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -28127,6 +28162,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            pressed_box: None,
             word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -28209,6 +28245,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            pressed_box: None,
             word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -28350,6 +28387,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            pressed_box: None,
             word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -29109,6 +29147,7 @@ mod tests {
                 paint_geometry_seq: 0,
                 style_tables: Default::default(),
                 mark_selection: None,
+                pressed_box: None,
                 word_selection: None,
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
@@ -32965,6 +33004,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            pressed_box: None,
             word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -39069,6 +39109,10 @@ mod list_edit_tests;
 /// list.
 #[cfg(test)]
 mod list_format_tests;
+
+/// Issue #1478 — a list button below the first level of a list.
+#[cfg(test)]
+mod list_button_level_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;

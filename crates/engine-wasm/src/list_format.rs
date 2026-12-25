@@ -3,10 +3,11 @@
 //! the model's (`engine::list_format`).
 
 use bridge::ListScheme as Scheme;
-use engine::numbering::NumFmt;
+use engine::numbering::{ListSynthesisKind, NumFmt};
 use engine::{ListFormat, ListMarker, ListReach, ListScheme, PageNumFormat};
 
 use super::*;
+use crate::format_commands::Span;
 
 /// The most characters Word takes in the text of a level (`<w:lvlText>`).
 pub(super) const MAX_LEVEL_TEXT: usize = 31;
@@ -137,20 +138,62 @@ impl Engine {
         let Some(doc) = self.format_doc() else {
             return self.story_vanished();
         };
-        let (start, end) = ordered(range.start, range.end);
+        let span = ordered(range.start, range.end);
+        self.give_list_format(&cmd, &doc, &span, &format)
+    }
+
+    /// Issue #1478 — what a list button does below the first level of a list
+    /// ([`DocumentTree::list_button_changes_list`]); `None` where it makes a list.
+    pub(crate) fn list_button_below(
+        &mut self,
+        span: &Span,
+        kind: ListSynthesisKind,
+    ) -> Option<Event> {
+        let doc = self.format_doc()?;
+        let (start, end) = span;
+        let paths = self.formatted_paragraphs_in(&doc, start, end);
+        if !doc.list_button_changes_list(&paths, kind) {
+            return None;
+        }
+        if doc.shows_list(&self.format_targets_in(&doc, start, end), kind) {
+            return Some(self.selection_changed());
+        }
+        let cmd = Command::ToggleList {
+            range: Some(BridgeLogicalRange {
+                start: start.clone(),
+                end: end.clone(),
+            }),
+            kind: match kind {
+                ListSynthesisKind::Bullet => bridge::ListKind::Bullet,
+                ListSynthesisKind::Number => bridge::ListKind::Number,
+            },
+        };
+        let format = ListFormat::Marker(ListMarker::of_button(kind));
+        Some(self.give_list_format(&cmd, &doc, span, &format))
+    }
+
+    /// The paragraphs of `span` in `format`: of a list with a bare caret in it
+    /// all items, else the selected ones. One undo step, or none.
+    fn give_list_format(
+        &mut self,
+        cmd: &Command,
+        doc: &DocumentTree,
+        (start, end): &Span,
+        format: &ListFormat,
+    ) -> Event {
         let reach = if start == end {
             ListReach::List
         } else {
             ListReach::Items
         };
-        let paths = self.formatted_paragraphs_in(&doc, &start, &end);
-        let changed = doc.try_set_list_format(&paths, &format, reach);
+        let paths = self.formatted_paragraphs_in(doc, start, end);
+        let changed = doc.try_set_list_format(&paths, format, reach);
         let restyled = changed.as_ref();
-        if let Some(refused) = restyled.and_then(|after| self.refuse_restyled(&cmd, &doc, after)) {
+        if let Some(refused) = restyled.and_then(|after| self.refuse_restyled(cmd, doc, after)) {
             return refused;
         }
         let changed =
-            changed.map(|after| self.with_review(|review| after.settle_list_changes(&doc, review)));
+            changed.map(|after| self.with_review(|review| after.settle_list_changes(doc, review)));
         let said = match format {
             ListFormat::Marker(ListMarker::Bullet { .. })
             | ListFormat::Scheme(ListScheme::Signs) => "Bullet list",

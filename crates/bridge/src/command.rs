@@ -1018,8 +1018,16 @@ pub enum Command {
     /// `NoSuchTarget` (no control of that kind there), `InvalidArgument`
     /// (no such item, no such day) or `ControlContentLocked`. Body or
     /// story.
+    ///
+    /// Issue #1490 — without `at` it is what a click does to a check box:
+    /// the one the last `PlaceCaretAtPoint` hit is ticked
+    /// ([`ControlValue::Check`]), and where that hit none nothing happens
+    /// (`Pong`). So it can be sent when the button comes up, right behind the
+    /// press, before anybody knows what was hit.
     SetControlValue {
-        at: LogicalPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         value: ControlValue,
     },
     /// Issue #81 — insert a Table of Contents at `at` (a paragraph of the
@@ -1204,6 +1212,10 @@ pub enum Command {
     /// one the range's own paragraphs are in, else the one just after it)
     /// when it has that kind, otherwise a NEW list (a fresh `<w:num>` over
     /// the stock abstract definition, which repeated toggles reuse). Issue
+    /// #1478 — where every paragraph is an item below the first level, that
+    /// level of its list gets the kind instead, as from
+    /// [`Command::SetListFormat`]
+    /// (`DocumentTree::list_button_changes_list`). Issue
     /// #690 — a toggle that changes nothing (`Off` on plain text, a kind
     /// on that list's own level-0 items) takes no undo step.
     ToggleList {
@@ -2715,7 +2727,8 @@ pub enum SelectionFormat {
     SpacingSingle,
     SpacingOneAndHalf,
     SpacingDouble,
-    /// On; off when every paragraph already shows that kind of list.
+    /// On; off when every paragraph already shows that kind of list. Below the
+    /// first level of a list: that level of it (issue #1478).
     BulletList,
     NumberedList,
     /// The next / previous size of the size list, each run from its own.

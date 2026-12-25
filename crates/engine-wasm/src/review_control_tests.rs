@@ -238,6 +238,7 @@ fn a_value_chosen_over_tracked_changes_outlives_the_decision() {
         let mut e = open(&docx_with_styles(&body, STYLES));
         let value = bridge::ControlValue::Item { index: 2 };
         let at = bpos_top(0, 9);
+        let at = Some(at);
         done(apply(&mut e, Command::SetControlValue { at, value }));
         assert_eq!(shown(&e), chosen);
         done(apply(&mut e, decision));

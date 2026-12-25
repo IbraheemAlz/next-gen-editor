@@ -366,7 +366,8 @@ impl Engine {
         self.format_paragraphs(span, said, |d, s, e| d.try_set_alignment(s, e, align))
     }
 
-    /// A list key: the list on, or — every paragraph shows it already — off.
+    /// A list key: the list on, or — every paragraph shows it already — off;
+    /// below the first level of a list, that level of it (issue #1478).
     /// A rectangle's cells make one list (issue #689).
     fn key_list(
         &mut self,
@@ -378,6 +379,9 @@ impl Engine {
             return self.format_paragraphs(span, "List cleared", |d, s, e| {
                 d.try_clear_list_item_on_range(s, e)
             });
+        }
+        if let Some(reply) = self.list_button_below(&span, kind) {
+            return reply;
         }
         let mut list = None;
         self.format_paragraphs(span, said, |d, s, e| {

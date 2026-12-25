@@ -146,11 +146,6 @@ export interface SentCommand {
     passwordId?: string | undefined;
     /** Its bytes were handed over, not copied: the page has them no more. */
     moved?: boolean;
-    /** Issue #1465 - this press was a click, not the start of a drag: whoever has it run
-     *  again ticks the box it hits. */
-    click?: true;
-    /** ... and an engine did it, but the page had gone before it heard what was hit. */
-    unheard?: true;
     /** Issue #1464 - no engine was given it: it waited in the page for one. */
     held?: true;
 }
@@ -168,8 +163,17 @@ function weigh(value: unknown): number {
     return (Object.values(value) as unknown[]).reduce<number>((sum, v) => sum + weigh(v), 64);
 }
 
-export const changesDocument = ({ cmd }: Pick<SentCommand, 'cmd'>): boolean =>
+/** Issue #1490 - the end of a click: the check box its press hit is ticked, if it hit
+ *  one. It belongs to that press and is nothing without it. */
+const isTick = (cmd: Command): boolean =>
+    cmd.type === 'SET_CONTROL_VALUE' && cmd.at === undefined;
+
+const mayChange = ({ cmd }: Pick<SentCommand, 'cmd'>): boolean =>
     commandMeta(cmd.type).mutates_doc;
+
+/** A click on a box is not counted: most clicks hit none, and nobody can say. */
+export const changesDocument = ({ cmd }: Pick<SentCommand, 'cmd'>): boolean =>
+    mayChange({ cmd }) && !isTick(cmd);
 
 /** A row that has no number yet. */
 type Row = RowKeeping & { cmd: Command };
@@ -289,6 +293,7 @@ function without(
             left.push(...queue.slice(i));
             break;
         }
+        if (isTick(sent.cmd)) continue;
         if (mutates_doc) lost += 1;
         else if (moves_selection) sameText &&= STAYS_IN_TEXT.has(type);
         else left.push(sent);
@@ -567,22 +572,15 @@ export class LogTail {
         };
         if (queue.length > 0) this.tries += 1;
         let unsaved = false;
-        let last: SentCommand | undefined;
         if (readable) {
             /* Terminated from outside, a worker may have run (and logged)
                commands whose answers never arrived. */
             const ran = queue.splice(0, this.countRan(queue, log.lastSeq));
-            unsaved = ran.some(changesDocument);
-            last = ran.at(-1);
+            unsaved = ran.some(mayChange);
         }
         const [first, ...behind] = queue;
         if (this.firstIsFatal && first) queue = this.goOnWithout(first, behind);
         this.firstIsFatal = false;
-        /* Issue #1465 - it is asked once more, unless something is typed there. */
-        const next = queue.find(({ cmd }) => isJournalled(cmd));
-        if (last?.click && (!next || PRESSES.has(next.cmd.type))) {
-            queue.unshift({ ...last, unheard: true });
-        }
 
         const rows = new Map(log.commands.map((row) => [row.seq, row]));
         const inSnapshot = Math.max(0, ...log.candidates.map(({ seq }) => seq));
@@ -627,7 +625,8 @@ export class LogTail {
             resumed,
             later: rest.later,
             lost,
-            unsaved: unsaved || changes > 0,
+            /* What a replay did with a click nobody says; the others are answered. */
+            unsaved: unsaved || changes > 0 || rest.run.some(mayChange),
             whole: this.whole && !gone,
             ...(this.from === undefined ? {} : { recoveredFrom: this.from }),
         };
@@ -682,14 +681,12 @@ export class LogTail {
         return this.later.some(({ cmd }) => RESCALES.has(cmd.type));
     }
 
-    /** The pages are there: this is posted now, in this order. Issue #1465 - no further
-     *  than to the next click: what it does is done in front of the rest. */
-    give(): SentCommand[] {
-        const click = this.later.findIndex((sent) => sent.click);
-        const part = this.later.splice(0, click < 0 ? this.later.length : click + 1);
-        this.given = part[0]?.cmd;
-        this.runs(part.map(({ cmd }) => cmd));
-        return part;
+    /** The pages are there: this is posted now, in this order. */
+    give(): Command[] {
+        const cmds = this.later.splice(0).map(({ cmd }) => cmd);
+        this.given = cmds[0];
+        this.runs(cmds);
+        return cmds;
     }
 
     /** They are not, or are others: nobody knows any more where it belongs. How many
@@ -697,9 +694,7 @@ export class LogTail {
     giveUp(): number {
         this.tries = 0;
         const gone = this.later.splice(0);
-        for (const { cmd, unheard } of gone) {
-            if (!unheard) this.missed = moveOf(cmd) ?? this.missed;
-        }
+        for (const { cmd } of gone) this.missed = moveOf(cmd) ?? this.missed;
         return gone.filter(changesDocument).length;
     }
 

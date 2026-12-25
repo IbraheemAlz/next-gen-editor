@@ -1,14 +1,11 @@
-/* What the page does next with a selection the engine has told it, wherever it hears of
- * it: at the pointer, or behind a restart, when a click is run again. */
+/* What the page does with a selection the engine has told it, wherever it hears of it: at
+ * the pointer, or behind a restart. */
 import type { Command, Event } from './types';
 
-/** Issue #862 - a click on a check box ticks it. The press only selects the box and its
- *  answer (`told`) says so; the tick is a command of its own. It names the box, so whatever
- *  was typed in between cannot send it astray. */
-export function tickOf(told: Event | undefined): Command | undefined {
-    const box = told?.type === 'SELECTION_CHANGED' ? told.control : undefined;
-    if (!box?.clicked || box.kind.type !== 'CHECK_BOX') return undefined;
-    return { type: 'SET_CONTROL_VALUE', at: box.range.start, value: { type: 'CHECK' } };
+/** Issues #862 / #1490 - whether a press hit a check box, says its answer (`told`). */
+export function hitsBox(told: Event | undefined): boolean {
+    const hit = told?.type === 'SELECTION_CHANGED' ? told.control : undefined;
+    return hit?.clicked === true && hit.kind.type === 'CHECK_BOX';
 }
 
 /** Issue #1464 - puts the cursor behind what is selected (`told`), for text that is not

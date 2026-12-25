@@ -81,7 +81,7 @@ import {
     type TabSession,
 } from './tab-session';
 import { ANSWER_MS, SESSION_MS, within } from './time-limit';
-import { behindSelection, tickOf } from './told-selection';
+import { behindSelection } from './told-selection';
 import { whileWriting } from './copy-store';
 import { namedPictures } from './large-copy';
 import { devHooksEnabled } from '../dev-hooks';
@@ -1857,7 +1857,7 @@ export class EngineClient {
     /** Issue #1386 - the pages are those somebody clicked on, now painted at `scale`:
      *  what the last engine never came to is posted. `undefined`: they are not, and
      *  nobody can say where it belongs. */
-    async pagesStand(scale: number | undefined): Promise<void> {
+    pagesStand(scale: number | undefined): void {
         const report = this.lastRecoveryInfo;
         if (!report || !this.tail.waits) return;
         if (scale === undefined) {
@@ -1865,7 +1865,6 @@ export class EngineClient {
             if (lost > 0) this.reportMore({ lostCommands: report.lostCommands + lost });
             return;
         }
-        const { generations } = this;
         const then = report.deviceScale ?? scale;
         /* A click counts in the pixels of the screen it was made on. */
         const elsewhere = Math.abs(then - scale) > 0.001 || this.tail.rescales;
@@ -1873,28 +1872,8 @@ export class EngineClient {
             if (elsewhere) this.dispatch({ type: 'SET_DEVICE_SCALE', scale }).catch(() => undefined);
         };
         turnTo(then);
-        while (this.tail.waits) {
-            let told: Promise<Event | undefined> | undefined;
-            for (const { cmd, click } of this.tail.give()) {
-                const answer = this.dispatch(cmd).catch(() => undefined);
-                if (!click) continue;
-                this.clicked(cmd); // Another crash may come before the answer.
-                told = answer;
-            }
-            if (!told) break;
-            /* Issue #1465 - it does what a click does, before anything that came behind it. */
-            const tick = tickOf(await told);
-            if (this.generations !== generations || this.recovering) return;
-            if (tick && !this.opening) this.dispatch(tick).catch(() => undefined);
-        }
+        for (const cmd of this.tail.give()) this.dispatch(cmd).catch(() => undefined);
         turnTo(scale);
-    }
-
-    /** Issue #1465 - the press `cmd` was a click: the button came up where it went down. An
-     *  engine that comes to it only after a crash, or in the next page, then has to do what
-     *  the page does with the answer. */
-    clicked(cmd: Command): void {
-        for (const sent of this.inflightCommands.values()) if (sent.cmd === cmd) sent.click = true;
     }
 
     /** Issue #1464 - the keys that waited for this engine go to it now. When the last one
@@ -2273,7 +2252,7 @@ export class EngineClient {
         if (meta.mutates_doc) this.documentWritesSent += 1;
         if (write) this.pendingWrites += 1;
         /* Issue #1386 - what waits is for the document that goes. */
-        if (meta.new_document) void this.pagesStand(undefined);
+        if (meta.new_document) this.pagesStand(undefined);
         const settleOpen = meta.new_document ? this.trackOpen() : undefined;
         let r: WorkerReply;
         try {

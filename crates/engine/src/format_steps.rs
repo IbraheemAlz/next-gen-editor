@@ -18,7 +18,7 @@
 //! included), so a command that would change nothing visible changes
 //! nothing at all (`None`: no undo step).
 
-use crate::numbering::{ListSynthesisKind, NumFmt};
+use crate::numbering::ListSynthesisKind;
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
 use crate::shown_paragraph::ShownParagraph;
 use crate::table_style::CellCascades;
@@ -240,11 +240,7 @@ impl DocumentTree {
         let targets = self.paragraph_targets(targets);
         let mut kinds = targets.iter().map(|t| {
             let item = self.paragraph_at_path(&t.path)?.list_item?;
-            match self.numbering.level_for(item.num_id, item.ilvl)?.num_fmt {
-                NumFmt::Bullet => Some(ListSynthesisKind::Bullet),
-                NumFmt::None => None,
-                _ => Some(ListSynthesisKind::Number),
-            }
+            self.numbering.level_for(item.num_id, item.ilvl)?.kind()
         });
         let first = kinds.next()??;
         kinds.all(|kind| kind == Some(first)).then_some(first)

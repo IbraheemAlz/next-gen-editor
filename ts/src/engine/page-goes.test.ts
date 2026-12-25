@@ -56,6 +56,8 @@ class FakeWorker {
 
 const insert = (text: string): Command => ({ type: 'INSERT_TEXT', text }) as Command;
 const click = { type: 'PLACE_CARET_AT_POINT', page_index: 0, x: 1, y: 2 } as unknown as Command;
+/** What a click ends with: the check box it hit, if it hit one, is ticked. */
+const tick: Command = { type: 'SET_CONTROL_VALUE', value: { type: 'CHECK' } };
 const scaled = (scale: number): Command => ({ type: 'SET_DEVICE_SCALE', scale });
 const said = { type: 'SELECTION_CHANGED' } as unknown as Told;
 
@@ -93,8 +95,8 @@ async function openPage() {
         type(text: string): void {
             client.dispatch(insert(text)).catch(() => undefined);
         },
-        clicks(): void {
-            client.dispatch(click).catch(() => undefined);
+        clicks(...more: Command[]): void {
+            for (const cmd of [click, ...more]) client.dispatch(cmd).catch(() => undefined);
         },
         /** The engine comes to the next `count` commands, and stores their rows. */
         async works(count: number): Promise<void> {
@@ -363,12 +365,11 @@ describe('a page that goes while the engine is behind', () => {
 
 /* Issue #1386 - only pages say where a click goes, and the replay of a log has none. */
 describe('what was typed behind a click', () => {
-    /** The page that brings "Min" back, and with it a click and "there" behind it.
-     *  `letGo`: the button had come up, too. */
-    async function broughtBack(how?: object, letGo = false) {
+    /** The page that brings "Min" back, and with it a click, what it ends with (`more`)
+     *  and "there" behind it. */
+    async function broughtBack(how?: object, ...more: Command[]) {
         const gone = await busyPage();
-        gone.clicks();
-        if (letGo) gone.client.clicked(click);
+        gone.clicks(...more);
         gone.type('there');
         gone.goes();
         const page = await openPage();
@@ -438,48 +439,33 @@ describe('what was typed behind a click', () => {
         expect(told()).toEqual([click, insert('there'), insert('!')]);
     });
 
-    describe('on a check box (#1465)', () => {
-        const place = { path: { steps: [] }, offset: 7 };
-        const hit = {
-            type: 'SELECTION_CHANGED',
-            control: { clicked: true, kind: { type: 'CHECK_BOX' }, range: { start: place } },
-        } as unknown as Told;
-        const tick = { type: 'SET_CONTROL_VALUE', at: place, value: { type: 'CHECK' } };
-        const asked = (): Sent =>
-            FakeWorker.last.sent.findLast(({ cmd }) => cmd?.type === 'PLACE_CARET_AT_POINT')!;
+    /* Issues #1465 / #1490 - on a check box, which the engine ticks before it types. */
+    it('has the end of the click in front of it, also when that engine dies as well', async () => {
+        const { client, recovered, reports } = await broughtBack(undefined, tick);
+        client.pagesStand(1);
+        expect(told()).toEqual([click, tick, insert('there')]);
+        const dead = FakeWorker.last;
+        dead.onmessage?.({ data: { trap: true } });
+        await soon(() => expect(FakeWorker.last).not.toBe(dead));
+        await recovered(await FakeWorker.last.asked('RECOVER'));
+        client.pagesStand(1);
+        expect(told()).toEqual([click, tick, insert('there')]);
+        expect(reports).toEqual([0, 0]);
+    });
 
-        it('is typed once the box is ticked', async () => {
-            const { client } = await broughtBack(undefined, true);
-            const stand = client.pagesStand(2);
-            expect(told()).toEqual([scaled(1), click]);
-            FakeWorker.last.answer(asked(), {}, hit);
-            await stand;
-            expect(told()).toEqual([scaled(1), click, tick, insert('there'), scaled(2)]);
-        });
-
-        it('is still there, and the box to be ticked, when that engine dies as well', async () => {
-            const { client, recovered } = await broughtBack(undefined, true);
-            const stand = client.pagesStand(1);
-            const dead = FakeWorker.last;
-            dead.onmessage?.({ data: { trap: true } });
-            await stand;
-            await soon(() => expect(FakeWorker.last).not.toBe(dead));
-            await recovered(await FakeWorker.last.asked('RECOVER'));
-            const again = client.pagesStand(1);
-            expect(told()).toEqual([click]);
-            FakeWorker.last.answer(asked(), {}, hit);
-            await again;
-            expect(told()).toEqual([click, tick, insert('there')]);
-        });
-
-        it('is not ticked in the document that is opened meanwhile', async () => {
-            const { client } = await broughtBack(undefined, true);
-            const stand = client.pagesStand(1);
-            client.dispatch({ type: 'CLOSE_DOCUMENT' } as Command).catch(() => undefined);
-            FakeWorker.last.answer(asked(), {}, hit);
-            await stand;
-            expect(told()).toEqual([click, { type: 'CLOSE_DOCUMENT' }]);
-        });
+    it('is run by the replay when only the end of the click is left', async () => {
+        const gone = await busyPage();
+        gone.clicks(tick);
+        gone.type('there');
+        gone.goes();
+        await gone.worksOn(3); // "i", "n" and the press.
+        const page = await openPage();
+        await page.start();
+        const recover = await page.recovers();
+        expect(texts(recover)).toBe('Min<PLACE_CARET_AT_POINT><SET_CONTROL_VALUE>there');
+        await page.recovered(recover);
+        expect(page.client.waitsForPages).toBe(false);
+        expect(page.client.hasUnsavedChanges).toBe(true);
     });
 });
 

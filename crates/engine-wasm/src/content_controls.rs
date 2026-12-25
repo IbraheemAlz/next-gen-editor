@@ -15,8 +15,9 @@
 //!   selected placeholder leaves the control and deletes in front of it;
 //!   Delete removes the control.
 //! - **A check box** is selected whole by the arrows and by a click; Space
-//!   ticks it. A click on it is reported (`ControlState::clicked`) and the
-//!   shell sends the command.
+//!   ticks it. The press only selects it (it may begin a drag); when the
+//!   button comes up the shell sends the command that ticks the box the press
+//!   hit ([`Engine::resolve_tick`], issue #1490): only the engine knows which.
 //! - **Locks** and controls that take no typing refuse the edit with a
 //!   typed error the shell shows ([`Engine::control_gate`], right behind
 //!   the protection gate). Word says nothing there; a visible reason is
@@ -45,6 +46,14 @@ use engine::form_field::{self, FormField, PlacedField};
 use format_docx::parts::glossary;
 
 use crate::protection_gate::TextIntent;
+
+/// Issue #1490 — the check box the last press hit ([`Engine::pressed_box`]).
+#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
+pub(crate) struct PressedBox {
+    story: StoryTarget,
+    start: BridgeLogicalPos,
+    end: BridgeLogicalPos,
+}
 
 /// The text of a control whose content lies in one paragraph.
 fn control_text(doc: &DocumentTree, c: &PlacedControl) -> Option<String> {
@@ -609,6 +618,42 @@ impl Engine {
         reply
     }
 
+    /// Issue #1490 — remember the check box a press hit, from its `reply`.
+    pub(crate) fn note_pressed_box(&mut self, reply: &Event) {
+        self.pressed_box = match reply {
+            Event::SelectionChanged {
+                control: Some(c), ..
+            } if c.clicked && matches!(c.kind, BridgeControlKind::CheckBox { .. }) => {
+                Some(PressedBox {
+                    story: self.active_story.clone(),
+                    start: c.range.start.clone(),
+                    end: c.range.end.clone(),
+                })
+            }
+            _ => None,
+        };
+    }
+
+    /// Issue #1490 — a click ticks the check box its press hit: the command
+    /// that says so names no place, and gets it here, ahead of the gates and
+    /// of all bookkeeping. `None`: the press hit no box, or it is gone; then
+    /// it is no edit, and not even a move of the selection.
+    pub(crate) fn resolve_tick(&mut self, cmd: Command) -> Option<Command> {
+        let Command::SetControlValue {
+            at: None,
+            value: value @ ControlValue::Check { .. },
+        } = cmd
+        else {
+            return Some(cmd);
+        };
+        let PressedBox { story, start, end } = self.pressed_box.take()?;
+        let there = story.part() == self.active_story.part() && self.space_ticks(&start, &end);
+        there.then_some(Command::SetControlValue {
+            at: Some(start),
+            value,
+        })
+    }
+
     /// The check box (or the old field) an arrow step from `a` to `b`
     /// crosses: the caret stops ON it, so Space can tick it.
     pub(crate) fn check_box_between(
@@ -819,9 +864,8 @@ impl Engine {
             .is_some_and(|sel| sel.anchor != sel.caret);
         match cmd {
             Command::InsertText { text, .. } if text == " " && self.space_ticks(&start, &end) => {
-                return Some(
-                    self.do_set_control_value(start, ControlValue::Check { checked: None }),
-                );
+                let tick = ControlValue::Check { checked: None };
+                return Some(self.do_set_control_value(Some(start), tick));
             }
             Command::DeleteAtCaret { .. } if !selected => {
                 /* A step that reaches a placeholder selects it. */
@@ -1065,10 +1109,16 @@ impl Engine {
     /// `Command::SetControlValue`.
     pub(crate) fn do_set_control_value(
         &mut self,
-        at: BridgeLogicalPos,
+        at: Option<BridgeLogicalPos>,
         value: ControlValue,
     ) -> Event {
         const NAME: &str = "SetControlValue";
+        let Some(at) = at else {
+            return Event::error_kind(
+                bridge::ErrorKind::InvalidArgument,
+                format!("{NAME}: only a check box is ticked by a click, this value needs a place"),
+            );
+        };
         let doc = self.selection_doc();
         let pos = to_engine_pos(clamp_pos(&doc, at));
         if let Some(f) = doc.form_field_at(&pos)

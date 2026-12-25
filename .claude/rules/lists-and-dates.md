@@ -39,8 +39,14 @@ paths:
 - **What a list looks like is chosen in ONE place, `engine/src/list_format.rs` (#1221, #1223).** A bare caret changes the
   whole list, a selection its items alone: they leave into a list of their own (Word for the web, measured 2026-12-24).
   A whole list goes to a fresh num over the SAME definition, the changed levels its own: other lists and the count
-  stay. What the menus offer is `packages/ui/src/listFormats.ts`; every sign is drawn by a face the editor ships
-  (`ts/src/list-formats.test.ts`), `١.` is the file's `w:format="١, ٢, ٣, ..."` (`ARABIC_DIGITS`).
+  stay. Only bullets that become numbers get a definition of their own: all lists of them share one, and the first number
+  would go on from another list's. What the menus offer is `packages/ui/src/listFormats.ts`; every sign is drawn by a face
+  the editor ships (`ts/src/list-formats.test.ts`), `١.` is the file's `w:format="١, ٢, ٣, ..."` (`ARABIC_DIGITS`).
+- **Below the first level of a list its button changes that level (#1478, `list_button_changes_list`),** as if `1.` or `•`
+  were chosen from the menu beside it, with the same reach: one level out is then the item above again, not the start of
+  another list (Word for the web writes ONE list; measured with a bare caret, a selection is the menu's rule). It still
+  makes or joins a list (#689) on the first level, with text among the paragraphs, on the levels of styles, and behind an
+  item of another list of that kind. The key and `ToggleList` both ask `Engine::list_button_below`.
 - **The number of a heading is its style's (#1224, `engine/src/heading_numbers.rs`):** the level names the style
   (`LvlDef::style`, `<w:pStyle>`), the style the level (`<w:numPr>`), the heading nothing, so the next one has its number.
   A level key on such an item changes its STYLE (`style_of_level`, never `bind_list`), a format for the whole list goes
