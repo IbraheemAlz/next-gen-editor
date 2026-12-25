@@ -23,7 +23,7 @@ pub(super) fn play(file: &[u8]) -> Option<Metafile> {
     ) {
         return None;
     }
-    let records = Records {
+    let mut records = Records {
         file,
         at: start + 18,
         left: MAX_RECORDS,
@@ -50,11 +50,12 @@ pub(super) fn play(file: &[u8]) -> Option<Metafile> {
     canvas.state.viewport = [0.0, 0.0, w, h];
     canvas.state.window = window;
     let mut objects = Objects::default();
-    for record in records {
+    for record in records.by_ref() {
         /* A record ends where the next begins, and so do its pixels. */
         let known = &file[..record.at + record.p.0.len()];
         play_record(&mut canvas, &mut objects, known, &record);
     }
+    canvas.cut_short |= records.left == 0 && records.at < file.len();
     Some(canvas.finish())
 }
 

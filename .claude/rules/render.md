@@ -640,6 +640,11 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   once the first page is painted (`ts/src/engine/page-shown.ts`, one pixel of
   each: painted paper is opaque) and sends `RESHOW_PAGES` until it is there. A
   canvas given a size, be it the one it has, gets a new store.
+- **A canvas can also lose its picture without a word (issue #1390).** So
+  the frame behind the loading screen (#54) and a return to the tab paint
+  pages that did not change: `EngineClient.repaintPages` makes the engine
+  forget what a run of canvases showed, then asks for a paint. An edit, a
+  scroll and a plain `REQUEST_PAINT` go on leaving out unchanged pages.
 - A clip covering the whole page is a no-op: every run intersects it, nothing
   is culled, so a full repaint is byte-identical to the unclipped path. Pure
   render refactors must keep the visual-diff goldens at 0.000 %.

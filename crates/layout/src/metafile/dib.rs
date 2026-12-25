@@ -3,8 +3,8 @@
 //! colours, the pixels. The metafile keeps where they are; the pixels are read
 //! when the picture is asked for.
 
+use super::Fields;
 use super::canvas::{Color, color};
-use super::{Fields, MAX_BITMAP_PIXELS};
 
 /// How the pixels lie over what is painted before them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,8 +69,7 @@ impl Dib {
         };
         let bottom_up = height > 0;
         let (width, height) = (u32::try_from(width).ok()?, height.unsigned_abs());
-        let pixels = u64::from(width) * u64::from(height);
-        if pixels == 0 || pixels > MAX_BITMAP_PIXELS {
+        if width == 0 || height == 0 {
             return None;
         }
         let masked = matches!(packing, 3 | 6);
@@ -111,7 +110,8 @@ impl Dib {
             (4 | 5, _) => Packing::File(f.usize(20)?.min(there)),
             _ => return None,
         };
-        let stride = (width as usize * usize::from(depth)).div_ceil(32) * 4;
+        let row = (width as usize).checked_mul(usize::from(depth))?;
+        let stride = row.div_ceil(32) * 4;
         if packing == Packing::None && stride.checked_mul(height as usize)? > there {
             return None;
         }

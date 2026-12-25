@@ -56,8 +56,9 @@ paths:
 - **A worker that is stopped still writes (#649):** Chrome lets it go on with what it is doing for two seconds. A snapshot
   and every mark beside the rows (`mark`) are refused where the log is another session's by now (`continueLog`). The row of
   a command cannot ask, it must be stored before the next one runs: it names its session, and whoever reads the rows
-  leaves out another one's (`isOfSession`, #1387). It may still take the number of a row that is there, so before the log
-  changes hands `recoverPreviousSession` waits that time (`STOPPED_MS`). A new writer or reader of the log joins in.
+  leaves out another one's (`isOfSession`, #1387). Only where its number is taken does it ask, in a second step
+  (`takeNumber`, #1290): both sessions count from 1. Before the log changes hands `recoverPreviousSession` waits that time
+  (`STOPPED_MS`). A new writer or reader of the log joins in.
 - **A decision holds from the moment of the click.** IndexedDB deletes in its own time, and a page that goes away takes the deletion with it. Discard (and Dismiss on a download, #1022) therefore notes the entry in `localStorage` in the task of the click (`discardArchive`); `listArchive` leaves it out from then on and the next start deletes it. Recover: in the primary database the entry goes in the transaction that swaps the logs; in another tab's database the log says which entry it came from (`restored-from`), so setting it aside again replaces that entry.
 - **A closed tab is offered where the user is.** Every start looks for logs whose tab is gone, and so does the tab somebody looks at (`keepSweeping`: 5 s after it came into view, then once a minute). A tab that held its Web Lock (`Beat.lock`) and holds it no more is gone at once, whatever its beat says: a crashed tab, loaded again, finds its text.
 - **An offer nobody has decided on is never dropped without a word.** The ring offers the three latest closed; an older one waits in a database of its own (`planSweep`, `keepOffers`) until one of them is decided on, and the banner says how many wait. Beyond `TAB_DBS_MAX` databases the longest closed goes, counted in `gaveWay`. `makeRoom` takes the claim lock, which is not reentrant: never call it from a sweep.

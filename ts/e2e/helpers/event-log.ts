@@ -210,15 +210,17 @@ export async function failWrites(
             g.__failing = { stores, count, tried: 0 };
             if (g.__failingInstalled) return;
             g.__failingInstalled = true;
-            const put = IDBObjectStore.prototype.put;
-            IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...row) {
-                const request = put.apply(this, row);
-                const failing = g.__failing;
-                if (failing.stores.includes(this.name) && ++failing.tried <= failing.count) {
-                    this.transaction.abort();
-                }
-                return request;
-            };
+            for (const method of ['put', 'add'] as const) {
+                const write = IDBObjectStore.prototype[method];
+                IDBObjectStore.prototype[method] = function (this: IDBObjectStore, ...row) {
+                    const request = write.apply(this, row);
+                    const failing = g.__failing;
+                    if (failing.stores.includes(this.name) && ++failing.tried <= failing.count) {
+                        this.transaction.abort();
+                    }
+                    return request;
+                };
+            }
         },
         { stores, count },
     );

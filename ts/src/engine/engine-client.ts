@@ -2397,6 +2397,19 @@ export class EngineClient {
         void this.send({ type: 'RELEASE_PAGE_CANVAS', idx });
     }
 
+    /** Issue #1390 — bring the pages up to date, and paint `first` to `last`
+     *  whether they changed or not. The engine leaves out a page whose canvas
+     *  shows what it painted there last (#497), and the browser can lose that
+     *  picture without a word: such a page stayed blank until it was edited. */
+    repaintPages({ first, last }: { first: number; last: number }): Promise<Event> {
+        void this.send({ type: 'FORGET_PAGES', first, last });
+        return this.dispatch({
+            type: 'REQUEST_PAINT',
+            viewport: { x: 0, y: 0, w: 0, h: 0 },
+            dirty: undefined,
+        });
+    }
+
     /**
      * Phase 8a — read-only snapshot of every `<w:comment>` + the
      * matching `<w:commentRangeStart>`/`<w:commentRangeEnd>` span. The

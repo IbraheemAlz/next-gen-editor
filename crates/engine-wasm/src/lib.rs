@@ -25067,8 +25067,21 @@ impl Engine {
         if let Err(e) = self.install_new_document(doc) {
             return *e;
         }
+        self.document_loaded(paragraph_count, warnings)
+    }
+
+    /// The reply to an open that went well: what the reader had to say, and
+    /// what of the document the page does not show.
+    fn document_loaded(
+        &self,
+        paragraph_count: u32,
+        mut warnings: Vec<bridge::ReadWarning>,
+    ) -> Event {
+        warnings.extend(read_report::cut_short_warnings(self.undo.current()));
         Event::DocumentLoaded {
             paragraph_count,
+            /* Issue #329 — what the layout substitutes for the families the
+            document names. */
             substituted: self.font_substitutions(),
             warnings,
         }
@@ -25252,13 +25265,7 @@ impl Engine {
                 if let Err(e) = installed {
                     return *e;
                 }
-                /* Issue #329 — what the layout substitutes for the
-                families the document names. */
-                Event::DocumentLoaded {
-                    paragraph_count,
-                    substituted: self.font_substitutions(),
-                    warnings,
-                }
+                self.document_loaded(paragraph_count, warnings)
             }
             /* Issue #491 - one classification table for every open-time
             failure (`open_error`): the encrypted / too-large / wrong-
@@ -40248,6 +40255,10 @@ mod formula_change_tests;
 #[cfg(test)]
 mod formatting_patches_tests;
 
+/// Issues #1406 / #1408 — the word to whoever opens a file of which the page
+/// shows only a part.
+#[cfg(test)]
+mod cut_short_tests;
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]
 mod review_record_tests;

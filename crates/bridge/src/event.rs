@@ -1923,6 +1923,10 @@ pub enum ReadWarningKind {
     DamagedLook,
     /// Issue #496 — likewise: anything else in the file.
     DamagedPart,
+    /// Issues #1406 / #1408 — nothing is wrong with the file, but a drawing or
+    /// a chart (the detail) has more in it than is drawn of one: the page shows
+    /// only a part of it. The file keeps all of it.
+    CutShort,
 }
 
 /// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:

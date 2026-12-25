@@ -623,6 +623,9 @@ pub struct ChartSpec {
     /// `c:chartSpace/c:txPr` over the theme's body font.
     pub font: ChartFont,
     pub accents: [[u8; 3]; 6],
+    /// The file has more series, points or labels than are drawn of a chart
+    /// ([`MAX_CHART_SERIES`], …): whoever opened it is told.
+    pub cut_short: bool,
 }
 
 impl ChartSpec {
