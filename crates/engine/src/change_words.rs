@@ -134,7 +134,7 @@ impl DocumentTree {
                 continue;
             };
             let story = tree(self, &first.at.story);
-            let hidden = story.as_ref().map(|s| s.hidden_text());
+            let hidden = story.as_ref().map(|s| s.hidden_on_screen());
             for e in of_story {
                 let last = (e.id, entries.len());
                 let (change, place) = change_of.get(&e.id).copied().unwrap_or(last);

@@ -660,6 +660,10 @@ struct EngineSnapshotV1 {
     /// takes the character the user saw. Absent while all are shown.
     #[serde(skip_serializing_if = "bridge::MarkupView::is_default")]
     markup_view: bridge::MarkupView,
+    /// Issue #910 — and whether it shows hidden text: a caret in the middle of
+    /// it stays there, and what is typed there is hidden with it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    shows_hidden_text: bool,
     /// Issue #445 — the document's file has a password. Which one is never
     /// written down ([`file_password`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1389,7 +1393,8 @@ struct LayoutSnapshot {
 enum BandScope {
     /// The document as saved: a part with nothing to paint (no table,
     /// no text) gets no band and reserves no space (PDF export, the
-    /// field restamp) — whatever the screen is editing.
+    /// field restamp) — whatever the screen is editing. Nor does hidden
+    /// text take any, though the screen may show it (issue #910).
     Saved,
     /// The screen: as `Saved`, plus the active header / footer story's
     /// part even when it is empty — one empty line per paragraph at the
@@ -2682,7 +2687,7 @@ fn comment_rows(doc: &engine::DocumentTree) -> Vec<CommentOut> {
     let mut rows: Vec<CommentOut> = of_body.map(|r| row(r.id, &r.start, &r.end, None)).collect();
     let elsewhere = doc.story_comments();
     if !elsewhere.is_empty() {
-        let markers = doc.note_markers();
+        let markers = doc.note_markers_under(doc.hidden_on_screen());
         rows.extend(elsewhere.iter().map(|c| {
             let story = review_story::revision_story(&c.story, &markers);
             row(c.id, &c.start, &c.end, story)
@@ -3284,7 +3289,7 @@ fn cell_tab_step(
             .is_some_and(|cell| matches!(cell.props.v_merge, engine::VMergeRole::Continue))
     };
     /* Issue #915 — nor into a row that takes no room. */
-    let gone = doc.hidden_text().collapsed_rows(table);
+    let gone = doc.hidden_on_screen().collapsed_rows(table);
     /* A destination cell's own path. */
     let cell_path = |row: u32, col: u32| {
         let mut steps = table_path.steps.clone();
@@ -4696,7 +4701,7 @@ impl<'a> StyleContext<'a> {
             table_cell: false,
             ground: page_ground(doc),
             cascade: doc.style_cascade(),
-            hidden: doc.hidden_text(),
+            hidden: doc.hidden_on_screen(),
             lists: Some(&doc.numbering),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
@@ -5031,6 +5036,7 @@ fn materialize_span(
         cs: None,
         fx: layout::SpanFx {
             hidden: sctx.hidden.hides(style),
+            hidden_shown: sctx.hidden.shows_hidden(style),
             spacing_px: style.advanced.spacing_pt() * scale,
             x_scale: style.advanced.scale(),
             raise_px: style.advanced.raise_pt() * scale,
@@ -9850,7 +9856,7 @@ fn empty_list_item(doc: &DocumentTree, at: &BridgeLogicalPos, struck_goes: bool)
     }
     let para = accepted.as_ref().or_else(|| doc.paragraph_at_path(&path))?;
     let level = para.list_item?.ilvl;
-    let seen = || doc.hidden_text().visible_at(doc, &path, para);
+    let seen = || doc.hidden_on_screen().visible_at(doc, &path, para);
     (para.text.is_empty() || seen().text.is_empty()).then_some(level)
 }
 
@@ -12659,6 +12665,7 @@ impl Engine {
     /// document has no password until its opener says so (issue #445).
     fn install_undo_stack(&mut self, stack: UndoStack) {
         self.undo = stack;
+        self.show_hidden_as_told();
         self.mutation_seq += 1;
         self.file_password = Default::default();
         self.read_file_says();
@@ -13445,9 +13452,11 @@ impl Engine {
             }),
             Command::UpdateFields => self.do_update_fields(),
             Command::SetFieldCodeView { enabled } => self.do_set_field_code_view(enabled),
-            Command::SetFormattingMarks { enabled, names } => {
-                self.do_set_formatting_marks(enabled, names)
-            }
+            Command::SetFormattingMarks {
+                enabled,
+                names,
+                hidden_text,
+            } => self.do_set_formatting_marks(enabled, names, hidden_text),
             Command::SetNoteNumbering {
                 endnotes,
                 numbering,
@@ -14795,6 +14804,7 @@ impl Engine {
             marked_paragraphs: self.live_mark().is_some_and(|m| m.by_paragraphs),
             undo_carets,
             markup_view: self.markup_view(),
+            shows_hidden_text: self.format_marks.shows_hidden_text(),
             file_has_password: self.file_password != file_password::FilePassword::None,
             caret_in_result: self.caret_in_result().cloned(),
             match_gone_to: self.match_gone_to().cloned(),
@@ -14988,6 +14998,7 @@ impl Engine {
         back for every part any step of the history shows. */
         restore_charts(&mut s.doc_history);
         let window_len = s.doc_history.len();
+        self.format_marks.restore_hidden_text(s.shows_hidden_text);
         self.install_undo_stack(UndoStack::from_history(
             s.doc_history,
             s.undo_cursor as usize,
@@ -15366,6 +15377,10 @@ impl Engine {
         ),
         Box<Event>,
     > {
+        let doc = match bands {
+            BandScope::Editing => doc,
+            BandScope::Saved => doc.as_printed(),
+        };
         let mut live = match mode {
             FieldMode::Codes => live_fields::LiveDoc::as_stored(doc),
             FieldMode::Resolved | FieldMode::Probe => self.live_fields.borrow().over(doc),
@@ -20476,7 +20491,7 @@ impl Engine {
             } else {
                 p.text.len() as u32
             };
-            let shown = doc.hidden_text().visible_at(doc, &path, p);
+            let shown = doc.hidden_on_screen().visible_at(doc, &path, p);
             let pieces = engine::visible_pieces(shown.hidden(), start.offset, stop);
             pieces.first().map(|&(lo, _)| lo)
         });
@@ -20552,7 +20567,7 @@ impl Engine {
                 let mut styles = std::borrow::Cow::Borrowed(doc);
                 let direct = if collapsed {
                     let layer = doc.table_layer_at(&engine_path);
-                    let hidden = doc.hidden_text().in_table_cell(layer.as_ref());
+                    let hidden = doc.hidden_on_screen().in_table_cell(layer.as_ref());
                     let own = hidden.typing_style(p, pos.offset, &doc.char_styles);
                     match pending {
                         Some(mut armed) => {
@@ -21282,9 +21297,8 @@ impl Engine {
     /// Issue #80 — the top-level body block carrying the first reference
     /// to `anchor` (0 for a dangling note).
     fn note_reference_block(&self, anchor: engine::NoteAnchor) -> u32 {
-        self.undo
-            .current()
-            .note_references()
+        let doc = self.undo.current();
+        doc.note_references_under(doc.hidden_on_screen())
             .iter()
             .find(|r| r.anchor == anchor)
             .map_or(0, |r| r.top_block)
@@ -23406,7 +23420,7 @@ impl Engine {
                 .then(|| doc.paragraph_when_accepted(&to_engine_pos(caret.clone())));
             let outdents = match accepted.flatten() {
                 Some((p, offset)) => {
-                    let seen = doc.hidden_text().visible_at(doc, &path, &p);
+                    let seen = doc.hidden_on_screen().visible_at(doc, &path, &p);
                     seen.at_start(offset) && doc.backspace_outdents(&p)
                 }
                 None => doc.backspace_outdents_at(&path),
@@ -40642,6 +40656,14 @@ mod vertical_walk_tests;
 /// Issue #1261 — the switch of the formatting marks.
 #[cfg(test)]
 mod format_marks_tests;
+
+/// Issue #910 — the switch of hidden text.
+#[cfg(test)]
+mod shown_hidden_tests;
+
+/// Issue #1226 — a file with a checklist.
+#[cfg(test)]
+mod check_items_tests;
 
 #[cfg(test)]
 mod incremental_layout_tests;

@@ -107,8 +107,8 @@ describe('isJournalled', () => {
         expect(kept('SET_FONT_PRIORITY')).toBe(false);
     });
 
-    it('keeps no switch of the marks: the page tells every engine (#1261)', () => {
-        expect(kept('SET_FORMATTING_MARKS')).toBe(false);
+    it('keeps the switch that shows hidden text: an edit went by it (#910)', () => {
+        expect(kept('SET_FORMATTING_MARKS')).toBe(true);
     });
 });
 

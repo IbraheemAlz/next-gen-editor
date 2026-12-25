@@ -125,7 +125,8 @@ impl StyleCascade<'_> {
     /// One property of the mark does not reach the number: its underline. A
     /// level that says `<w:u>` itself underlines its numbers. Nor does what the
     /// text hints about its fonts (issue #1235): Word writes a hint of its own
-    /// into every level, most often `default`. And no symbol
+    /// into every level, most often `default`. The strike-through of a ticked
+    /// item (issue #1226) is the tick in its box, no line through it. And no symbol
     /// face is left in it: the resolved marker already holds the characters
     /// its codes stand for (`marker_in_font`, issue #730), which a symbol
     /// face does not have.
@@ -145,6 +146,8 @@ impl StyleCascade<'_> {
         if !of_the_level.is_some_and(SpanStyle::hints_east_asia) {
             look = look.without_east_asian_hint();
         }
+        look.strike
+            .take_if(|_| level.is_some_and(LvlDef::is_check_box));
         let symbol = |face: &mut FontFamily| SymbolFont::of_family(face.id()).is_some();
         look.font_family.take_if(symbol);
         look.font_family_cs.take_if(symbol);

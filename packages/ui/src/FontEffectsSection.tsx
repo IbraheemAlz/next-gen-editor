@@ -49,7 +49,7 @@ export const FontEffectsSection: Component<{
             </label>
             <p id="nge-font-dialog-hidden-hint" class="nge-form__hint nge-font-dialog__hint">
                 {t(
-                    'Hidden text stays in the document but is not shown, printed or copied. To bring it back, select the text around it and clear this box.',
+                    'Hidden text stays in the document but is not shown, printed or copied. View > Hidden Text shows it on the page: select it there and clear this box to bring it back.',
                 )}
             </p>
             <CharacterSpacing

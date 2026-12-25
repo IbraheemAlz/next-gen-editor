@@ -17,6 +17,9 @@ use peniko::Color;
 const LINE_EM: f64 = 0.06;
 /// How far under the letters' foot an underline begins.
 pub(crate) const UNDER_EM: f64 = 0.1;
+/// And the dots under hidden text that has an underline of its own: below it,
+/// a double one too.
+const UNDER_LINE_EM: f64 = 0.3;
 /// How high over their foot the middle of a strike-through lies (half of a
 /// small letter).
 pub(crate) const THROUGH_EM: f64 = 0.25;
@@ -115,6 +118,21 @@ impl TextLines<'_> {
             up = !up;
             x += pitch;
         }
+    }
+
+    /// Issue #910 — the dots under hidden text that the screen shows, counted
+    /// from `origin` as in [`Self::under`]. `underlined`: the text has a line of
+    /// its own, and both can be seen.
+    pub(crate) fn under_hidden(
+        &self,
+        cmds: &mut Vec<DisplayCmd>,
+        x: (f64, f64),
+        origin: f64,
+        underlined: bool,
+        px: f64,
+    ) {
+        let down = if underlined { UNDER_LINE_EM } else { UNDER_EM };
+        self.under(cmds, UnderlineStyle::Dotted, x, origin, px * down, px);
     }
 
     /// Issue #81: the leader of a tab that takes `x0..x1` in text of `px`.

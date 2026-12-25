@@ -292,7 +292,7 @@ impl DocumentTree {
     /// one with text of it they see selected, or whose empty line they see,
     /// else the first.
     pub(crate) fn first_seen(&self, targets: &[RangeTarget]) -> Option<usize> {
-        let hidden = self.hidden_text();
+        let hidden = self.hidden_on_screen();
         let seen = |t: &RangeTarget| {
             self.paragraph_at_path(&t.path).is_some_and(|p| {
                 let shown = hidden.visible_at(self, &t.path, p);
@@ -314,7 +314,7 @@ impl DocumentTree {
         targets: &[RangeTarget],
         defaults: &SpanStyle,
     ) -> Option<CopiedFormat> {
-        let hidden = self.hidden_text();
+        let hidden = self.hidden_on_screen();
         let from = &targets[self.first_seen(targets)?];
         let para = self.paragraph_at_path(&from.path)?;
         let mut skipped = para.object_extents();

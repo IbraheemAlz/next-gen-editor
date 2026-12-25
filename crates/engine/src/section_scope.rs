@@ -95,7 +95,7 @@ impl DocumentTree {
         let Some(p) = p.flatten() else {
             return (block, Stand::Table);
         };
-        let seen = self.hidden_text().visible_at(self, &pos.path, p);
+        let seen = self.hidden_on_screen().visible_at(self, &pos.path, p);
         let offset = p.snap_offset(pos.offset);
         let stand = if seen.at_start(offset) {
             Stand::Start

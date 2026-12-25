@@ -3,9 +3,14 @@
 //!
 //! Where a mark stands and what it looks like is [`layout::format_marks`]'s;
 //! this module hands the painter one [`MarkSheet`] per page. **View state and
-//! nothing else:** no undo step, no part of the document, of a layout key or of
-//! the crash log (the shell tells every engine anew, `setupEngine`). An export
-//! lays out and paints on its own and never asks here.
+//! nothing else:** no undo step, no part of the document or of a layout key; the
+//! shell tells every engine anew (`setupEngine`). An export lays out and paints
+//! on its own and never asks here.
+//!
+//! Issue #910 — as in Word, hidden text shows with the marks, and by a switch of
+//! its own without them. That does lay out anew, where the document hides
+//! something ([`Engine::show_hidden_as_told`]), and an edit made meanwhile went
+//! by it: so the switch stands in the crash log, and in a recovery snapshot.
 
 use super::*;
 use crate::lazy_nav::top_block_of;
@@ -24,10 +29,25 @@ const NAME_PT: f32 = 8.0;
 #[derive(Default)]
 pub(crate) struct FormatMarks {
     on: bool,
+    /// Hidden text shows while they are off too.
+    hidden_text: bool,
     /// What the breaks are called, by [`BreakKind::ALL`].
     words: [String; BreakKind::ALL.len()],
     /// The words as lines of letters, for one zoom and one set of faces.
     names: RefCell<Option<Named>>,
+}
+
+impl FormatMarks {
+    /// Whether the screen shows hidden text.
+    pub(crate) fn shows_hidden_text(&self) -> bool {
+        self.on || self.hidden_text
+    }
+
+    /// As the session that is restored had it, until the shell says what this
+    /// one has.
+    pub(crate) fn restore_hidden_text(&mut self, shown: bool) {
+        self.hidden_text = shown;
+    }
 }
 
 struct Named {
@@ -81,12 +101,13 @@ impl ShownMarks {
 }
 
 impl Engine {
-    /// `Command::SetFormattingMarks`. The layout stays as it is: the canvases
-    /// on show are painted again, and no others.
+    /// `Command::SetFormattingMarks`. The layout stays as it is, but for hidden
+    /// text: the canvases on show are painted again, and no others.
     pub(crate) fn do_set_formatting_marks(
         &mut self,
         on: bool,
         names: bridge::FormattingMarkNames,
+        hidden_text: bool,
     ) -> Event {
         let bridge::FormattingMarkNames {
             page,
@@ -107,26 +128,31 @@ impl Engine {
         ]
         .map(|name| name.chars().take(MAX_NAME_CHARS).collect::<String>());
         let turned = self.format_marks.on != on;
-        if self.format_marks.words != words {
+        let text_turned = self.format_marks.hidden_text != hidden_text;
+        let renamed = self.format_marks.words != words;
+        if renamed {
             self.format_marks.words = words;
             self.format_marks.names.replace(None);
-        } else if !turned {
+        }
+        if !(turned || text_turned || renamed && on) {
             return self.marks_answer();
         }
         self.format_marks.on = on;
+        self.format_marks.hidden_text = hidden_text;
+        self.show_hidden_as_told();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
-        if turned && self.layout_cfg.is_some() {
-            self.announce(
-                AnnouncementPriority::Polite,
-                if on {
-                    "Formatting marks shown"
-                } else {
-                    "Formatting marks hidden"
-                },
-            );
+        let said = match (turned, text_turned) {
+            (true, _) if on => Some("Formatting marks shown"),
+            (true, _) => Some("Formatting marks hidden"),
+            (false, true) if hidden_text => Some("Hidden text shown"),
+            (false, true) => Some("Hidden text not shown"),
+            (false, false) => None,
+        };
+        if let Some(said) = said.filter(|_| self.layout_cfg.is_some()) {
+            self.announce(AnnouncementPriority::Polite, said);
         }
         self.marks_answer()
     }

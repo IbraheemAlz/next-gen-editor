@@ -429,7 +429,7 @@ pub(crate) fn whole_paragraph(doc: &DocumentTree, at: &BridgeLogicalPos) -> Vec<
 pub(crate) fn word_at_caret(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<RangeTarget> {
     let path = bridge_to_engine_path(at.path.clone());
     let para = doc.paragraph_at_path(&path)?;
-    let seen = doc.hidden_text().visible_at(doc, &path, para);
+    let seen = doc.hidden_on_screen().visible_at(doc, &path, para);
     let (lo, hi) = engine::words::bare_word_at(&seen.text, seen.to_visible(at.offset) as usize)?;
     let (lo, hi) = (
         seen.to_stored(lo as u32, SeamSide::After),

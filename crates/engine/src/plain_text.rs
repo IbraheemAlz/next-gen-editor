@@ -113,8 +113,8 @@ fn lines<'b>(blocks: impl Iterator<Item = &'b Block>, reading: Reading<'_>) -> S
 /// A paragraph without a line end behind it, behind its number in a file.
 fn push_paragraph(p: &Paragraph, reading: Reading<'_>, out: &mut String) {
     let Reading { look, file } = reading;
-    let marker = p.resolved_marker.as_deref().filter(|m| !m.is_empty());
-    if let Some(marker) = marker.filter(|_| file.is_some()) {
+    let marker = look.marker(p).filter(|m| file.is_some() && !m.is_empty());
+    if let Some(marker) = marker {
         out.push_str(marker);
         out.push('\t');
     }

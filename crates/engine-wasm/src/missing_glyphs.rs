@@ -59,7 +59,7 @@ impl Engine {
         let primary = self.layout_cfg.as_ref().map_or("", |c| c.font_id.as_str());
         let stack = self.font_stack(primary);
         let mut seen = HashSet::new();
-        let doc = self.undo.current().without_hidden_text();
+        let doc = self.undo.current().seen_on_screen();
         let look = doc.hidden_text();
         visit_document(&doc, &mut |para, layer| {
             note_paragraph(para, &look.in_table_cell(layer), &stack, &mut seen);
@@ -168,7 +168,7 @@ fn note_paragraph(
         }
     }
     if let Some(marker) = &para.resolved_marker {
-        layout::note_unseen_text(marker, fonts, seen);
+        layout::note_unseen_text(&layout::without_drawn_boxes(marker), fonts, seen);
     }
 }
 

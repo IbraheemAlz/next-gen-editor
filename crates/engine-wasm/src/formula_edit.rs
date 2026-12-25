@@ -1077,7 +1077,7 @@ impl Engine {
         let Some(p) = base.paragraph_at_path(&pos.path) else {
             return doc;
         };
-        let hidden = base.hidden_text();
+        let hidden = base.hidden_on_screen();
         let continued = || hidden.typing_style(p, pos.offset, &base.char_styles);
         let front = engine::LogicalPos {
             offset: behind.offset - FORMULA_LEN,

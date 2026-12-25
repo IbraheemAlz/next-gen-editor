@@ -1,23 +1,30 @@
 /**
- * Issue #1261 — the ¶ switch: whether the pages show their spaces, tabs,
- * paragraph ends and breaks. The browser keeps the choice; no document holds it
- * and no engine remembers it, so the host tells every engine it starts, the one
- * after a crash too, before its first page.
+ * What the pages show beside the text one prints. Issue #1261: the ¶ switch,
+ * for their spaces, tabs, paragraph ends and breaks. Issue #910: hidden text,
+ * which shows with the marks, as in Word, or by a switch of its own. The browser
+ * keeps the choice and no document holds it, so the host tells every engine it
+ * starts, the one after a crash too, before its first page.
  */
 import { createSignal } from 'solid-js';
-import type { EditorCommands, FormattingMarkNames } from '@nge/core';
+import type { Command, EditorCommands, FormattingMarkNames } from '@nge/core';
 import { keep, kept } from './browserStore';
 import { t } from './language';
 
-const KEPT = 'nge.formatting-marks';
-const [shown, setShown] = createSignal(false);
+const MARKS = 'nge.formatting-marks';
+const HIDDEN_TEXT = 'nge.hidden-text';
+const [marks, setMarks] = createSignal(false);
+const [hiddenText, setHiddenText] = createSignal(false);
 
 /** Whether the pages show their marks. */
-export const formattingMarksShown = shown;
+export const formattingMarksShown = marks;
+
+/** Whether they show hidden text. */
+export const hiddenTextShown = (): boolean => marks() || hiddenText();
 
 /** Take up what this browser kept; a host calls it once, as it starts. */
 export function startFormattingMarks(): void {
-    setShown(kept('local', KEPT) === 'on');
+    setMarks(kept('local', MARKS) === 'on');
+    setHiddenText(kept('local', HIDDEN_TEXT) === 'on');
 }
 
 /** What the page writes on the line of a break: the words of the Breaks menu,
@@ -31,22 +38,41 @@ export const breakNames = (): FormattingMarkNames => ({
     section_odd_page: t('Section Break (Odd Page)'),
 });
 
+/** What a new engine has to be told of it. */
+export const marksToTell = (): Command => ({
+    type: 'SET_FORMATTING_MARKS',
+    enabled: marks(),
+    names: breakNames(),
+    hidden_text: hiddenText(),
+});
+
 type Engine = Pick<EditorCommands, 'setFormattingMarks'>;
 
 /* An engine that is gone is followed by one that is told at its start. */
 const tell = async (cmd: Engine): Promise<void> => {
-    await cmd.setFormattingMarks(shown(), breakNames()).catch(() => undefined);
+    await cmd.setFormattingMarks(marks(), breakNames(), hiddenText()).catch(() => undefined);
 };
 
-/** The other way round, on the pages and for the next visit. */
-export async function turnFormattingMarks(cmd: Engine): Promise<void> {
+const turn = async (
+    cmd: Engine,
+    key: string,
+    [shown, setShown]: [() => boolean, (on: boolean) => void],
+): Promise<void> => {
     const on = !shown();
     setShown(on);
-    keep('local', KEPT, on ? 'on' : undefined);
+    keep('local', key, on ? 'on' : undefined);
     await tell(cmd);
-}
+};
+
+/** The marks the other way round, on the pages and for the next visit. */
+export const turnFormattingMarks = (cmd: Engine): Promise<void> =>
+    turn(cmd, MARKS, [marks, setMarks]);
+
+/** Issue #910: so for hidden text by itself. */
+export const turnHiddenText = (cmd: Engine): Promise<void> =>
+    turn(cmd, HIDDEN_TEXT, [hiddenText, setHiddenText]);
 
 /** The interface has changed its language: so do the names on the pages. */
 export async function nameBreaksAgain(cmd: Engine): Promise<void> {
-    if (shown()) await tell(cmd);
+    if (marks()) await tell(cmd);
 }

@@ -26,7 +26,7 @@ thread_local! {
 pub(super) fn read_notes(doc: &DocumentTree) -> engine::NotesRead {
     #[cfg(test)]
     WALKS.with(|n| n.set(n.get() + 1));
-    doc.read_notes(doc.hidden_text())
+    doc.read_notes(doc.hidden_on_screen())
 }
 
 /// The numbers one layout is made with.
@@ -70,7 +70,7 @@ impl NoteNumbers {
 impl<'d> NumberedByPage<'d> {
     /// `None` where the text says the numbers.
     pub fn of(doc: &'d DocumentTree) -> Option<Self> {
-        let each_page = doc.each_page_note_numbering();
+        let each_page = doc.each_page_note_numbering_under(doc.hidden_on_screen());
         let bands = doc.bands_refer_to_notes();
         (bands || !each_page.is_empty()).then_some(Self {
             doc,
@@ -82,7 +82,8 @@ impl<'d> NumberedByPage<'d> {
     /// The notes counted in the order they are `shown`, those on no page yet
     /// behind them.
     fn counted(&self, shown: &[engine::NoteAnchor]) -> NoteNumbers {
-        let notes = self.doc.notes_in_order(self.doc.hidden_text(), shown);
+        let hidden = self.doc.hidden_on_screen();
+        let notes = self.doc.notes_in_order(hidden, shown);
         let order = notes.iter().filter(|_| self.bands).map(|r| r.anchor);
         NoteNumbers {
             order: order.collect(),

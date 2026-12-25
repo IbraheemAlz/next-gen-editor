@@ -64,6 +64,7 @@ pub(crate) fn list_marker(
         suffix: level.map(|l| l.suffix).unwrap_or_default(),
         align: level.map(|l| l.align).unwrap_or_default(),
         lines_of: sctx.marker_symbol_font(para),
+        tick: sctx.hidden.tick_box(para),
     })
 }
 

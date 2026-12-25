@@ -462,6 +462,16 @@ pub(crate) fn paragraph_layout_key(
         let level = sctx.list_level(para);
         level.map(|l| (l.suffix, l.align)).hash(&mut h);
         sctx.marker_symbol_font(para).hash(&mut h);
+        /* Issue #1226 — a box one can tick is another thing than the same
+        sign in front of an item of an ordinary list. */
+        if let Some(ticked) = sctx.hidden.tick_box(para) {
+            (0x1226_u16, ticked).hash(&mut h);
+        }
+    }
+    /* Issue #910 — the screen shows what this one hides. Mixed in only there:
+    the others are not laid out again when that view is turned. */
+    if sctx.hidden.is_shown() && !sctx.hidden.shown(false).ranges(para).is_empty() {
+        0x910_u16.hash(&mut h);
     }
     /* Issue #558 — the default character style sits between that base
     and every run naming no character style: what such text starts from.
@@ -478,7 +488,8 @@ pub(crate) fn paragraph_layout_key(
         // layer rides the cascade, so `run_base` folds it).
         cascade: _,
         // Issue #857 — what the paragraph hides follows from its spans,
-        // its mark and the run base hashed above.
+        // its mark and the run base hashed above; whether it shows all the
+        // same is hashed above too.
         hidden: _,
         // Issue #885 — a level is hashed with the number and the tab
         // stops above.

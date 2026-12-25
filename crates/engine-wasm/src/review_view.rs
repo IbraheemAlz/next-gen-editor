@@ -886,6 +886,13 @@ impl Engine {
         self.expect_far_glyphs();
     }
 
+    /// Issue #910 — the same document, and other text of it on the page.
+    pub(crate) fn page_shows_other_text(&mut self) {
+        self.review.lens = None;
+        self.review.switches += 1;
+        self.expect_far_glyphs();
+    }
+
     /// Another document, or a restored one: `view`, and nothing at hand.
     pub(crate) fn reset_view(&mut self, view: ReviewView) {
         self.review = ReviewPage {

@@ -179,6 +179,9 @@ pub struct SpanFx {
     /// `<w:vanish/>`: the span's bytes are hidden and never composed
     /// ([`crate::hidden`]).
     pub hidden: bool,
+    /// Issue #910 — hidden text that is composed all the same, for a screen
+    /// that shows it: a dotted line stands under it. Never in a PDF.
+    pub hidden_shown: bool,
     /// Set by [`crate::hidden`] only: hidden bytes were taken out right in
     /// front of this span, so no glyph may stand for text on both sides.
     pub seam: bool,
@@ -210,11 +213,12 @@ pub struct SpanFx {
 
 impl SpanFx {
     /// What of it reaches a picture, a note marker or a symbol: they move
-    /// with their run, but are neither spaced nor scaled.
+    /// and are hidden with their run, but are neither spaced nor scaled.
     pub(crate) fn only_raised(&self) -> Self {
         Self {
             raise_px: self.raise_px,
             guide: self.guide,
+            hidden_shown: self.hidden_shown,
             ..Self::default()
         }
     }
@@ -224,6 +228,7 @@ impl Default for SpanFx {
     fn default() -> Self {
         Self {
             hidden: false,
+            hidden_shown: false,
             seam: false,
             spacing_px: 0.0,
             x_scale: 1.0,
@@ -1133,6 +1138,9 @@ pub struct ParaFlow {
     /// Issue #1360 — how it stands to the objects of its page's header and
     /// footer.
     pub bands: BesideBands,
+    /// Issue #1226 — an item of a checklist that is ticked: a screen shows it
+    /// paler, paper does not. On both sides of a page break.
+    pub ticked: bool,
 }
 
 /// Issue #1360 — whether a paragraph was laid out around what the header and

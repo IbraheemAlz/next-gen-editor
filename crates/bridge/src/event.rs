@@ -3190,6 +3190,11 @@ pub struct A11yListItem {
     /// The marker as the page shows it (`"1."`, `"a)"`, `"•"`), symbol-font
     /// codes already read as their characters (issue #730).
     pub marker: String,
+    /// Issue #1226 — an item of a checklist, and whether it is ticked. The
+    /// mirror says so in words instead of [`Self::marker`], the sign of a box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub checked: Option<bool>,
 }
 
 /// One styled text run within an accessibility paragraph — a `<span>` in the
@@ -3874,6 +3879,7 @@ mod a11y_note_wire_tests {
                 num_id: 3,
                 level: 1,
                 marker: "1.".into(),
+                checked: None,
             }),
             ..plain
         };

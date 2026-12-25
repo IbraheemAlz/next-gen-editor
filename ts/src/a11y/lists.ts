@@ -33,6 +33,8 @@ export interface ListShape {
     /** 1-based. */
     level: number;
     marker: string;
+    /** Issue #1226 — an item of a checklist, and whether it is ticked. */
+    checked?: boolean | undefined;
 }
 
 /** What a node is to the list structure.

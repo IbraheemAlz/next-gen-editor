@@ -617,7 +617,7 @@ impl DocumentTree {
     /// sees and that is no object, run by run; none for other text.
     fn seen_runs(&self, target: &RangeTarget, para: &Paragraph, part: Part) -> Vec<SpanStyle> {
         let mut skipped = para.object_extents();
-        let shown = self.hidden_text().visible_at(self, &target.path, para);
+        let shown = self.hidden_on_screen().visible_at(self, &target.path, para);
         skipped.extend(shown.hidden());
         crate::sort::by_key(&mut skipped, |&(a, _)| a);
         let (lo, hi) = match part {

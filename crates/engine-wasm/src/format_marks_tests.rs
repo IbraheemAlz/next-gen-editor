@@ -3,7 +3,7 @@
 //! where one clicks. Where each mark stands is `layout`'s `format_marks_tests`.
 
 use super::*;
-use crate::varied_documents::{Rng, With, varied_document};
+use crate::varied_documents::{Rng, With, nothing_hidden, varied_document};
 use format_docx::test_fixtures::{protected_text_docx, settings_docx};
 use layout::BreakKind;
 use render::scene::{DisplayCmd, DisplayList, build_marked_scene, build_single_page_scene};
@@ -59,7 +59,13 @@ fn names() -> bridge::FormattingMarkNames {
 
 fn show(e: &mut Engine, enabled: bool) -> Event {
     let names = names();
-    run(e, Command::SetFormattingMarks { enabled, names })
+    let hidden_text = false;
+    let marks = Command::SetFormattingMarks {
+        enabled,
+        names,
+        hidden_text,
+    };
+    run(e, marks)
 }
 
 fn caret_to(e: &mut Engine, block: u32, offset: u32) {
@@ -181,6 +187,8 @@ fn the_marks_move_nothing_and_stand_beside_everything_else() {
     let mut marked_pages = 0;
     for seed in 0..4 {
         let doc = varied_document(&mut Rng::new(seed), 24, With::EVERYTHING);
+        /* Hidden text would show (`shown_hidden_tests`). */
+        let doc = nothing_hidden(&doc);
         let mut e = painted(tests::test_engine_with_doc(doc));
         let before = pictures(&e);
         let geometry = format!("{:?}", e.document_geometry().expect("geometry"));
@@ -210,7 +218,7 @@ fn the_marks_move_nothing_and_stand_beside_everything_else() {
 }
 
 /// Nothing a user takes away knows of the marks: the file, the PDF, the
-/// clipboard, the exports, the recovery snapshot, the undo steps.
+/// clipboard, the exports, the undo steps.
 #[test]
 fn no_file_copy_or_export_has_a_mark() {
     let body = "<w:p><w:r><w:t xml:space=\"preserve\">two  words</w:t><w:tab/>\
@@ -254,11 +262,10 @@ fn no_file_copy_or_export_has_a_mark() {
         let include_docx = Some(true);
         let copied = run(&mut e, Command::GetSelectionAsClipboard { include_docx });
         out.push(format!("{copied:?}").into_bytes());
-        out.push(e.snapshot_bytes().expect("a snapshot"));
         out
     };
     let (off, on) = (taken(false), taken(true));
-    for (what, (off, on)) in ["pdf", "docx", "html", "txt", "copy", "snapshot"]
+    for (what, (off, on)) in ["pdf", "docx", "html", "txt", "copy"]
         .iter()
         .zip(off.iter().zip(&on))
     {
@@ -296,7 +303,13 @@ fn an_engine_without_a_page_takes_the_switch() {
     e.layout_cfg = None;
     let names = names();
     let enabled = true;
-    let evt = apply(&mut e, Command::SetFormattingMarks { enabled, names });
+    let hidden_text = false;
+    let marks = Command::SetFormattingMarks {
+        enabled,
+        names,
+        hidden_text,
+    };
+    let evt = apply(&mut e, marks);
     assert!(matches!(evt, Event::Pong), "{evt:?}");
     assert!(e.shown_marks().is_some());
 }
@@ -325,8 +338,12 @@ fn a_key_paints_its_own_page() {
 
     let mut words = names();
     words.page = "Seitenumbruch".into();
-    let (enabled, names) = (true, words);
-    run(&mut e, Command::SetFormattingMarks { enabled, names });
+    let marks = Command::SetFormattingMarks {
+        enabled: true,
+        names: words,
+        hidden_text: false,
+    };
+    run(&mut e, marks);
     let renamed = stamps(&e);
     assert!(after.iter().zip(&renamed).all(|(a, b)| a != b));
 }

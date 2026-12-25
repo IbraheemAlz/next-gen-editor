@@ -142,7 +142,7 @@ fn blocks_with_footnotes(
     if footnotes.is_empty() {
         return Some(Vec::new());
     }
-    let references = new.note_references_under(new.hidden_text());
+    let references = new.note_references_under(new.hidden_on_screen());
     let mut blocks = Vec::with_capacity(footnotes.len());
     for note in footnotes {
         let mut of_note = references.iter().filter(|r| r.anchor == note);
@@ -379,7 +379,7 @@ impl Engine {
             count, as the contiguous tail of the tree (the mirror wraps it in
             a `role="doc-endnotes"` section). */
             if !doc.endnote_stories.is_empty() {
-                let order = doc.notes_in_order(doc.hidden_text(), &numbers.order);
+                let order = doc.notes_in_order(doc.hidden_on_screen(), &numbers.order);
                 let endnote =
                     |r: &&engine::NoteReference| r.anchor.kind == engine::NoteKind::Endnote;
                 for r in order.iter().filter(endnote) {
@@ -463,7 +463,7 @@ impl Engine {
         let new = doc.blocks.get(now.start)?.as_table()?;
         let rows = rows_changed_in_place(old, new)?;
         /* Issue #915 — a row that takes no room has none in the mirror. */
-        let whole = |d: &DocumentTree, t| d.hidden_text().collapsed_rows(t).is_empty();
+        let whole = |d: &DocumentTree, t| d.hidden_on_screen().collapsed_rows(t).is_empty();
         if !whole(&last.doc, old) || !whole(doc, new) {
             return None;
         }
