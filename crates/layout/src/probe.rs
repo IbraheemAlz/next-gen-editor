@@ -269,8 +269,8 @@ impl<'c, 'a> Probe<'c, 'a> {
             if rtl(direction) {
                 glyphs.reverse();
             }
-            let letters = glyphs.chunk_by(|a, b| a.0 == b.0);
-            let widths = letters.map(|l| (l[0].0, l.iter().map(|(_, w)| w).sum::<f32>()));
+            let letters = glyphs.chunk_by(|a, b| a.at == b.at);
+            let widths = letters.map(|l| (l[0].at, l.iter().map(|g| g.advance).sum::<f32>()));
             out.extend(widths.filter(|&(_, width)| width > 0.0));
         }
         out
