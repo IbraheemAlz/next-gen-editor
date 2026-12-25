@@ -56,6 +56,14 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   pre- / post-context (`text_pipeline::ShapeContext`) so Arabic letters
   keep their joining forms (a face's `calt` cannot see across). Never
   shape a piece with a bare `shape_text` call in layout again.
+- **The language of a text is a shaping input where its face has letters for
+  it (issue #1454).** `<w:lang>` lands on `SpanFx::language` / `language_cs`;
+  `LoadedFont::with_forms` says `None` for a language the face draws like any
+  other, so buffers and plans part only where the letters differ. A word is
+  set in the language it begins in (`plan_pieces`): a change inside it parts no
+  letters. `text_pipeline::language` names the languages; Arabic is not one, its
+  letters are what a font sets untold, and a font that gives the Turkish ş a
+  comma (Caladea) is not asked for them.
 - **Hidden text never reaches the composer (issue #857).**
   `materialize_span` marks a hidden span (`StyleSpan::fx`,
   `SpanFx::hidden`); both composers lay out the text a reader sees

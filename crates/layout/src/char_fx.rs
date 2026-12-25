@@ -9,7 +9,7 @@
 //! places its caret by the same advances.
 
 use crate::boxes::SpanFx;
-use text_pipeline::{ShapedGlyph, ShapingDirection};
+use text_pipeline::{LanguageForms, ShapedGlyph, ShapingDirection, continues_cluster};
 
 /// Scale the advances of `glyphs` (visual order) and add the spacing after
 /// every character: behind each cluster in reading order, so to the right of
@@ -65,6 +65,23 @@ pub(crate) fn unkerned(fx: &SpanFx, complex: bool) -> bool {
     fx.unkerned && !complex
 }
 
+/// The language text with the effects `fx` is in (issue #1454), where fonts
+/// have letters for it.
+pub(crate) fn language(fx: &SpanFx, complex: bool) -> Option<LanguageForms> {
+    if complex { fx.language_cs } else { fx.language }
+}
+
+/// How much of `text`, which begins at the byte `border`, is the rest of the
+/// word in front of it.
+pub(crate) fn rest_of_word(text: &str, border: usize) -> usize {
+    let of_word = |c: char| c.is_alphabetic() || continues_cluster(c);
+    let rest = &text[border..];
+    match text[..border].chars().next_back() {
+        Some(before) if of_word(before) => rest.find(|c| !of_word(c)).unwrap_or(rest.len()),
+        _ => 0,
+    }
+}
+
 /// How much a line grows above and below for the runs `<w:position>` moves
 /// off its baseline: what they reach past the others, on top of the line
 /// spacing. `runs`: `(ascent, descent, raise)` of each run, `line`: the
@@ -83,3 +100,7 @@ pub(crate) fn growth(runs: &[(f32, f32, f32)], line: (f32, f32)) -> (f32, f32) {
 #[cfg(test)]
 #[path = "char_fx_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "language_tests.rs"]
+mod language_tests;

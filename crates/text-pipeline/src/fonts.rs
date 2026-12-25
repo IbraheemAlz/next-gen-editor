@@ -4,6 +4,7 @@ use crate::color_glyph::pictures_fit;
 use crate::composite::letters_end;
 use crate::coverage::needs_glyph;
 use crate::instance::{BOLD_FROM, BOLD_WEIGHT, Place, moved_metric, varies};
+use crate::language::LanguageForms;
 use crate::named_face::{Letters, serves_its_name};
 use crate::owned_face::OwnedFace;
 use crate::script::{Script, script_of};
@@ -15,8 +16,8 @@ use crate::substitution::{
 use rustybuzz::Variation;
 use rustybuzz::ttf_parser::{GlyphId, Tag, name_id};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use swash::FontRef;
 use swash::scale::ScaleContext;
 use swash::zeno::{Bounds, Mask, Origin};
@@ -294,6 +295,7 @@ pub struct LoadedFont {
     pub(crate) varies: bool,
     /// Issue #1287 — made for the texts shaped so far.
     plans: ShapePlans,
+    languages: OnceLock<Vec<LanguageForms>>,
 }
 
 /// See [`LoadedFont::serial`].
@@ -366,6 +368,7 @@ impl LoadedFont {
             varies,
             file,
             plans: ShapePlans::default(),
+            languages: OnceLock::new(),
         };
         font.letters = named_only.then(|| Letters::of(&font));
         let plain = font.styled(font.is_bold(), font.is_italic());
@@ -410,6 +413,7 @@ impl LoadedFont {
             varies: self.varies,
             file,
             plans: ShapePlans::default(),
+            languages: OnceLock::new(),
         }
     }
 
@@ -562,6 +566,11 @@ impl LoadedFont {
 
     pub(crate) fn shape_plans(&self) -> &ShapePlans {
         &self.plans
+    }
+
+    /// Issue #1454 — whose letters it has forms for, read when a text asks.
+    pub(crate) fn languages(&self) -> &OnceLock<Vec<LanguageForms>> {
+        &self.languages
     }
 
     /// Per-glyph horizontal advance widths in 1000-em units — the PDF font

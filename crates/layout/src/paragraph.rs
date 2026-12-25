@@ -15,6 +15,7 @@ use crate::boxes::{
     TextAttrs, VisualRun,
 };
 use crate::break_rules::{BreakRules, SpaceShares, is_justify_space};
+use crate::char_fx;
 use crate::check_box;
 use crate::clear_break::Cleared;
 use crate::format_marks::ParagraphSource;
@@ -29,8 +30,8 @@ use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
 use std::mem::take;
 use text_pipeline::{
-    Alignment, FontStack, JustifyMode, ParagraphBidi, RunOrder, Script, ShapingDirection,
-    SymbolFont, grapheme_boundaries,
+    Alignment, FontStack, JustifyMode, LanguageForms, ParagraphBidi, RunOrder, Script,
+    ShapingDirection, SymbolFont, grapheme_boundaries,
     justify::is_arabic_codepoint,
     justify_kashida::{JoinRole, KashidaPriority, join_role, kashida_point},
     segment_by_script_class_in, shape_text,
@@ -1753,6 +1754,8 @@ struct Piece<'o> {
     range: std::ops::Range<u32>,
     script: Script,
     complex: bool,
+    /// Issue #1454 — whose letters it is set in.
+    language: Option<LanguageForms>,
     span: StyleSpan,
     /// The note marker / symbol / positional tab this piece stands for.
     marker: Option<&'o InlineObjectInfo>,
@@ -1798,6 +1801,19 @@ fn plan_pieces<'o>(
             };
             let script = script_in_run(&span, script, complex);
             let mut piece_end = span.end.min(seg_end);
+            /* Issue #1454 — a word is set in the language it begins in: a
+            change inside it never parts letters that join or ligate. */
+            let mut language = char_fx::language(&span.fx, complex);
+            if let Some(before) = out.last().filter(|p: &&Piece| p.language != language)
+                && (before.script, before.complex) == (script, complex)
+            {
+                let upto = &stretch[..(piece_end - abs) as usize];
+                let rest = char_fx::rest_of_word(upto, (cursor - abs) as usize);
+                if rest > 0 {
+                    language = before.language;
+                    piece_end = cursor + rest as u32;
+                }
+            }
             /* Issue #80 — a note marker is its own piece: the U+FFFC
             sentinel shapes as the marker's digits at superscript size,
             never together with the surrounding text. Cut in front of the
@@ -1842,6 +1858,7 @@ fn plan_pieces<'o>(
                 range: cursor..piece_end,
                 script,
                 complex,
+                language,
                 span,
                 marker,
                 symbol,
@@ -1914,7 +1931,8 @@ fn shape_stretch<'f, 'o>(
         })
         .collect();
     /* The shaping inputs of a text piece: script class (one buffer never
-    mixes scripts), face and size. Everything else on a span is paint. */
+    mixes scripts), face and size, and the language where the face has letters
+    for it. Everything else on a span is paint. */
     let key = |k: usize| {
         let (r, px) = resolved[k].as_ref()?;
         (pieces[k].marker.is_none() && pieces[k].symbol.is_none()).then_some((
@@ -1922,6 +1940,7 @@ fn shape_stretch<'f, 'o>(
             pieces[k].complex,
             r.id,
             *px,
+            r.face.with_forms(pieces[k].language),
         ))
     };
     /* Shape every group of consecutive pieces sharing a key; a piece
@@ -1962,6 +1981,14 @@ fn shape_stretch<'f, 'o>(
                 apart.for_each(text_pipeline::ShapedGlyph::no_clean_cut);
             }
         }
+        /* Issue #1454 — nor does the rest of a word say which language the
+        word began in. */
+        for (piece, (_, glyphs)) in pieces[i..j].iter().zip(&mut group) {
+            if piece.language != char_fx::language(&piece.span.fx, piece.complex) {
+                let all = glyphs.iter_mut();
+                all.for_each(text_pipeline::ShapedGlyph::no_clean_cut);
+            }
+        }
         shaped.extend(group.into_iter().map(Some));
         i = j;
     }
@@ -1995,8 +2022,9 @@ fn shape_stretch<'f, 'o>(
                     bold: sf.bold,
                     italic: sf.italic,
                     caps: piece.span.caps_transform,
-                    apart: crate::char_fx::stands_apart(&piece.span.fx, piece.complex),
-                    unkerned: crate::char_fx::unkerned(&piece.span.fx, piece.complex),
+                    apart: char_fx::stands_apart(&piece.span.fx, piece.complex),
+                    unkerned: char_fx::unkerned(&piece.span.fx, piece.complex),
+                    language: piece.language,
                     formula: None,
                     name_missing: true,
                 };
@@ -2034,7 +2062,7 @@ fn shape_stretch<'f, 'o>(
             ..
         } = shaped
         {
-            crate::char_fx::space_and_scale(glyphs, &piece.span.fx, direction);
+            char_fx::space_and_scale(glyphs, &piece.span.fx, direction);
             /* Issue #1189 — the room a small text over the word asks for. */
             if let Some(room) = &piece.span.fx.guide {
                 crate::guide::make_room(glyphs, range.start, room);
@@ -2132,14 +2160,15 @@ fn shape_group(
         }
         out
     };
-    let apart = bytes_of(crate::char_fx::stands_apart);
-    let unkerned = bytes_of(crate::char_fx::unkerned);
+    let apart = bytes_of(char_fx::stands_apart);
+    let unkerned = bytes_of(char_fx::unkerned);
     let context = text_pipeline::ShapeContext {
         pre: &stretch[..g_start],
         post: &stretch[g_end..],
         mark_clusters: seam_in_grapheme,
         no_ligatures: &apart,
         no_kerning: &unkerned,
+        language: first.language,
     };
     let mut shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
     #[cfg(test)]

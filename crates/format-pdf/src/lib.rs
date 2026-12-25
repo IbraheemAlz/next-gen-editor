@@ -239,6 +239,9 @@ mod text_map;
 mod text_map_tests;
 #[cfg(test)]
 mod variable_font_tests;
+
+#[cfg(test)]
+mod language_forms_tests;
 #[cfg(test)]
 mod whole_font_tests;
 pub use font_program::can_embed;

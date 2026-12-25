@@ -13,6 +13,7 @@
 //! Issues #1306 / #1307: `named_face` (the fonts of a document and of the
 //! user, which serve only the text that names them).
 //! Issue #1479: `named_weight` (the weights of a variable font a document names).
+//! Issue #1454: `language` (the letters a font has for one language).
 
 pub mod bidi;
 pub mod color_glyph;
@@ -28,6 +29,7 @@ pub mod hyphenate;
 mod instance;
 pub mod justify;
 pub mod justify_kashida;
+mod language;
 pub mod line_break;
 pub mod math_font;
 pub mod named_face;
@@ -62,6 +64,7 @@ pub use hyphenate::Hyphenator;
 pub use instance::style_id;
 pub use justify::{Alignment, JustifyMode};
 pub use justify_kashida::joined_across;
+pub use language::LanguageForms;
 pub use line_break::{break_opportunities, grapheme_boundaries};
 pub use math_font::{GlyphExtents, KernCorner, MathConstants, Stretch, StretchPart};
 pub use named_face::{FontRights, serves_its_name};
