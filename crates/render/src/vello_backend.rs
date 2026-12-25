@@ -10,6 +10,8 @@ use crate::path;
 use crate::scene::{DisplayCmd, DisplayList};
 use kurbo::{Affine, Stroke};
 use peniko::{Color, Fill, FontData};
+use std::sync::Arc;
+use text_pipeline::LoadedFont;
 use vello::util::{RenderContext, RenderSurface};
 use vello::{AaConfig, Glyph, RenderParams, Renderer, Scene};
 
@@ -25,13 +27,12 @@ const FAUX_BOLD_DX_FRAC: f32 = 0.04;
 
 /// Encode a slice of `DisplayCmd`s into a `vello::Scene`.
 ///
-/// `resolve_font` maps a `FontId` to a `peniko::FontData` (the post-rename
-/// vello font handle). Vello does its own GPU-side glyph caching, so there is
-/// no `GlyphAtlas` on this path.
+/// `resolve_font` maps a `FontId` to its `LoadedFont`. Vello does its own
+/// GPU-side glyph caching, so there is no `GlyphAtlas` on this path.
 pub fn render_vello(
     scene: &mut Scene,
     cmds: &[DisplayCmd],
-    resolve_font: impl Fn(&str) -> Option<FontData>,
+    resolve_font: impl Fn(&str) -> Option<Arc<LoadedFont>>,
 ) {
     let mut transform = Affine::IDENTITY;
     let mut transform_stack: Vec<Affine> = Vec::new();
@@ -46,9 +47,10 @@ pub fn render_vello(
                 scene.stroke(&Stroke::new(*width), transform, &paint.brush, None, rect);
             }
             DisplayCmd::DrawGlyphRun(run) => {
-                let Some(font) = resolve_font(&run.font) else {
+                let Some(face) = resolve_font(&run.font) else {
                     continue;
                 };
+                let font = font_data(face.shared_data());
                 /* Vello has no real Bold / Italic face wired here, so faux
                 synthesis matches what the Canvas2D backend does via
                 `render::synth` (Sprint 6): a per-glyph skew for italic + a
@@ -65,6 +67,7 @@ pub fn render_vello(
                 };
                 scene
                     .draw_glyphs(&font)
+                    .normalized_coords(face.coords())
                     .font_size(run.px_size)
                     .transform(transform)
                     .glyph_transform(glyph_xform)
@@ -81,6 +84,7 @@ pub fn render_vello(
                     let dx = run.px_size * FAUX_BOLD_DX_FRAC;
                     scene
                         .draw_glyphs(&font)
+                        .normalized_coords(face.coords())
                         .font_size(run.px_size)
                         .transform(transform)
                         .glyph_transform(glyph_xform)
@@ -166,7 +170,7 @@ pub fn render_vello(
 
 /// Wrap the bytes of a font as a [`peniko::FontData`] for the Vello glyph
 /// path: shared with the font, never copied.
-pub fn font_data(bytes: std::sync::Arc<Vec<u8>>) -> FontData {
+fn font_data(bytes: Arc<Vec<u8>>) -> FontData {
     FontData::new(peniko::Blob::new(bytes), 0)
 }
 
@@ -249,7 +253,7 @@ impl VelloRenderer {
     pub fn render(
         &mut self,
         list: &DisplayList,
-        resolve_font: impl Fn(&str) -> Option<FontData>,
+        resolve_font: impl Fn(&str) -> Option<Arc<LoadedFont>>,
     ) -> Result<(), String> {
         self.scene.reset();
         render_vello(&mut self.scene, &list.cmds, resolve_font);

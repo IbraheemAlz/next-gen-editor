@@ -667,7 +667,8 @@ fn two_paragraph_engine() -> Engine {
 /// `EndComposition` the browser's `compositionend` posts. The composed
 /// text still lands where it was composed, as ONE undo step; the caret
 /// stays at the click. Undo puts back the text and the caret the
-/// composition started from; Redo the click's caret.
+/// composition started from; Redo ends behind the text it brings back
+/// (issue #1230).
 #[test]
 fn a_click_while_composing_commits_where_it_was_composed() {
     let mut e = two_paragraph_engine();
@@ -710,7 +711,8 @@ fn a_click_while_composing_commits_where_it_was_composed() {
     );
     let redone = apply(&mut e, Command::Redo);
     assert_eq!(para_text(&e, 0), "Alpha日本 beta");
-    assert_eq!(range_ends(&redone), ((1, 3), (1, 3)));
+    let behind = 5 + utf8_len("日本");
+    assert_eq!(range_ends(&redone), ((0, behind), (0, behind)));
 }
 
 /// Issue #663 — the click lands in the composition's own paragraph: after
@@ -923,7 +925,7 @@ fn leaving_the_header_while_composing_commits_in_the_header_first() {
         ((0, 2), (0, 2)),
         "the body caret restored"
     );
-    assert_eq!(e.undo.depth(), depth + 1, "one undo step");
+    assert_eq!(e.undo.depth(), depth, "in the step of `Head` (issue #1230)");
     assert_trailing_end_is_inert(&mut e, "日本");
     assert_eq!(band_texts(&e, false), ["Head日本"]);
 

@@ -4,16 +4,94 @@
 use super::arabic_shaping_tests::{config, span, stack};
 use super::*;
 use crate::hyphen::AutoHyphenation;
+use crate::probe::{ARABIC_ALEFS, ARABIC_LAM};
 
 /// xorshift64*.
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
         ((self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize) % n
+    }
+}
+
+/// What [`crate::probe::Stop::cut`] was before issue #1293, word for word:
+/// where a forced break may fall strictly inside `[start..end)`, ascending, as
+/// [`build_line`] shapes that text.
+fn forced_break_stops(
+    cfg: &ParagraphConfig<'_>,
+    bidi: &ParagraphBidi,
+    start: usize,
+    end: usize,
+) -> Vec<usize> {
+    let line = build_line(cfg, bidi, start, end);
+    let mut clusters: Vec<usize> = line
+        .runs
+        .iter()
+        .flat_map(|r| {
+            r.glyphs
+                .iter()
+                .map(move |g| (r.source_range.start + g.cluster) as usize)
+        })
+        .collect();
+    clusters.sort_unstable();
+    clusters.dedup();
+    let graphemes: Vec<usize> = grapheme_boundaries(&cfg.text[start..end]).collect();
+    graphemes
+        .windows(2)
+        .map(|w| (start + w[0], start + w[1]))
+        .filter(|&(_, b)| b < end)
+        .filter(|&(_, b)| clusters.is_empty() || clusters.binary_search(&b).is_ok())
+        .filter(|&(prev, b)| {
+            /* The grapheme before `b` starts with its base letter. */
+            let base = cfg.text[prev..].chars().next();
+            let next = cfg.text[b..].chars().next();
+            !(base == Some(ARABIC_LAM) && next.is_some_and(|c| ARABIC_ALEFS.contains(&c)))
+        })
+        .map(|(_, b)| b)
+        .collect()
+}
+
+/// What [`char_break_fit_width`] was before issue #1293, word for word.
+pub(super) fn cut_before(
+    probe: &Probe<'_, '_>,
+    line_start: usize,
+    text: std::ops::Range<usize>,
+    max_width: f32,
+) -> usize {
+    let (start, hard_end) = (text.start, text.end);
+    let cfg = probe.cfg;
+    let opening = probe.opening_before(line_start, start..hard_end, max_width);
+    let prefixes = &opening.stops;
+    let guess = opening.within(max_width);
+    let around = |k: usize| prefixes.get(k).map_or(opening.range.end, |s| s.at);
+    let joined = cfg.text[around(guess.saturating_sub(5))..around(guess)]
+        .chars()
+        .any(text_pipeline::is_complex_script);
+    let back = if joined { 4 } else { 1 };
+    let full = first_misfit(prefixes.len(), guess, back, |k| {
+        probe.advance(line_start, start..prefixes[k].at) <= max_width
+    });
+    let fit = full.checked_sub(1).map(|k| prefixes[k].at);
+    let overflow_at = around(full);
+    let lookahead = grapheme_boundaries(&cfg.text[overflow_at..hard_end])
+        .skip(1)
+        .take(FORCED_BREAK_LOOKAHEAD)
+        .last()
+        .unwrap_or(0);
+    let stops = forced_break_stops(cfg, &probe.bidi, start, overflow_at + lookahead);
+    let at = fit
+        .and_then(|f| stops.iter().rev().find(|&&s| s <= f).copied())
+        .or(stops.first().copied())
+        .or(prefixes.first().map(|s| s.at))
+        .unwrap_or(hard_end);
+    if at >= probe.ink_end(start, hard_end) {
+        hard_end
+    } else {
+        at
     }
 }
 

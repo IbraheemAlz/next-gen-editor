@@ -680,6 +680,7 @@ fn a_formatted_paste_under_a_hiding_style_shows() {
         &mut e,
         Command::PasteHtml {
             html: "<p>one <b>two</b> </p>".into(),
+            media: Vec::new(),
         },
     );
     let doc = e.undo.current();
@@ -716,7 +717,13 @@ fn text_hidden_in_the_source_of_a_paste_stays_hidden() {
         doc.styles.insert("Notes".into(), notes);
         let mut e = tests::test_engine_with_doc(doc);
         park(&mut e, bpos_top(0, 1));
-        apply(&mut e, Command::PasteHtml { html: html.clone() });
+        apply(
+            &mut e,
+            Command::PasteHtml {
+                html: html.clone(),
+                media: Vec::new(),
+            },
+        );
         let doc = e.undo.current();
         let seen = doc.without_hidden_text().to_plain_text();
         assert_eq!(seen.trim_end(), "aone two\nthree b", "{style:?}");

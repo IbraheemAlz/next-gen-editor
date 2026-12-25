@@ -143,6 +143,7 @@ fn put(e: &mut Engine, way: Way, text: &str) -> Event {
         Way::Plain => Command::PastePlain { text: text.into() },
         Way::Rich => Command::PasteHtml {
             html: format!("<p><b>{text}</b></p>"),
+            media: Vec::new(),
         },
     };
     apply(e, command)
@@ -354,7 +355,13 @@ fn several_lines_stay_in_a_plain_text_control() {
         assert_eq!(shown(&mut e, line), plain);
         done(apply(&mut e, Command::Undo));
         select(&mut e, line, at);
-        done(apply(&mut e, Command::PasteHtml { html: rich.into() }));
+        done(apply(
+            &mut e,
+            Command::PasteHtml {
+                html: rich.into(),
+                media: Vec::new(),
+            },
+        ));
         let saved = shown(&mut e, line);
         let text = &e.undo.current().blocks[line as usize];
         let text = text.as_paragraph().expect("a paragraph").text.clone();
@@ -405,6 +412,7 @@ fn put_two(e: &mut Engine, way: Way) {
         match way {
             Way::Rich => Command::PasteHtml {
                 html: "<p><b>One</b></p><p>Two</p>".into(),
+                media: Vec::new(),
             },
             _ => Command::PastePlain {
                 text: "One\nTwo".into(),
@@ -539,7 +547,10 @@ fn what_begins_without_text_goes_through_a_control() {
             Command::PastePlain {
                 text: "\nTwo".into(),
             },
-            Command::PasteHtml { html: table.into() },
+            Command::PasteHtml {
+                html: table.into(),
+                media: Vec::new(),
+            },
         ] {
             check_at(&source(false), line, &|e| {
                 select(e, line, at);
@@ -563,7 +574,13 @@ fn a_picture_stays_out_of_a_plain_text_control() {
     let html = format!("<p>Omar<img src=\"data:image/png;base64,{PNG}\"></p>");
     let mut e = opened(false);
     select(&mut e, NAME, (6, 26));
-    let reply = apply(&mut e, Command::PasteHtml { html: html.clone() });
+    let reply = apply(
+        &mut e,
+        Command::PasteHtml {
+            html: html.clone(),
+            media: Vec::new(),
+        },
+    );
     let Event::SelectionChanged {
         pictures_not_pasted,
         ..
@@ -579,7 +596,13 @@ fn a_picture_stays_out_of_a_plain_text_control() {
     assert_eq!(shown(&mut e, NAME), "Name: [Omar] (required)");
     /* A rich text control has it. */
     select(&mut e, NOTE, (6, 26));
-    done(apply(&mut e, Command::PasteHtml { html }));
+    done(apply(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    ));
     let p = &e.undo.current().blocks[NOTE as usize];
     assert_eq!(
         p.as_paragraph().expect("a paragraph").inline_objects.len(),
@@ -644,7 +667,10 @@ fn a_protected_form_is_filled_in_by_pasting() {
     let source = fixtures::content_controls_docx(forms);
     let line = fixtures::control_line::NAME as u32;
     let quiet = fixtures::control_line::QUIET as u32;
-    let html = |html: &str| Command::PasteHtml { html: html.into() };
+    let html = |html: &str| Command::PasteHtml {
+        html: html.into(),
+        media: Vec::new(),
+    };
     for (command, wanted) in [
         (html("<p>Omar <b>Ali</b></p>"), "Omar Ali"),
         (html("<p>Omar</p><p>Ali</p>"), "Omar Ali"),

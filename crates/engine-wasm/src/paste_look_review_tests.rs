@@ -112,7 +112,13 @@ fn an_empty_line_that_takes_a_look_gives_it_back() {
             check(&source, &|e| {
                 let html = copied(e, from, to);
                 select(e, (line, 0), (line, 0));
-                done(apply(e, Command::PasteHtml { html }));
+                done(apply(
+                    e,
+                    Command::PasteHtml {
+                        html,
+                        media: Vec::new(),
+                    },
+                ));
             });
         }
     }
@@ -142,7 +148,13 @@ fn a_paste_into_text_is_taken_back() {
             check(&source, &|e| {
                 let html = copied(e, from, to);
                 select(e, (line, start), (line, end));
-                done(apply(e, Command::PasteHtml { html }));
+                done(apply(
+                    e,
+                    Command::PasteHtml {
+                        html,
+                        media: Vec::new(),
+                    },
+                ));
             });
         }
     }
@@ -163,7 +175,13 @@ fn a_header_takes_it_back_too() {
                 };
                 done(apply(e, enter));
                 select(e, (0, start), (0, end));
-                done(apply(e, Command::PasteHtml { html }));
+                done(apply(
+                    e,
+                    Command::PasteHtml {
+                        html,
+                        media: Vec::new(),
+                    },
+                ));
             });
         }
     }
@@ -189,7 +207,13 @@ fn a_paste_behind_deleted_text_is_taken_back() {
                 let behind = len(&e, line);
                 assert_eq!(behind, if tracked { text } else { 0 }, "{what}");
                 select(&mut e, (line, behind), (line, behind));
-                done(apply(&mut e, Command::PasteHtml { html }));
+                done(apply(
+                    &mut e,
+                    Command::PasteHtml {
+                        html,
+                        media: Vec::new(),
+                    },
+                ));
                 track(&mut e, false);
                 e
             });
@@ -231,7 +255,13 @@ fn what_an_empty_line_takes_is_in_the_saved_file() {
             let mut e = open(&source);
             let html = copied(&mut e, from, to);
             select(&mut e, (line, 0), (line, 0));
-            done(apply(&mut e, Command::PasteHtml { html }));
+            done(apply(
+                &mut e,
+                Command::PasteHtml {
+                    html,
+                    media: Vec::new(),
+                },
+            ));
             let again = open(&save(&mut e));
             for i in line..=line + (to - from) {
                 assert_eq!(look(&e, i), look(&again, i), "{from}..={to} into {line}");

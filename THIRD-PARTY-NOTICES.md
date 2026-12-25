@@ -230,6 +230,11 @@ its text beside it in `ts/public/fonts/licenses/`:
   copyright (c) 2010 Google Corporation, copyright (c) 2012 Red Hat, Inc.
   Taken from Ubuntu's package `fonts-liberation` 1:2.1.5-3build1.
   License: `Liberation-OFL.txt`.
+- `ts/public/fonts/Carlito-{Bold,Italic,BoldItalic}.ttf`: Carlito, version
+  1.104, <https://github.com/googlefonts/carlito>. Copyright 2013 The Carlito
+  Project Authors, with Reserved Font Name "Carlito". Taken from Debian's
+  package `fonts-crosextra-carlito` 20230309-2.
+  License: `Carlito-OFL.txt`.
 - `ts/public/fonts/NotoNaskhArabic-Bold.ttf`: Noto Naskh Arabic, version 2.004,
   <https://github.com/notofonts/arabic>. Copyright 2019-2020 Google LLC. Taken
   from Ubuntu's package `fonts-noto-core` 20201225-2build1.

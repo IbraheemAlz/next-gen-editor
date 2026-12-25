@@ -57,7 +57,13 @@ fn paste_behind(e: &mut Engine, html: String) {
         extend: false,
     };
     apply(e, end);
-    apply(e, Command::PasteHtml { html });
+    apply(
+        e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
 }
 
 /// A document whose only chart stands in it twice.

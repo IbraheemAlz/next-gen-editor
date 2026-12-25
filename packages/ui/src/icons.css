@@ -14,6 +14,17 @@
     transform: scaleX(-1);
 }
 
+/* Numbers in an icon: thin enough to be told apart, and never turned round. */
+.nge-icon__number {
+    stroke-width: 1;
+}
+
+.nge-icon--mirror:dir(rtl) .nge-icon__number {
+    transform: scaleX(-1);
+    transform-box: fill-box;
+    transform-origin: center;
+}
+
 /* The arrow of a button that opens a menu. */
 .nge-icon--chevron {
     margin-inline: -2px;

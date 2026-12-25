@@ -4,6 +4,8 @@
 //! glyphs with positions (advance / offset) in scaled pixels.
 
 use crate::fonts::LoadedFont;
+use crate::justify_kashida::ALAPH;
+use crate::script::{has_script, same_script};
 use rustybuzz::ttf_parser::Tag;
 use rustybuzz::{BufferClusterLevel, Direction, Face, Feature, Script, ShapePlan, UnicodeBuffer};
 use std::ops::Range;
@@ -24,6 +26,20 @@ pub struct ShapedGlyph {
     pub y_advance: f32,
     pub x_offset: f32,
     pub y_offset: f32,
+    /// Issue #1293 — the text in front of this glyph's cluster, shaped without
+    /// what follows, looks as it does here. At the start of the buffer it is
+    /// not in it: the caller knows.
+    pub ends_clean: bool,
+    /// And a text that begins with the cluster, whatever length of it, looks
+    /// as it does here behind the other.
+    pub begins_clean: bool,
+}
+
+impl ShapedGlyph {
+    /// The text on one side of the glyph was shaped in sight of the other.
+    pub fn no_clean_cut(&mut self) {
+        (self.ends_clean, self.begins_clean) = (false, false);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -66,21 +82,32 @@ pub struct ShapeContext<'a> {
     pub no_kerning: &'a [Range<u32>],
 }
 
+/// The end of a range that holds every text and is not the open one.
+const PAST_EVERY_TEXT: u32 = u32::MAX - 1;
+
 /// What `context` switches off in a buffer of `len` bytes. The fields are set
 /// by hand: rustybuzz 0.20's `Feature::new` stores the end of `a..b` as
 /// `b - 1` and its shaper then asks `cluster < end`, so the last character
 /// would keep its ligatures. A whole buffer is said with the open range, for
 /// which the shaper leaves the lookups out.
-fn switched_off(context: &ShapeContext<'_>, len: u32) -> Vec<Feature> {
-    let off = |tag: &[u8; 4], r: &Range<u32>| Feature {
+///
+/// Issue #1449 — but not for the kerning of a right-to-left one: rustybuzz
+/// 0.20.1 turns such a buffer around to read a `kern` table and, with nothing
+/// of it asked for, not back. Its glyphs would stand from left to right.
+fn switched_off(context: &ShapeContext<'_>, len: u32, direction: ShapingDirection) -> Vec<Feature> {
+    let off = |tag: &[u8; 4], r: &Range<u32>, whole: u32| Feature {
         tag: Tag::from_bytes(tag),
         value: 0,
         start: r.start,
-        end: if r.end < len { r.end } else { u32::MAX },
+        end: if r.end < len { r.end } else { whole },
     };
-    let ligatures = |r| [off(b"liga", r), off(b"clig", r)];
+    let ligatures = |r| [b"liga", b"clig"].map(|tag| off(tag, r, u32::MAX));
     let joined = context.no_ligatures.iter().flat_map(ligatures);
-    let kerned = context.no_kerning.iter().map(|r| off(b"kern", r));
+    let to = match direction {
+        ShapingDirection::Ltr => u32::MAX,
+        ShapingDirection::Rtl => PAST_EVERY_TEXT,
+    };
+    let kerned = context.no_kerning.iter().map(|r| off(b"kern", r, to));
     joined.chain(kerned).collect()
 }
 
@@ -124,7 +151,10 @@ impl ShapePlans {
             Arc::new(ShapePlan::new(face, direction, script, None, features))
         };
         /* A plan for a part of one buffer serves no other text. */
-        if features.iter().any(|f| f.start != 0 || f.end != u32::MAX) {
+        if features
+            .iter()
+            .any(|f| f.start != 0 || f.end < PAST_EVERY_TEXT)
+        {
             return make();
         }
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -189,7 +219,7 @@ pub fn shape_text_in_context(
     });
     /* Infer script + language from the input codepoints unless caller has set them. */
     buffer.guess_segment_properties();
-    let features = switched_off(&context, text.len() as u32);
+    let features = switched_off(&context, text.len() as u32, direction);
     let plan = font.shape_plans().of(face, &buffer, &features);
     let glyph_buf = rustybuzz::shape_with_plan(face, &plan, buffer);
     let infos = glyph_buf.glyph_infos();
@@ -198,9 +228,20 @@ pub fn shape_text_in_context(
     let upem = face.units_per_em() as f32;
     let scale = px_size / upem;
 
+    /* Issue #1293 — HarfBuzz marks where the two sides of a cut would look
+    different, for sides set by the rules of one script: that of the first
+    letter. A full stop without a letter is another glyph in Amiri. */
+    let first = text.char_indices().find(|&(_, c)| has_script(c));
+    let ends = |at: usize| at == 0 || first.is_none_or(|(letter, _)| letter < at);
+    let begins = |at: usize| {
+        let here = text[at..].chars().next().filter(|&c| c != ALAPH);
+        at == 0 || first.is_none_or(|(_, script)| here.is_some_and(|c| same_script(c, script)))
+    };
+
     let mut glyphs = Vec::with_capacity(infos.len());
     let mut total = 0.0_f32;
     for (info, pos) in infos.iter().zip(positions.iter()) {
+        let (at, clean) = (info.cluster as usize, !info.unsafe_to_break());
         let g = ShapedGlyph {
             glyph_id: info.glyph_id,
             cluster: info.cluster,
@@ -208,6 +249,8 @@ pub fn shape_text_in_context(
             y_advance: pos.y_advance as f32 * scale,
             x_offset: pos.x_offset as f32 * scale,
             y_offset: pos.y_offset as f32 * scale,
+            ends_clean: clean && ends(at),
+            begins_clean: clean && begins(at),
         };
         total += g.x_advance;
         glyphs.push(g);
@@ -219,6 +262,10 @@ pub fn shape_text_in_context(
         total_advance: total,
     }
 }
+
+#[cfg(test)]
+#[path = "clean_cut_tests.rs"]
+mod clean_cut_tests;
 
 #[cfg(test)]
 #[path = "shape_plan_tests.rs"]

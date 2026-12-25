@@ -136,7 +136,8 @@ pub enum DocxWarning {
     },
     /// Issue #350 — complex fields still open in their instruction part
     /// when their paragraph ended (`count` of them): closed there, so their
-    /// hidden instruction never swallows the following paragraphs.
+    /// hidden instruction never swallows the following paragraphs. Or open in
+    /// their result when the text ended (issue #408): the result is text.
     UnclosedField { count: u32 },
     /// Issue #350 — a `separate` / `end` field character with no open
     /// field (`kind` is the `w:fldCharType`): ignored.

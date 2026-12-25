@@ -8,14 +8,18 @@ fn pos(block: u32, offset: u32) -> LogicalPos {
     LogicalPos::new(BlockPath::top(block), offset)
 }
 
-fn fragments(bag: &Option<Box<GrabBag>>) -> Vec<String> {
-    let of = |f: &Vec<u8>| String::from_utf8_lossy(f).into_owned();
-    GrabBag::fragments_of(bag).iter().map(of).collect()
+fn bag(fragments: &[&[u8]]) -> Option<Box<GrabBag>> {
+    let fragments = fragments.iter().map(|f| f.to_vec()).collect();
+    Some(Box::new(GrabBag { fragments }))
 }
 
 const FRAME: &[u8] = b"<w:framePr w:wrap=\"around\"/>";
 const WIDOWS: &[u8] = b"<w:widowControl w:val=\"0\"/>";
+/// How the file spells the mark of a heading.
 const MARK: &[u8] = b"<w:rPr><w:b/><w:noProof/><w:kern w:val=\"28\"/></w:rPr>";
+const NO_PROOF: &[u8] = b"<w:noProof/>";
+const KERN: &[u8] = b"<w:kern w:val=\"28\"/>";
+const BRITISH: &[u8] = b"<w:lang w:val=\"en-GB\"/>";
 
 fn british() -> Option<Box<Lang>> {
     let val = Some("en-GB".into());
@@ -72,9 +76,7 @@ fn direct() -> ParaProperties {
             kind: TabKind::Left,
             leader: TabLeader::None,
         }],
-        grab_bag: Some(Box::new(GrabBag {
-            fragments: vec![FRAME.to_vec(), WIDOWS.to_vec(), MARK.to_vec()],
-        })),
+        grab_bag: bag(&[FRAME, WIDOWS, MARK]),
         ..Default::default()
     }
 }
@@ -120,7 +122,10 @@ fn headings(texts: &[&str]) -> DocumentTree {
             p.style_id = Some("Heading1".into());
             p.direct_overrides = direct();
             *p = p.apply_style(0, p.text.len() as u32, loud());
-            p.mark_style = Some(Box::new(loud()));
+            p.mark_style = Some(Box::new(SpanStyle {
+                grab_bag: bag(&[NO_PROOF, KERN]),
+                ..loud()
+            }));
         })
     })
 }
@@ -163,17 +168,16 @@ fn nothing_of_the_heading_goes_along() {
         assert_eq!(says(new), ParaProperties::default(), "{text:?}");
         assert_eq!(new.props.spacing.after_twips, 160, "Normal's own gap");
         assert_eq!(new.props.keep_next, None);
-        /* Of its letters the language alone, and what the mark is not. */
+        /* Of its letters the language alone, of its mark also the proofing. */
         let language = SpanStyle {
             lang: british(),
+            grab_bag: bag(&[if text.is_empty() { NO_PROOF } else { BRITISH }]),
             ..Default::default()
         };
         assert_eq!(new.mark_style.as_deref(), Some(&language), "{text:?}");
         assert_eq!(out.typing_style_at(&pos(1, 0)), language);
-        let mark = "<w:rPr><w:noProof/></w:rPr>";
-        for bag in [&new.direct_overrides.grab_bag, &new.props.grab_bag] {
-            let kept = [std::str::from_utf8(FRAME).expect("text"), mark];
-            assert_eq!(fragments(bag), kept, "the frame and the proofing");
+        for kept in [&new.direct_overrides.grab_bag, &new.props.grab_bag] {
+            assert_eq!(*kept, bag(&[FRAME, MARK]), "the frame, not the widows");
         }
 
         /* The heading is what it was, and so is what stood behind it. */
@@ -198,9 +202,10 @@ fn the_start_and_the_middle_of_a_heading_keep_it_on_both_sides() {
             let p = para(&out, half);
             assert_eq!(p.style_id.as_deref(), Some("Heading1"), "{at}/{half}");
             assert_eq!(p.direct_overrides, was.direct_overrides, "{at}/{half}");
-            let mark = SpanStyle {
-                grab_bag: None,
-                ..loud()
+            /* The empty one looks like the letter it was made in front of. */
+            let mark = match (at, half) {
+                (0, 0) => was.style_at(0),
+                _ => was.mark_look(),
             };
             assert_eq!(p.mark_style.as_deref(), Some(&mark), "{at}/{half}");
         }
@@ -218,7 +223,7 @@ fn a_style_that_names_no_other_one_goes_on_with_its_formatting() {
         let new = para(&out, 1);
         assert_eq!(new.style_id.as_deref(), Some("Heading1"));
         assert_eq!(new.direct_overrides, para(&d, 0).direct_overrides);
-        assert_eq!(new.mark_style.as_deref(), Some(&loud()));
+        assert_eq!(new.mark_look(), para(&d, 0).style_at(0));
     }
 }
 

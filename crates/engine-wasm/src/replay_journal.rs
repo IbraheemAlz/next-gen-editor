@@ -60,6 +60,10 @@ pub(crate) struct SelectionSession {
     /// Issue #47 — how the page showed changes: going to one shows them all.
     /// `None` in an older journal: as it is.
     markup_view: Option<bridge::MarkupView>,
+    /// Issue #1040 — [`Engine::match_gone_to`], for the `ReplaceMatch` that
+    /// follows as sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_gone_to: Option<current_match::MatchGoneTo>,
 }
 
 /// Issue #615 — the journalled part of a live [`PlacedEnds`]: the snapped
@@ -243,6 +247,7 @@ impl Engine {
                 caret: p.caret.clone(),
             }),
             markup_view: Some(self.markup_view()),
+            match_gone_to: self.match_gone_to().cloned(),
         }
     }
 
@@ -255,7 +260,8 @@ impl Engine {
     ///   reads no layout ([`replays_as_sent`]: a cell step, which may
     ///   append a row);
     /// * `Named` — `cmd` with the font it picks by name (issue #430);
-    /// * `Step` — `cmd` when there was a step to take, else the selection
+    /// * `Step` — `cmd` when there was a step to take, the end of the
+    ///   composition it only took back (issue #1230), else the selection
     ///   (issue #1428);
     /// * `Resolved` — what the command resolved against the layout: a
     ///   band entry that succeeded is journalled with the band it entered
@@ -274,6 +280,9 @@ impl Engine {
             bridge::JournalForm::AsSent => return cmd.clone(),
             bridge::JournalForm::Named => return self.with_named_font(cmd.clone()),
             bridge::JournalForm::Resolved if replays_as_sent(cmd) => return cmd.clone(),
+            bridge::JournalForm::Step if self.commit_carets.given_up => {
+                return Command::EndComposition { commit: false };
+            }
             bridge::JournalForm::Step if self.undo.stepped() => return cmd.clone(),
             bridge::JournalForm::Resolved | bridge::JournalForm::Step => {}
         }
@@ -453,6 +462,7 @@ impl Engine {
         if self.live_placed_ends().is_none() {
             self.placed_ends = None;
         }
+        self.find.gone_to = session.match_gone_to;
         self.selection_changed()
     }
 }

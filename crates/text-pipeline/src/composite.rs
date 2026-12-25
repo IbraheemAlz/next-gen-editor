@@ -30,15 +30,12 @@ pub(crate) fn letters_end(face: &Face<'_>) -> bool {
 
 /// Every letter of `face`; `None` when one of them is past the limits.
 fn counted(face: &Face<'_>) -> Option<Vec<Option<Made>>> {
-    let table = |tag: &[u8; 4]| face.raw_face().table(Tag::from_bytes(tag));
-    let (Some(glyf), Some(loca)) = (table(b"glyf"), table(b"loca")) else {
+    let Some(files) = LetterFiles::of(face) else {
         return Some(Vec::new());
     };
     let letters = face.number_of_glyphs();
     let mut count = Count {
-        glyf,
-        loca,
-        long: table(b"head").and_then(|head| word(head, 50)) == Some(1),
+        files,
         made: vec![None; usize::from(letters)],
     };
     for letter in 0..letters {
@@ -47,16 +44,44 @@ fn counted(face: &Face<'_>) -> Option<Vec<Option<Made>>> {
     Some(count.made)
 }
 
-struct Count<'f> {
+/// What `glyf` holds of each letter.
+pub(crate) struct LetterFiles<'f> {
     glyf: &'f [u8],
     loca: &'f [u8],
     /// The places in `loca` have 32 bits.
     long: bool,
+}
+
+impl<'f> LetterFiles<'f> {
+    pub(crate) fn of(face: &Face<'f>) -> Option<Self> {
+        let table = |tag: &[u8; 4]| face.raw_face().table(Tag::from_bytes(tag));
+        Some(Self {
+            glyf: table(b"glyf")?,
+            loca: table(b"loca")?,
+            long: table(b"head").and_then(|head| word(head, 50)) == Some(1),
+        })
+    }
+
+    pub(crate) fn get(&self, letter: usize) -> Option<&'f [u8]> {
+        let place = |i: usize| {
+            if self.long {
+                let place = self.loca.get(4 * i..4 * i + 4)?.try_into().ok()?;
+                Some(u32::from_be_bytes(place) as usize)
+            } else {
+                Some(2 * usize::from(word(self.loca, 2 * i)?))
+            }
+        };
+        self.glyf.get(place(letter)?..place(letter + 1)?)
+    }
+}
+
+struct Count<'f> {
+    files: LetterFiles<'f>,
     /// By letter, once it is counted.
     made: Vec<Option<Made>>,
 }
 
-impl<'f> Count<'f> {
+impl Count<'_> {
     /// `letter`, with `around` letters around it. `None` past the limits; one
     /// inside itself gets there as well.
     fn of(&mut self, letter: u16, around: u32) -> Option<Made> {
@@ -74,7 +99,7 @@ impl<'f> Count<'f> {
         if around == MAX_DEPTH {
             return None;
         }
-        for part in parts(self.file(at).unwrap_or_default())? {
+        for part in parts(self.files.get(at).unwrap_or_default())? {
             let part = self.of(part, around + 1)?;
             made.letters += part.letters;
             made.depth = made.depth.max(part.depth + 1);
@@ -85,23 +110,11 @@ impl<'f> Count<'f> {
         self.made[at] = Some(made);
         Some(made)
     }
-
-    fn file(&self, letter: usize) -> Option<&'f [u8]> {
-        let place = |i: usize| {
-            if self.long {
-                let place = self.loca.get(4 * i..4 * i + 4)?.try_into().ok()?;
-                Some(u32::from_be_bytes(place) as usize)
-            } else {
-                Some(2 * usize::from(word(self.loca, 2 * i)?))
-            }
-        };
-        self.glyf.get(place(letter)?..place(letter + 1)?)
-    }
 }
 
 /// The letters the one in `file` is made of, none for one with contours of its
 /// own; `None` for more than the limit.
-fn parts(file: &[u8]) -> Option<Vec<u16>> {
+pub(crate) fn parts(file: &[u8]) -> Option<Vec<u16>> {
     const PLACE_IN_WORDS: u16 = 0x01;
     const SCALE: u16 = 0x08;
     const MORE: u16 = 0x20;
@@ -136,8 +149,9 @@ fn parts(file: &[u8]) -> Option<Vec<u16>> {
     Some(parts)
 }
 
-fn word(data: &[u8], at: usize) -> Option<u16> {
-    let bytes = data.get(at..at + 2)?.try_into().ok()?;
+/// The big-endian number at `at`.
+pub(crate) fn word(data: &[u8], at: usize) -> Option<u16> {
+    let bytes = data.get(at..at.checked_add(2)?)?.try_into().ok()?;
     Some(u16::from_be_bytes(bytes))
 }
 

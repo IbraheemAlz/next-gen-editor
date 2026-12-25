@@ -4,17 +4,15 @@
 //! in text that runs either way, live and when the event log is replayed.
 
 use super::object_selection_tests::{
-    AT, CLICKED, LEN, PLACES, PUT_IN, Place, document, ends, kind, line, ok, png, session,
+    AT, CLICKED, LEN, PLACES, Place, document, ends, kind, line, ok, png, session,
 };
 use super::story_tab_tests::{apply, engine_with};
+use super::tracked_picture_tests::state;
 use super::*;
 use bridge::{Command as C, ImageBlob, ImageFit};
 
 /// Marked from the text.
-const MARKED: SelectionKind = SelectionKind::Object {
-    inserted: false,
-    marked: true,
-};
+const MARKED: SelectionKind = SelectionKind::Object { marked: true };
 const TEXT: SelectionKind = SelectionKind::Linear;
 
 fn key(direction: MoveDirection, extend: bool) -> C {
@@ -122,7 +120,12 @@ fn a_clicked_picture_grows_to_the_side_of_the_key() {
         assert_eq!(clicked(&[key(D::Right, false)]), (TEXT, (behind, behind)));
         assert_eq!(clicked(&[key(D::LineHome, false)]), (TEXT, (0, 0)));
         assert_eq!(clicked(&[key(D::LineEnd, false)]), (TEXT, (end, end)));
-        assert_eq!(clicked(&[C::StepOut]), (TEXT, (AT, AT)));
+        /* Escape leaves what one is in; in the body that is nothing. */
+        let escaped = match name {
+            "body" | "cell" => (CLICKED, (AT, behind)),
+            _ => (TEXT, (AT, AT)),
+        };
+        assert_eq!(clicked(&[C::StepOut]), escaped, "{name}");
     }
 }
 
@@ -137,13 +140,22 @@ fn the_keys_without_shift_leave_a_marked_picture_too() {
             (key(D::Right, false), behind),
             (key(D::LineHome, false), 0),
             (key(D::LineEnd, false), behind + 2),
-            (C::StepOut, AT),
         ] {
             let left_at = after("body", |place| {
                 vec![place.text(start, start), first.clone(), then.clone()]
             });
             assert_eq!(left_at, (TEXT, (at, at)), "{then:?}");
         }
+    }
+    /* Escape does not: it is as if it had not been pressed. */
+    for more in [vec![], vec![right()], vec![typed("x")]] {
+        let keys = |escape: Option<C>| {
+            let steps = [vec![right()], escape.into_iter().collect(), more.clone()].concat();
+            after("body", |place| {
+                [vec![place.text(AT, AT)], steps.clone()].concat()
+            })
+        };
+        assert_eq!(keys(Some(C::StepOut)), keys(None), "{more:?}");
     }
 }
 
@@ -202,7 +214,7 @@ fn what_is_typed_goes_behind_a_marked_picture() {
     assert_eq!((kind(&e), ends(&e)), (CLICKED, (AT, AT + LEN)));
 }
 
-fn pasted(pasted: bool) -> C {
+fn picture(pasted: bool) -> C {
     C::InsertImage {
         at: None,
         image: ImageBlob {
@@ -217,11 +229,10 @@ fn pasted(pasted: bool) -> C {
     }
 }
 
-/// A picture off the clipboard takes the place of the one that is selected, in
-/// one step; one out of a file goes behind it. Pasted twice in a row they are
-/// two (issue #965).
+/// A picture takes the place of the one that is selected, off the clipboard or
+/// out of a file, in one step; so does the next one (issue #965).
 #[test]
-fn a_pasted_picture_takes_the_place_of_the_selected_one() {
+fn a_new_picture_takes_the_place_of_the_selected_one() {
     let media = |e: &Engine| {
         let path = e.selection.clone().expect("a selection").caret.path;
         let path = bridge_to_engine_path(path);
@@ -239,20 +250,108 @@ fn a_pasted_picture_takes_the_place_of_the_selected_one() {
                 };
                 [first, more.to_vec()].concat()
             };
-            let (mut e, _) = session(name, |place| steps(place, &[pasted(true)]));
-            assert_eq!((kind(&e), ends(&e)), (PUT_IN, (AT, AT + LEN)), "{name}");
-            assert_eq!(media(&e), [AT], "{name}");
-            ok(&mut e, C::Undo);
-            assert!(!e.undo.can_undo(), "{name}: one step");
-            assert_eq!((kind(&e), media(&e)), (CLICKED, vec![AT]), "{name}");
-
-            let (e, _) = session(name, |place| steps(place, &[pasted(true), pasted(true)]));
-            assert_eq!(media(&e), [AT, AT + LEN], "{name}");
-            assert_eq!(ends(&e), (AT + LEN, AT + 2 * LEN), "{name}");
-
-            let (e, _) = session(name, |place| steps(place, &[pasted(false)]));
-            assert_eq!(media(&e), [AT, AT + LEN], "{name}");
+            for pasted in [true, false] {
+                for keys in [vec![picture(pasted)], vec![picture(true), picture(pasted)]] {
+                    let (mut e, _) = session(name, |place| steps(place, &keys));
+                    assert_eq!((kind(&e), ends(&e)), (CLICKED, (AT, AT + LEN)), "{name}");
+                    assert_eq!(media(&e), [AT], "{name}");
+                    for _ in &keys {
+                        ok(&mut e, C::Undo);
+                        assert_eq!((kind(&e), media(&e)), (CLICKED, vec![AT]), "{name}");
+                    }
+                    assert!(!e.undo.can_undo(), "{name}: one step each");
+                }
+            }
         }
+    }
+}
+
+/// With the changes recorded nothing is lost: the new picture stands where a
+/// letter typed over a word does, in front of the old one, which is marked as
+/// deleted, and a rejection leaves no trace. The next one takes the place of
+/// the one put in.
+#[test]
+fn with_the_changes_recorded_the_replaced_picture_stays() {
+    use engine::RevisionKind::{Delete, Insert};
+    let (doc, at) = place_in_a_line();
+    let doc = doc.insert_inline_image_at(at, png(), 914_400, 457_200);
+    let whole = |doc: &DocumentTree| {
+        let p = doc.nth_paragraph(0).expect("a line").clone();
+        (p.text, p.revisions, p.inline_objects)
+    };
+    let both = "ab\u{FFFC}\u{FFFC}cd";
+    let (new, old) = ((AT, AT + LEN), (AT + LEN, AT + 2 * LEN));
+    for pasted in [false, true] {
+        let mut e = selected_in(doc.clone());
+        ok(&mut e, C::ToggleTrackChanges { enabled: true });
+        for times in 1..=2 {
+            ok(&mut e, picture(pasted));
+            let (text, mut changes, _) = state(&e);
+            changes.sort_by_key(|c| c.1);
+            let expected = [(Insert, new.0, new.1), (Delete, old.0, old.1)];
+            assert_eq!(
+                (text.as_str(), changes),
+                (both, expected.to_vec()),
+                "{times}"
+            );
+            assert_eq!((kind(&e), ends(&e)), (CLICKED, new), "{times}");
+        }
+        ok(&mut e, C::RejectAllRevisions);
+        assert_eq!(whole(e.undo.current()), whole(&doc), "{pasted}");
+    }
+}
+
+/// The first line of `doc` holds an object at [`AT`]: a session that has it
+/// selected.
+fn selected_in(doc: DocumentTree) -> Engine {
+    let mut e = engine_with(doc);
+    let select = C::SelectObject {
+        path: BridgeBlockPath::top(0),
+        at: AT,
+        story_area: None,
+        story_rid: String::new(),
+    };
+    ok(&mut e, select);
+    assert_eq!((kind(&e), ends(&e)), (CLICKED, (AT, AT + LEN)));
+    e
+}
+
+fn place_in_a_line() -> (DocumentTree, EnginePos) {
+    let doc = DocumentTree::from_paragraphs(["abcd".to_owned()]);
+    (doc, EnginePos::new(EngineBlockPath::top(0), AT))
+}
+
+/// A text box, and a picture the text flows around: no letter of the line. A
+/// picture out of a file goes behind it, only what is pasted takes its place.
+/// Escape leads back to the text: the arrows move what floats, so no other key
+/// would.
+#[test]
+fn a_text_box_and_a_picture_that_floats_are_no_letter_of_the_line() {
+    let (doc, at) = place_in_a_line();
+    let floats = C::SetImageWrap {
+        path: BridgeBlockPath::top(0),
+        at: AT,
+        wrap: bridge::ImageWrapMode::Square,
+        story: Vec::new(),
+        place: None,
+    };
+    let photo = doc.insert_inline_image_at(at.clone(), png(), 914_400, 457_200);
+    let (text_box, ..) = doc.insert_text_box_at(at, 914_400, 914_400);
+    for (doc, lift) in [(text_box, None), (photo, Some(floats))] {
+        let after = |cmd: C| {
+            let mut e = selected_in(doc.clone());
+            if let Some(lift) = lift.clone() {
+                ok(&mut e, lift);
+                assert_eq!(kind(&e), CLICKED);
+            }
+            ok(&mut e, cmd);
+            e
+        };
+        let text = |e: &Engine| line(e, &BridgeBlockPath::top(0));
+        assert_eq!(text(&after(picture(false))), "ab\u{FFFC}\u{FFFC}cd");
+        assert_eq!(text(&after(picture(true))), "ab\u{FFFC}cd");
+        let e = after(C::StepOut);
+        assert_eq!((kind(&e), ends(&e)), (TEXT, (AT, AT)));
     }
 }
 
@@ -439,7 +538,7 @@ fn every_object_in_the_line_is_reached() {
                 }],
             },
         },
-        pasted(false),
+        picture(false),
     ];
     for object in objects {
         let mut e = engine_with(doc.clone());

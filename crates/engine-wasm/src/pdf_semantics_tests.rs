@@ -5,7 +5,7 @@ use super::*;
 
 /// Native engine with the Latin + Arabic test faces (the
 /// `pdf_validate_fixtures_tests` scaffold, duplicated: siblings).
-fn semantics_engine() -> Engine {
+pub(super) fn semantics_engine() -> Engine {
     let mut e = assemble_engine(None, None);
     let latin = LoadedFont::parse(
         "test-latin".to_string(),

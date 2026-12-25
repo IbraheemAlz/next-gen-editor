@@ -21,7 +21,7 @@ export const READ_WARNING_LABELS: Record<ReadWarningKind, string> = {
         'A table is nested too deeply to edit; it is kept as-is and saved unchanged.',
     InvalidMeasure: 'A measurement could not be read; the default value is used instead.',
     MeasureClamped: 'A measurement was out of range and has been limited to the nearest valid value.',
-    UnclosedField: 'A field was not closed properly; it was closed at the end of its paragraph.',
+    UnclosedField: 'A field has no end in the file; its text stays as it is and is not updated.',
     StrayFieldChar: 'A stray field marker with no field was ignored.',
     FieldNestingTooDeep: 'Fields are nested too deeply; the innermost levels are shown as code.',
     NonCanonicalNamespaces:
@@ -41,6 +41,7 @@ export const READ_WARNING_LABELS: Record<ReadWarningKind, string> = {
     DamagedPicture: 'Pictures are missing or damaged; a grey box stands in for a missing one',
     DamagedLook: 'Styles, lists or settings are missing: the document may look different',
     DamagedPart: 'Other parts of the file are missing or damaged',
+    CutShort: 'Only a part of this is shown, there is too much in it; the file keeps all of it',
 };
 
 /** Issue #496 — the user asked to open what can be read of a damaged file. */
@@ -136,6 +137,12 @@ export function openWarningSummary(warnings: readonly ReadWarning[]): string {
         return t(
             'This document was imported from the Word 97-2003 (.doc) format. ' +
                 'Content that is not supported yet is listed below; saving writes a .docx file.',
+        );
+    }
+    if (warnings.length > 0 && warnings.every((w) => w.kind === 'CutShort')) {
+        return t(
+            'Some drawings or charts have more in them than can be shown. They end early here; ' +
+                'the file keeps all of them.',
         );
     }
     if (warnings.length > 0 && warnings.every((w) => w.kind === 'PictureNotLoaded')) {

@@ -8,7 +8,7 @@
  * (`large-paste.ts`).
  *
  * Nothing but strings: the page names the pictures, the worker keeps them and
- * puts them back. */
+ * hands them to the paste. */
 import type { Command } from './types';
 
 const TOO_LARGE = 'data-nge-media="too-large"';
@@ -56,8 +56,8 @@ export function namedPictures(html: string): NamedPicture[] {
     return found;
 }
 
-/** A paste the worker carries out in steps of its own (`large-paste.ts`), with
- *  pictures that `cmd` only names: the event log gets those steps. */
+/** A paste with pictures that `cmd` only names: the event log gets them from
+ *  the worker, which finds them (`large-paste.ts`). */
 export function namesPictures(cmd: Command): cmd is Extract<Command, { type: 'PASTE_HTML' }> {
     return cmd.type === 'PASTE_HTML' && namedPictures(cmd.html).length > 0;
 }
@@ -65,20 +65,6 @@ export function namesPictures(cmd: Command): cmd is Extract<Command, { type: 'PA
 /** `html` on its way to the clipboard as the copy `copy`. */
 export function nameCopy(html: string, copy: string): string {
     return changeNamed(html, (tag) => tag.replace('<img', `<img ${COPY}="${copy}"`));
-}
-
-/** The tag of a picture that travels in it after all. */
-export function withBytes(tag: string, type: string, bytes: Uint8Array): string {
-    const rest = tag.replace(/\ssrc="[^"]*"/, '').slice('<img'.length);
-    return `<img src="data:${type};base64,${base64(bytes)}"${rest}`;
-}
-
-/** The tag of a picture the document pasted into has as `key`. */
-export function withKey(tag: string, key: string): string {
-    const escaped = key.replace(/[&"<>]/g, (c) => `&#${c.charCodeAt(0)};`);
-    return tag
-        .replace(/\sdata-media-key="[^"]*"/, '')
-        .replace(/\sdata-rel-id="[^"]*"/, () => ` data-rel-id="${escaped}"`);
 }
 
 /** Where the tag that starts at `from` ends: a `>` may stand in a value. */
@@ -126,15 +112,4 @@ export function mediaFingerprint(bytes: Uint8Array): string {
         add(bytes[bytes.length - 1]!);
     }
     return hash.toString(16).padStart(16, '0');
-}
-
-/** A multiple of three, or there would be padding in the middle. */
-const CHUNK = 3 * 8192;
-
-function base64(bytes: Uint8Array): string {
-    const parts: string[] = [];
-    for (let i = 0; i < bytes.length; i += CHUNK) {
-        parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + CHUNK))));
-    }
-    return parts.join('');
 }

@@ -216,6 +216,7 @@ impl<'r> Paginator<'r> {
             front: None,
             refit: false,
             refused: HashSet::new(),
+            lower: false,
         };
         /* One under the other they have room for sure. */
         let mut set = self

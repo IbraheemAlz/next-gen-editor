@@ -10,7 +10,7 @@ use render::scene::DisplayCmd;
 /* The player's own tests use the rest of it. */
 #[allow(dead_code)]
 #[path = "../../layout/src/metafile/test_files.rs"]
-mod test_files;
+pub(crate) mod test_files;
 use test_files::{Emf, Wmf, dib};
 
 const RED: [u8; 3] = [0xC0, 0, 0];

@@ -33,6 +33,7 @@ use std::collections::HashMap;
 
 use crate::char_styles::CharacterStyles;
 use crate::numbering::NumberingDefinitions;
+use crate::theme::DocumentTheme;
 use crate::{
     Block, BlockPath, DocumentTree, InlineKind, InlineObject, LogicalPos, Paragraph, PathStep,
     RangeTarget, SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
@@ -259,17 +260,24 @@ pub fn visible_pieces(hidden: &[(u32, u32)], lo: u32, hi: u32) -> Vec<(u32, u32)
     out
 }
 
-/// What the document hides (module docs), built once per sweep.
+/// What the document hides (module docs), built once per sweep; and what the
+/// rest of its text shows, where that is not what is stored
+/// (`symbol_text.rs`).
 #[derive(Clone, Copy)]
 pub struct HiddenText<'a> {
-    cascade: StyleCascade<'a>,
-    run_defaults: &'a SpanStyle,
+    pub(crate) cascade: StyleCascade<'a>,
+    pub(crate) run_defaults: &'a SpanStyle,
+    /// Issue #766 — the fonts of a theme are among those of the text.
+    pub(crate) theme: Option<&'a DocumentTheme>,
     table_styles: &'a HashMap<String, TableStyle>,
     /// Some paragraph / character style or the document defaults hide
     /// text: a paragraph with no hidden run of its own may still hide some.
     styles_hide: bool,
     /// A table style does: a cell's paragraphs need its layer.
     tables_hide: bool,
+    /// Issue #766 — a table style names a font: what a cell's text shows needs
+    /// its layer.
+    tables_name_fonts: bool,
     /// Issue #916 — the document's lists ([`Self::with_lists`]), whose levels
     /// can hide their numbers.
     lists: Option<&'a NumberingDefinitions>,
@@ -288,6 +296,7 @@ impl DocumentTree {
             &self.table_styles,
         )
         .with_lists(&self.numbering)
+        .with_theme(self.theme.as_deref())
     }
 
     /// Text just put at `at` (`len` bytes) shows, also where the text beside
@@ -377,6 +386,10 @@ impl<'a> HiddenText<'a> {
         table_styles: &'a HashMap<String, TableStyle>,
     ) -> Self {
         let hides = |s: &SpanStyle| s.vanish == Some(true);
+        let in_tables = |says: &dyn Fn(&SpanStyle) -> bool| {
+            let mut parts = table_styles.values().flat_map(|t| t.parts.values());
+            parts.any(|p| says(&p.run))
+        };
         HiddenText {
             styles_hide: hides(run_defaults)
                 || cascade.default_character().is_some_and(hides)
@@ -384,11 +397,13 @@ impl<'a> HiddenText<'a> {
                 || cascade
                     .character_styles()
                     .is_some_and(|styles| styles.values().any(|s| hides(&s.run))),
-            tables_hide: table_styles
-                .values()
-                .any(|t| t.parts.values().any(|p| hides(&p.run))),
+            tables_hide: in_tables(&hides),
+            tables_name_fonts: in_tables(&|s| {
+                s.names_latin_family() || s.font_family_cs.is_some() || s.font_bindings.is_some()
+            }),
             cascade,
             run_defaults,
+            theme: None,
             table_styles,
             lists: None,
             lists_hide: false,
@@ -404,6 +419,13 @@ impl<'a> HiddenText<'a> {
             let own = l.marker_style.as_deref();
             own.is_some_and(|s| s.vanish == Some(true))
         });
+        self
+    }
+
+    /// Issue #766 — these rules with the document's theme: its fonts are
+    /// among those a run can be in.
+    fn with_theme(mut self, theme: Option<&'a DocumentTheme>) -> Self {
+        self.theme = theme;
         self
     }
 
@@ -628,6 +650,28 @@ impl<'a> HiddenText<'a> {
         }
         let layer = doc.table_layer_at(path);
         f(&(*self).in_table_cell(layer.as_ref()))
+    }
+
+    /// Issue #766 — [`Self::at`] for who hands on what the text shows
+    /// ([`Self::displayed`]).
+    pub fn reading_at<R>(
+        &self,
+        doc: &DocumentTree,
+        path: &BlockPath,
+        f: impl FnOnce(&HiddenText<'_>) -> R,
+    ) -> R {
+        if !(self.tables_hide || self.tables_name_fonts) {
+            return f(self);
+        }
+        let layer = doc.table_layer_at(path);
+        f(&(*self).in_table_cell(layer.as_ref()))
+    }
+
+    /// Issue #766 — [`Self::table_layers`] for who hands on what the text
+    /// shows ([`Self::displayed`]).
+    pub(crate) fn reading_layers(&self, table: &Table) -> Option<TableFormat> {
+        (self.tables_hide || self.tables_name_fonts)
+            .then(|| resolve_table_layers(table, self.table_styles))
     }
 
     /// [`Self::visible`] for the paragraph `p` at `path` of `doc`.

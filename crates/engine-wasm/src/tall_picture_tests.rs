@@ -34,14 +34,26 @@ fn a_screenshot_in_pasted_markup_fits_the_page() {
     for size in ["", " width=\"1170\" height=\"2532\"", " width=\"1170\""] {
         let mut e = tests::test_engine_with_doc(text_doc());
         let html = format!("<p><img src=\"data:image/png;base64,{data}\"{size}></p>");
-        apply(&mut e, Command::PasteHtml { html });
+        apply(
+            &mut e,
+            Command::PasteHtml {
+                html,
+                media: Vec::new(),
+            },
+        );
         whole_on_the_page(&the_picture(&mut e));
     }
     /* One that fits keeps the size it asks for. */
     let mut e = tests::test_engine_with_doc(text_doc());
     let html =
         format!("<p><img src=\"data:image/png;base64,{data}\" width=\"117\" height=\"253\"></p>");
-    apply(&mut e, Command::PasteHtml { html });
+    apply(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let im = the_picture(&mut e);
     assert_eq!((im.width_emu, im.height_emu), (117 * 9_525, 253 * 9_525));
 }

@@ -83,6 +83,23 @@ fn is_lam_alef(after: char, next: char) -> bool {
     group.get(after) == JoiningGroup::Lam && group.get(next) == JoiningGroup::Alef
 }
 
+/// U+0710 SYRIAC LETTER ALAPH: its shape goes by the letter in front of it, one
+/// that does not join to it too, and the shaper does not mark that.
+pub(crate) const ALAPH: char = '\u{0710}';
+
+/// Issue #1293 — the first letter of `text` behind the byte `border`, when it
+/// joins the last one in front of it: the two are drawn in sight of each other,
+/// also out of two shaping buffers ([`crate::ShapeContext`]). Joining looks
+/// through the marks between them.
+pub fn joined_across(text: &str, border: usize) -> Option<usize> {
+    let data = CodePointMapData::<JoiningType>::new();
+    let seen = |&(_, c): &(usize, char)| data.get(c) != JoiningType::Transparent;
+    let (_, in_front) = text[..border].char_indices().rfind(seen)?;
+    let (at, behind) = text[border..].char_indices().find(seen)?;
+    let joined = connects_left(data.get(in_front)) && connects_right(data.get(behind));
+    (joined || behind == ALAPH).then_some(border + at)
+}
+
 /// A letter extends a stroke on its left when it has an initial/medial form —
 /// `Joining_Type` Dual (or Left, or the Join_Causing tatweel). Right-joining
 /// letters such as ا د ر have no left connector and cannot be elongated after.

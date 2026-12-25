@@ -7,7 +7,7 @@
  * little pages of the layout menus, which draw the choice itself (its columns,
  * its margins), are `layoutIcons.tsx`.
  */
-import { Show, type Component } from 'solid-js';
+import { For, Show, type Component } from 'solid-js';
 import './icons.css';
 
 /** A sheet of paper. */
@@ -62,9 +62,8 @@ const ICONS = {
 
     /* Paragraphs */
     bullets: `${ITEMS}M3.3 5a.9.9 0 1 0 1.8 0a.9.9 0 1 0-1.8 0M3.3 10a.9.9 0 1 0 1.8 0a.9.9 0 1 0-1.8 0M3.3 15a.9.9 0 1 0 1.8 0a.9.9 0 1 0-1.8 0`,
-    numbering: `${ITEMS}M3.3 4.1l1.2-.8v3.4M3.2 9.2c.1-.6.5-.9 1.1-.9.6 0 1.1.4 1.1.9 0 .9-1.6 1.2-2.2 2.4h2.3M3.2 13.3h2.1l-1.1 1.3c.8 0 1.3.4 1.3 1s-.5 1-1.2 1c-.5 0-1-.2-1.2-.6`,
-    'heading-numbers':
-        'M8.5 5H17M11.5 10H17M15 15H17M3 4.1l1.2-.8v3.4M3 9.1l1.2-.8v3.4M6 11.6h.01M7.3 9.1l1.2-.8v3.4M3 14.1l1.2-.8v3.4M6 16.6h.01M7.3 14.1l1.2-.8v3.4M10.3 16.6h.01M11.6 14.1l1.2-.8v3.4',
+    numbering: 'M8.5 4H17M8.5 10H17M8.5 16H17',
+    'heading-numbers': 'M8 4H17M11.5 10H17M15.8 16H17',
     'list-remove': `${ITEMS}M2.7 8.4l3.1 3.2M5.8 8.4l-3.1 3.2`,
     outdent: 'M3 4h14M10 8h7M10 12h7M3 16h14M6.3 7.3 3.3 10l3 2.7',
     indent: 'M3 4h14M10 8h7M10 12h7M3 16h14M3.7 7.3l3 2.7-3 2.7',
@@ -212,6 +211,8 @@ const MIRRORED: ReadonlySet<IconName> = new Set<IconName>([
     'undo',
     'redo',
     'bullets',
+    'numbering',
+    'heading-numbers',
     'list-remove',
     'outdent',
     'indent',
@@ -228,6 +229,22 @@ const MIRRORED: ReadonlySet<IconName> = new Set<IconName>([
     'next',
     'navigation',
 ]);
+
+/** The numbers in front of the lines of an icon, a row each. In a thinner line,
+ *  or three of them are one dark stroke; and they stay readable where the icon
+ *  turns round with the shell. */
+const NUMBERS: Partial<Record<IconName, readonly string[]>> = {
+    numbering: [
+        'M2.7 3 4.2 2.1V5.9',
+        'M2.7 9.2a1.35 1.2 0 0 1 2.7 0c0 .8-.9 1.5-2.7 2.7h2.8',
+        'M2.8 14.1h2.4l-1.5 1.5a1.2 1.2 0 1 1-1.2 1.7',
+    ],
+    'heading-numbers': [
+        'M2.6 3 4 2.1V5.9',
+        'M2.6 9 4 8.1V11.9M5.8 11.9h.01M7.3 9 8.7 8.1V11.9',
+        'M2.6 15 4 14.1V17.9M5.8 17.9h.01M7.3 15 8.7 14.1V17.9M10.5 17.9h.01M12 15 13.4 14.1V17.9',
+    ],
+};
 
 export const ICON_NAMES = Object.keys(ICONS) as IconName[];
 
@@ -251,6 +268,7 @@ export const Icon: Component<IconProps> = (props) => (
             d={ICONS[props.name]}
             stroke-width={props.name === 'more' ? 2.4 : props.name === 'bold' ? 2 : undefined}
         />
+        <For each={NUMBERS[props.name]}>{(row) => <path class="nge-icon__number" d={row} />}</For>
     </svg>
 );
 

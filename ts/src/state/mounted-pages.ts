@@ -59,6 +59,28 @@ export function mountedPages(
     return { first: Math.min(near.first, kept.first), last: Math.max(near.last, kept.last) };
 }
 
+/** The pages and where the view is among them, in their unit. */
+function viewOf(
+    store: EngineStore,
+    viewport: () => HTMLElement | undefined,
+): { pages: PageStack; top: number; height: number } | undefined {
+    const view = viewport();
+    const pages = store.pageGeometry();
+    const stack = view?.querySelector<HTMLElement>('.editor-pages');
+    if (!view || !stack || !pages) return undefined;
+    const top = (view.scrollTop - offsetInViewport(stack, view).top) * pages.ratio;
+    return { pages, top, height: view.clientHeight * pages.ratio };
+}
+
+/** The pages somebody looks at. */
+export function pagesShown(
+    store: EngineStore,
+    viewport: () => HTMLElement | undefined,
+): PageRange {
+    const view = viewOf(store, viewport);
+    return view ? pagesIn(view.pages, view.top, view.top + view.height) : { first: 0, last: 0 };
+}
+
 /** Whether page `idx` is mounted: it is near the view, or holds the caret
  *  (what a key does there is on its canvas before the view follows). Must be
  *  created under a Solid owner. */
@@ -73,12 +95,8 @@ export function createMountedPages(
     const [caretPage, setCaretPage] = createSignal(0);
 
     const measure = (): void => {
-        const view = viewport();
-        const geometry = store.pageGeometry();
-        const stack = view?.querySelector<HTMLElement>('.editor-pages');
-        if (!view || !stack || !geometry) return;
-        const top = (view.scrollTop - offsetInViewport(stack, view).top) * geometry.ratio;
-        setRange((now) => mountedPages(geometry, top, view.clientHeight * geometry.ratio, now));
+        const view = viewOf(store, viewport);
+        if (view) setRange((now) => mountedPages(view.pages, view.top, view.height, now));
     };
 
     createEffect(on(store.pageGeometry, measure));

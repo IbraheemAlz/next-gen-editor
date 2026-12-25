@@ -187,7 +187,10 @@ fn replacements() -> Vec<(Vec<Command>, &'static str)> {
         },
         Command::EndComposition { commit: true },
     ];
-    let html = |html: &str| Command::PasteHtml { html: html.into() };
+    let html = |html: &str| Command::PasteHtml {
+        html: html.into(),
+        media: Vec::new(),
+    };
     vec![
         (vec![delete(true)], ""),
         (vec![delete(false)], ""),

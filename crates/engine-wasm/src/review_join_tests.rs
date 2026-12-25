@@ -67,7 +67,13 @@ fn pasted_lines(e: &mut Engine) {
     caret(e, 1, 0);
     let html = "<p style=\"text-align:right\">one</p><p style=\"text-align:right\">two</p>\
                 <br data-nge-mark>";
-    done(apply(e, Command::PasteHtml { html: html.into() }));
+    done(apply(
+        e,
+        Command::PasteHtml {
+            html: html.into(),
+            media: Vec::new(),
+        },
+    ));
     backspace(e);
 }
 

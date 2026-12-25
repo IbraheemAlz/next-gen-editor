@@ -5,7 +5,7 @@
  * package attachment), pruning (#241) and package GC (#212), the #314
  * write-confirm contract, the #388 clean marker + archive, and the #390
  * journal-gap record. */
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 
@@ -404,6 +404,85 @@ describe('clean marker and archived session (#388)', () => {
             insert('two'),
         ]);
         expect((await log.listArchive()).map((e) => e.id)).toEqual([newest!.id]);
+    });
+
+    /** The archive as it lies in the database. */
+    async function inArchive<T>(ask: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+        const db = await new Promise<IDBDatabase>((resolve) => {
+            const open = indexedDB.open(log.PRIMARY_DB);
+            open.onsuccess = () => resolve(open.result);
+        });
+        const tx = db.transaction('archive', 'readwrite');
+        const answer = ask(tx.objectStore('archive'));
+        await new Promise((resolve) => (tx.oncomplete = resolve));
+        db.close();
+        return answer.result;
+    }
+
+    it('nothing stays of an entry that goes (#1404)', async () => {
+        const rows = (): Promise<number> => inArchive((store) => store.count());
+        await dirtySession();
+        await log.discardArchive(await log.archiveLog());
+        expect(await rows()).toBe(0);
+        for (let n = 1; n <= 4; n++) {
+            await log.openEventLog(`doc-${n}`);
+            await dirtySession();
+            await log.archiveLog();
+        }
+        /* Each with two commands, a snapshot and a package. */
+        expect(await rows()).toBe(3 * (1 + 4));
+        await log.restoreArchive();
+        expect(await rows()).toBe(2 * (1 + 4));
+    });
+
+    it('an entry of the version before, its log in one value, is as good as any (#1404)', async () => {
+        const commands = [insert('one'), insert('two')];
+        const before = {
+            id: 'a-before',
+            archivedAt: 5,
+            lastEditAt: 4,
+            decision: 'undecided',
+            commands: commands.map((cmd, i) => ({ seq: i + 1, cmd, at: i + 3 })),
+            snapshots: [{ seq: 1, bytes: bytes(1), at: 3, packageHash: 'pkg' }],
+            packages: [{ hash: 'pkg', bytes: bytes(4) }],
+            meta: [{ id: 'document', documentId: 'doc-0', session: 'before' }],
+        };
+        await inArchive((store) => store.put(before));
+        expect(await log.listArchive()).toMatchObject([{ id: 'a-before', commandCount: 2 }]);
+        /* Both write the entry again. */
+        await log.markArchiveSeen(['a-before']);
+        await log.noteGaveWay();
+        expect(await log.listArchive()).toMatchObject([{ decision: 'seen', gaveWay: 1 }]);
+
+        expect(await log.restoreArchive('a-before')).toBe(true);
+        const r = await log.loadRecoveryLog();
+        expect(r.commands.map((c) => c.cmd)).toEqual(commands);
+        expect(r.candidates[0]).toMatchObject({ seq: 1, package: bytes(4) });
+        expect(await log.listArchive()).toEqual([]);
+        /* Set aside again it takes its own place. */
+        await inArchive((store) => store.put(before));
+        const again = await log.archiveLog();
+        expect((await log.listArchive()).map((e) => e.id)).toEqual([again]);
+    });
+
+    it('the browser has no memory for a copy: the log is not emptied for it (#1404)', async () => {
+        await dirtySession();
+        const native = IDBObjectStore.prototype.put;
+        const put = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+            this: IDBObjectStore,
+            ...args
+        ) {
+            if (!['archive', 'snapshots'].includes(this.name)) return native.apply(this, args);
+            throw new DOMException('Data cannot be cloned, out of memory.', 'DataCloneError');
+        });
+        const alone = log.persistSnapshot(2, bytes(2), undefined, { alone: true });
+        await expect(alone).rejects.toThrow('out of memory');
+        const moved = log.archiveLog(log.PRIMARY_DB, { empty: true });
+        await expect(moved).rejects.toThrow('out of memory');
+        put.mockRestore();
+        const { commands, candidates } = await log.loadRecoveryLog();
+        expect(commands).toHaveLength(2);
+        expect(candidates.map((c) => c.seq)).toEqual([1, 0]);
     });
 
     it('an entry has the first words of its document (#1156)', async () => {

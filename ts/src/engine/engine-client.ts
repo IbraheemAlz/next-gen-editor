@@ -17,6 +17,7 @@ import type {
     DocumentDefaults,
     Event,
     FilePasswordState,
+    PastedPicture,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type {
@@ -87,8 +88,10 @@ type WorkerReply = LogNote & {
      *  (`nextCleanState`); absent from a worker that does not report it. */
     documentChanged?: boolean;
     /** Issue #837 - a paste's reply: the pictures its HTML only named and
-     *  nobody has any more, or that this document has no room for. */
+     *  nobody has any more. */
     leftOut?: PictureLeftOut[];
+    /** Issue #806 - RTF_PICTURES reply. */
+    pictures?: PastedPicture[];
     /** Issue #1022 - SET_ASIDE reply: the archive entry just made. */
     aside?: string;
     /** Issue #1128 - INIT / RECOVER reply: the event log takes what this
@@ -2079,6 +2082,13 @@ export class EngineClient {
         if (!r.ok) throw new Error(r.error);
     }
 
+    /** Issue #1458 - paint the pages on new stores: the browser shows none of what
+     *  was painted (`page-shown.ts`). */
+    async reshowPages(): Promise<void> {
+        const r = await this.send({ type: 'RESHOW_PAGES' });
+        if (!r.ok) throw new Error(r.error);
+    }
+
     /**
      * Issue #96 test hook (DEV builds only; the worker refuses it in a
      * production build): opaque non-white pixel count per page surface
@@ -2390,6 +2400,19 @@ export class EngineClient {
         void this.send({ type: 'RELEASE_PAGE_CANVAS', idx });
     }
 
+    /** Issue #1390 — bring the pages up to date, and paint `first` to `last`
+     *  whether they changed or not. The engine leaves out a page whose canvas
+     *  shows what it painted there last (#497), and the browser can lose that
+     *  picture without a word: such a page stayed blank until it was edited. */
+    repaintPages({ first, last }: { first: number; last: number }): Promise<Event> {
+        void this.send({ type: 'FORGET_PAGES', first, last });
+        return this.dispatch({
+            type: 'REQUEST_PAINT',
+            viewport: { x: 0, y: 0, w: 0, h: 0 },
+            dirty: undefined,
+        });
+    }
+
     /**
      * Phase 8a — read-only snapshot of every `<w:comment>` + the
      * matching `<w:commentRangeStart>`/`<w:commentRangeEnd>` span. The
@@ -2412,6 +2435,14 @@ export class EngineClient {
         const r = await this.send({ type: 'GET_REVISIONS' });
         if (!r.ok) throw new Error(r.error);
         return (r.revisions ?? []) as RevisionSnapshot[];
+    }
+
+    /** Issue #806 - the pictures of `rtf`, a text copied in Word, for the files
+     *  its `html` names. */
+    async rtfPictures(rtf: string, html: string): Promise<PastedPicture[]> {
+        const r = await this.send({ type: 'RTF_PICTURES', rtf, html });
+        if (!r.ok) throw new Error(r.error);
+        return r.pictures ?? [];
     }
 
     subscribe(fn: (e: Event) => void): () => void {

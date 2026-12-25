@@ -7,6 +7,7 @@
 //! story the marks in its paragraphs.
 
 use super::*;
+use crate::word_guides::GuidedWord;
 use bridge::{A11yChange, A11yChangeKind, A11yComment, A11yReply};
 use engine::{CommentAnchorKind, CommentDef, CommentRange, Revision, RevisionKind};
 
@@ -51,16 +52,20 @@ pub(crate) struct RunFacts {
     pub(crate) link: Option<bridge::A11yLink>,
     pub(crate) change: Option<A11yChange>,
     pub(crate) comments: Vec<String>,
+    pub(crate) guide: Option<bridge::A11yGuide>,
 }
 
 impl RunFacts {
     pub(crate) fn at(
         p: &engine::Paragraph,
         links: &[engine::ParagraphLink],
+        guides: &[GuidedWord],
         comments: &[Commented],
         at: u32,
     ) -> Self {
         let link = links.iter().find(|l| l.start <= at && at < l.end);
+        let over = guides.partition_point(|(word, _)| word.end <= at);
+        let over = guides.get(over).filter(|(word, _)| word.start <= at);
         let on = comments.iter().rev().filter(|c| c.lo <= at && at < c.hi);
         let on = on.take(MAX_THREADS_OF_RUN).map(|c| region_name(c.id));
         let mut comments: Vec<String> = on.collect();
@@ -69,12 +74,16 @@ impl RunFacts {
             link: link.map(a11y_delta::a11y_link),
             change: change_at(p, at).map(a11y_change),
             comments,
+            guide: over.map(|(_, guide)| guide.clone()),
         }
     }
 
     /// Whether `r` says the same.
     pub(crate) fn of(&self, r: &A11yRun) -> bool {
-        self.link == r.link && self.change == r.change && self.comments == r.comments
+        self.link == r.link
+            && self.change == r.change
+            && self.comments == r.comments
+            && self.guide == r.guide
     }
 }
 
@@ -82,6 +91,7 @@ impl RunFacts {
 pub(crate) fn edges<'a>(
     p: &'a engine::Paragraph,
     links: &'a [engine::ParagraphLink],
+    guides: &'a [GuidedWord],
     comments: &'a [Commented],
 ) -> impl Iterator<Item = u32> + 'a {
     let changes = p.revisions.iter().filter(|r| r.kind.wraps_text());
@@ -89,6 +99,7 @@ pub(crate) fn edges<'a>(
         .iter()
         .flat_map(|l| [l.start, l.end])
         .chain(changes.flat_map(|r| [r.start, r.end]))
+        .chain(guides.iter().flat_map(|(word, _)| [word.start, word.end]))
         .chain(comments.iter().flat_map(|c| [c.lo, c.hi]))
 }
 
@@ -105,6 +116,18 @@ pub(crate) struct Commented {
     id: u32,
     /// Its text begins here.
     begins: bool,
+}
+
+impl Commented {
+    /// Paragraph `was` reads as `is`, with other results in its fields: the
+    /// thread stays on what it is on, on a letter of it at least.
+    pub(crate) fn follow(&mut self, was: &engine::Paragraph, is: &engine::Paragraph) {
+        self.lo = was.offset_after_update(is, self.lo);
+        self.hi = was.offset_after_update(is, self.hi);
+        if self.lo >= self.hi {
+            self.lo = is.snap_offset(self.hi.saturating_sub(1));
+        }
+    }
 }
 
 /// The threads met while a story is read from its first paragraph on.
@@ -134,7 +157,7 @@ fn block_of(pos: &engine::LogicalPos) -> u32 {
 }
 
 /// The path `push_a11y_block` spells as text.
-fn body_path(spelled: &str) -> EngineBlockPath {
+pub(crate) fn body_path(spelled: &str) -> EngineBlockPath {
     let number = |s: &str| s.parse().unwrap_or(0);
     let step = |s: &str| match s.split_once('x') {
         Some((row, col)) => EnginePathStep::Cell {
@@ -394,10 +417,10 @@ mod limit_tests {
         let mut comments: Vec<Commented> = (0..300).map(|id| on(0, id)).collect();
         /* And one on the second word alone. */
         comments.push(on(2, 1_000));
-        let first = RunFacts::at(p, &[], &comments, 0);
+        let first = RunFacts::at(p, &[], &[], &comments, 0);
         assert_eq!(first.comments.len(), MAX_THREADS_OF_RUN);
         assert_eq!(first.comments[0], "comment-284");
-        let second = RunFacts::at(p, &[], &comments, 2);
+        let second = RunFacts::at(p, &[], &[], &comments, 2);
         assert_eq!(second.comments.len(), MAX_THREADS_OF_RUN);
         assert_eq!(second.comments[MAX_THREADS_OF_RUN - 1], "comment-1000");
         assert_eq!(told_author(&"A".repeat(100_000)).len(), MAX_AUTHOR_CHARS);

@@ -307,10 +307,12 @@ fn block_bytes(b: &LayoutBlock) -> usize {
     }
 }
 
-/// Bytes behind one run's glyph buffer, glyphs included (the run's own
-/// inline bytes are charged by its line's run `Vec`).
+/// Bytes behind one run: its glyph buffer, glyphs included, and the names of
+/// its faces (the run's own inline bytes are charged by its line's run `Vec`).
 fn run_heap_bytes(run: &layout::VisualRun) -> usize {
-    alloc_bytes::<layout::PositionedGlyph>(run.glyphs.len())
+    str_bytes(&run.font)
+        + opt_str_bytes(&run.metrics_font)
+        + alloc_bytes::<layout::PositionedGlyph>(run.glyphs.len())
         + run.glyphs.iter().map(glyph_heap_bytes).sum::<usize>()
         + match &run.reads_as {
             Some(layout::ReadsAs::Live(l)) => {
@@ -333,6 +335,18 @@ fn line_heap_bytes(line: &LineBox) -> usize {
         + alloc_bytes::<layout::VisualRun>(line.runs.len())
         + alloc_bytes::<layout::LineSegment>(line.segments.len())
         + line.runs.iter().map(run_heap_bytes).sum::<usize>()
+        + guides_heap_bytes(line.runs.guides())
+}
+
+/// Bytes behind the small texts over the words of a line (issue #1189).
+fn guides_heap_bytes(guides: &[layout::GuideBox]) -> usize {
+    if guides.is_empty() {
+        return 0;
+    }
+    let own = |guide: &layout::GuideBox| str_bytes(&guide.text) + line_heap_bytes(&guide.line);
+    alloc_bytes::<Vec<layout::GuideBox>>(1)
+        + alloc_bytes::<layout::GuideBox>(guides.len())
+        + guides.iter().map(own).sum::<usize>()
 }
 
 /// Estimated heap + inline bytes of a laid-out paragraph: the box, its

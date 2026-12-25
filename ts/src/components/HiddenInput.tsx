@@ -32,6 +32,7 @@ import {
     selectedImageForKeys,
 } from '../state/engine-store';
 import { followLinkAtCaret } from '../input/link-follow';
+import { Composing } from '../input/composing';
 import { editShortcut } from '../input/edit-shortcuts';
 import { planInput } from '../input/input-types';
 import { createPostOrder, type PastePlace } from '../input/post-order';
@@ -61,6 +62,10 @@ const PAGE_SCROLL_OVERLAP_PX = 40;
  *  Chrome on a Mac sends it by way of its menu; Safari sends none. */
 const PASTE_EVENT_MS = 300;
 
+/** How tall a line is in sizes of its letters, in the fonts systems give a text
+ *  input (1.13 to 1.33). */
+const LETTERS_PER_LINE = 1.13;
+
 /** Keys that lead from one control to the next, or say nothing alone. */
 const MOVES_FOCUS: ReadonlySet<string> = new Set(['Tab', 'Shift', 'Alt', 'AltGraph', 'Escape']);
 
@@ -87,7 +92,12 @@ export function HiddenInput(props: {
     });
     /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
        for the next one, and its caret stands where the last one's stood. */
-    createEffect(() => (props.engineReady ? order.release() : order.hold()));
+    const composing = new Composing();
+    createEffect(() => {
+        if (props.engineReady) return order.release();
+        order.hold();
+        composing.engineLost();
+    });
     props.client.typedAhead = () => order.ahead;
     props.client.typedForNext = () => order.forNext;
     onCleanup(() => {
@@ -102,15 +112,14 @@ export function HiddenInput(props: {
     const pictureTools = pictureToolsFor(props.client);
     const viewport = (): HTMLElement | null | undefined =>
         ref?.closest<HTMLElement>('.editor-viewport');
+    const showPicture = (): void =>
+        viewport()
+            ?.querySelector('.image-handles')
+            ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const pictureFailed = (err: unknown): void => console.error('select picture failed', err);
     const pictureView: PictureView = {
         step: (forward) => {
-            void props.store
-                .stepSelectedImage(forward, () => {
-                    viewport()
-                        ?.querySelector('.image-handles')
-                        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-                })
-                .catch((err: unknown) => console.error('select picture failed', err));
+            void props.store.stepSelectedImage(forward, showPicture).catch(pictureFailed);
         },
         scrollPage: (forward) => {
             const v = viewport();
@@ -132,6 +141,9 @@ export function HiddenInput(props: {
             ref.style.left = `${c.x}px`;
             ref.style.top = `${c.y}px`;
             ref.style.height = `${c.h}px`;
+            /* Issue #2 - the list of an input method opens below the caret of
+               this text input, which is as tall as its letters. */
+            ref.style.fontSize = `${c.h / LETTERS_PER_LINE}px`;
         }
     });
 
@@ -219,44 +231,22 @@ export function HiddenInput(props: {
         window.removeEventListener('focus', onWindowFocus);
     });
 
-    /* The composed text the engine last saw (`UPDATE_COMPOSITION`). */
-    let composed = '';
-    const onCompositionStart = (): void => {
-        composed = '';
-        /* Issue #64 — anchor at the engine's live caret (`at:
-           undefined`); the UI mirror may still hold the pre-click
-           position. Always, as the update and the end are (issue #673). */
-        void post({ type: 'BEGIN_COMPOSITION', at: undefined });
+    /* Always, whatever the page knows of a caret (issue #673). */
+    const postAll = (cmds: readonly Command[]): void => {
+        for (const cmd of cmds) void post(cmd);
     };
-    const onCompositionUpdate = (e: CompositionEvent): void => {
-        composed = e.data;
-        void post({
-            type: 'UPDATE_COMPOSITION',
-            text: e.data,
-            target_range: undefined,
-        });
-    };
+    const onCompositionStart = (): void => postAll(composing.start());
+    const onCompositionUpdate = (e: CompositionEvent): void => postAll(composing.update(e.data));
     const onCompositionEnd = (e: CompositionEvent): void => {
-        /* Epic #555 row 37 (memo §10) — `compositionend.data` IS the
-           commit. A cancelled composition (Escape in the IME) ends with
-           empty data and no final `compositionupdate`, so committing the
-           last UPDATE's text inserted what the user had just thrown away
-           (and replaced the selection with it). Hand the engine the final
-           text first; an empty commit leaves the document and the
-           selection as they were before the composition. */
-        if (e.data !== composed) {
-            composed = e.data;
-            void post({
-                type: 'UPDATE_COMPOSITION',
-                text: e.data,
-                target_range: undefined,
-            });
-        }
-        void post({ type: 'END_COMPOSITION', commit: true });
+        postAll(composing.end(e.data));
         if (ref) ref.value = '';
     };
 
     const onBeforeInput = (e: InputEvent): void => {
+        const over = composing.meanwhile(e.isComposing);
+        /* Undo and Redo end a composition themselves: only the engine can say
+           whether Ctrl+Z behind a dead key is about more than the accent. */
+        if (!e.inputType.startsWith('history')) postAll(over);
         if (e.isComposing) return; /* the composition handlers own this */
         e.preventDefault();
         /* Every mapped command is caret-relative and resolves against the
@@ -264,7 +254,7 @@ export function HiddenInput(props: {
            heard of a caret: what is typed first counts too (#259). */
         const { start, end } = props.store.selection().range;
         const plan = planInput(e, JSON.stringify(start) !== JSON.stringify(end));
-        if (plan.kind === 'post') for (const cmd of plan.commands) void post(cmd);
+        if (plan.kind === 'post') postAll(plan.commands);
         else if (plan.kind === 'refuse') props.store.setUiError(plan.why);
         if (ref) ref.value = '';
     };
@@ -273,6 +263,7 @@ export function HiddenInput(props: {
     const directionKeys = new DirectionKeys();
     const loseDirectionKeys = (): void => directionKeys.forget();
     const onKeyUp = (e: KeyboardEvent): void => {
+        postAll(composing.meanwhile(e.isComposing));
         const direction = directionKeys.up(e);
         if (!direction || onApple()) return;
         const bothWays =
@@ -284,6 +275,7 @@ export function HiddenInput(props: {
     };
 
     const onKeyDown = (e: KeyboardEvent): void => {
+        postAll(composing.meanwhile(e.isComposing));
         if (e.isComposing) return loseDirectionKeys();
         directionKeys.down(e);
 
@@ -305,6 +297,11 @@ export function HiddenInput(props: {
             switchCaretReading();
             return;
         }
+        if (shortcut === 'select-picture') {
+            e.preventDefault();
+            void props.store.selectNearestImage(showPicture).catch(pictureFailed);
+            return;
+        }
         if (shortcut === 'follow-link') {
             e.preventDefault();
             const explain = (): void => requestUi(props.client, 'link-card');
@@ -323,10 +320,10 @@ export function HiddenInput(props: {
             return;
         }
 
-        /* Escape goes one step out of what the caret is in: a selected picture,
-           an equation (issue #898), the text of a text box and then the box
-           (#167), a note, back to its reference (#133), a header or footer
-           (#39). The engine says which:
+        /* Escape goes one step out of what the caret is in: a selected picture
+           that floats, an equation (issue #898), the text of a text box and
+           then the box (#167), a note, back to its reference (#133), a header
+           or footer (#39). The engine says which:
            the page may not have heard yet that the note is there. Lives HERE,
            not on a second window-level listener: Dialog.tsx's own Escape handler
            doesn't stopPropagation, so a global one would leave the header, too,
@@ -625,6 +622,7 @@ export function HiddenInput(props: {
                 return reply;
             },
             reportPasteNotes: (notes) => props.client.reportPasteNotes(notes),
+            rtfPictures: (rtf, html) => props.client.rtfPictures(rtf, html),
         };
         await paste(client, {
             ...opts,

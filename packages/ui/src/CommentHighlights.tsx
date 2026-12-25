@@ -19,7 +19,13 @@
  * rail's "Go to comment" sets, which emphasizes the highlight here.
  */
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Component } from 'solid-js';
-import { createEditorState, deviceRatioFor, useEngine, type CommentHighlight } from '@nge/core';
+import {
+    boxStyle,
+    createEditorState,
+    deviceRatioFor,
+    useEngine,
+    type CommentHighlight,
+} from '@nge/core';
 import { commentFocusFor, onControl } from './commentFocus';
 import { t } from './language';
 import { authorName } from './reviewer';
@@ -158,12 +164,7 @@ export const CommentHighlights: Component<CommentHighlightsProps> = (props) => {
                         }}
                         data-comment-id={r.id}
                         data-author={r.author}
-                        style={{
-                            left: `${r.x}px`,
-                            top: `${r.y}px`,
-                            width: `${r.w}px`,
-                            height: `${r.h}px`,
-                        }}
+                        style={boxStyle(r)}
                     />
                 )}
             </For>

@@ -536,7 +536,28 @@ const ACTIVE_STORES = ['commands', 'snapshots', 'packages', 'meta'] as const;
  *  entries (oldest first) before it touches an `undecided` one. */
 export type ArchiveDecision = 'undecided' | 'seen';
 
-interface ArchiveRow {
+/** The rows of a log that hold the document. */
+interface LogRows {
+    commands: CommandRow[];
+    snapshots: SnapshotRow[];
+    packages: PackageRow[];
+}
+const LOG_STORES = ['commands', 'snapshots', 'packages'] as const;
+
+/** What the ring has to know of the log of an entry. */
+interface LogSummary {
+    commandCount: number;
+    /** The number of the last command. */
+    lastSeq: number | undefined;
+    /** Issue #446 - whoever has one of these keys can bring the session back;
+     *  absent: everybody. */
+    keys?: string[];
+}
+
+/** An entry of the ring. Its log is beside it, each row under a key of its own
+ *  ({@link ArchivedLogRow}): Chrome takes no value over 127 MiB, and a log with many
+ *  pictures is larger than that (issue #1404). */
+interface ArchiveRow extends LogSummary {
     id: string;
     /** When the session was set aside (ms since the epoch). */
     archivedAt: number;
@@ -550,18 +571,81 @@ interface ArchiveRow {
     replaced?: boolean;
     /** Issue #653 - see {@link ArchiveInfo.gaveWay}. */
     gaveWay?: number;
-    commands: CommandRow[];
-    snapshots: SnapshotRow[];
-    packages: PackageRow[];
     meta: Array<Record<string, unknown>>;
+}
+
+/** An entry that was set aside before #1404: one value, its log in it. */
+type WholeEntry = Omit<ArchiveRow, keyof LogSummary> & LogRows;
+
+/** A row of the log of `entry`, in the same store. */
+interface ArchivedLogRow {
+    id: [entry: string, store: (typeof LOG_STORES)[number], key: number | string];
+    row: CommandRow | SnapshotRow | PackageRow;
+}
+
+/** The entries of the ring without their logs: an array sorts behind any string. */
+const getEntries = (store: IDBObjectStore): IDBRequest<Array<ArchiveRow | WholeEntry>> =>
+    store.getAll(IDBKeyRange.upperBound([], true));
+
+const logOf = (entry: string): IDBKeyRange => IDBKeyRange.bound([entry], [entry, []]);
+
+const inOneValue = (entry: ArchiveRow | WholeEntry): entry is WholeEntry => 'commands' in entry;
+
+/** Written again, an entry in one value keeps its log. */
+const withSummary = (entry: ArchiveRow | WholeEntry): ArchiveRow =>
+    inOneValue(entry) ? { ...entry, ...summaryOf(entry) } : entry;
+
+function summaryOf(log: LogRows): LogSummary {
+    const { commands } = log;
+    const keys = keysOf(log);
+    return {
+        commandCount: commands.length,
+        lastSeq: commands.at(-1)?.seq,
+        ...(keys === undefined ? {} : { keys }),
+    };
+}
+
+/** See {@link LogSummary.keys}: one snapshot is enough, of the commands alone none
+ *  may be missing. */
+function keysOf({ commands, snapshots }: LogRows): string[] | undefined {
+    const whole = snapshots.length > 0;
+    const rows: object[] = whole ? snapshots.map((s) => s.bytes) : commands.map((c) => c.cmd);
+    const sealed = rows.filter(isSealed);
+    const keys = [...new Set(sealed.map(({ sealedBy }) => sealedBy))];
+    if (whole) return sealed.length < rows.length ? undefined : keys;
+    return keys.length === 0 ? undefined : keys.length === 1 ? keys : [];
 }
 
 /** Issue #446 - whether this tab can bring the session back. One with a password
  *  belongs to the tab it was open in, which the browser may reopen. */
-function isReadable({ snapshots, commands }: ArchiveRow): boolean {
-    return snapshots.length > 0
-        ? snapshots.some(({ bytes }) => opensHere(bytes))
-        : commands.every(({ cmd }) => opensHere(cmd));
+const isReadable = ({ keys }: ArchiveRow): boolean =>
+    keys === undefined || keys.some((sealedBy) => opensHere({ sealedBy }));
+
+/** All or nothing (issue #1404): where `put` throws, for want of memory to copy the
+ *  row, the browser does what the transaction was asked for before, a deletion too.
+ *  (A row that is too large is found out later, and aborts the transaction.) */
+function putOrAbort(store: IDBObjectStore, row: object): void {
+    try {
+        store.put(row);
+    } catch (e: unknown) {
+        store.transaction.abort();
+        throw e;
+    }
+}
+
+function putEntry(store: IDBObjectStore, entry: ArchiveRow, log: LogRows): void {
+    putOrAbort(store, entry);
+    for (const name of LOG_STORES) {
+        for (const row of log[name]) {
+            const key = 'hash' in row ? row.hash : row.seq;
+            putOrAbort(store, { id: [entry.id, name, key], row } satisfies ArchivedLogRow);
+        }
+    }
+}
+
+function deleteEntry(store: IDBObjectStore, id: string): void {
+    store.delete(id);
+    store.delete(logOf(id));
 }
 
 /** What `inspectActiveLog` reports about the log a previous page
@@ -716,6 +800,9 @@ export interface ArchiveLogOptions {
      *  the ring): never evicted to make room, and not counted against
      *  `ARCHIVE_RING_SIZE` - the session it replaces takes its place. */
     leaving?: string;
+    /** Issue #1404 - no offer goes for this one: the caller moves those out that are
+     *  too many. */
+    spare?: boolean;
     /** Issue #1022 - the document was saved, as a download, before another
      *  one took its place. The ring holds ONE such entry, the latest, and
      *  gives it up before any session with unsaved edits. */
@@ -745,11 +832,7 @@ export function newId(): string {
  *  aside in place, and the next start sets it aside again (issue #1098). */
 function sameSession(a: ArchiveRow, b: ArchiveRow): boolean {
     const session = (r: ArchiveRow): unknown => r.meta.find((m) => m['id'] === 'document')?.['session'];
-    return (
-        session(a) !== undefined &&
-        session(a) === session(b) &&
-        a.commands.at(-1)?.seq === b.commands.at(-1)?.seq
-    );
+    return session(a) !== undefined && session(a) === session(b) && a.lastSeq === b.lastSeq;
 }
 
 /** Issue #426 - copy the log of database `source` (default: this
@@ -763,7 +846,7 @@ export async function archiveLog(
     opts: ArchiveLogOptions = {},
 ): Promise<string> {
     const db = await getDb(source);
-    const read = db.transaction(['commands', 'snapshots', 'packages', 'meta'], 'readonly');
+    const read = db.transaction(ACTIVE_STORES, 'readonly');
     const cmdReq = read.objectStore('commands').getAll();
     const snapReq = read.objectStore('snapshots').getAll();
     const pkgReq = read.objectStore('packages').getAll();
@@ -774,6 +857,11 @@ export async function archiveLog(
     const commands = (cmdReq.result as CommandRow[]).filter((row) =>
         isOfSession(row, documentReq.result),
     );
+    const log: LogRows = {
+        commands,
+        snapshots: snapReq.result as SnapshotRow[],
+        packages: pkgReq.result as PackageRow[],
+    };
     const noted = notedBeside(source, documentReq.result, opts.note);
     const now = Date.now();
     const row: ArchiveRow = {
@@ -783,9 +871,7 @@ export async function archiveLog(
         lastEditAt: commands.at(-1)?.at,
         decision: 'undecided',
         ...(opts.replaced ? { replaced: true } : {}),
-        commands,
-        snapshots: snapReq.result as SnapshotRow[],
-        packages: pkgReq.result as PackageRow[],
+        ...summaryOf(log),
         meta: metaReqs
             .map((r) => r.result as Record<string, unknown> | undefined)
             .filter((r) => noted === undefined || r?.['id'] !== PAGE_TAIL_ID)
@@ -797,18 +883,18 @@ export async function archiveLog(
         opts.empty ? [ARCHIVE_STORE, ...ACTIVE_STORES] : ARCHIVE_STORE,
         'readwrite',
     );
+    const store = write.objectStore(ARCHIVE_STORE);
+    putEntry(store, row, log);
     if (opts.empty) {
-        for (const name of ACTIVE_STORES) if (name !== 'meta') write.objectStore(name).clear();
+        for (const name of LOG_STORES) write.objectStore(name).clear();
         const meta = write.objectStore('meta');
         for (const id of [...ARCHIVED_META_IDS, RESTORED_ID]) meta.delete(id);
         meta.put({ id: CLEAN_ID, clean: true, at: now } satisfies CleanRow);
     }
-    const store = write.objectStore(ARCHIVE_STORE);
-    store.put(row);
     /* The entry this session was brought back from, and what was given up. */
     const settled = new Set([(restoredReq.result as RestoredRow | undefined)?.entry, ...givenUp()]);
     /* Ring eviction, in the same transaction as the new entry. */
-    const all = store.getAll();
+    const all = getEntries(store);
     all.onsuccess = () => {
         const stale = (r: ArchiveRow): boolean =>
             r.id !== row.id &&
@@ -816,7 +902,7 @@ export async function archiveLog(
             ((opts.replaced === true && r.replaced === true) ||
                 settled.has(r.id) ||
                 sameSession(r, row));
-        const found = all.result as ArchiveRow[];
+        const found = all.result.map(withSummary);
         /* Issue #1370 - what its page noted went with the first copy. */
         const tail = found
             .filter((r) => !settled.has(r.id) && r.id !== row.id && sameSession(r, row))
@@ -825,7 +911,7 @@ export async function archiveLog(
             row.meta.push(tail);
             store.put(row);
         }
-        for (const r of found.filter(stale)) store.delete(r.id);
+        for (const r of found.filter(stale)) deleteEntry(store, r.id);
         const rows = found.filter((r) => !stale(r));
         const leaving = rows.some((r) => r.id === opts.leaving) ? 1 : 0;
         const over = rows.length - leaving - ARCHIVE_RING_SIZE;
@@ -836,6 +922,7 @@ export async function archiveLog(
             .filter(
                 (r) => r.id !== opts.leaving && (r.id !== row.id || r.replaced || !isReadable(r)),
             )
+            .filter((r) => !opts.spare || order(r) < 1)
             .sort((x, y) => order(x) - order(y) || latestFirst(y, x))
             .slice(0, Math.max(0, over));
         for (const v of victims) {
@@ -843,7 +930,7 @@ export async function archiveLog(
                 `[event-log] archive ring full: dropping the ${v.decision ?? 'undecided'} ` +
                     `session set aside at ${new Date(v.archivedAt).toISOString()}`,
             );
-            store.delete(v.id);
+            deleteEntry(store, v.id);
         }
         /* Issue #653 - the offer says so (`previousSessionNotice`). */
         const gaveWay = victims.filter((r) => order(r) === 2).length;
@@ -888,10 +975,11 @@ function typedIn({ rows, unrun }: LeftTail): string {
 export async function listArchive(): Promise<ArchiveInfo[]> {
     const db = await getDb(PRIMARY_DB);
     const tx = db.transaction(ARCHIVE_STORE, 'readonly');
-    const req = tx.objectStore(ARCHIVE_STORE).getAll();
+    const req = getEntries(tx.objectStore(ARCHIVE_STORE));
     await txDone(tx);
     const gone = givenUp();
-    const offers = (req.result as ArchiveRow[])
+    const offers = req.result
+        .map(withSummary)
         .filter((row) => !gone.includes(row.id) && isReadable(row))
         .sort(latestFirst);
     return Promise.all(
@@ -900,7 +988,7 @@ export async function listArchive(): Promise<ArchiveInfo[]> {
             archivedAt: row.archivedAt,
             closedAt: closedAt(row),
             lastEditAt: row.lastEditAt,
-            commandCount: row.commands.length,
+            commandCount: row.commandCount,
             decision: row.decision ?? 'undecided',
             ...(row.replaced ? { replaced: true as const } : {}),
             ...(await namesOf(row)),
@@ -915,9 +1003,10 @@ export async function noteGaveWay(): Promise<void> {
     const db = await getDb(PRIMARY_DB);
     const tx = db.transaction(ARCHIVE_STORE, 'readwrite');
     const store = tx.objectStore(ARCHIVE_STORE);
-    const all = store.getAll();
+    const all = getEntries(store);
     all.onsuccess = () => {
-        const [latest] = (all.result as ArchiveRow[])
+        const [latest] = all.result
+            .map(withSummary)
             .filter((r) => !r.replaced && isReadable(r))
             .sort(latestFirst);
         if (latest) store.put({ ...latest, gaveWay: (latest.gaveWay ?? 0) + 1 });
@@ -935,8 +1024,8 @@ export async function markArchiveSeen(ids: string[]): Promise<void> {
     for (const id of ids) {
         const req = store.get(id);
         req.onsuccess = () => {
-            const row = req.result as ArchiveRow | undefined;
-            if (row) store.put({ ...row, decision: 'seen' } satisfies ArchiveRow);
+            const row = req.result as ArchiveRow | WholeEntry | undefined;
+            if (row) store.put({ ...row, decision: 'seen' });
         };
     }
     await txDone(tx);
@@ -955,28 +1044,28 @@ export async function restoreArchive(id?: string, into = activeDbName): Promise<
     const primary = await getDb(PRIMARY_DB);
     const read = primary.transaction(ARCHIVE_STORE, 'readonly');
     const req = read.objectStore(ARCHIVE_STORE).get(target);
+    const logReq = read.objectStore(ARCHIVE_STORE).getAll(logOf(target));
     await txDone(read);
-    const row = req.result as ArchiveRow | undefined;
-    if (!row) return false;
+    const entry = req.result as ArchiveRow | WholeEntry | undefined;
+    if (!entry) return false;
+    const log = inOneValue(entry)
+        ? LOG_STORES.flatMap((name) => entry[name].map((row) => ({ name, row })))
+        : (logReq.result as ArchivedLogRow[]).map(({ id: [, name], row }) => ({ name, row }));
     const db = await getDb(into);
     const here = db === primary;
     const tx = db.transaction(
         here ? [...ACTIVE_STORES, ARCHIVE_STORE] : [...ACTIVE_STORES],
         'readwrite',
     );
-    tx.objectStore('commands').clear();
-    tx.objectStore('snapshots').clear();
-    tx.objectStore('packages').clear();
+    for (const name of LOG_STORES) tx.objectStore(name).clear();
     const meta = tx.objectStore('meta');
     for (const mid of ARCHIVED_META_IDS) meta.delete(mid);
-    for (const c of row.commands) tx.objectStore('commands').put(c);
-    for (const sn of row.snapshots) tx.objectStore('snapshots').put(sn);
-    for (const p of row.packages) tx.objectStore('packages').put(p);
-    for (const m of row.meta) meta.put(m);
+    for (const { name, row } of log) putOrAbort(tx.objectStore(name), row);
+    for (const m of entry.meta) meta.put(m);
     /* A session restored from the archive is, by construction, one that
        had unsaved edits (or one that may be in no file, issue #1022). */
     meta.put({ id: CLEAN_ID, clean: false, at: Date.now() } satisfies CleanRow);
-    if (here) tx.objectStore(ARCHIVE_STORE).delete(target);
+    if (here) deleteEntry(tx.objectStore(ARCHIVE_STORE), target);
     else meta.put({ id: RESTORED_ID, entry: target } satisfies RestoredRow);
     await txDone(tx);
     if (!here) {
@@ -1025,7 +1114,7 @@ export async function deleteGivenUp(): Promise<void> {
 async function deleteEntries(ids: readonly string[]): Promise<void> {
     const db = await getDb(PRIMARY_DB);
     const tx = db.transaction(ARCHIVE_STORE, 'readwrite');
-    for (const id of ids) tx.objectStore(ARCHIVE_STORE).delete(id);
+    for (const id of ids) deleteEntry(tx.objectStore(ARCHIVE_STORE), id);
     await txDone(tx);
 }
 
@@ -1079,11 +1168,27 @@ export async function appendCommand(
     const tx = db.transaction('commands', 'readwrite');
     const row: CommandRow = { seq, cmd: kept, at: Date.now(), ...told };
     if (writesFor !== undefined) row.session = writesFor;
-    tx.objectStore('commands').put(row);
+    const added = tx.objectStore('commands').add(row);
     /* Issue #98 - it needs nothing more from this thread, which may be dead (or
        busy) before the browser would have asked. */
     tx.commit();
-    await txDone(tx);
+    try {
+        await txDone(tx);
+    } catch (e: unknown) {
+        if (added.error?.name !== 'ConstraintError') throw e;
+        await takeNumber(db, row);
+    }
+}
+
+/** Issue #1290 - the number of `row` is taken: by the row itself, stored once before,
+ *  or by one of another session, whose worker ran on when its page went. This session's
+ *  row goes over it, that one's own may not come back over ours: so rare that it may
+ *  ask whose log it is. */
+async function takeNumber(db: IDBDatabase, row: CommandRow): Promise<void> {
+    const tx = db.transaction(['commands', 'meta'], 'readwrite');
+    const aborted = onlyForThisSession(tx);
+    tx.objectStore('commands').put(row);
+    await stands(tx, aborted);
 }
 
 /** Issue #390 - best-effort record of the command seqs whose row could not
@@ -1195,7 +1300,7 @@ export async function persistSnapshot(
             }
         };
     }
-    store.put(row);
+    putOrAbort(store, row);
     if (opts?.pin) meta.put({ id: PINNED_ID, seq } satisfies PinnedRow);
     /* Requests complete in issue order, so this read sees the pin above. */
     const pinnedReq = meta.get(PINNED_ID);

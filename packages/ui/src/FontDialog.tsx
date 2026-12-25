@@ -69,7 +69,12 @@ import {
     type SlotDraft,
 } from './fontSlots';
 import { FontOptions } from './FontOptions';
-import { slotFromTheme } from './fontSourceMarkers';
+import {
+    slotFromTheme,
+    standInOf,
+    substituteMarker,
+    substituteMarkerTitle,
+} from './fontSourceMarkers';
 import { t } from './language';
 import { NumberField } from './NumberField';
 import { TriCheckbox } from './TriCheckbox';
@@ -82,6 +87,8 @@ export interface SlotSeed extends SlotDraft {
     name: string;
     /** The resolved family comes from the document theme. */
     fromTheme: boolean;
+    /** Issue #474 — the face that draws it, where that is another. */
+    standIn?: string | undefined;
 }
 
 /** The two sets of a run; the style dialog has them too (issue #1348). */
@@ -155,6 +162,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
             ...slotSeed(format),
             name: name ?? format.font_family,
             fromTheme: slotFromTheme(state.fontSource(), key),
+            standIn: standInOf(state.fontSource(), key),
         };
     };
 
@@ -313,10 +321,21 @@ export const SlotSection: ParentComponent<{
         if (id === undefined) familyEl.selectedIndex = -1;
         else if (familyEl.value !== id) familyEl.value = id;
     });
-    const themeMarker = () =>
-        props.seed.fromTheme &&
-        props.seed.family !== undefined &&
-        props.draft.family === props.seed.family;
+    /* What the name of the font shown does not say, as beside the box in the
+       ribbon. */
+    const origin = (): { title: string; text: string } | undefined => {
+        const { family, name, fromTheme, standIn } = props.seed;
+        if (family === undefined || props.draft.family !== family) return undefined;
+        if (standIn !== undefined && (fromTheme || registry.documentFont()?.id !== family)) {
+            return {
+                title: substituteMarkerTitle(name, standIn, fromTheme),
+                text: substituteMarker(standIn, fromTheme),
+            };
+        }
+        return fromTheme
+            ? { title: t('This font comes from the document theme'), text: t('(theme)') }
+            : undefined;
+    };
     return (
         <fieldset class="nge-font-dialog__slot" data-nge-font-slot={props.slot}>
             <legend class="nge-font-dialog__legend">{t(props.legend)}</legend>
@@ -342,13 +361,12 @@ export const SlotSection: ParentComponent<{
                         </Show>
                         <FontOptions />
                     </select>
-                    <Show when={themeMarker()}>
-                        <span
-                            class="nge-font-dialog__source"
-                            title={t('This font comes from the document theme')}
-                        >
-                            {t('(theme)')}
-                        </span>
+                    <Show when={origin()}>
+                        {(said) => (
+                            <span class="nge-font-dialog__source" title={said().title}>
+                                {said().text}
+                            </span>
+                        )}
                     </Show>
                 </div>
             </div>

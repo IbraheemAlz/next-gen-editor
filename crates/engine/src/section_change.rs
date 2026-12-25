@@ -261,6 +261,7 @@ impl DocumentTree {
         }
         if let Some(kind) = began.filter(|_| container.is_empty()) {
             self.change_section_at(i, |section| section.begin_with(kind));
+            self.link_bands_again(i);
         }
         true
     }

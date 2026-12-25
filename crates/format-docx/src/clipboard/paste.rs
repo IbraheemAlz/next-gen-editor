@@ -13,7 +13,9 @@
 //! file.
 
 use super::filter::{Markup, Place, filtered};
-use super::{CONTROL_END, LISTS, MAIN, is_chart, is_picture, note_of, package, shown_picture};
+use super::{
+    CONTROL_END, LISTS, MAIN, is_chart, is_picture, note_of, package, shown_picture, styles,
+};
 use crate::chart_edit::{rels_to_workbook, rows_of};
 use crate::media_plan::{
     CHART_CONTENT_TYPE, CHART_REL_TYPE, IMAGE_REL_TYPE, Package, StoryPart, is_linked_picture,
@@ -24,10 +26,13 @@ use crate::opc::brought::{Brought, Row, Source, parts_shown};
 use crate::opc::limits::{PackageLimits, check_xml_part, is_walked_xml_part, read_package_entries};
 use crate::opc::relationships::Relationship;
 use crate::schema::family::NsFamily;
+use crate::schema::ruby;
 use crate::writer::doc_family;
 use engine::html_object::{ObjectReader, PastedObject, travels_whole};
 use engine::media::{MAX_CLIPBOARD_MEDIA_BYTES, sniff_image_type};
-use engine::{Block, DocumentTree, FieldSource, ImageBlob, InlineKind, InlineObject, Paragraph};
+use engine::{
+    Block, DocumentTree, FieldSource, ImageBlob, InlineKind, InlineObject, Paragraph, SectionProps,
+};
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -58,6 +63,8 @@ pub struct ObjectPaster<'a> {
     /// What is left of [`ROOM`].
     room: Cell<u64>,
     in_line: bool,
+    /// The styles that came along with the text (issue #1301).
+    styles: OnceCell<HashSet<String>>,
 }
 
 impl<'a> ObjectPaster<'a> {
@@ -69,6 +76,7 @@ impl<'a> ObjectPaster<'a> {
             shown: OnceCell::new(),
             room: Cell::new(ROOM),
             in_line: false,
+            styles: OnceCell::new(),
         }
     }
 
@@ -89,7 +97,7 @@ impl<'a> ObjectPaster<'a> {
     /// The parts of the package `bytes`, while there is room for them and each
     /// is one the reader of a file takes (issue #1393): the main part and its
     /// relationships are read here before that reader sees anything of them.
-    fn unpacked(&self, bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    pub(super) fn unpacked(&self, bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         let room = self.room.get();
         let limits = PackageLimits {
             max_total_bytes: LIMITS.max_total_bytes.min(room),
@@ -131,7 +139,12 @@ impl<'a> ObjectPaster<'a> {
             there,
         };
         let main = filtered(there.part(MAIN)?, Markup::Object, &mut place)?;
-        let (mut out, parts) = (place.out, place.new);
+        let (out, parts) = (place.out, place.new);
+        Some((self.read(main, out)?, parts))
+    }
+
+    /// The document `main` with the parts `out`, in the colours of the target.
+    pub(super) fn read(&self, main: Vec<u8>, mut out: Brought) -> Option<DocumentTree> {
         let theme = &self.source.names.theme;
         if let Some(bytes) = self.source.package.part(theme) {
             out.add(theme, bytes.to_vec(), self.source.content_type(theme));
@@ -145,7 +158,7 @@ impl<'a> ObjectPaster<'a> {
         let bytes = package(main, &out, Vec::new())?;
         let page = self.target.settings.default_page_size;
         let read = read_docx_with_limits(&bytes, page, true, &LIMITS).ok()?;
-        Some((read.document, parts))
+        Some(read.document)
     }
 
     /// The part `entry` of the target.
@@ -214,8 +227,42 @@ impl ObjectReader for ObjectPaster<'_> {
         (field.keyword() == "FORMTEXT").then(|| source.clone())
     }
 
+    fn section(&self, bytes: &[u8]) -> Option<SectionProps> {
+        super::section::arriving(bytes)
+    }
+
     fn control(&self, bytes: &[u8]) -> Option<Vec<u8>> {
-        const CONTENT: &str = "<w:sdtContent>";
+        self.empty_wrapper(
+            bytes,
+            Markup::Control,
+            ["<w:sdt", "<w:sdtContent>", CONTROL_END],
+        )
+    }
+
+    fn guide(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let end = std::str::from_utf8(ruby::CLOSE).ok()?;
+        self.empty_wrapper(bytes, Markup::Guide, ["<w:r", "<w:rubyBase>", end])
+    }
+
+    fn styles(&self, bytes: &[u8]) -> Option<DocumentTree> {
+        let doc = styles::pasted(self, bytes, self.family)?;
+        let ids = doc.styles.keys().chain(doc.char_styles.keys());
+        let ids = ids.chain(doc.table_styles.keys()).cloned();
+        let _ = self.styles.set(ids.collect());
+        Some(doc)
+    }
+}
+
+impl ObjectPaster<'_> {
+    /// The markup in front of the text of the wrapper in `bytes`: it begins
+    /// with the first of three tags, its text with the second, and the third
+    /// ends it.
+    fn empty_wrapper(
+        &self,
+        bytes: &[u8],
+        markup: Markup,
+        [begin, text, end]: [&str; 3],
+    ) -> Option<Vec<u8>> {
         let mut place = Arriving {
             paster: self,
             rows: Vec::new(),
@@ -227,12 +274,12 @@ impl ObjectReader for ObjectPaster<'_> {
             new: Vec::new(),
             there: &Package::of_entries(&[]),
         };
-        let main = filtered(bytes, Markup::Control, &mut place)?;
+        let main = filtered(bytes, markup, &mut place)?;
         let main = std::str::from_utf8(&main).ok()?;
-        /* One control, and nothing in it. */
-        let control = &main[main.find("<w:sdt")?..];
-        let (open, rest) = control.split_at(control.find(CONTENT)? + CONTENT.len());
-        let nothing_else = rest.strip_prefix(CONTROL_END)? == "</w:p></w:body></w:document>";
+        /* One of them, and nothing in it. */
+        let wrapper = &main[main.find(begin)?..];
+        let (open, rest) = wrapper.split_at(wrapper.find(text)? + text.len());
+        let nothing_else = rest.strip_prefix(end)? == "</w:p></w:body></w:document>";
         nothing_else.then(|| open.as_bytes().to_vec())
     }
 }
@@ -442,11 +489,16 @@ impl Place for Arriving<'_, '_> {
         None
     }
 
+    /// One that came along, and one every document has, gets its place here
+    /// once the object is read (`engine::html_styles`).
     fn has_style(&self, id: &str) -> bool {
         let doc = self.paster.target;
+        let came = self.paster.styles.get();
         doc.styles.contains_key(id)
             || doc.char_styles.contains_key(id)
             || doc.table_styles.contains_key(id)
+            || came.is_some_and(|styles| styles.contains(id))
+            || engine::is_style_of_word(id)
     }
 
     fn has_list(&mut self, num_id: &str) -> bool {

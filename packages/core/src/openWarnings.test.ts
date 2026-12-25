@@ -57,8 +57,9 @@ describe('describeReadWarning (#406)', () => {
         }
         /* Issues #439 / #434 / #435 added `MalformedPart`, #567
          * `LegacyContentNotImported`, #1193 / #1197 the two
-         * facts, #496 the five of a damaged file. */
-        expect(Object.keys(READ_WARNING_LABELS)).toHaveLength(20);
+         * facts, #496 the five of a damaged file, #1408 what is cut
+         * short. */
+        expect(Object.keys(READ_WARNING_LABELS)).toHaveLength(21);
     });
 });
 

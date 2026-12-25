@@ -14,14 +14,14 @@ use line_columns::LineColumn;
 /// The line the caret is drawn on: its paragraph and first byte, how deep it
 /// is, its column, and where the caret stands on it.
 #[derive(Clone, Debug, PartialEq)]
-struct Here {
+pub(super) struct Here {
     line: (BridgeBlockPath, u32),
-    y: f32,
-    column: LineColumn,
-    x: f32,
+    pub(super) y: f32,
+    pub(super) column: LineColumn,
+    pub(super) x: f32,
 }
 
-fn here(e: &Engine) -> Here {
+pub(super) fn here(e: &Engine) -> Here {
     let caret = e.selection.as_ref().expect("a caret").caret.clone();
     let lines = e.geometry_at_caret(&caret).expect("lines");
     let line = caret_line(&lines, &caret, e.caret_line_hint).expect("the caret's line");
@@ -33,24 +33,24 @@ fn here(e: &Engine) -> Here {
     }
 }
 
-fn text_here(e: &Engine) -> String {
+pub(super) fn text_here(e: &Engine) -> String {
     let path = bridge_to_engine_path(here(e).line.0);
     let doc = e.undo.current();
     doc.paragraph_at_path(&path).expect("text").text.clone()
 }
 
-fn press(e: &mut Engine, direction: MoveDirection, extend: bool) {
+pub(super) fn press(e: &mut Engine, direction: MoveDirection, extend: bool) {
     let evt = apply(e, Command::MoveCaret { direction, extend });
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
 }
 
-fn put(e: &mut Engine, at: BridgeLogicalPos) {
+pub(super) fn put(e: &mut Engine, at: BridgeLogicalPos) {
     e.store_selection(at.clone(), at, None);
     e.caret_line_hint = LineHint::default();
 }
 
 /// Every line of the text in the order it runs in.
-fn in_order(e: &Engine) -> Vec<(BridgeBlockPath, u32)> {
+pub(super) fn in_order(e: &Engine) -> Vec<(BridgeBlockPath, u32)> {
     let mut all = e.document_geometry().expect("lines");
     all.sort_by(|a, b| {
         let depth = a.y_top.partial_cmp(&b.y_top).expect("numbers");

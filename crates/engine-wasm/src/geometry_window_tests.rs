@@ -49,7 +49,7 @@ fn all_of(line: Option<&LineGeom>) -> String {
 
 #[test]
 fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
-    for seed in more(0..2, &[]) {
+    for seed in more(0..2, &[45, 81]) {
         let (mut e, mut rng) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         for _ in 0..10 {
@@ -69,9 +69,10 @@ fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
                 for up in [false, true] {
                     let near = e.geometry_beside_caret(&caret, None, up).expect("lines");
                     let from = caret_line(&near, &caret, hint).expect("the caret's line");
+                    let stands = e.standing(cur, &caret, None);
                     assert_eq!(
-                        all_of(vertical_target(&near, from, ideal, up)),
-                        all_of(vertical_target(&all, cur, ideal, up)),
+                        all_of(vertical_target(&near, from, &stands, up)),
+                        all_of(vertical_target(&all, cur, &stands, up)),
                         "seed {seed}: {caret:?} up {up}"
                     );
                     let step = 40.0 * (1 + rng.below(60)) as f32;
@@ -92,6 +93,70 @@ fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
             }
         }
     }
+}
+
+/// Issue #1251 - a page step along the first cells of a table that is cut from
+/// column to column. The page it looks at has the rest of a row whose first
+/// cell ended in another column. On the page that row begins on stands the end
+/// of the row in front, and that this one has a first cell too is to be seen
+/// on the page before.
+#[test]
+fn the_end_of_a_row_is_not_taken_for_all_of_it() {
+    let line = |height: u32| {
+        format!(
+            "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"{}\" \
+             w:lineRule=\"exact\"/></w:pPr><w:r><w:t>text</w:t></w:r></w:p>",
+            height * 20
+        )
+    };
+    let row = |first: u32, beside: usize| {
+        let cell = |blocks: &str| {
+            format!("<w:tc><w:tcPr><w:tcW w:w=\"1000\" w:type=\"dxa\"/></w:tcPr>{blocks}</w:tc>")
+        };
+        let beside = line(20).repeat(beside);
+        format!("<w:tr>{}{}</w:tr>", cell(&line(first)), cell(&beside))
+    };
+    /* A column has room for ten lines; the high first lines move on. */
+    let rows = [row(20, 1), row(190, 15), row(190, 35), row(20, 1)];
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid>\
+         <w:gridCol w:w=\"1000\"/><w:gridCol w:w=\"1000\"/></w:tblGrid>{}</w:tbl><w:p/>",
+        rows.concat()
+    );
+    let xml = format_docx::test_fixtures::document_xml_with_body(&body).replace(
+        "<w:sectPr/></w:body>",
+        "<w:sectPr><w:pgSz w:w=\"12000\" w:h=\"4800\"/><w:pgMar w:top=\"400\" w:right=\"400\" \
+         w:bottom=\"400\" w:left=\"400\" w:header=\"200\" w:footer=\"200\" w:gutter=\"0\"/>\
+         <w:cols w:num=\"2\" w:space=\"720\"/></w:sectPr></w:body>",
+    );
+    let package = format_docx::test_fixtures::package_with_document_xml(&xml, &[]);
+    let mut e = test_engine_with_doc(format_docx::read_docx(&package).expect("read").document);
+    e.lazy_layout.min_target_y = 1.0e9;
+    let all = e.document_geometry().expect("all lines");
+    let cell_of = |l: &LineGeom| match l.path.steps.get(1) {
+        Some(&BridgePathStep::Cell { row, col }) => Some((row, col)),
+        _ => None,
+    };
+    let first_cells: Vec<_> = all
+        .iter()
+        .filter_map(|l| Some((cell_of(l)?, l.column.order)))
+        .filter(|((_, col), _)| *col == 0)
+        .map(|((row, _), (page, (_, column)))| (row, page, column))
+        .collect();
+    assert_eq!(first_cells, [(0, 0, 0), (1, 0, 1), (2, 1, 1), (3, 3, 0)]);
+
+    let caret = all.iter().find(|l| cell_of(l) == Some((3, 0)));
+    let caret = caret.expect("the last row");
+    let (from, x) = (caret.y_top, caret.slots[0].x);
+    let middle_of_the_third_page = 2.0 * (240.0 + render::scene::PAGE_GAP_PT) + 120.0;
+    let near = e
+        .geometry_at_depth(middle_of_the_third_page, from, x, false)
+        .expect("lines");
+    let to = |lines: &[LineGeom]| {
+        line_at_depth(lines, middle_of_the_third_page, from, x, false).and_then(cell_of)
+    };
+    assert_eq!(to(&all), Some((0, 0)));
+    assert_eq!(to(&near), Some((0, 0)));
 }
 
 #[test]
@@ -122,7 +187,7 @@ fn a_point_finds_the_same_place_in_its_pages_as_in_all() {
 
 #[test]
 fn a_selection_is_drawn_from_its_pages_as_from_all() {
-    for seed in more(20..22, &[71]) {
+    for seed in more(20..22, &[71, 91]) {
         let (e, mut rng) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         let mut comment_lines = None;
@@ -204,7 +269,7 @@ fn page_start_of_all(all: &[LineGeom], in_front: usize) -> Option<BridgeLogicalP
 
 #[test]
 fn a_page_starts_where_all_lines_say() {
-    for seed in more(26..27, &[35]) {
+    for seed in more(26..27, &[35, 48]) {
         let (e, _) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         let pages = e

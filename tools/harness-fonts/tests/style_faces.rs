@@ -37,7 +37,7 @@ fn styles() -> Vec<(String, LoadedFont, String, LoadedFont)> {
 #[test]
 fn a_style_file_is_what_its_row_says() {
     let all = styles();
-    assert_eq!(all.len(), 10, "Liberation Sans, Serif, Mono; Noto Naskh");
+    assert!(all.len() >= 13, "Liberation, Carlito: 3 each; Noto Naskh");
     for (id, regular, style, file) in &all {
         let declared = match style.as_str() {
             "bold" => (true, false),

@@ -438,6 +438,8 @@ jobs:
         run: |
           set +e -u -o pipefail
           LOG="$RUNNER_TEMP/first-paint.log"
+          # Issue #1458 - a browser that starts cold is the one that kept the page.
+          python3 tools/lib/cold-browser.py
           timeout 180 xvfb-run --auto-servernum pnpm --dir ts exec playwright test first-paint \
             --headed --retries=0 --reporter=line 2>&1 | tee "$LOG"
           FP=${PIPESTATUS[0]}

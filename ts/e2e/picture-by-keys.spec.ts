@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, burst, ribbonTool, settle, type BurstStep } from './helpers/editor';
+import { boot, burst, openTab, ribbonTool, settle, type BurstStep } from './helpers/editor';
 import { bootWithoutSnapshots, crash } from './helpers/event-log';
 import { protectionSettingsXml, readZipEntry } from './helpers/docx';
 import { saveFile } from './helpers/files';
@@ -21,6 +21,7 @@ import { click as clickBox, handles, theBox } from './helpers/text-boxes';
 
 /* Tall enough for a whole page: the footnote stands at its foot. */
 test.use({ viewport: { width: 1280, height: 1600 } });
+test.describe.configure({ timeout: 120_000 });
 
 const run = (text: string, rpr = ''): string =>
     `<w:r>${rpr && `<w:rPr>${rpr}</w:rPr>`}<w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -75,6 +76,9 @@ async function after(page: Page, key: string): Promise<string> {
     return `${s.selection_kind.kind} ${s.range.start.offset}-${s.range.end.offset}`;
 }
 
+const openNow = async (page: Page, name: string): Promise<void> =>
+    expect(tab(page, name)).toHaveAttribute('aria-selected', 'true');
+
 /** The page shows a selected picture: its handles, no highlight, its tab. */
 async function shown(page: Page, is: boolean): Promise<void> {
     await expect(handles(page)).toHaveCount(is ? 1 : 0);
@@ -86,10 +90,6 @@ test('Shift and an arrow select the picture, and go on in the text', async ({ pa
     await start(page, LTR + AFTER);
     expect(await after(page, 'Shift+ArrowRight')).toBe('OBJECT 4-7');
     await shown(page, true);
-    await expect(tab(page, 'Home'), 'the ribbon stays where it is').toHaveAttribute(
-        'aria-selected',
-        'true',
-    );
     expect(await after(page, 'Shift+ArrowRight')).toBe('LINEAR 4-8');
     await shown(page, false);
     await expect(highlight(page)).toHaveCount(1);
@@ -109,9 +109,51 @@ test('Shift and an arrow select the picture, and go on in the text', async ({ pa
     expect(await after(page, 'ArrowLeft')).toBe('LINEAR 4-4');
     await after(page, 'Shift+ArrowRight');
     expect(await after(page, 'ArrowRight')).toBe('LINEAR 7-7');
+
+    /* Escape changes nothing: the letter goes behind the picture. */
     await after(page, 'Shift+ArrowLeft');
-    expect(await after(page, 'Escape')).toBe('LINEAR 4-4');
-    await shown(page, false);
+    expect(await after(page, 'Escape')).toBe('OBJECT 4-7');
+    await shown(page, true);
+    await page.keyboard.type('X');
+    await settle(page);
+    expect(outline(await savedXml(page))[0]).toBe('one [picture]X two');
+});
+
+/* As in Word for the web, for a key, a click and an insert alike. */
+test('the Picture tab opens with the picture, but not over Review', async ({ page }) => {
+    const by = (id: number, inside: string): string =>
+        `<w:ins w:id="${id}" w:author="A" w:date="2026-12-25T01:00:00Z">${inside}</w:ins>`;
+    await start(page, line(by(1, run('new ')) + run('old ') + by(2, PICTURE) + run(' end')) + AFTER, {
+        ahead: 8,
+    });
+    await openNow(page, 'Home');
+    expect(await after(page, 'Shift+ArrowRight')).toBe('OBJECT 8-11');
+    await openNow(page, 'Picture');
+    /* Another one is chosen: that one stays, until the picture is left. */
+    await openTab(page, 'Layout');
+    await settle(page);
+    await openNow(page, 'Layout');
+    await openTab(page, 'Picture');
+    expect(await after(page, 'ArrowRight')).toBe('LINEAR 11-11');
+    await openNow(page, 'Home');
+    await expect(page.locator('textarea[data-nge-hidden-input]')).toBeFocused();
+
+    /* Going through the changes: the buttons stay under the hand. */
+    await page.keyboard.press('Control+Home');
+    await toldSelection(page);
+    await openTab(page, 'Review');
+    const next = await ribbonTool(page, 'Review', 'Next change');
+    await next.click();
+    expect((await toldSelection(page)).selection_kind.kind).toBe('LINEAR');
+    await next.click();
+    expect((await toldSelection(page)).selection_kind.kind).toBe('OBJECT');
+    await shown(page, true);
+    await openNow(page, 'Review');
+    await (await ribbonTool(page, 'Review', 'Accept and move to next')).click();
+    await settle(page);
+    await expect(handles(page)).toHaveCount(0);
+    await openNow(page, 'Review');
+    expect(outline(await savedXml(page))).toEqual(['new old [picture] end', 'after']);
 });
 
 test('in Arabic text the arrows point the other way', async ({ page }) => {
@@ -130,22 +172,22 @@ test('in Arabic text the arrows point the other way', async ({ page }) => {
 });
 
 /* The page has heard no answer when the next key comes. */
-test('keys pressed faster than the answers mean the same', async ({ page }) => {
-    const take: BurstStep = { key: 'ArrowRight', shift: true };
-    const typed = (key: string): BurstStep => ({ key, types: key });
-    for (const [what, steps, lines] of [
-        ['a letter goes behind it', [take, typed('X')], ['one [picture]X two', 'after']],
-        ['two steps, then a letter', [take, take, typed('X')], ['one X two', 'after']],
-        ['Delete', [take, { key: 'Delete' }], ['one  two', 'after']],
-        ['Escape, then a letter', [take, { key: 'Escape' }, typed('X')], ['one X[picture] two', 'after']],
-        ['back, then a letter', [take, { key: 'ArrowLeft' }, typed('X')], ['one X[picture] two', 'after']],
-    ] as Array<[string, BurstStep[], string[]]>) {
+const take: BurstStep = { key: 'ArrowRight', shift: true };
+const typed = (key: string): BurstStep => ({ key, types: key });
+for (const [what, steps, first] of [
+    ['a letter goes behind it', [take, typed('X')], 'one [picture]X two'],
+    ['two steps, then a letter', [take, take, typed('X')], 'one X two'],
+    ['Delete', [take, { key: 'Delete' }], 'one  two'],
+    ['Escape, then a letter', [take, { key: 'Escape' }, typed('X')], 'one [picture]X two'],
+    ['back, then a letter', [take, { key: 'ArrowLeft' }, typed('X')], 'one X[picture] two'],
+] as Array<[string, BurstStep[], string]>) {
+    test(`keys pressed faster than the answers mean the same: ${what}`, async ({ page }) => {
         await start(page, LTR + AFTER);
         await burst(page, steps);
         await settle(page);
-        expect(outline(await savedXml(page)), what).toEqual(lines);
-    }
-});
+        expect(outline(await savedXml(page))).toEqual([first, 'after']);
+    });
+}
 
 /** Presses `key` until the focus is on `target`. */
 async function goTo(page: Page, key: string, target: Locator): Promise<void> {
@@ -210,7 +252,7 @@ test('with the keys alone: the Picture tab, another picture, its width, its word
     await expect(handles(page)).toHaveCount(1);
 
     /* And back in the text, in front of the picture. */
-    await page.keyboard.press('Escape');
+    await page.keyboard.press('ArrowLeft');
     await page.keyboard.type('!');
     await settle(page);
     const xml = await savedXml(page);

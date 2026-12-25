@@ -15,7 +15,7 @@
 //! and so must the next document.
 
 use crate::Engine;
-use crate::font_substitution::visit_document_faces;
+use crate::font_substitution::{visit_document, visit_document_faces};
 use bridge::Event;
 use engine::InlineKind;
 use engine::math::{MathFormula, MathKind};
@@ -60,7 +60,10 @@ impl Engine {
         let stack = self.font_stack(primary);
         let mut seen = HashSet::new();
         let doc = self.undo.current().without_hidden_text();
-        doc.for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
+        let look = doc.hidden_text();
+        visit_document(&doc, &mut |para, layer| {
+            note_paragraph(para, &look.in_table_cell(layer), &stack, &mut seen);
+        });
         /* Issues #474 / #1196 — its bold and italic text, and its fonts. */
         let mut families: HashSet<String> = HashSet::new();
         let mut lettered: HashSet<(Script, String)> = HashSet::new();
@@ -122,6 +125,11 @@ impl Engine {
             .collect();
         let any =
             !(text.is_empty() && emoji.is_empty() && styles.is_empty() && families.is_empty());
+        let substituted = if families.is_empty() {
+            Vec::new()
+        } else {
+            self.font_substitutions()
+        };
         any.then_some(Event::MissingGlyphs {
             text,
             emoji,
@@ -132,15 +140,21 @@ impl Engine {
                 .into_iter()
                 .map(|f| self.document_fonts.spelled(f))
                 .collect(),
+            substituted,
         })
     }
 }
 
-/// Name what no face of `fonts` draws of `para`. The characters its symbols
-/// and formulas show are read from the objects: in the text each is a
-/// U+FFFC, which needs no glyph.
-fn note_paragraph(para: &engine::Paragraph, fonts: &FontStack, seen: &mut HashSet<char>) {
-    let shown = para.displayed_slice(0, para.text.len());
+/// Name what no face of `fonts` draws of `para`, under the `look` of its place.
+/// The characters its symbols and formulas show are read from the objects: in
+/// the text each is a U+FFFC, which needs no glyph.
+fn note_paragraph(
+    para: &engine::Paragraph,
+    look: &engine::HiddenText<'_>,
+    fonts: &FontStack,
+    seen: &mut HashSet<char>,
+) {
+    let shown = look.displayed(para, 0, para.text.len());
     /* Issue #862 — a check box is drawn, whatever faces there are. */
     layout::note_unseen_text(&layout::without_drawn_boxes(&shown), fonts, seen);
     for object in &para.inline_objects {

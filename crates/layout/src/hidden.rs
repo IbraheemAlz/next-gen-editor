@@ -24,6 +24,7 @@ use text_pipeline::Hyphenator;
 
 use crate::boxes::{ParagraphBox, SpanFx, StyleSpan};
 use crate::break_rules::BreakRules;
+use crate::guide::WordGuide;
 use crate::hyphen::AutoHyphenation;
 use crate::paragraph::{InlineObjectInfo, ParagraphConfig};
 
@@ -36,6 +37,7 @@ pub(crate) struct Shown<'t> {
     objects: Vec<InlineObjectInfo>,
     hyphen_ranges: Vec<(Range<u32>, &'static Hyphenator)>,
     clearing: Vec<(u32, engine::BreakClear)>,
+    guides: Vec<WordGuide>,
 }
 
 impl<'t> Shown<'t> {
@@ -89,6 +91,16 @@ impl<'t> Shown<'t> {
             .filter(|(at, _)| shown(*at))
             .map(|&(at, clear)| (text.to_visible(at), clear))
             .collect();
+        /* The small text over a word of which nothing shows is not seen
+        either. */
+        let guides = cfg.breaks.guides.iter();
+        let guides = guides
+            .map(|guide| WordGuide {
+                word: text.to_visible(guide.word.start)..text.to_visible(guide.word.end),
+                ..guide.clone()
+            })
+            .filter(|guide| guide.word.start < guide.word.end)
+            .collect();
         Some(Shown {
             stored: cfg.text,
             text,
@@ -96,6 +108,7 @@ impl<'t> Shown<'t> {
             objects,
             hyphen_ranges,
             clearing,
+            guides,
         })
     }
 
@@ -116,6 +129,7 @@ impl<'t> Shown<'t> {
             hyphenation: hyphenation.as_ref(),
             breaks: BreakRules {
                 clearing: &self.clearing,
+                guides: &self.guides,
                 ..cfg.breaks
             },
             ..cfg
@@ -134,10 +148,15 @@ impl<'t> Shown<'t> {
     pub(crate) fn restore(&self, mut p: ParagraphBox) -> ParagraphBox {
         for line in &mut p.lines {
             line.source_start = self.text.to_stored(line.source_start, SeamSide::After);
+            let stored = |r: &Range<u32>| {
+                self.text.to_stored(r.start, SeamSide::After)
+                    ..self.text.to_stored(r.end, SeamSide::Before)
+            };
             for run in &mut line.runs {
-                let r = &run.source_range;
-                run.source_range = self.text.to_stored(r.start, SeamSide::After)
-                    ..self.text.to_stored(r.end, SeamSide::Before);
+                run.source_range = stored(&run.source_range);
+            }
+            for guide in line.runs.guides_mut() {
+                guide.word = stored(&guide.word);
             }
         }
         if let Some(source) = p.source.as_mut().map(Arc::make_mut) {

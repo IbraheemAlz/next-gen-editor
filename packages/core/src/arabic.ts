@@ -803,8 +803,8 @@ export const ARABIC: Words = {
         'تعذّرت قراءة أحد القياسات؛ واستُخدمت القيمة الافتراضية بدلًا منه.',
     'A measurement was out of range and has been limited to the nearest valid value.':
         'كان أحد القياسات خارج النطاق، فاستُخدمت أقرب قيمة صالحة.',
-    'A field was not closed properly; it was closed at the end of its paragraph.':
-        'لم يكن أحد الحقول مغلقًا إغلاقًا صحيحًا؛ وقد أُغلق عند نهاية فقرته.',
+    'A field has no end in the file; its text stays as it is and is not updated.':
+        'لا نهاية لأحد الحقول في الملف؛ يبقى نصه كما هو ولا يُحدَّث.',
     'A stray field marker with no field was ignored.': 'تم تجاهل علامة حقل لا حقل لها.',
     'Fields are nested too deeply; the innermost levels are shown as code.':
         'الحقول متداخلة بعمق زائد؛ وتظهر مستوياتها الداخلية كرموز.',
@@ -831,6 +831,10 @@ export const ARABIC: Words = {
     'Styles, lists or settings are missing: the document may look different':
         'أنماط أو قوائم أو إعدادات مفقودة: قد يختلف شكل المستند',
     'Other parts of the file are missing or damaged': 'أجزاء أخرى من الملف مفقودة أو تالفة',
+    'Only a part of this is shown, there is too much in it; the file keeps all of it':
+        'يظهر جزء منه فقط لكثرة ما فيه، ويحتفظ به الملف كاملًا',
+    'Some drawings or charts have more in them than can be shown. They end early here; the file keeps all of them.':
+        'في بعض الرسوم أو المخططات أكثر مما يمكن عرضه، فلا يظهر هنا إلا جزء منها، ويحتفظ بها الملف كاملة.',
     'This document was imported from the Word 97-2003 (.doc) format. Content that is not supported yet is listed below; saving writes a .docx file.':
         'استُورد هذا المستند من تنسيق Word 97-2003 (.doc). المحتوى غير المدعوم بعد مدرج أدناه؛ وعند الحفظ يُكتب ملف .docx.',
     '{n} pictures were not loaded; the text is complete.': {
@@ -877,8 +881,32 @@ export const ARABIC: Words = {
     'No font for the {what}': 'لا يوجد خط لعرض {what}',
     'This document has {what}. No font for it is loaded, so it is shown as boxes; the text itself is kept and saved.':
         'يحتوي هذا المستند على {what}. لا يوجد خط محمَّل يعرضه، لذلك يظهر على شكل مربعات؛ أما النص نفسه فيبقى ويُحفظ.',
-    'If you have a font file for it, add it with “Add a font…” at the end of the font list. Another application that has the font, such as Word, shows it in the saved file.':
-        'إذا كان لديك ملف خط له، فأضفه من «إضافة خط…» في نهاية قائمة الخطوط. ويعرضه تطبيق آخر لديه الخط، مثل Word، في الملف المحفوظ.',
+    'If you have a font file for it, choose it here. The editor keeps it in this browser for the next time.':
+        'إذا كان لديك ملف خط له، فاختره هنا. ويحتفظ به المحرر في هذا المتصفح للمرة التالية.',
+    'A free font with these letters is {names}.': 'من الخطوط المجانية التي تحتوي على هذه الأحرف {names}.',
+    'Free fonts with these letters are {names}.': {
+        two: 'من الخطوط المجانية التي تحتوي على هذه الأحرف {names}.',
+        few: 'من الخطوط المجانية التي تحتوي على هذه الأحرف {names}.',
+        many: 'من الخطوط المجانية التي تحتوي على هذه الأحرف {names}.',
+        other: 'من الخطوط المجانية التي تحتوي على هذه الأحرف {names}.',
+    },
+    'Choose a font file…': 'اختيار ملف خط…',
+    'No font was added': 'لم يُضف أي خط',
+    'The font {names} was added': 'تمت إضافة الخط {names}',
+    'The fonts {names} were added': {
+        two: 'تمت إضافة الخطين {names}',
+        few: 'تمت إضافة الخطوط {names}',
+        many: 'تمت إضافة الخطوط {names}',
+        other: 'تمت إضافة الخطوط {names}',
+    },
+    'It does not have the letters that are shown as boxes. Choose another font file.':
+        'ولا يحتوي على الأحرف التي تظهر على شكل مربعات. اختر ملف خط آخر.',
+    'They do not have the letters that are shown as boxes. Choose another font file.': {
+        two: 'ولا يحتويان على الأحرف التي تظهر على شكل مربعات. اختر ملف خط آخر.',
+        few: 'ولا تحتوي على الأحرف التي تظهر على شكل مربعات. اختر ملف خط آخر.',
+        many: 'ولا تحتوي على الأحرف التي تظهر على شكل مربعات. اختر ملف خط آخر.',
+        other: 'ولا تحتوي على الأحرف التي تظهر على شكل مربعات. اختر ملف خط آخر.',
+    },
     'the server stopped answering': 'توقف الخادم عن الرد',
 
     /* Fonts of a document, of this computer, of one's own */
@@ -901,8 +929,8 @@ export const ARABIC: Words = {
     'Bold Italic': 'غامق مائل',
     '“{file}” is larger than 64 MB, so it was not added.':
         'حجم «{file}» أكبر من 64 ميغابايت، لذلك لم يُضف.',
-    '“{file}” is not a font file the editor can read (.ttf or .otf), or it is damaged.':
-        '«{file}» ليس ملف خط يستطيع المحرر قراءته (‎.ttf أو ‎.otf)، أو أنه تالف.',
+    '“{file}” is not a font file the editor can read (.ttf, .otf or .ttc), or it is damaged.':
+        '«{file}» ليس ملف خط يستطيع المحرر قراءته (‎.ttf أو ‎.otf أو ‎.ttc)، أو أنه تالف.',
     '“{file}” can be used until this page is closed. This browser does not keep it: its storage is blocked or full.':
         'يمكن استخدام «{file}» إلى أن تُغلق هذه الصفحة. لا يحتفظ به هذا المتصفح لأن مساحة التخزين فيه محظورة أو ممتلئة.',
     'A font in this document cannot be used': 'يتعذر استخدام خط في هذا المستند',
@@ -922,6 +950,19 @@ export const ARABIC: Words = {
         'يظهر النص المكتوب به بخط آخر، لذلك قد تنكسر الأسطر والصفحات في مواضع أخرى. ولم يتغير المستند نفسه.',
     'Text in them is shown in another font, so lines and pages may break elsewhere. The document itself is not changed.':
         'يظهر النص المكتوب بها بخط آخر، لذلك قد تنكسر الأسطر والصفحات في مواضع أخرى. ولم يتغير المستند نفسه.',
+    'Lines and pages may break elsewhere.': 'قد تنكسر الأسطر والصفحات في مواضع أخرى.',
+    'If you have the font file, choose it here. The editor keeps it in this browser for the next time.':
+        'إذا كان لديك ملف الخط، فاختره هنا. ويحتفظ به المحرر في هذا المتصفح للمرة التالية.',
+    'If you have the font files, choose them here. The editor keeps them in this browser for the next time.':
+        'إذا كانت لديك ملفات الخطوط، فاخترها هنا. ويحتفظ بها المحرر في هذا المتصفح للمرة التالية.',
+    'This document does not use it. Choose the file of a font the document uses.':
+        'لا يستخدمه هذا المستند. اختر ملف خط يستخدمه المستند.',
+    'This document does not use them. Choose the file of a font the document uses.': {
+        two: 'لا يستخدمهما هذا المستند. اختر ملف خط يستخدمه المستند.',
+        few: 'لا يستخدمها هذا المستند. اختر ملف خط يستخدمه المستند.',
+        many: 'لا يستخدمها هذا المستند. اختر ملف خط يستخدمه المستند.',
+        other: 'لا يستخدمها هذا المستند. اختر ملف خط يستخدمه المستند.',
+    },
     'If you have the font file, add it with “Add a font…” at the end of the font list.':
         'إذا كان لديك ملف الخط، فأضفه من «إضافة خط…» في نهاية قائمة الخطوط.',
     'If you have the font files, add them with “Add a font…” at the end of the font list.':
@@ -1106,6 +1147,12 @@ export const ARABIC: Words = {
         two: 'صورتان مرتبطتان فقط بملفات لا يستطيع المحرر فتحها (لم تحمل النسخة بيانات الصور).',
         few: '{n} صور مرتبطة فقط بملفات لا يستطيع المحرر فتحها (لم تحمل النسخة بيانات الصور).',
         other: '{n} صورة مرتبطة فقط بملفات لا يستطيع المحرر فتحها (لم تحمل النسخة بيانات الصور).',
+    },
+    'The browser gives a button no access to {n} pictures of this copy. Undo, then press {keys} in the document: it brings the pictures along.': {
+        one: 'لا يتيح المتصفح للأزرار الوصول إلى صورة واحدة في هذه النسخة. تراجع، ثم اضغط {keys} في المستند لتأتي الصورة مع النص.',
+        two: 'لا يتيح المتصفح للأزرار الوصول إلى صورتين في هذه النسخة. تراجع، ثم اضغط {keys} في المستند لتأتي الصورتان مع النص.',
+        few: 'لا يتيح المتصفح للأزرار الوصول إلى {n} صور في هذه النسخة. تراجع، ثم اضغط {keys} في المستند لتأتي الصور مع النص.',
+        other: 'لا يتيح المتصفح للأزرار الوصول إلى {n} صورة في هذه النسخة. تراجع، ثم اضغط {keys} في المستند لتأتي الصور مع النص.',
     },
     '{n} pictures carried no picture data.': {
         one: 'صورة واحدة بلا بيانات صورة.',
@@ -1324,6 +1371,7 @@ export const ARABIC: Words = {
     '{font} — from the document theme': '{font}: من نسق المستند',
     '{font} — drawn with {substitute}': '{font}: يُرسم بالخط {substitute}',
     '(theme → {font})': '(النسق ← {font})',
+    '({font})': '({font})',
     '{font} comes from the document theme and is not installed; the document is laid out with {substitute}':
         'الخط {font} من نسق المستند وهو غير مثبّت؛ يُعرض المستند بالخط {substitute}',
     '{font} is not installed; the document is laid out with {substitute}':
@@ -2877,6 +2925,9 @@ export const ARABIC: Words = {
 /** What the engine says to screen readers, with `{places}` for what it puts
  *  in. */
 export const ENGINE_ARABIC: Words = {
+    /* What the page shows only a part of (#1408). */
+    'a drawing': 'رسم',
+    'a chart': 'مخطط',
     /* What the engine announces (crates/engine-wasm/src, `announce`) */
     'Row inserted': 'تم إدراج صف',
     'Column inserted': 'تم إدراج عمود',
@@ -3169,6 +3220,7 @@ export const ENGINE_ARABIC: Words = {
     'Footnote Reference': 'مرجع حاشية سفلية',
     'Endnote Reference': 'مرجع تعليق ختامي',
     'Comment Reference': 'مرجع تعليق',
+    Hyperlink: 'ارتباط تشعبي',
     'Default Paragraph Font': 'الخط الافتراضي للفقرة',
     'Subtle Emphasis': 'تأكيد بسيط',
     Emphasis: 'تأكيد',

@@ -73,6 +73,7 @@ import type {
     ParagraphSetting,
     ParagraphSortKey,
     ParagraphValues,
+    PastedPicture,
     ProtectionMode,
     TableSortKey,
     TextSeparator,
@@ -1282,7 +1283,8 @@ export interface EditorCommands {
      *  the full payload. */
     getSelectionAsClipboard(opts?: { includeDocx?: boolean }): Promise<Event>;
     pastePlain(text: string): Promise<Event>;
-    pasteHtml(html: string): Promise<Event>;
+    /** `media`: pictures `html` shows and does not hold (issue #1125). */
+    pasteHtml(html: string, media?: PastedPicture[]): Promise<Event>;
 
     /* Escape hatch — for commands not yet covered above. Issue #338 — typed
      * over LIVE commands only: a command the engine merely stubs does not
@@ -2068,7 +2070,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                     : { type: 'GET_SELECTION_AS_CLIPBOARD', include_docx: opts.includeDocx },
             ),
         pastePlain: (text) => dispatch({ type: 'PASTE_PLAIN', text }),
-        pasteHtml: (html) => dispatch({ type: 'PASTE_HTML', html }),
+        pasteHtml: (html, media) =>
+            dispatch({ type: 'PASTE_HTML', html, ...(media && { media }) }),
 
         raw: (cmd, transfer = []) => dispatch(cmd, transfer),
     };

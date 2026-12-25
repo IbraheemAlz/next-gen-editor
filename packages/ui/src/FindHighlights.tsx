@@ -5,13 +5,14 @@
  * Mount one per page, inside the positioned page element that hosts the
  * page's `<canvas>`. It tells the session when the page is on screen, and
  * the session asks the engine for the matches of those pages only. The
- * current match is the document's selection, which the host draws itself.
+ * current match is the document's selection, which the host draws itself; in a
+ * field, which is always selected as a whole, it is marked here (issue #1040).
  * It reads nothing but the session: a long document has hundreds of these,
  * and none may listen to every engine event.
  */
 import { createEffect, createMemo, For, onCleanup, type Component } from 'solid-js';
-import { useEngine, type Rect } from '@nge/core';
-import { findSessionOf } from './findSession';
+import { boxStyle, useEngine } from '@nge/core';
+import { findSessionOf, type Highlight } from './findSession';
 import './FindHighlights.css';
 
 export interface FindHighlightsProps {
@@ -43,7 +44,7 @@ export const FindHighlights: Component<FindHighlightsProps> = (props) => {
         });
     });
 
-    const rects = createMemo<Rect[]>(
+    const rects = createMemo<Highlight[]>(
         () => session()?.highlights(props.pageIdx, window.devicePixelRatio || 1) ?? [],
     );
 
@@ -53,12 +54,8 @@ export const FindHighlights: Component<FindHighlightsProps> = (props) => {
                 {(r) => (
                     <div
                         class="nge-find-highlight"
-                        style={{
-                            left: `${r.x}px`,
-                            top: `${r.y}px`,
-                            width: `${r.w}px`,
-                            height: `${r.h}px`,
-                        }}
+                        classList={{ 'nge-find-highlight--current': r.current }}
+                        style={boxStyle(r)}
                     />
                 )}
             </For>

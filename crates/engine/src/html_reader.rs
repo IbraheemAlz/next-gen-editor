@@ -30,6 +30,7 @@ use crate::html_list_read::{ListElement, innermost_item, innermost_list, is_list
 use crate::html_note::{self, NoteTexts};
 use crate::html_para::{Dir, Para, ParaLook, declared_direction, declares_mso_list_ignore};
 use crate::html_para_look::Origin;
+use crate::html_ruby::{self, OpenRuby};
 use crate::html_run::RunLook;
 use crate::html_tags::{Markup, Tag, attr, decode_entities, markup_at, raw_attr, skip_past_close};
 use crate::html_text::{
@@ -289,6 +290,9 @@ struct Open<'h> {
     field: Option<HeldField>,
     /// Issue #1088 — it is what is in this content control.
     control: Option<HeldControl>,
+    /// Issue #1189 — a `<ruby>`, and in it an `<rt>` with its text so far.
+    ruby: Option<OpenRuby>,
+    small: Option<String>,
 }
 
 /// A field whose result an element holds.
@@ -483,7 +487,11 @@ impl<'h> Reader<'h, '_, '_> {
     /// The text `html[from..to]`.
     fn text(&mut self, from: usize, to: usize) {
         let look = self.look();
-        if from == to || self.ended || look.shows != Shows::All {
+        if from == to || self.ended {
+            return;
+        }
+        if look.shows != Shows::All {
+            self.small_text(from, to);
             return;
         }
         let decoded = decode_entities(&self.html[from..to]);
@@ -844,6 +852,8 @@ impl<'h> Reader<'h, '_, '_> {
             replaced: false,
             field: None,
             control: None,
+            ruby: None,
+            small: None,
         });
         /* Issue #1085 — what Word for the web says of the paragraph it is in. */
         if let Some(props) = attr(body, "data-ccp-props") {
@@ -859,11 +869,23 @@ impl<'h> Reader<'h, '_, '_> {
         if name == "a" && self.scope().has("a") {
             self.close_inline("a");
         }
+        let in_ruby = html_ruby::is_part(&name) && self.scope().has("ruby");
+        if in_ruby {
+            self.end_ruby_part(&name);
+        }
         let is_mark = name == "o:p";
         let open = self.open.len();
+        let ruby = name == "ruby";
         self.push(name, body);
         if self.open.len() == open {
             return;
+        }
+        if in_ruby && self.look().shows == Shows::All {
+            let own = &mut self.open[open];
+            if matches!(own.name.as_ref(), "rt" | "rp") {
+                Rc::make_mut(&mut own.look).shows = Shows::Nothing;
+                own.small = (own.name == "rt").then(String::new);
+            }
         }
         if is_mark {
             self.cur.line.blank();
@@ -873,8 +895,21 @@ impl<'h> Reader<'h, '_, '_> {
         if self.look().shows != Shows::All {
             return;
         }
+        if ruby {
+            let css = self.sheet.declared("ruby", body);
+            let before = (&*self.cur.text, &self.cur.controls);
+            let begun = self.target.ruby((body, &css), self.number, before);
+            self.open[open].ruby = Some(begun);
+            return;
+        }
         if let Some(end) = html_bookmark::declared(body) {
             self.cur.push_bookmark_end(end);
+        }
+        if self.tables.is_empty()
+            && let Some(section) = self.target.section_ending_at(self.html, body)
+        {
+            self.cur.section_end = Some(section);
+            return;
         }
         if let Some(comment) = self.target.named_comment(body) {
             self.cur.push_comment(comment);
@@ -999,9 +1034,60 @@ impl<'h> Reader<'h, '_, '_> {
             let Some(over) = self.open.pop() else { break };
             self.end_field(over.field);
             self.end_control(over.control);
+            self.end_small_text(over.small);
         }
         for (name, body) in carried {
             self.read_again(|reader| reader.push(name, body));
+        }
+    }
+
+    /* ---- small text over words (issue #1189) -------------------------- */
+
+    /// `<name>` begins in a `<ruby>`: the part of it that is open is over, but
+    /// for an `<rtc>`, which has parts of its own.
+    fn end_ruby_part(&mut self, name: &str) {
+        let base = self.base();
+        let mut back = self.open[base..].iter().rev().take(MAX_REACH);
+        let part = back.position(|o| o.name == "ruby" || html_ruby::is_part(&o.name));
+        let Some(above) = part else { return };
+        let at = self.open.len() - 1 - above;
+        let holds = match self.open[at].name.as_ref() {
+            "ruby" => true,
+            "rtc" => matches!(name, "rt" | "rp"),
+            _ => false,
+        };
+        if !holds {
+            self.pop_to(at);
+        }
+    }
+
+    /// The text `html[from..to]`, which is not the paragraph's: an `<rt>` takes
+    /// it.
+    fn small_text(&mut self, from: usize, to: usize) {
+        let base = self.base();
+        let mut around = self.open[base..].iter_mut().rev().take(MAX_REACH);
+        if let Some(small) = around.find_map(|o| o.small.as_mut()) {
+            let decoded = decode_entities(&self.html[from..to]);
+            html_ruby::push_small(small, &sanitize_input_text_lossy(&decoded));
+        }
+    }
+
+    /// The `<rt>` that held `small` is over.
+    fn end_small_text(&mut self, small: Option<String>) {
+        let small = small.as_deref().map_or("", str::trim);
+        if small.is_empty() {
+            return;
+        }
+        let (base, number) = (self.base(), self.number);
+        let mut around = self.open[base..].iter_mut().rev().take(MAX_REACH);
+        let ruby = around.find_map(|o| o.ruby.as_mut());
+        let ruby = ruby.filter(|ruby| ruby.number == number);
+        if ruby.is_some_and(|ruby| self.cur.put_guide(ruby, small)) {
+            return;
+        }
+        let look = self.look();
+        if look.shows == Shows::All {
+            self.cur.push_text(&format!("({small})"), &look);
         }
     }
 
@@ -1031,7 +1117,8 @@ impl<'h> Reader<'h, '_, '_> {
             return;
         }
         let (block, para, base) = (self.block_look(), self.para(), self.base());
-        let para = (&*para, self.styled_cell());
+        let cells = self.cell_text();
+        let para = (&*para, self.styled_cell(), &*cells);
         let item = self.scope().has("li").then(|| {
             let open = self.open[base..].iter_mut();
             innermost_item(open.filter_map(|o| o.list.as_mut()))
@@ -1170,6 +1257,14 @@ impl<'h> Reader<'h, '_, '_> {
         self.tables.last().is_none_or(TableBuild::inherits)
     }
 
+    /// What the style of the innermost table gives text here, in one cell or
+    /// another: which cell it is in shows only when the table is over.
+    fn cell_text(&self) -> Rc<[SpanStyle]> {
+        self.tables
+            .last()
+            .map_or_else(Rc::default, TableBuild::text)
+    }
+
     /// Whether the innermost table has a cell open: then that is the
     /// innermost scope.
     fn in_cell(&self) -> bool {
@@ -1249,7 +1344,8 @@ impl<'h> Reader<'h, '_, '_> {
             let mut blank = Para::default();
             blank.line.blank();
             blank.mark = Some(Rc::clone(&cell.look));
-            let para = (&*cell.para, self.styled_cell());
+            let cells = self.cell_text();
+            let para = (&*cell.para, self.styled_cell(), &*cells);
             let p = blank.finish(&cell.look, para, None, self.target, &mut false);
             cell.blocks.extend(p.map(Block::Paragraph));
         }

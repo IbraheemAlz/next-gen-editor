@@ -9,6 +9,7 @@
  */
 import { createSignal, type Accessor } from 'solid-js';
 import { familyId } from './fontChoices';
+import { fontsIn } from './fontCollection';
 import { namedFaces } from './namedFaces';
 import {
     dropOwnFaces,
@@ -34,7 +35,7 @@ export type FontProblem =
     /** Usable now, gone when the page is closed: the browser keeps nothing. */
     | 'not-kept';
 
-/** What became of one file. */
+/** What became of one file, or of one font in a file of several. */
 export interface AddedFont {
     file: string;
     family?: string;
@@ -96,15 +97,13 @@ export function createOwnFonts(
         await changed([], ids);
     };
 
-    const addOne = async (file: File): Promise<AddedFont> => {
-        if (file.size > MAX_OWN_FONT_BYTES) return { file: file.name, problem: 'too-large' };
-        const bytes = new Uint8Array(await file.arrayBuffer());
+    const addOne = async (file: string, bytes: Uint8Array): Promise<AddedFont> => {
         const id = `own:${crypto.randomUUID()}`;
         const evt = await send(id, bytes.slice());
-        if (evt.type !== 'FONT_LOADED') return { file: file.name, problem: 'unreadable' };
+        if (evt.type !== 'FONT_LOADED') return { file, problem: 'unreadable' };
         if (!evt.face) {
             await send(id, new Uint8Array());
-            return { file: file.name, problem: 'unreadable' };
+            return { file, problem: 'unreadable' };
         }
         const face: OwnFace = { id, ...evt.face, size: bytes.length };
         const same = (f: OwnFace): boolean =>
@@ -114,7 +113,7 @@ export function createOwnFonts(
         const instead = faces()
             .filter(same)
             .map((f) => f.id);
-        const added: AddedFont = { file: file.name, family: face.family };
+        const added: AddedFont = { file, family: face.family };
         try {
             await keepOwnFace(face, bytes, instead);
         } catch {
@@ -125,6 +124,17 @@ export function createOwnFonts(
         await Promise.all(instead.map((old) => send(old, new Uint8Array())));
         await changed([id], instead);
         return added;
+    };
+    /* One after the other: two files of one face are one face. */
+    const addFile = async (file: File): Promise<AddedFont[]> => {
+        if (file.size > MAX_OWN_FONT_BYTES) return [{ file: file.name, problem: 'too-large' }];
+        const added: AddedFont[] = [];
+        for (const font of fontsIn(new Uint8Array(await file.arrayBuffer()), MAX_OWN_FONT_BYTES)) {
+            added.push(await addOne(file.name, font));
+        }
+        /* What is damaged in a file of several is not the file. */
+        const usable = added.filter(({ family }) => family !== undefined);
+        return usable.length > 0 ? usable : added.slice(0, 1);
     };
 
     return {
@@ -150,14 +160,13 @@ export function createOwnFonts(
             if (!bytes) throw new Error('the browser no longer has the file');
             return bytes;
         },
-        /* One after the other: two files of one face are one face. */
         add: async (files) => {
             const added: AddedFont[] = [];
             for (const file of files) {
                 added.push(
-                    await addOne(file).catch(
-                        (): AddedFont => ({ file: file.name, problem: 'unreadable' }),
-                    ),
+                    ...(await addFile(file).catch((): AddedFont[] => [
+                        { file: file.name, problem: 'unreadable' },
+                    ])),
                 );
             }
             others?.postMessage('changed');

@@ -792,6 +792,7 @@ fn read_entries_scoped(
                 is_default: style_table.default_paragraph.as_deref() == Some(id.as_str()),
                 /* Issue #658 — where the style menu lists it. */
                 gallery: def.gallery,
+                source_xml: None,
             },
         );
     }

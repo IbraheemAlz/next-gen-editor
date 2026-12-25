@@ -402,7 +402,6 @@ test('a style shows and takes tab stops', async ({ page }) => {
     await openThroughFileMenu(page, storedDocx(documentXml(body), stylesXml(styles)));
     await expect(mirror(page)).toContainText('A');
     await watchDocument(page);
-    const start = await documentState(page);
     const dialog = page.getByRole('dialog', { name: /Edit style/ });
     const at = (n: number) => dialog.getByLabel(`Position of tab stop ${n}`);
     const kind = (n: number) => dialog.getByLabel(`Alignment of tab stop ${n}`);
@@ -414,7 +413,9 @@ test('a style shows and takes tab stops', async ({ page }) => {
         return (x / (await page.evaluate(() => window.devicePixelRatio))) * 0.75 - 72;
     };
 
+    /* The measuring puts the caret in front of the B. */
     const first = await letter();
+    const start = await documentState(page);
     await (await styleTool(page, 'Entry', 'Edit style…')).click();
     await expect(at(1)).toHaveValue('2');
     await expect(kind(1)).toHaveValue('Center');

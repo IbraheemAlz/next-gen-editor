@@ -36,13 +36,22 @@ pub(crate) fn layout_fields(
     sctx: StyleContext,
 ) -> Vec<layout::LayoutField> {
     para.self_updating_fields()
-        .map(|(_, f)| layout::LayoutField {
-            byte_range: f.start..f.end,
-            instruction: f.instruction.clone(),
-            language: field_language(para, f, sctx),
-            evaluated_text: None,
-        })
+        .map(|(_, f)| layout_field(para, f, sctx))
         .collect()
+}
+
+/// The overlay of `field`, one of `para`'s.
+pub(crate) fn layout_field(
+    para: &engine::Paragraph,
+    field: &engine::Field,
+    sctx: StyleContext,
+) -> layout::LayoutField {
+    layout::LayoutField {
+        byte_range: field.start..field.end,
+        instruction: field.instruction.clone(),
+        language: field_language(para, field, sctx),
+        evaluated_text: None,
+    }
 }
 
 fn field_language(
@@ -570,6 +579,19 @@ pub(crate) fn laid_with(
     (live, used)
 }
 
+/// `source` as a page shows it on which its fields say `values`, the fields one
+/// for one; `None`: as it is stored.
+pub(crate) fn shown_with(
+    source: &engine::Paragraph,
+    values: &FieldValues,
+) -> Option<engine::Paragraph> {
+    if splices_of(source, values).is_empty() {
+        return None;
+    }
+    let (shown, used) = laid_with(source, values);
+    (!used.is_empty()).then_some(shown)
+}
+
 /// Let `pb`, laid out from [`laid_with`]`(source, values)`, address `source`.
 pub(crate) fn address_stored(
     pb: &mut ParagraphBox,
@@ -845,6 +867,9 @@ fn to_source_offsets(
                 g.cluster = map(base + g.cluster).saturating_sub(start);
             }
             run.source_range = start..map(run.source_range.end).max(start);
+        }
+        for guide in line.runs.guides_mut() {
+            guide.word = map(guide.word.start)..map(guide.word.end);
         }
     }
 }

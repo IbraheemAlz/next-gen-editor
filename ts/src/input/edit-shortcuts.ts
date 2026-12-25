@@ -10,6 +10,7 @@
  * Ctrl+Alt, so Polish AltGr+Z would undo instead of typing `ż`. */
 import {
     formatShortcut,
+    historyShortcut,
     shortcutChord,
     shortcutCode,
     type FormatKeyEvent,
@@ -22,6 +23,7 @@ export type EditKeyEvent = FormatKeyEvent;
  *  formatting key's command to post / dialog to open. */
 export type EditShortcut =
     | 'select-all'
+    | 'select-picture'
     | 'undo'
     | 'redo'
     | 'paste-plain'
@@ -38,14 +40,18 @@ export function editShortcut(e: EditKeyEvent): EditShortcut | undefined {
     /* Ctrl/Cmd+Shift+V, and the Mac's own Option+Shift+Cmd+V (Paste and
        Match Style). */
     if (code === 'KeyV' && e.shiftKey && (chord === 'ctrl' || e.metaKey)) return 'paste-plain';
+    const history = historyShortcut(e);
+    if (history !== undefined) return history;
     if (chord === 'ctrl') {
-        if (code === 'KeyY' && !e.shiftKey) return 'redo';
-        if (code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo';
         if (code === 'KeyA' && !e.shiftKey) return 'select-all';
         if (code === 'KeyK' && !e.shiftKey) return 'link';
     }
-    /* Issue #1322 — Google Docs' key for screen reader support. */
-    if (chord === 'ctrl-alt' && code === 'KeyZ' && !e.shiftKey) return 'screen-reader';
+    if (chord === 'ctrl-alt' && !e.shiftKey) {
+        /* Issue #1322 — Google Docs' key for screen reader support. */
+        if (code === 'KeyZ') return 'screen-reader';
+        /* Issue #1453 — Word's key for an object the text flows around. */
+        if (code === 'Digit5') return 'select-picture';
+    }
     /* Issue #891 — Google Docs' key; Word for the web's is not measured. */
     if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         return 'follow-link';

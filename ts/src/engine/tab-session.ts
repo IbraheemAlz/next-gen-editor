@@ -418,19 +418,21 @@ async function goneTabs(self: string, live: Set<string> | undefined): Promise<Cl
         .sort((a, b) => a.closedAt - b.closedAt);
 }
 
-/** The ring is about to take one more: its oldest offer moves into a database of
+/** The latest `n` offers stay in the ring. Each other one moves into a database of
  *  its own, with the beat of a tab whose page is dead. */
-async function moveOldestOut(): Promise<void> {
-    const oldest = (await offers())[ARCHIVE_RING_SIZE - 1];
-    if (!oldest) return;
-    const token = newId();
-    writeBeat(token, { at: oldest.closedAt, instance: token, lock: true });
-    await restoreArchive(oldest.id, secondaryName(token));
+async function keepOffers(n: number): Promise<void> {
+    for (const { id, closedAt } of (await offers()).slice(n)) {
+        const token = newId();
+        writeBeat(token, { at: closedAt, instance: token, lock: true });
+        await restoreArchive(id, secondaryName(token));
+    }
 }
 
 /** Issue #443 - a session is about to join the ring: nobody has to go for it. */
 export async function makeRoom(): Promise<void> {
-    await withLock(() => within(SESSION_MS, 'the oldest offer', moveOldestOut()));
+    await withLock(() =>
+        within(SESSION_MS, 'the oldest offer', keepOffers(ARCHIVE_RING_SIZE - 1)),
+    );
 }
 
 /** Issue #443 - how many sessions of closed tabs wait for a place among the
@@ -491,7 +493,7 @@ async function sweepWhile(
         dropPageNote(name);
     };
     const setAside = ({ name, closedAt }: ClosedLog): Promise<string> =>
-        archiveLog(name, { closedAt, empty: name === PRIMARY_DB });
+        archiveLog(name, { closedAt, empty: name === PRIMARY_DB, spare: true });
     const closed: ClosedLog[] = [];
     for (const log of gone) {
         if (turn.over) return 0;
@@ -513,15 +515,19 @@ async function sweepWhile(
     }
     if (closed.length === 0) return 0;
 
+    /* Issue #1404 - the ring holds one more for a moment: a copy that fails costs no
+       offer its place, and the next closed tab gets the one it was planned for. */
     let archived = 0;
-    const offered = (await offers()).map((a) => a.closedAt);
-    for (const log of planSweep(closed, offered)) {
-        if (turn.over) return archived;
+    while (!turn.over) {
+        const offered = (await offers()).map((a) => a.closedAt);
+        const [log] = planSweep(closed, offered);
+        if (!log) break;
+        closed.splice(closed.indexOf(log), 1);
         try {
-            await moveOldestOut();
             await setAside(log);
             archived += 1;
             await drop(log.name);
+            await keepOffers(ARCHIVE_RING_SIZE);
         } catch (e: unknown) {
             console.warn(`[event-log] could not sweep ${log.name}`, e);
         }

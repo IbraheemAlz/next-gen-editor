@@ -1,9 +1,9 @@
 //! Issue #1259 — a redone step leads to its own place, also out of the note,
-//! the header, the footer or the text box a redone step before it opened, and
-//! the last Redo ends where the undoing began: what is typed next goes into
-//! the text one was writing.
+//! the header, the footer or the text box a redone step before it opened, and so
+//! does the last one: the caret stands behind what came back. Undo does the
+//! same (issue #1354, `undo_place_tests.rs`), and both as in Word for the web.
 
-use super::story_tab_tests::{apply, engine_with};
+use super::story_tab_tests::engine_with;
 use super::undo_story_tests::{body_text, ok, p, place, put_caret, session, type_text};
 use super::*;
 use bridge::HeaderFooterArea as Area;
@@ -108,10 +108,11 @@ fn what_is_typed_after_the_last_redo_goes_into_the_text() {
     }
 }
 
-/// The last thing written was the note: it is read again and the writer, who
-/// had left it, is where they were.
+/// The last thing written was the note, and the writer had left it: the last
+/// Redo opens it again, the caret behind its text (measured in Word for the web,
+/// issue #1354), and the text waits where it was left.
 #[test]
-fn the_last_redo_ends_where_the_undoing_began() {
+fn the_last_redo_ends_behind_what_came_back() {
     for (name, part) in beside() {
         for tracked in [false, true] {
             let cmds = write_beside(part.clone(), tracked);
@@ -119,18 +120,13 @@ fn the_last_redo_ends_where_the_undoing_began() {
             for cmd in &cmds {
                 ok(&mut before, cmd.clone());
             }
-            let began = place(&before);
-            assert_eq!((began.0, began.1), (None, false), "{name}: in the text");
-            let e = there_and_back(cmds, vec![]);
-            assert_eq!(place(&e), began, "{name}, tracked: {tracked}");
-            let mut e = e;
-            ok(&mut e, type_text("X"));
-            assert!(
-                body_text(&e, 0).contains("X"),
-                "{name}: {e:?}",
-                e = body_text(&e, 0)
-            );
-            assert_eq!(beside_text(&e), "inside", "{name}, tracked: {tracked}");
+            let left = place(&before);
+            assert_eq!((left.0, left.1), (None, false), "{name}: in the text");
+            let mut e = there_and_back(cmds, vec![type_text("X")]);
+            assert!(e.story_active(), "{name}, tracked: {tracked}");
+            assert_eq!(beside_text(&e), "insideX", "{name}, tracked: {tracked}");
+            ok(&mut e, Command::ExitHeaderFooter);
+            assert_eq!(place(&e), left, "{name}, tracked: {tracked}");
         }
     }
 }
@@ -189,10 +185,10 @@ fn each_redone_step_shows_its_own_place() {
     assert!(editing_story.is_none());
 }
 
-/// The other way: from the text a step that put in the note is taken back to
-/// where it was put in; the steps of the note's own text leave the caret.
+/// The other way: from the text a step of the note's own text is taken back in
+/// the note, and the one that put it in where it was put in.
 #[test]
-fn undo_from_the_text_goes_to_where_the_note_was_put_in() {
+fn undo_from_the_text_goes_into_the_note_and_to_where_it_was_put_in() {
     for (name, part) in beside() {
         let mut cmds = write_beside(part, false);
         cmds.push(put_caret(1, 2));
@@ -202,8 +198,16 @@ fn undo_from_the_text_goes_to_where_the_note_was_put_in() {
         for cmd in &cmds[..=made] {
             ok(&mut half, cmd.clone());
         }
-        assert_eq!(place(&half), (None, false, (1, 2)), "{name}: its text");
+        assert!(half.story_active(), "{name}: its text");
         assert_eq!(beside_text(&half), "", "{name}");
+        ok(&mut half, type_text("X"));
+        assert_eq!(beside_text(&half), "X", "{name}");
+        ok(&mut half, Command::ExitHeaderFooter);
+        assert_eq!(
+            place(&half),
+            (None, false, (1, 2)),
+            "{name}: the text waits"
+        );
         let e = session(report(), cmds);
         assert_eq!(body_text(&e, 0), "Report one", "{name}");
         assert_eq!(place(&e), (None, false, (0, 10)), "{name}: itself");
@@ -220,6 +224,7 @@ fn writing_in_between_starts_a_new_way_forth() {
             type_text(" two"),
             Command::Undo,
             Command::Undo,
+            Command::ExitHeaderFooter,
             put_caret(1, 4),
             type_text(" new"),
         ]);
@@ -229,8 +234,8 @@ fn writing_in_between_starts_a_new_way_forth() {
     }
 }
 
-/// A header the user opened by hand: a step of the text that is redone leads
-/// into the text (Undo leaves it open: issue #715), one of the header back.
+/// A header the user opened by hand: a step of the text leads into the text,
+/// one of the header back.
 #[test]
 fn a_header_opened_in_between_is_left_for_a_step_of_the_text() {
     let mut doc = report();
@@ -247,7 +252,7 @@ fn a_header_opened_in_between_is_left_for_a_step_of_the_text() {
     ];
     let mut e = session(doc, cmds);
     assert_eq!(body_text(&e, 1), "Last");
-    assert!(e.story_active(), "the header stays open");
+    assert_eq!(place(&e), (None, false, (1, 4)), "the header is left");
     ok(&mut e, Command::Redo);
     assert_eq!(place(&e), (None, false, (1, 8)));
     ok(&mut e, Command::Redo);
@@ -300,29 +305,12 @@ fn a_change_of_place_is_said() {
         let all = std::mem::take(&mut e.pending_announcements);
         all.into_iter().map(|(_, said)| said).collect::<Vec<_>>()
     };
-    for _ in 0..4 {
-        assert!(said(Command::Undo).is_empty());
-    }
+    assert!(said(Command::Undo).is_empty());
+    assert_eq!(said(Command::Undo), ["Editing footnote 1"]);
+    assert_eq!(said(Command::Undo), ["Returned to document body"]);
+    assert!(said(Command::Undo).is_empty());
     assert!(said(Command::Redo).is_empty());
     assert_eq!(said(Command::Redo), ["Editing footnote 1"]);
     assert!(said(Command::Redo).is_empty());
     assert_eq!(said(Command::Redo), ["Returned to document body"]);
-}
-
-/// A snapshot from before issue #1259 has no such places: the steps have
-/// their own.
-#[test]
-fn a_step_without_the_place_undoing_began_at_leads_to_its_own() {
-    let mut e = engine_with(report());
-    for cmd in write_beside(Command::InsertFootnote { at: None }, false) {
-        ok(&mut e, cmd);
-    }
-    ok(&mut e, Command::Undo);
-    for entry in e.undo_carets.values_mut() {
-        entry.left_at = None;
-    }
-    apply(&mut e, Command::Redo);
-    assert!(matches!(e.active_story, StoryTarget::Note { .. }));
-    ok(&mut e, type_text("X"));
-    assert_eq!(beside_text(&e), "insideX");
 }

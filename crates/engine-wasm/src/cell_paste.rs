@@ -9,7 +9,8 @@ use engine::{Block, GridRect, Table};
 
 /// What the parsed fragment needs of `doc`: its pictures and charts (their
 /// keys were minted against `doc`), its list definitions and the character
-/// styles its text is in (issues #579 / #968 / #714 / #801). Answers the
+/// styles its text is in (issues #579 / #968 / #714 / #801), the headers and
+/// footers of its sections (issue #1207). Answers the
 /// notes its references name (issue #1086): their stories follow once the
 /// references stand in the text (`DocumentTree::with_pasted_notes`).
 #[must_use]
@@ -25,6 +26,9 @@ pub(crate) fn adopt_fragment(doc: &mut DocumentTree, adopted: HtmlAdoption) -> V
     }
     if let Some(styled) = &adopted.styled {
         doc.adopt_styles_of(styled);
+    }
+    if !adopted.bands.is_empty() {
+        *doc = doc.with_pasted_bands(adopted.bands);
     }
     adopted.notes
 }
@@ -87,6 +91,7 @@ impl Engine {
             false => doc,
         };
         let doc = doc.with_pasted_notes(&notes, review);
+        let doc = doc.without_idle_styles(self.undo.current());
         let caret = to_bridge_pos(caret);
         Some(match self.story_active() {
             true => self.commit_story_edit(&doc, caret),

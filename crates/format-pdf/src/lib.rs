@@ -187,8 +187,8 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
 use layout::{
-    BorderUnits, DrawingBox, FloatLayer, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind,
-    TableBox, VisualRun,
+    BorderUnits, DrawingBox, FloatLayer, LayoutBlock, LineBox, PageBox, ParagraphBox,
+    TabLeaderKind, TableBox, VisualRun,
 };
 use line_font::LineFont;
 use pdf_writer::types::{
@@ -198,7 +198,7 @@ use pdf_writer::types::{
 use pdf_writer::{Content, Date, Filter, Name, Pdf, Rect, Ref, Str, TextStr};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use tagging::{ArtifactKind, FigureMark};
 use text_map::RunSource;
@@ -227,6 +227,9 @@ mod moved_glyphs;
 #[cfg(test)]
 mod moved_glyphs_tests;
 mod objstm;
+mod reading_order;
+#[cfg(test)]
+mod reading_order_tests;
 mod semantic;
 #[cfg(test)]
 mod semantic_tests;
@@ -234,6 +237,8 @@ mod tagging;
 mod text_map;
 #[cfg(test)]
 mod text_map_tests;
+#[cfg(test)]
+mod variable_font_tests;
 #[cfg(test)]
 mod whole_font_tests;
 pub use font_program::can_embed;
@@ -1041,13 +1046,16 @@ pub fn export_pdf_document(
                 build_page_content(page, &res)
             })
             .collect();
-        let mut programs: Vec<FontProgram> = Vec::with_capacity(font_objs.len());
+        let mut programs = Vec::with_capacity(font_objs.len());
         let mut rejected = false;
         for (id, fo) in &font_objs {
             let face = fonts
                 .face(id)
                 .ok_or_else(|| format!("export_pdf: font `{id}` not in the stack"))?;
-            let data = letter_slots::embedded_data(face, slots.get(id));
+            let shown = shown_glyphs(face, fo);
+            let data = letter_slots::embedded_data(face, slots.get(id), shown.as_ref());
+            let data = data.ok_or_else(|| format!("export_pdf: font `{id}` has no file"))?;
+            let described = font_descriptor::descriptor_of(face, &data);
             let Some(data) = fo.moved.borrow().added_to(data) else {
                 *fo.moved.borrow_mut() = moved_glyphs::MovedGlyphs::off();
                 rejected = true;
@@ -1063,7 +1071,7 @@ pub fn export_pdf_document(
                 }
             };
             match program {
-                Some(p) => programs.push(p),
+                Some(p) => programs.push((p, described)),
                 None => {
                     *fo.codes.borrow_mut() = GlyphCodes::whole(face.data());
                     *fo.moved.borrow_mut() = moved_glyphs::MovedGlyphs::off();
@@ -1106,7 +1114,7 @@ pub fn export_pdf_document(
     checks one that is present), so it rides A-1b alone. */
     let cid_sets: Vec<Option<Ref>> = programs
         .iter()
-        .map(|p| (profile == PdfProfile::A1b && p.subset_tag.is_some()).then(&mut alloc))
+        .map(|(p, _)| (profile == PdfProfile::A1b && p.subset_tag.is_some()).then(&mut alloc))
         .collect();
     /* Issue #360 — every object below is allocated only when the document
     has the feature, AFTER every pre-#360 object, so a document without
@@ -1876,7 +1884,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         artifact_begin(&mut content, res, ArtifactKind::Layout);
         content.begin_text();
         for n in &page.decor.line_numbers {
-            show_marker(&mut content, page_h, n, [0.0, 0.0], res);
+            show_own_text(&mut content, page_h, (&n.line, &n.text), [0.0, 0.0], res);
         }
         content.end_text();
         artifact_end(&mut content, res);
@@ -2551,7 +2559,10 @@ fn emit_paragraph_text(
     decoration passes are artifacts; the marker and line glyphs are the
     paragraph's (or its links') marked content. */
     let tagging = res.sem.is_some_and(|s| s.tagging());
-    let runs = || para.painted_lines().flat_map(|l| l.runs.iter());
+    let runs = || {
+        let lines = para.painted_lines();
+        lines.flat_map(|(line, _)| line.runs.iter())
+    };
 
     /* Background highlights — a run's `bg_color` fills the line's full
     height across the run's advance so adjacent highlights tile. */
@@ -2559,9 +2570,9 @@ fn emit_paragraph_text(
     if highlights {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
-    for line in para.painted_lines() {
-        let line_x = para_x + line.origin.x;
-        let line_top = para_y + line.origin.y;
+    for (line, from) in para.painted_lines() {
+        let line_x = para_x + from.x + line.origin.x;
+        let line_top = para_y + from.y + line.origin.y;
         let mut pen = 0.0_f32;
         for run in &line.runs {
             let advance = run_advance(run);
@@ -2627,22 +2638,34 @@ fn emit_paragraph_text(
     content.begin_text();
     if let Some(marker) = &para.marker {
         let labeled = res.sem.is_some_and(|s| s.label_begin(content, id));
-        show_marker(content, page_h, marker, [para_x, para_y], res);
+        let own = (&marker.line, &marker.text[..]);
+        show_own_text(content, page_h, own, [para_x, para_y], res);
         if labeled && let Some(sem) = res.sem {
             sem.label_end(content);
         }
     }
-    if let Some(sem) = res.sem {
-        sem.text_begin(id);
-    }
     let text = text_map::paragraph_text(para, res.para_texts);
+    if let Some(sem) = res.sem {
+        sem.text_begin(para, text);
+    }
     for line in &para.lines {
         let line_x = para_x + line.origin.x;
         /* Layout-space baseline — distance down from the page top. */
         let baseline = para_y + line.origin.y + line.baseline;
         let line_fonts = line_font::of(line, res);
         let mut pen = 0.0_f32;
+        let mut guided = None;
+        let mut shown: Vec<u32> = Vec::new();
         for (i, run) in line.runs.iter().enumerate() {
+            /* Issue #1189 — small text over a word is read behind it. */
+            let over = guide_over(line, run);
+            if over != guided {
+                show_guide(content, page_h, guided, [line_x, baseline], &mut shown, res);
+                guided = over;
+            }
+            if let (Some(guide), Some(sem)) = (over, res.sem) {
+                sem.word_begin(content, guide.word.start);
+            }
             if let Some(math) = &run.math {
                 let at = [line_x + pen, baseline - run.attrs.baseline_shift_px];
                 let byte = run.source_range.start;
@@ -2662,6 +2685,7 @@ fn emit_paragraph_text(
                 res,
             );
         }
+        show_guide(content, page_h, guided, [line_x, baseline], &mut shown, res);
     }
     if let Some(sem) = res.sem {
         sem.text_end(content);
@@ -2748,9 +2772,9 @@ fn emit_paragraph_text(
     if decorations {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
-    for line in para.painted_lines() {
-        let line_x = para_x + line.origin.x;
-        let baseline = para_y + line.origin.y + line.baseline;
+    for (line, from) in para.painted_lines() {
+        let line_x = para_x + from.x + line.origin.x;
+        let baseline = para_y + from.y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
         for run in &line.runs {
             let advance = run_advance(run);
@@ -2810,21 +2834,53 @@ fn emit_paragraph_text(
     }
 }
 
-/// The letters of a list item's number or a line's, whose place is relative to
-/// `at`, inside an open text object.
-fn show_marker(
+/// The letters of a line that has a text of its own (the number of a list item
+/// or of a line, the small text over a word), whose place is relative to `at`,
+/// inside an open text object.
+fn show_own_text(
     content: &mut Content,
     page_h: f32,
-    marker: &layout::MarkerBox,
+    (line, text): (&LineBox, &str),
     at: [f32; 2],
     res: &Res<'_>,
 ) {
-    let line = &marker.line;
     let mut x = at[0] + line.origin.x;
     let baseline = at[1] + line.origin.y + line.baseline;
     for run in &line.runs {
-        let src = RunSource::marker(marker, run);
+        let src = RunSource::own(text, run);
         x += show_run(content, page_h, run, &src, [x, baseline], None, res);
+    }
+}
+
+/// Issue #1189 — the small text over the word that `run` of `line` is of.
+fn guide_over<'l>(line: &'l LineBox, run: &VisualRun) -> Option<&'l layout::GuideBox> {
+    let bytes = &run.source_range;
+    let guides = line.runs.guides().iter();
+    let mut over = guides.filter(|g| g.word.start < bytes.end && bytes.start < g.word.end);
+    over.next()
+}
+
+/// Show the small text `guide`, whose word is shown and whose line starts at
+/// `foot` on its baseline. A word that is read in both directions can stand in
+/// two places of its line: its small text is `shown` once.
+fn show_guide(
+    content: &mut Content,
+    page_h: f32,
+    guide: Option<&layout::GuideBox>,
+    foot: [f32; 2],
+    shown: &mut Vec<u32>,
+    res: &Res<'_>,
+) {
+    let Some(guide) = guide else { return };
+    if !shown.contains(&guide.word.start) {
+        shown.push(guide.word.start);
+        if let Some(sem) = res.sem {
+            sem.guide_begin(content, guide.word.start);
+        }
+        show_own_text(content, page_h, (&guide.line, &guide.text), foot, res);
+    }
+    if let Some(sem) = res.sem {
+        sem.word_end(content);
     }
 }
 
@@ -2935,6 +2991,7 @@ fn show_run(
         };
         let actual = actual.filter(|_| pieces.is_none());
         let mut span_open = false;
+        let mut codes = 0;
         let pieces = pieces.iter().flatten();
         let all = laid_out
             .iter()
@@ -3012,12 +3069,16 @@ fn show_run(
                 content.set_text_rendering_mode(TextRenderingMode::Invisible);
             }
             content.show(Str(&code.to_be_bytes()));
+            codes += 1;
             if narrow.is_some() {
                 content.set_text_rendering_mode(ink);
             }
         }
         if span_open {
             content.end_marked_content();
+        }
+        if let Some(sem) = res.sem {
+            sem.cluster_done(run, &cluster, codes);
         }
         /* Issues #681 / #861 — a character no face draws is a box (or a
         gap) on the page; say so. */
@@ -3635,6 +3696,19 @@ fn stroke_borders(
     }
 }
 
+/// The glyphs of `face` a page shows, for one whose file is made for them: also
+/// those the descriptor measures. `None` for all, where the font goes whole.
+fn shown_glyphs(face: &LoadedFont, fo: &FontObj) -> Option<BTreeSet<u16>> {
+    let codes = fo.codes.borrow();
+    let GlyphCodes::Subset(shown) = &*codes else {
+        return None;
+    };
+    let measured = ['H', 'x'].into_iter().filter_map(|c| face.glyph_id(c));
+    let moved = fo.moved.borrow();
+    let shown = shown.remapped_gids().chain(moved.parts()).chain(measured);
+    Some(shown.collect())
+}
+
 /// Embed one face as a `Type0` / `CIDFontType2` font with the TrueType bytes in
 /// a FlateDecode-compressed `FontFile2` stream — or (issue #361), for a CFF
 /// face, a `CIDFontType0` with the bare CFF program in a `FontFile3`
@@ -3646,12 +3720,14 @@ fn stroke_borders(
 /// Issue #327 — `program` is the subset (or, on fallback, the whole face):
 /// a subset is named `TAG+id`, its `/W` covers the subset's codes, and —
 /// when `cid_set` is given (PDF/A-1b) — its `/CIDSet` stream is written here.
+/// Issue #392 — every descriptor value (`m`) comes from the face's own tables
+/// (1000-unit glyph space); see `font_descriptor`.
 fn embed_font(
     pdf: &mut Pdf,
     id: &str,
     face: &LoadedFont,
     fo: &FontObj,
-    program: &FontProgram,
+    (program, m): &(FontProgram, font_descriptor::DescriptorMetrics),
     slots: Option<&letter_slots::FaceSlots>,
     cid_set: Option<Ref>,
 ) {
@@ -3662,9 +3738,6 @@ fn embed_font(
     };
     let base = Name(name.as_bytes());
     let data = program.data.as_slice();
-    /* Issue #392 — every descriptor value comes from the face's own
-    tables (1000-unit glyph space); see `font_descriptor`. */
-    let m = font_descriptor::descriptor_metrics(face.face_rustybuzz());
 
     pdf.type0_font(fo.type0)
         .base_font(base)

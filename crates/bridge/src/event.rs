@@ -97,6 +97,7 @@ pub enum Event {
     UndoStateChanged {
         can_undo: bool,
         can_redo: bool,
+        /// [`Event::SelectionChanged`]'s `undo_depth`.
         undo_depth: u32,
     },
     DocumentLoaded {
@@ -1219,6 +1220,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         replaced: Vec<String>,
+        /// Issue #474 - with new `families`: all the fonts of the document that
+        /// others stand in for, as [`Event::DocumentLoaded`] has them. Additive:
+        /// skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        substituted: Vec<FontSubstitution>,
     },
 
     /// Issue #858 — the document holds a formula, on whatever page, and no
@@ -1615,6 +1622,11 @@ pub struct FindPageHighlights {
     /// One rect per line and direction run a match covers, in device px from
     /// the PAGE's top left corner.
     pub rects: Vec<Rect>,
+    /// Issue #1040 — those of the current match, which are not in `rects`
+    /// then, where the selection does not show which one it is: it covers a
+    /// whole field, the match only some of the field's text.
+    #[serde(default)]
+    pub current: Vec<Rect>,
 }
 
 /// Issue #845 — what a replacement did
@@ -1923,6 +1935,10 @@ pub enum ReadWarningKind {
     DamagedLook,
     /// Issue #496 — likewise: anything else in the file.
     DamagedPart,
+    /// Issues #1406 / #1408 — nothing is wrong with the file, but a drawing or
+    /// a chart (the detail) has more in it than is drawn of one: the page shows
+    /// only a part of it. The file keeps all of it.
+    CutShort,
 }
 
 /// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:
@@ -1969,6 +1985,9 @@ pub enum PictureSkipReason {
     /// Issue #1120 - a picture pasted into a content control that holds text
     /// alone.
     TextOnly,
+    /// Issue #1125 - with it the document would hold more pictures than one
+    /// that can be opened again.
+    NoRoom,
 }
 
 /// Issue #616 - `count` pictures of one paste that did not come across for
@@ -2426,6 +2445,8 @@ pub struct BridgeSectionGeometry {
     #[tsify(optional)]
     pub mixed: Vec<SectionPart>,
     /// Issue #1142 — the text area the caret stands in: what the ruler shows.
+    /// It is measured on the caret's own page, one with mirrored margins too
+    /// (issue #611), where the margins above are those of an odd page.
     #[serde(default)]
     #[tsify(optional)]
     pub caret_area: Option<BridgeTextArea>,
@@ -2669,7 +2690,7 @@ pub struct MissingStyle {
 /// named by a theme binding — so it is redundant with `Theme` and is the
 /// only carrier of the origin when the source reads `Substituted`.
 /// Additive: skipped on the wire when `false`, absent decodes as `false`.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
 pub struct BridgeFontSources {
     pub latin: FontSource,
     pub complex_script: FontSource,
@@ -2679,6 +2700,14 @@ pub struct BridgeFontSources {
     #[serde(default, skip_serializing_if = "is_false")]
     #[tsify(optional)]
     pub complex_script_from_theme: bool,
+    /// Issue #474 — the family that draws a slot that reads `Substituted`
+    /// (`"Carlito"`). Additive: skipped on the wire otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub latin_stand_in: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub complex_script_stand_in: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -3201,12 +3230,26 @@ pub struct A11yRun {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub comments: Vec<String>,
+    /// Issue #1189 — the run is text of a word with a small text over it, and
+    /// what that says. All runs of the word carry the same value. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub guide: Option<A11yGuide>,
     /// Issue #1362 — the languages of the text its letters do not tell
     /// (`fr-FR` of Latin ones, `fa-IR` of Arabic ones), as language tags, one
     /// for a kind of letters at most. Of an object: of its name. Additive.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub languages: Vec<String>,
+}
+
+/// Issue #1189 — the small text over a word that says how it is read.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct A11yGuide {
+    /// Which of the words of its paragraph that have one it is: two of them
+    /// beside each other are two, also where the texts are alike.
+    pub word: u32,
+    pub text: String,
 }
 
 /// Issue #892 — where a link in the accessibility mirror leads. Only what the
@@ -3862,8 +3905,22 @@ mod a11y_note_wire_tests {
             link: None,
             change: None,
             comments: Vec::new(),
+            guide: None,
             languages: Vec::new(),
         }
+    }
+
+    /// Issue #1189 — and so does what stands over a word.
+    #[test]
+    fn a_guide_is_additive_on_the_wire() {
+        let mut r = run("a", None);
+        r.guide = Some(A11yGuide {
+            word: 2,
+            text: "x".into(),
+        });
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["guide"], serde_json::json!({ "word": 2, "text": "x" }));
+        assert_eq!(serde_json::from_value::<A11yRun>(json).unwrap(), r);
     }
 
     /// Issue #1323 — what a reviewer sees rides along only where it is.
@@ -3994,16 +4051,17 @@ mod a11y_note_wire_tests {
         let themed = BridgeFontSources {
             latin: FontSource::Substituted,
             latin_from_theme: true,
+            latin_stand_in: Some("Carlito".into()),
             ..Default::default()
         };
+        let wire = serde_json::to_value(&themed).unwrap();
         assert_eq!(
-            serde_json::to_value(themed).unwrap(),
+            wire,
             serde_json::json!({ "latin": "Substituted", "complex_script": "Default",
-                "latin_from_theme": true })
+                "latin_from_theme": true, "latin_stand_in": "Carlito" })
         );
         assert_eq!(
-            serde_json::from_value::<BridgeFontSources>(serde_json::to_value(themed).unwrap())
-                .unwrap(),
+            serde_json::from_value::<BridgeFontSources>(wire).unwrap(),
             themed
         );
     }

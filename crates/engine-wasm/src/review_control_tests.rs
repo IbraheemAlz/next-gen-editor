@@ -24,8 +24,7 @@ fn line(id: u32, label: &str, content: &str, behind: &str) -> String {
     let (flag, style) = match content == PROMPT {
         true => (
             "<w:showingPlcHdr/>",
-            /* The editor spells the style's colour beside its name. */
-            "<w:rPr><w:rStyle w:val=\"PlaceholderText\"/><w:color w:val=\"666666\"/></w:rPr>",
+            "<w:rPr><w:rStyle w:val=\"PlaceholderText\"/></w:rPr>",
         ),
         false => ("", ""),
     };

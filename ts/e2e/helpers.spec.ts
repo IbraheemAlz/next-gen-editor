@@ -149,15 +149,17 @@ test('eventLog holds the last edit, however long the worker takes to write it', 
     expect(before.clean).toBe(true);
     const worker = await engineWorker(page);
     await worker.evaluate(() => {
-        const put = IDBObjectStore.prototype.put;
-        IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...row) {
-            const until = performance.now() + 500;
-            const holdOn = (): void => {
-                if (performance.now() < until) this.count().onsuccess = holdOn;
+        for (const method of ['put', 'add'] as const) {
+            const write = IDBObjectStore.prototype[method];
+            IDBObjectStore.prototype[method] = function (this: IDBObjectStore, ...row) {
+                const until = performance.now() + 500;
+                const holdOn = (): void => {
+                    if (performance.now() < until) this.count().onsuccess = holdOn;
+                };
+                holdOn();
+                return write.apply(this, row);
             };
-            holdOn();
-            return put.apply(this, row);
-        };
+        }
     });
     await page.evaluate(() => {
         void (window as any).__dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'x' });

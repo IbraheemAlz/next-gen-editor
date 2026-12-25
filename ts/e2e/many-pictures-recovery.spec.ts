@@ -74,6 +74,8 @@ test('forty megabytes of pictures and ten more edits are stored, and a crash bri
     for (const [i, colour] of COLOURS.entries()) {
         await insertPicture(page, heavyPng(160, 80, [...colour], 10 * MIB));
         await expect.poll(async () => (await images(page)).length).toBe(i + 1);
+        /* Behind it: the next one would take its place. */
+        await page.keyboard.press('ArrowRight');
     }
     /* Each a step of its own. */
     for (let i = 0; i < 10; i++) {

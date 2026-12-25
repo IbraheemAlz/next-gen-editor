@@ -25,7 +25,7 @@
 
 use super::{
     BridgeLogicalPos, CaretAffinity, CaretSlot, LineGeom, LineHint, RunGeom, line_holding,
-    slot_x_for_byte_with_affinity,
+    nearest_slot_by_x, slot_x_for_byte_with_affinity,
 };
 
 /// Places of the caret nearer to each other than this are one (device px).
@@ -323,6 +323,25 @@ fn beyond(stops: &[Stop], x: f32, going_right: bool) -> Option<Stop> {
         false => stops.iter().rev().find(past),
     }
     .copied()
+}
+
+/// Where the caret goes for a pointer at `x` over `line`, and for a step up or
+/// down to it: the nearest of its [`stops`], and the side it is drawn at.
+/// Where two stretches meet, one place on the page is two of the text, and the
+/// nearest SLOT may be the one whose caret stands at the far end of the number:
+/// a click right of `25` in an Arabic line showed the caret left of it, and a
+/// drag over the number began and ended at one place. `None`: an empty line.
+pub(super) fn nearest(line: &LineGeom, x: f32) -> Option<(u32, CaretAffinity)> {
+    if reads_on(line) {
+        let slot = nearest_slot_by_x(&line.slots, x)?;
+        return Some((last_there(line, *slot), CaretAffinity::default()));
+    }
+    let off = |s: &Stop| (s.x - x).abs();
+    let stop = stops(line)
+        .into_iter()
+        .min_by(|a, b| off(a).total_cmp(&off(b)))?;
+    let side = affinity_at(line, stop.byte, stop.x);
+    Some((stop.byte, side.unwrap_or_default()))
 }
 
 /// The last place of the text that stands where `slot` does, in its run.

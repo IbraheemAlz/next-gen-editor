@@ -64,6 +64,12 @@ pub(crate) fn bitmaps(key: &str, blob: &ImageBlob) -> Vec<String> {
     }
 }
 
+/// Whether the page shows only a part of the drawing `blob` is: there is more
+/// in it than is kept of one picture (`Metafile::cut_short`).
+pub(crate) fn is_cut_short(blob: &ImageBlob) -> bool {
+    matches!(source(blob), Source::Played(m) if m.cut_short)
+}
+
 /// The file behind a name of [`bitmaps`].
 pub(crate) fn file_of<'a>(media: &'a Media, name: &str) -> Option<&'a ImageBlob> {
     let own = media.get(name);

@@ -3,8 +3,8 @@
 //! The engine holds it as a kind of selection ([`SelectionKind::Object`]) whose
 //! range is exactly the object's character. So no button or key hands a picture
 //! over: what is typed or put in goes behind it ([`bridge::CommandMeta::inserts`]),
-//! and everything else — formatting, a delete, a copy, a link, a caption — reads
-//! the one selection there is.
+//! another picture takes its place, and everything else — formatting, a delete, a
+//! copy, a link, a caption — reads the one selection there is.
 //!
 //! Issue #1388 — it is that kind whoever made it: a selection that is exactly one
 //! object is the object ([`Engine::object_after`]), so Shift and an arrow reach
@@ -65,8 +65,8 @@ pub(super) fn caret_at(pos: BridgeLogicalPos) -> SelectionState {
     }
 }
 
-/// The object `at` selected; `inserted`: because it was just put in.
-pub(super) fn object_selection(path: BridgeBlockPath, at: u32, inserted: bool) -> SelectionState {
+/// The object `at` selected, as a whole.
+pub(super) fn object_selection(path: BridgeBlockPath, at: u32) -> SelectionState {
     let edge = |offset| BridgeLogicalPos {
         path: path.clone(),
         offset,
@@ -75,10 +75,7 @@ pub(super) fn object_selection(path: BridgeBlockPath, at: u32, inserted: bool) -
         anchor: edge(at),
         caret: edge(at.saturating_add(OBJECT_LEN as u32)),
         ideal_x: None,
-        kind: SelectionKind::Object {
-            inserted,
-            marked: false,
-        },
+        kind: SelectionKind::Object { marked: false },
     }
 }
 
@@ -116,7 +113,7 @@ impl Engine {
         at: u32,
         story: Option<(HeaderFooterArea, String)>,
     ) -> Event {
-        let sel = object_selection(path, at, false);
+        let sel = object_selection(path, at);
         let edited = self.bridge_story_ref().map(|s| (s.area, s.rid));
         /* Issue #167 — the border of a text box whose text is being edited
         is an object of the story around it: the way there leads out. */
@@ -151,13 +148,31 @@ impl Engine {
         let at_caret = |s: &SelectionState| s.anchor == *behind && s.caret == *behind;
         if self.selection.as_ref().is_some_and(at_caret) {
             let at = behind.offset - OBJECT_LEN as u32;
-            self.selection = Some(object_selection(behind.path.clone(), at, true));
+            self.selection = Some(object_selection(behind.path.clone(), at));
         }
     }
 
     pub(super) fn object_is_selected(&self) -> bool {
         let kind = self.selection.as_ref().map(|s| &s.kind);
         matches!(kind, Some(SelectionKind::Object { .. }))
+    }
+
+    /// One is selected that stands in its line like a letter, and is `what`.
+    pub(super) fn one_in_the_line_is_selected(
+        &self,
+        what: fn(&engine::InlineObject) -> bool,
+    ) -> bool {
+        let Some(sel) = self.selection.as_ref() else {
+            return false;
+        };
+        let at = sel.anchor.offset.min(sel.caret.offset);
+        let path = bridge_to_engine_path(sel.anchor.path.clone());
+        let is = |o: &engine::InlineObject| o.at == at && !o.is_floating() && what(o);
+        self.object_is_selected()
+            && self.with_selection_doc(|d| {
+                d.paragraph_at_path(&path)
+                    .is_some_and(|p| p.inline_objects.iter().any(is))
+            })
     }
 
     /// The selection says it is an object, and covers none.
@@ -259,26 +274,24 @@ impl Engine {
     }
 
     /// Before a command: what is put in goes behind a selected object, so the
-    /// caret goes there before anything asks where the command will act. So
-    /// does a paste, when the object is selected only because it was just put
-    /// in (issue #789: two pictures pasted in a row are two pictures). What is
-    /// typed over a text box goes into its text (issue #167).
+    /// caret goes there before anything asks where the command will act. Only
+    /// what comes off the clipboard takes the object's place, and a picture that
+    /// of a picture in the line, one just put in too (issues #789 / #965, Word
+    /// for the web). What is typed over a text box goes into its text (#167).
     pub(super) fn object_before(&mut self, cmd: &Command) -> ObjectBefore {
         let document = (self.undo.revision(), self.mutation_seq);
         /* Issue #898 — so is the formula the caret is in, of what it does not
         take itself. */
         let object = self.object_is_selected() || self.in_equation() && !formula_edit::takes(cmd);
         let selected = self.selection.clone().filter(|_| object);
-        let pastes = matches!(
-            cmd,
-            Command::PastePlain { .. }
-                | Command::PasteHtml { .. }
-                | Command::InsertImage { pasted: true, .. }
-        );
-        let goes_behind = |s: &SelectionState| match pastes {
-            true => matches!(s.kind, SelectionKind::Object { inserted: true, .. }),
-            false => cmd.meta().inserts,
+        let replaces = match cmd {
+            Command::PastePlain { .. } | Command::PasteHtml { .. } => true,
+            Command::InsertImage {
+                at: None, pasted, ..
+            } => *pasted || self.one_in_the_line_is_selected(engine::InlineObject::is_picture),
+            _ => false,
         };
+        let goes_behind = cmd.meta().inserts && !replaces;
         let entered = match cmd {
             Command::InsertText { at: None, .. } | Command::BeginComposition { at: None } => {
                 self.go_into_box()
@@ -288,7 +301,7 @@ impl Engine {
         /* Issue #1305 — Enter on a shape is about the shape: it gets a text. */
         let stays = matches!(cmd, Command::SplitParagraph { at: None })
             && self.selected_empty_shape().is_some();
-        let left = entered.is_some() || !stays && selected.as_ref().is_some_and(goes_behind);
+        let left = entered.is_some() || !stays && goes_behind && selected.is_some();
         if left && entered.is_none() {
             self.selection = selected.clone().map(behind);
         }
@@ -341,15 +354,9 @@ impl Engine {
                 (SelectionKind::TableCells { .. } | SelectionKind::Equation { .. }, _) => {
                     sel.kind.clone()
                 }
-                _ if undone && made => SelectionKind::Object {
-                    inserted: false,
-                    marked: false,
-                },
+                _ if undone && made => SelectionKind::Object { marked: false },
                 (SelectionKind::Linear, Some(kept)) => kept,
-                (SelectionKind::Linear, None) if made => SelectionKind::Object {
-                    inserted: false,
-                    marked: true,
-                },
+                (SelectionKind::Linear, None) if made => SelectionKind::Object { marked: true },
                 _ => sel.kind.clone(),
             };
         }

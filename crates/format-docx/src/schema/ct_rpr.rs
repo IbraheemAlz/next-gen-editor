@@ -8,9 +8,10 @@
 
 use crate::error::{DocxWarning, warn};
 use crate::schema::ct_shd::read_shd;
+use crate::schema::grab_bag::NamespaceScope;
 use crate::schema::measure::describe;
 use engine::text_ground::{AUTOMATIC, highlight_color};
-use engine::{FontFamily, SpanStyle, UnderlineStyle, VertAlign};
+use engine::{FontFamily, GrabBag, SpanStyle, UnderlineStyle, VertAlign};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
@@ -159,28 +160,31 @@ pub fn fold_rpr_fragment(fragment: &[u8], style: &mut SpanStyle) {
     }
 }
 
-/// Issue #293 — the paragraph mark's modeled run properties
+/// Issue #293 — the paragraph mark's run properties
 /// (`engine::Paragraph::mark_style`) a captured `<w:pPr>/<w:rPr>`
 /// fragment spells: its top-level children folded through
-/// [`apply_rpr`], the character style it names (issue #801) — no grab bag:
-/// the unmodeled children stay in the fragment. The reader models the mark
-/// with it and the writer verifies the fragment against the live mark with
-/// it, so the two can never disagree.
+/// [`apply_rpr`], the character style it names (issue #801), and, like the
+/// look of a run, the unmodeled ones in the grab bag (issue #372). The reader
+/// models the mark with it and the writer verifies the fragment against the
+/// live mark with it, so the two can never disagree.
 pub fn mark_rpr_style(fragment: &[u8]) -> SpanStyle {
     let mut style = SpanStyle::default();
     fold_rpr_fragment(fragment, &mut style);
-    style.grab_bag = None;
+    let fragments = unmodeled_rpr_children(fragment);
+    style.grab_bag = (!fragments.is_empty()).then(|| Box::new(GrabBag { fragments }));
     style
 }
 
 /// Issue #293 — the top-level children of a captured `<w:rPr>` fragment
-/// that [`mark_rpr_style`] does NOT model (everything outside
+/// the model has no field for (everything outside
 /// [`apply_rpr`]'s arms and `<w:rStyle>`: `<w:lang>`, `<w:cs>`, foreign
-/// extensions), verbatim, in source order — what a regenerated mark
-/// `<w:rPr>` must keep. (Its `<w:rPrChange>` history is lifted out at read
-/// since issue #372 and re-injected by the writer.)
-pub fn unmodeled_rpr_children(fragment: &[u8]) -> Vec<Vec<u8>> {
+/// extensions), verbatim, in source order, each with the namespaces the
+/// `<w:rPr>` declares for it: it goes to a run, or to another mark. (The
+/// `<w:rPrChange>` history of a mark is lifted out at read since issue #372
+/// and re-injected by the writer.)
+fn unmodeled_rpr_children(fragment: &[u8]) -> Vec<Vec<u8>> {
     let kept = |name: &[u8]| !rpr_child_is_modeled(name);
+    let mut declared = NamespaceScope::default();
     let mut reader = Reader::from_reader(fragment);
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -198,13 +202,16 @@ pub fn unmodeled_rpr_children(fragment: &[u8]) -> Vec<Vec<u8>> {
                 }
                 if keep {
                     let stop = reader.buffer_position() as usize;
-                    out.push(fragment[start..stop].to_vec());
+                    out.push(declared.bound(&fragment[start..stop]));
                 }
             }
-            Ok(Event::Start(_)) => depth += 1,
+            Ok(Event::Start(e)) => {
+                declared = NamespaceScope::from_root(&e);
+                depth += 1;
+            }
             Ok(Event::Empty(e)) if depth == 1 && kept(e.name().as_ref()) => {
                 let stop = reader.buffer_position() as usize;
-                out.push(fragment[start..stop].to_vec());
+                out.push(declared.bound(&fragment[start..stop]));
             }
             Ok(Event::End(_)) => depth = depth.saturating_sub(1),
             Ok(Event::Eof) | Err(_) => break,
@@ -546,9 +553,9 @@ mod tests {
         assert_eq!(empty, SpanStyle::default());
     }
 
-    /// Issue #293 — a mark `<w:rPr>` splits into the modeled style (issue
-    /// #801: its `<w:rStyle>` too) and the verbatim unmodeled children
-    /// (nested `<w:rPrChange>` content never folds).
+    /// Issues #293 / #372 — a mark `<w:rPr>` is read like a run's: the modeled
+    /// style (issue #801: its `<w:rStyle>` too), the unmodeled children
+    /// verbatim in the bag (nested `<w:rPrChange>` content never folds).
     #[test]
     fn mark_rpr_splits_into_modeled_style_and_unmodeled_children() {
         let frag = br#"<w:rPr><w:rStyle w:val="Strong"/><w:b/><w:lang w:val="en-GB"/><w:sz w:val="20"/><w:rPrChange w:id="1" w:author="A"><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr>"#;
@@ -557,10 +564,9 @@ mod tests {
         assert_eq!(style.font_size, Some(10.0));
         assert_eq!(style.italic, None, "history never folds");
         assert_eq!(style.char_style.as_deref(), Some("Strong"));
-        assert!(style.grab_bag.is_none());
-        let kept: Vec<String> = unmodeled_rpr_children(frag)
-            .into_iter()
-            .map(|c| String::from_utf8(c).unwrap())
+        let kept: Vec<String> = GrabBag::fragments_of(&style.grab_bag)
+            .iter()
+            .map(|c| String::from_utf8(c.clone()).unwrap())
             .collect();
         assert_eq!(
             kept,
@@ -570,6 +576,17 @@ mod tests {
                     .to_string(),
             ]
         );
-        assert!(unmodeled_rpr_children(b"<w:rPr/>").is_empty());
+        assert_eq!(mark_rpr_style(b"<w:rPr/>"), SpanStyle::default());
+
+        /* What the element declares goes along with a child that uses it. */
+        let own =
+            br#"<w:rPr xmlns:w14="urn:14" xmlns:x="urn:x"><w14:glow w14:rad="1"/><w:cs/></w:rPr>"#;
+        assert_eq!(
+            GrabBag::fragments_of(&mark_rpr_style(own).grab_bag),
+            [
+                br#"<w14:glow xmlns:w14="urn:14" w14:rad="1"/>"#.to_vec(),
+                b"<w:cs/>".to_vec()
+            ]
+        );
     }
 }

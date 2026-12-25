@@ -511,6 +511,7 @@ fn cross_container_edits_keep_the_fuzz_invariants() {
         Command::SplitParagraph { at: None },
         Command::PasteHtml {
             html: "<p>h</p><table><tr><td>t</td></tr></table>".into(),
+            media: Vec::new(),
         },
         Command::GetSelectionAsClipboard {
             include_docx: Some(true),

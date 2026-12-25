@@ -480,7 +480,13 @@ fn text_and_formulas_are_pasted_into_a_formula() {
     };
     let mut other = blank("");
     ok(&mut other, equation("y+"));
-    ok(&mut other, Command::PasteHtml { html });
+    ok(
+        &mut other,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(says(&other), ["[y+x=1/2]"]);
 }
 

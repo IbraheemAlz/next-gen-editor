@@ -55,7 +55,13 @@ fn paste_behind(e: &mut Engine, html: &str) {
     select(e, (last, len), (last, len));
     ok(e, Command::SplitParagraph { at: None });
     let html = html.to_owned();
-    ok(e, Command::PasteHtml { html });
+    ok(
+        e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
 }
 
 fn texts(e: &Engine) -> Vec<String> {
@@ -180,7 +186,13 @@ fn pasted_over_itself_it_stays() {
     let mut e = referred();
     select(&mut e, (1, 0), (2, 0));
     let html = copied(&mut e);
-    ok(&mut e, Command::PasteHtml { html });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(marked(e.undo.current()), one("Quote", "the words"));
 }
 
@@ -333,7 +345,13 @@ fn from_the_body_into_the_header() {
         slot: None,
     };
     ok(&mut e, enter);
-    ok(&mut e, Command::PasteHtml { html: html.clone() });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html: html.clone(),
+            media: Vec::new(),
+        },
+    );
     let there = e.undo.current().all_bookmarks();
     assert_eq!(there.len(), 1);
     assert_ne!(there[0].0, StoryRef::body());

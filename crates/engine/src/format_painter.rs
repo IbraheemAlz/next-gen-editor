@@ -427,14 +427,8 @@ impl DocumentTree {
                 para.plain_formulas(lo, hi);
             }
             if mark {
-                let own = para.mark_style.as_deref().cloned().unwrap_or_default();
-                let mut look = repainted_run(&own, &direct(mark_text));
-                /* A mark's unmodeled children ride the paragraph's bag. */
-                look.grab_bag = None;
+                let look = repainted_run(&para.mark_look(), &direct(mark_text));
                 para.mark_style = para.mark_from(look);
-                if review.is_none() {
-                    para.clear_unmodeled_mark();
-                }
             }
         });
         changed.then(|| {

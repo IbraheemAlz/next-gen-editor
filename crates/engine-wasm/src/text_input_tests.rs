@@ -226,6 +226,7 @@ fn rich_paste_repairs_entities_and_control_characters() {
         &mut e,
         Command::PasteHtml {
             html: "<p>a&#1;b&#xFFFE;c\u{2}d</p>".into(),
+            media: Vec::new(),
         },
     );
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
@@ -244,6 +245,7 @@ fn a_rich_paste_with_control_characters_in_attributes_still_saves() {
             html: "<p><a href=\"http://example.com/a&#1;b\" title=\"t&#2;\">link</a> \
                    <span style=\"font-family:Ar&#3;ial\">x</span></p>"
                 .into(),
+            media: Vec::new(),
         },
     );
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
@@ -582,6 +584,7 @@ fn a_bare_object_sentinel_never_reaches_the_model() {
         },
         Command::PasteHtml {
             html: "<p>h\u{FFFC}&#xFFFC;i</p>".into(),
+            media: Vec::new(),
         },
     ];
     for door in doors {

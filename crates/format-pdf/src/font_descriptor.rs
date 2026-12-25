@@ -43,6 +43,7 @@
 use pdf_writer::Rect;
 use pdf_writer::types::FontFlags;
 use rustybuzz::ttf_parser::{Face, GlyphId, Tag};
+use text_pipeline::LoadedFont;
 
 /// What one face's `/FontDescriptor` says, in 1000-unit glyph space.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,8 +73,17 @@ impl DescriptorMetrics {
     }
 }
 
+/// The descriptor of `face`, whose file in the PDF is `data`: that says how
+/// bold, how slanted and how large a style of a variable font is.
+pub(crate) fn descriptor_of(face: &LoadedFont, data: &[u8]) -> DescriptorMetrics {
+    match Face::parse(data, 0) {
+        Ok(made) if !face.stands_in_its_file() => descriptor_metrics(&made),
+        _ => descriptor_metrics(face.face_rustybuzz()),
+    }
+}
+
 /// The descriptor values for `face` (see the module docs for each rule).
-pub(crate) fn descriptor_metrics(face: &Face<'_>) -> DescriptorMetrics {
+fn descriptor_metrics(face: &Face<'_>) -> DescriptorMetrics {
     /* ttf-parser refuses a `head` whose unitsPerEm is outside 16..=16384,
     so the divisor is never zero; the guard only keeps the math total. */
     let scale = 1000.0 / f32::from(face.units_per_em().max(1));

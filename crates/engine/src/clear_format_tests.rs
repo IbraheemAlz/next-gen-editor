@@ -538,39 +538,38 @@ fn a_list_item_leaves_its_list() {
     assert_eq!(para(&c, 1).list_item, None, "and goes with the style");
 }
 
-/// The mark's unmodeled look goes; its language stays, and a mark with
-/// nothing else spells no `<w:rPr>`.
+/// The mark loses what a run loses, and keeps its language; what review mode
+/// records of it is the whole look (issue #372).
 #[test]
-fn the_marks_recorded_formatting_goes_too() {
-    let rpr: &[u8] =
-        b"<w:rPr><w:rStyle w:val=\"Strong\"/><w:b/><w:spacing w:val=\"40\"/><w:lang w:val=\"en-GB\"/></w:rPr>";
-    let with_mark = |rpr: &[u8]| {
-        edit(&doc(&["Hello"]), 0, |p| {
-            p.mark_style = Some(Box::new(SpanStyle {
-                bold: Some(true),
-                ..Default::default()
-            }));
-            p.direct_overrides.grab_bag = bag(&[rpr]);
-        })
+fn the_whole_look_of_the_mark_goes_too() {
+    let lang: &[u8] = b"<w:lang w:val=\"en-GB\"/>";
+    let look = SpanStyle {
+        bold: Some(true),
+        char_style: Some("Strong".into()),
+        grab_bag: bag(&[b"<w:kern w:val=\"2\"/>", lang]),
+        ..Default::default()
     };
-    let d = with_mark(rpr);
+    let d = edit(&doc(&["Hello"]), 0, |p| {
+        p.mark_style = Some(Box::new(look.clone()));
+    });
+    let left = SpanStyle {
+        grab_bag: bag(&[lang]),
+        ..Default::default()
+    };
     for scope in [ClearScope::All, ClearScope::Character] {
-        let c = d
-            .try_clear_formatting(&whole(0, 5), scope, None)
-            .expect("cleared");
-        let p = para(&c, 0);
-        assert_eq!(p.mark_style.as_deref(), Some(&SpanStyle::default()));
-        for b in [&p.direct_overrides.grab_bag, &p.props.grab_bag] {
-            assert_eq!(
-                fragments(b),
-                ["<w:rPr><w:lang w:val=\"en-GB\"/></w:rPr>"],
-                "{scope:?}"
-            );
+        for review in [None, Some(stamp())] {
+            let c = d
+                .try_clear_formatting(&whole(0, 5), scope, review)
+                .expect("cleared");
+            let p = para(&c, 0);
+            assert_eq!(p.mark_style.as_deref(), Some(&left), "{scope:?}");
+            let was: Vec<_> = p.mark_revisions.iter().map(|r| &r.prev_attrs).collect();
+            match review {
+                None => assert!(was.is_empty()),
+                Some(_) => assert_eq!(was, [&Some(look.clone())]),
+            }
         }
     }
-    let d = with_mark(b"<w:rPr><w:b/><w:kern w:val=\"2\"/></w:rPr>");
-    let c = clear(&d, pos(0, 0), pos(0, 5), ClearScope::All);
-    assert_eq!(para(&c, 0).direct_overrides.grab_bag, None);
 }
 
 /// A table cell's paragraphs, through the cell rectangle's targets — and
@@ -700,30 +699,6 @@ fn a_clear_that_restores_the_recorded_look_drops_the_record() {
     assert_eq!((p.revisions[0].start, p.revisions[0].end), (2, 5));
     assert!(p.props_change().is_none());
     assert!(p.mark_revisions.is_empty());
-}
-
-/// The mark's unmodeled children stay while the change is recorded: the
-/// record spells the ones the mark has.
-#[test]
-fn a_tracked_clear_leaves_the_marks_unmodeled_children() {
-    let rpr: &[u8] = b"<w:rPr><w:b/><w:kern w:val=\"2\"/></w:rPr>";
-    let d = edit(&doc(&["Hello"]), 0, |p| {
-        p.mark_style = Some(Box::new(SpanStyle {
-            bold: Some(true),
-            ..Default::default()
-        }));
-        p.direct_overrides.grab_bag = bag(&[rpr]);
-    });
-    let c = d
-        .try_clear_formatting(&whole(0, 5), ClearScope::All, Some(stamp()))
-        .expect("cleared");
-    let p = para(&c, 0);
-    assert_eq!(p.mark_style.as_deref(), Some(&SpanStyle::default()));
-    assert_eq!(
-        fragments(&p.direct_overrides.grab_bag),
-        [String::from_utf8_lossy(rpr).into_owned()]
-    );
-    assert_eq!(p.mark_revisions.len(), 1);
 }
 
 /// A run's pending `<w:rPrChange>` is history, not formatting: it stays on

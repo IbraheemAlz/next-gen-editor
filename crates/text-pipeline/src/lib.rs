@@ -24,6 +24,7 @@ mod glyph_limit_tests;
 #[cfg(test)]
 mod glyph_place_tests;
 pub mod hyphenate;
+mod instance;
 pub mod justify;
 pub mod justify_kashida;
 pub mod line_break;
@@ -33,6 +34,7 @@ pub mod normalize;
 mod owned_face;
 pub mod script;
 pub mod shape;
+mod still_file;
 #[cfg(test)]
 mod style_file_tests;
 pub mod substitution;
@@ -55,12 +57,14 @@ pub use fonts::{
     Synthesis, line_metrics_of,
 };
 pub use hyphenate::Hyphenator;
+pub use instance::style_id;
 pub use justify::{Alignment, JustifyMode};
+pub use justify_kashida::joined_across;
 pub use line_break::{break_opportunities, grapheme_boundaries};
 pub use math_font::{GlyphExtents, KernCorner, MathConstants, Stretch, StretchPart};
 pub use named_face::{FontRights, serves_its_name};
 pub use script::{
-    Script, complex_script_tag, is_complex_script, script_of, segment_by_script,
+    Script, complex_script_tag, has_script, is_complex_script, script_of, segment_by_script,
     segment_by_script_class, segment_by_script_class_in,
 };
 pub use shape::{

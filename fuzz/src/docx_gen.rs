@@ -774,6 +774,11 @@ pub const SPLICE_SNIPPETS: &[&str] = &[
     "&bogus;",
     "\u{0301}",
     "\u{202E}",
+    "<w:r><w:ruby><w:rubyPr><w:hpsRaise w:val=\"-1e9\"/></w:rubyPr><w:rt><w:r><w:t>x</w:t></w:r></w:rt>\
+     <w:rubyBase><w:r><w:t>word</w:t></w:r></w:rubyBase></w:ruby></w:r>",
+    "<w:ruby>",
+    "<w:rubyBase>",
+    "</w:rubyBase></w:ruby></w:r>",
 ];
 
 /// Issue #358 — the most fuzz-input bytes one raw splice copies.

@@ -5,8 +5,8 @@ import { settle } from './helpers/editor';
 import { caretRectAt, client, inCell, openDocx, p, tbl, type Step } from './helpers/tables';
 
 /* Issue #836 — the bold white header row of a table style is one in a
- * document that does not know the style, and stays the style's in one that
- * does. */
+ * document that did not know the style too, and stays the style's in both: the
+ * style goes along with the table (issue #1301). */
 
 const TABLE: Step[] = [{ kind: 'BLOCK', idx: 0 }];
 
@@ -24,11 +24,16 @@ const DOCUMENT = documentXml(
             [p('Region'), p('Total')],
             [p('North'), p('10')],
         ],
-    ).replace(
-        '<w:tbl>',
-        '<w:tbl><w:tblPr><w:tblStyle w:val="Dark"/><w:tblW w:w="0" w:type="auto"/>' +
-            '<w:tblLook w:val="0020" w:firstRow="1"/></w:tblPr>',
-    ) + p('end'),
+    )
+        .replace(
+            '<w:tbl>',
+            '<w:tbl><w:tblPr><w:tblStyle w:val="Dark"/><w:tblW w:w="0" w:type="auto"/>' +
+                '<w:tblLook w:val="0020" w:firstRow="1"/></w:tblPr>',
+        )
+        .replace(
+            /<w:r>(?=<w:t[^>]*>Total)/,
+            '<w:r><w:rPr><w:b w:val="0"/><w:bCs w:val="0"/></w:rPr>',
+        ) + p('end'),
 );
 
 const bold = (page: Page) => page.locator('.nge-tfmt__btn--bold');
@@ -40,9 +45,7 @@ async function clickCell(page: Page, row: number, col: number): Promise<void> {
     await settle(page);
 }
 
-test('the header text of a copied table keeps its look where the style is unknown', async ({
-    context,
-}) => {
+test('the header text of a copied table keeps its look in another document', async ({ context }) => {
     test.setTimeout(90_000);
     const a = await editorPage(context);
     await openDocx(a, 'styled.docx', storedDocx(DOCUMENT, STYLES));
@@ -56,12 +59,20 @@ test('the header text of a copied table keeps its look where the style is unknow
     await pasteKeys(b);
     await clickCell(b, 0, 0);
     await expect(bold(b)).toHaveAttribute('aria-pressed', 'true');
+    /* The word that says it is not bold still is not. */
+    await clickCell(b, 0, 1);
+    await expect(bold(b)).toHaveAttribute('aria-pressed', 'false');
     await clickCell(b, 1, 0);
     await expect(bold(b)).toHaveAttribute('aria-pressed', 'false');
     const xml = await savedXml(b);
-    const header = xml.slice(0, xml.indexOf('Total'));
-    expect(header).toContain('<w:b/>');
-    expect(header).toContain('<w:color w:val="FFFFFF"/>');
+    expect(xml.split('<w:tblStyle w:val="Dark"/>').length - 1).toBe(1);
+    expect(xml).not.toMatch(/<w:b\/>|FFFFFF/);
+    const styles = await savedXml(b, 'word/styles.xml');
+    const dark = styles.match(/<w:style (?:(?!<\/w:style>).)*"Dark header".*?<\/w:style>/s)?.[0];
+    expect(dark, styles).toBeDefined();
+    for (const look of ['w:type="firstRow"', '<w:b/>', 'w:val="FFFFFF"', 'w:fill="4472C4"']) {
+        expect(dark).toContain(look);
+    }
 
     /* Back into its own document: the style says it, the text does not. */
     await a.bringToFront();

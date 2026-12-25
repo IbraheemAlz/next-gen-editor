@@ -44,12 +44,17 @@ pub(super) fn play(file: &[u8]) -> Option<Metafile> {
     let mut canvas = Canvas::new(size, (l, t), per_mm);
     let mut objects: Vec<Option<Object>> = Vec::new();
     let mut at = f.usize(4)?;
-    for _ in 0..MAX_RECORDS {
-        let Some(rest) = file.get(at..) else { break };
+    let mut records = 0;
+    while let Some(rest) = file.get(at..) {
         let (Some(kind), Some(size)) = (Fields(rest).u32(0), Fields(rest).usize(4)) else {
             break;
         };
         if kind == 14 || size < 8 {
+            break;
+        }
+        records += 1;
+        if records > MAX_RECORDS {
+            canvas.cut_short = true;
             break;
         }
         let here = size.min(rest.len());

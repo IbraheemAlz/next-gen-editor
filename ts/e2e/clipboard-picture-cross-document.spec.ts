@@ -76,7 +76,7 @@ test('a picture copied in one tab pastes into another document with its own pixe
     /* Leave the object selection (the caret goes in front of the picture)
        and paste with the real keyboard. */
     await b.bringToFront();
-    await b.keyboard.press('Escape');
+    await b.keyboard.press('ArrowLeft');
     await expect(b.locator('.image-handles')).toHaveCount(0);
     await b.keyboard.press('Control+v');
 

@@ -64,7 +64,7 @@
 //! hyphen (issues #326 / #335) is its own cluster: it copies as the hyphen it
 //! draws, outside any span.
 
-use layout::{LineBox, MarkerBox, PageBox, ParagraphBox, PositionedGlyph, ReadsAs, VisualRun};
+use layout::{LineBox, PageBox, ParagraphBox, PositionedGlyph, ReadsAs, VisualRun};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -98,13 +98,13 @@ impl<'a> RunSource<'a> {
         }
     }
 
-    /// A `run` of a list item's number or a line's, which is shaped from a
-    /// text of its own.
-    pub(crate) fn marker(marker: &'a MarkerBox, run: &VisualRun) -> Self {
+    /// A `run` of a line that is shaped from a text of its own: a list item's
+    /// number or a line's, the small text over a word.
+    pub(crate) fn own(text: &'a str, run: &VisualRun) -> Self {
         Self {
-            text: &marker.text,
+            text,
             base: run.source_range.start as usize,
-            end: (run.source_range.end as usize).min(marker.text.len()),
+            end: (run.source_range.end as usize).min(text.len()),
             hyphen: None,
         }
     }
@@ -151,6 +151,10 @@ pub(crate) struct Cluster<'a> {
     /// The cluster's glyphs, as indices into `run.glyphs` (run order —
     /// visual, so an RTL cluster's glyphs come logical-last first).
     pub(crate) glyphs: Range<usize>,
+    /// Where its text begins in the text the run was shaped from.
+    pub(crate) at: u32,
+    /// Nothing of the run is read behind it.
+    pub(crate) last: bool,
     /// The text a reader must extract for the cluster, when it is known
     /// exactly: its source segment, or a note reference's own marker.
     /// `None` keeps the glyphs' `/ToUnicode` decode (module docs).
@@ -279,14 +283,19 @@ pub(crate) fn run_clusters<'a>(run: &'a VisualRun, src: &RunSource<'a>) -> Vec<C
             hyphen_at = Some(body.end - 1);
             body.end -= 1;
         }
+        let last = bounds.last() == Some(&start);
         let hyphen = hyphen_at.map(|h| Cluster {
             glyphs: h..h + 1,
+            at: start as u32,
+            last,
             text: None,
             segment: None,
             note_marker: false,
         });
         let rest = Cluster {
             glyphs: body.clone(),
+            at: start as u32,
+            last,
             text,
             segment: seg,
             note_marker,
@@ -437,10 +446,10 @@ struct Deferred {
 }
 
 impl Harvest {
-    /// A list item's number or a line's.
-    fn marker(&mut self, marker: &MarkerBox) {
-        for run in &marker.line.runs {
-            self.run(run, &RunSource::marker(marker, run));
+    /// A line that is shaped from a text of its own ([`RunSource::own`]).
+    fn own_text(&mut self, line: &LineBox, text: &str) {
+        for run in &line.runs {
+            self.run(run, &RunSource::own(text, run));
         }
     }
 
@@ -558,7 +567,11 @@ pub(crate) fn harvest(
             in a list whose body never types a 2) had no `/ToUnicode`
             entry — a PDF/A-2u §6.2.11.7.2 / PDF/UA-1 §7.21.7 failure. */
             if let Some(marker) = &para.marker {
-                h.marker(marker);
+                h.own_text(&marker.line, &marker.text);
+            }
+            /* Issue #1189 — and the small texts over words through theirs. */
+            for guide in para.lines.iter().flat_map(|l| l.runs.guides()) {
+                h.own_text(&guide.line, &guide.text);
             }
         };
         let mut collect = |para: &ParagraphBox| collect_from(para, para_texts);
@@ -592,7 +605,7 @@ pub(crate) fn harvest(
         });
         /* Issue #328 — a line number maps through its own text. */
         for n in &page.decor.line_numbers {
-            h.marker(n);
+            h.own_text(&n.line, &n.text);
         }
     }
     for page in pages {

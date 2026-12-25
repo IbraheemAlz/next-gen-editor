@@ -6,7 +6,8 @@
 //! brings no mark for the text it ends in. So text of the target that its mark
 //! still ends keeps the target's look, whatever was put in front of it. A
 //! paragraph that says nothing has no look worth keeping: it takes the one of
-//! what comes into it, which review mode records like a command's.
+//! what comes into it, which review mode records like a command's. Behind a
+//! copy that ends with a mark nothing comes into it: it is as it was.
 //!
 //! What stands in the target beside its text (runs, bookmarks, content
 //! controls) makes room for a paste as it does for typing. A content control
@@ -136,8 +137,8 @@ impl Seam<'_> {
             return self.settled(piece.with_look_of(self.target));
         }
         let mut out = piece.with_look_of(pasted);
-        /* The mark is the target's: what the file says of it beyond its
-        look stays, and its look is stated, or the file's would count. */
+        /* The mark is the target's: how the file spells it stays, for a
+        rejection, and its look is stated, or the file's would count. */
         let of_mark = of_mark(self.target).filter(|f| of_mark(pasted) != Some(*f));
         if let Some(of_mark) = of_mark {
             for props in [&mut out.props, &mut out.direct_overrides] {
@@ -259,7 +260,12 @@ impl Seam<'_> {
             own.attrs.clone_from(&known.attrs);
             own.ppr.clone_from(&known.ppr);
         }
-        self.dressed(out, rest, pasted)
+        /* The copy ended with the mark of a paragraph, so nothing of it comes
+        into this one: an empty Arabic line stays right-to-left. */
+        match pasted.says_something() || pasted.list_item.is_some() {
+            true => self.dressed(out, rest, pasted),
+            false => self.settled(out.with_look_of(self.target)),
+        }
     }
 }
 

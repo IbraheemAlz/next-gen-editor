@@ -44,7 +44,7 @@
 //! Never classify words anywhere else: every caller goes through this
 //! module.
 
-use crate::text_input::is_break;
+use crate::text_input::{is_break, is_space_or_break};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The class of a word unit (module docs).
@@ -236,9 +236,7 @@ pub fn trailing_separators_start(text: &str, end: usize) -> usize {
 /// text or is followed by more separators, or when `typed` is empty or
 /// ends in a separator of its own.
 pub fn typing_replace_end(text: &str, start: usize, end: usize, typed: &str) -> usize {
-    if start >= end
-        || end >= text.len()
-        || typed.chars().next_back().is_none_or(char::is_whitespace)
+    if start >= end || end >= text.len() || typed.chars().next_back().is_none_or(is_space_or_break)
     {
         return end;
     }

@@ -112,10 +112,13 @@ export interface FontDescriptor {
     /** Issue #474 — the family's bold and italic files, fetched for a document
      *  that has such text. What is not declared is thickened or slanted. */
     styles?: FontStyles;
+    /** Issue #474 — the font of Word this face has the widths of: the lists
+     *  offer that name too, and text given it says so in the document. */
+    stands_for?: string;
 }
 
-/** Issue #932 — a font a document names and a face of the same widths draws:
- *  offered by its own name, never called replaced. */
+/** A font a document names and a face of the same widths draws: offered by its
+ *  own name. That of new documents (issue #932) is never called replaced. */
 export interface DocumentFont {
     /** The engine's id of the font (`arial`). */
     id: string;
@@ -176,8 +179,8 @@ export interface FontRegistryConfig {
 }
 
 export interface FontRegistry {
-    /** Reactive list of the fonts to offer (empty until the manifest
-     *  resolves): the document font first, then every declared one. */
+    /** Reactive list of the fonts to offer, by name (empty until the manifest
+     *  resolves): every declared one, and the fonts of Word they stand for. */
     fonts: Accessor<FontDescriptor[]>;
     /** Issue #932 — reactive `document_font` of the manifest. */
     documentFont: Accessor<DocumentFont | undefined>;
@@ -300,6 +303,7 @@ export function createFontRegistry(
 
     const [fonts, setFonts] = createSignal<FontDescriptor[]>([]);
     const [documentFont, setDocumentFont] = createSignal<DocumentFont | undefined>(undefined);
+    const [wordFonts, setWordFonts] = createSignal<DocumentFont[]>([]);
     const [defaults, setDefaults] = createSignal<string[]>([]);
     const [substitutes, setSubstitutes] = createSignal<string[]>([]);
     const [scriptDefaults, setScriptDefaults] = createSignal<Record<string, string[]>>({});
@@ -333,13 +337,20 @@ export function createFontRegistry(
                     return r.json() as Promise<FontManifest>;
                 })
                 .then((m) => {
-                    const font = m.document_font;
-                    const face = m.fonts?.find((f) => f.id === font?.drawn_with);
-                    setDocumentFont(face && font);
-                    setFonts([
-                        ...(face && font ? [{ ...face, id: font.id, label: font.label }] : []),
-                        ...(m.fonts ?? []),
-                    ]);
+                    const faces = m.fonts ?? [];
+                    const standsFor = faces.flatMap(({ id, stands_for: label }) =>
+                        label ? [{ id: familyId(label), label, drawn_with: id }] : [],
+                    );
+                    const face = (font: DocumentFont) =>
+                        faces.find((f) => f.id === font.drawn_with);
+                    const named = [m.document_font ?? [], standsFor].flat().filter(face);
+                    setWordFonts(named);
+                    setDocumentFont(named.find((font) => font === m.document_font));
+                    setFonts(
+                        [...named.map((font) => ({ ...face(font)!, ...font })), ...faces].sort(
+                            (a, b) => a.label.localeCompare(b.label, 'en'),
+                        ),
+                    );
                     setDefaults(m.defaults ?? []);
                     setSubstitutes(m.substitutes ?? []);
                     setScriptDefaults(normalizeScriptDefaults(m.defaults_by_script));
@@ -360,9 +371,9 @@ export function createFontRegistry(
     /* Eager kick-off; ignore rejection here — callers that await surface it. */
     void loadManifest().catch(() => undefined);
 
-    /* The face that draws the font `id`: another one for the document font. */
-    const faceOf = (id: string): string =>
-        documentFont()?.id === id ? documentFont()!.drawn_with : id;
+    /* The face that draws the font `id`: another one for a font of Word. */
+    const wordFont = (id: string) => wordFonts().find((font) => font.id === id);
+    const faceOf = (id: string): string => wordFont(id)?.drawn_with ?? id;
 
     const [documentFonts, setDocumentFonts] = createSignal(NO_DOCUMENT_FONTS);
     const listed = (id: string) =>
@@ -767,7 +778,7 @@ export function createFontRegistry(
         documentFont,
         groups,
         offers: (id) => fonts().some((f) => f.id === id) || listed(id) !== undefined,
-        nameOf: (id) => listed(id)?.label ?? id,
+        nameOf: (id) => (listed(id) ?? wordFont(id))?.label ?? id,
         documentFonts,
         own,
         computer: local,

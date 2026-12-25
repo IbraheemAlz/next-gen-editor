@@ -69,6 +69,11 @@ impl ChangedStories {
     pub(super) fn is_empty(&self) -> bool {
         self.notes.is_empty() && self.parts.is_empty()
     }
+
+    pub(super) fn join(&mut self, more: Self) {
+        self.notes.extend(more.notes);
+        self.parts.extend(more.parts);
+    }
 }
 
 /// Whether the reference stands in a header or a footer: its note is on every

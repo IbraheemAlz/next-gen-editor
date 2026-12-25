@@ -12,11 +12,11 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Where the caret is, and where it is drawn.
 #[derive(Clone, PartialEq)]
-struct Place {
-    at: BridgeLogicalPos,
+pub(super) struct Place {
+    pub(super) at: BridgeLogicalPos,
     /// The line it is on: its paragraph and where it starts.
-    line: BridgeLogicalPos,
-    x: f32,
+    pub(super) line: BridgeLogicalPos,
+    pub(super) x: f32,
     /// Inside the formula there.
     inside: Option<SelectionKind>,
 }
@@ -37,7 +37,7 @@ impl std::fmt::Debug for Place {
     }
 }
 
-fn place(e: &mut Engine) -> Place {
+pub(super) fn place(e: &mut Engine) -> Place {
     let mut sel = e.selection.clone().expect("a caret");
     /* With Shift: where the next press goes on from. */
     (_, sel.caret) = e.extension_ends().expect("a caret");
@@ -251,7 +251,7 @@ fn go_through(e: &mut Engine, rtl: bool, runs: Runs) -> Walked<()> {
     Ok(())
 }
 
-fn typed(e: &mut Engine, text: &str) {
+pub(super) fn typed(e: &mut Engine, text: &str) {
     for (n, line) in text.split('\n').enumerate() {
         if n > 0 {
             apply(e, Command::SplitParagraph { at: None });
@@ -263,7 +263,7 @@ fn typed(e: &mut Engine, text: &str) {
     }
 }
 
-fn read_all(e: &mut Engine, rtl: bool) {
+pub(super) fn read_all(e: &mut Engine, rtl: bool) {
     apply(e, Command::SelectAll);
     let direction = match rtl {
         true => Direction::Rtl,
@@ -278,7 +278,7 @@ fn read_all(e: &mut Engine, rtl: bool) {
     );
 }
 
-const LINES: [&str; 22] = [
+pub(super) const LINES: [&str; 22] = [
     "قال الأستاذ: لا إله إلا الله",
     "إلا",
     "سعر 25 ريال",

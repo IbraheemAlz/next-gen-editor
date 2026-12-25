@@ -14,16 +14,23 @@
 //! `<w:latentStyles>`, the source's table and numbering styles — is copied.
 //! A paragraph or character style the document deleted (issue #1300) is not:
 //! the reader keeps every one of them, so one the model lacks was deleted.
+//!
+//! Issue #1301 — a style that a paste brought keeps the element it came with
+//! ([`engine::ParagraphStyle::source_xml`]) and is written in the same way:
+//! that element, with what is another here or was changed since spliced in.
 
 use super::ppr_splice::{StyleParts, splice_style};
 use super::{
-    definition_run, emit_builtin_table_styles, emit_character_style, emit_doc_defaults,
-    emit_paragraph_style, emit_ppr, emit_rpr, ppr_children, rpr_children,
+    StyleHead, definition_run, emit_builtin_table_style, emit_character_style, emit_doc_defaults,
+    emit_new_table_styles, emit_paragraph_style, emit_ppr, emit_rpr, emit_style_open, ppr_children,
+    push_escaped_attr, rpr_children, styles_root,
 };
-use crate::parts::styles::{StyleDef, StyleKind, parse_styles_xml};
-use engine::{CharacterStyle, DocumentTree, ParagraphStyle};
+use crate::parts::styles::{StyleDef, StyleKind, StyleTable, parse_styles_xml};
+use crate::schema::NsFamily;
+use engine::{CharacterStyle, DocumentTree, ParagraphStyle, StyleGallery, TableStyle};
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
+use std::collections::{BTreeSet, HashMap};
 
 /// One top-level `<w:style>` of the source part.
 struct StyleSlot {
@@ -134,6 +141,7 @@ fn unchanged(rec: &StyleDef, live: &ParagraphStyle) -> bool {
         && rec.based_on == live.based_on
         && rec.next == live.next
         && rec.link == live.link
+        && rec.gallery == live.gallery
         && rec.para == live.para
         && rec.run == live.run
 }
@@ -143,17 +151,35 @@ fn character_unchanged(rec: &StyleDef, live: &CharacterStyle) -> bool {
     rec.name.as_deref().unwrap_or_default() == live.name
         && rec.based_on == live.based_on
         && rec.link == live.link
+        && rec.gallery == live.gallery
         && rec.run == live.run
 }
 
-fn parts<'a>(
+/// [`unchanged`] for a table style: only its place among the others changes.
+fn table_unchanged(rec: &StyleDef, live: &TableStyle) -> bool {
+    rec.name.as_deref().unwrap_or_default() == live.name && rec.based_on == live.based_on
+}
+
+/// The names in a style: its own, and of the ones it leans on.
+struct Names<'a> {
     name: Option<&'a str>,
     based_on: Option<&'a str>,
     next: Option<&'a str>,
     link: Option<&'a str>,
+}
+
+fn parts<'a>(
+    names: Names<'a>,
+    gallery: StyleGallery,
     para: &engine::ParaProperties,
     run: &engine::SpanStyle,
 ) -> StyleParts<'a> {
+    let Names {
+        name,
+        based_on,
+        next,
+        link,
+    } = names;
     /* Issue #451 — a style's list binding is its `<w:numPr>`: written
     (and compared, child by child) like every other pPr child, so a
     changed binding is re-written and an unchanged one keeps its source
@@ -168,6 +194,7 @@ fn parts<'a>(
         based_on,
         next,
         link,
+        gallery,
         ppr,
         ppr_children: ppr_children(para, None, para.list_item, None).items,
         rpr,
@@ -192,14 +219,13 @@ fn rewritten(element: &str, rec: &StyleDef, id: &str, doc: &DocumentTree) -> Opt
         StyleKind::Paragraph => {
             let live = doc.styles.get(id).filter(|live| !unchanged(rec, live))?;
             emit_paragraph_style(id, live, &mut whole);
-            parts(
-                Some(live.name.as_str()),
-                live.based_on.as_deref(),
-                live.next.as_deref(),
-                live.link.as_deref(),
-                &live.para,
-                &live.run,
-            )
+            let names = Names {
+                name: Some(&live.name),
+                based_on: live.based_on.as_deref(),
+                next: live.next.as_deref(),
+                link: live.link.as_deref(),
+            };
+            parts(names, live.gallery, &live.para, &live.run)
         }
         StyleKind::Character => {
             let live = doc
@@ -209,25 +235,35 @@ fn rewritten(element: &str, rec: &StyleDef, id: &str, doc: &DocumentTree) -> Opt
             emit_character_style(live, &mut whole);
             /* A character style says nothing about paragraphs: whatever the
             source spells of it stays. */
-            parts(
-                Some(live.name.as_str()),
-                live.based_on.as_deref(),
-                rec.next.as_deref(),
-                live.link.as_deref(),
-                &rec.para,
-                &live.run,
-            )
+            let names = Names {
+                name: Some(&live.name),
+                based_on: live.based_on.as_deref(),
+                next: rec.next.as_deref(),
+                link: live.link.as_deref(),
+            };
+            parts(names, live.gallery, &rec.para, &live.run)
         }
-        StyleKind::Table | StyleKind::Numbering => return None,
+        StyleKind::Table => {
+            let live = doc.table_styles.get(id);
+            let live = live.filter(|live| !table_unchanged(rec, live))?;
+            whole.push_str(element);
+            let names = Names {
+                name: Some(&live.name),
+                based_on: live.based_on.as_deref(),
+                next: rec.next.as_deref(),
+                link: rec.link.as_deref(),
+            };
+            parts(names, rec.gallery, &rec.para, &rec.run)
+        }
+        StyleKind::Numbering => return None,
     };
-    let rec_parts = parts(
-        rec.name.as_deref(),
-        rec.based_on.as_deref(),
-        rec.next.as_deref(),
-        rec.link.as_deref(),
-        &rec.para,
-        &rec.run,
-    );
+    let names = Names {
+        name: rec.name.as_deref(),
+        based_on: rec.based_on.as_deref(),
+        next: rec.next.as_deref(),
+        link: rec.link.as_deref(),
+    };
+    let rec_parts = parts(names, rec.gallery, &rec.para, &rec.run);
     /* The splice takes elements only: a comment among the children goes, not
     the children this editor does not know (issue #659). */
     let splice = |element: &str| splice_style(element, &rec_parts, &live_parts);
@@ -324,14 +360,154 @@ pub(super) fn patch_styles_xml(source: &[u8], doc: &DocumentTree) -> Option<Vec<
     let mut fresh_character: Vec<&String> = doc.char_styles.keys().filter(missing).collect();
     engine::sort::natural(&mut fresh_character);
     let mut appended = String::new();
-    for id in fresh {
-        emit_paragraph_style(id, &doc.styles[id], &mut appended);
+    for id in fresh.into_iter().chain(fresh_character) {
+        emit_new(id, doc, &mut appended);
     }
-    for id in fresh_character {
-        emit_character_style(&doc.char_styles[id], &mut appended);
-    }
-    emit_builtin_table_styles(doc, |id| last_of(id).is_some(), &mut appended);
+    emit_new_table_styles(doc, |id| last_of(id).is_some(), &mut appended);
     replace(&mut out, &mut copied, layout.close, layout.close, &appended);
     out.push_str(&text[copied..]);
     Some(out.into_bytes())
+}
+
+/* ---- styles that came along (issue #1301) ------------------------------ */
+
+/// The definition of the style `id` that the source part does not have.
+pub(super) fn emit_new(id: &str, doc: &DocumentTree, out: &mut String) {
+    let brought = |xml: &Option<String>| brought(xml.as_deref()?, id, doc);
+    if let Some(style) = doc.styles.get(id) {
+        match brought(&style.source_xml) {
+            Some(xml) => out.push_str(&xml),
+            None => emit_paragraph_style(id, style, out),
+        }
+    } else if let Some(style) = doc.char_styles.get(id) {
+        match brought(&style.source_xml) {
+            Some(xml) => out.push_str(&xml),
+            None => emit_character_style(style, out),
+        }
+    } else if let Some(style) = doc.table_styles.get(id) {
+        match brought(&style.source_xml) {
+            Some(xml) => out.push_str(&xml),
+            None => emit_builtin_table_style(id, doc, out),
+        }
+    }
+}
+
+/// `element`, which a paste brought for the style `id`, as that is now.
+/// `None`: it is not one definition.
+fn brought(element: &str, id: &str, doc: &DocumentTree) -> Option<String> {
+    let root = styles_root(NsFamily::Transitional);
+    let sheet = [&root, element, "</w:styles>"].concat();
+    let table = parse_styles_xml(sheet.as_bytes()).ok()?;
+    let layout = scan(sheet.as_bytes())?;
+    let [slot] = layout.styles.as_slice() else {
+        return None;
+    };
+    if &sheet[slot.start..slot.end] != element {
+        return None;
+    }
+    let rec = table.by_id.get(slot.id.as_deref()?)?;
+    let now = rewritten(element, rec, id, doc);
+    /* The attributes of its start tag are escaped: it ends at the first `>`. */
+    let now = now.as_deref().unwrap_or(element);
+    let (start, rest) = now.split_at(now.find('>')?);
+    let mut out = String::from("<w:style");
+    for attribute in attributes_of(start)? {
+        match attribute.split_once('=') {
+            Some(("w:styleId", _)) => {
+                out.push_str(" w:styleId=\"");
+                push_escaped_attr(id, &mut out);
+                out.push('"');
+            }
+            /* The document has a default style of its own. */
+            Some(("w:default", _)) => {}
+            _ => {
+                out.push(' ');
+                out.push_str(attribute);
+            }
+        }
+    }
+    Some(out + rest)
+}
+
+/// The attributes in the start tag `<w:style a="b" c="d"` as they are written.
+fn attributes_of(start: &str) -> Option<Vec<&str>> {
+    let mut rest = start.strip_prefix("<w:style")?.trim_start();
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let (_, value) = rest.split_once("=\"")?;
+        let end = rest.len() - value.len() + value.find('"')? + 1;
+        out.push(&rest[..end]);
+        rest = rest[end..].trim_start();
+    }
+    Some(out)
+}
+
+/// The definitions of the styles `ids` of `doc`, as a save writes them, behind
+/// the start tag of `source`, the part it has: a part of its own. The default
+/// style of each kind is in it by name, so that whoever reads it can tell.
+pub(crate) fn definitions(
+    source: Option<&[u8]>,
+    doc: &DocumentTree,
+    ids: &BTreeSet<&str>,
+) -> String {
+    let source = source.and_then(|xml| Some((std::str::from_utf8(xml).ok()?, scan(xml)?)));
+    let (xml, layout) = match &source {
+        Some((xml, layout)) => (*xml, Some(layout)),
+        None => ("", None),
+    };
+    /* What a changed style was is read only where one was changed. */
+    let table = match doc.styles_dirty && layout.is_some() {
+        true => parse_styles_xml(xml.as_bytes()).unwrap_or_default(),
+        false => StyleTable::default(),
+    };
+    let mut out = match layout {
+        Some(layout) => xml[..layout.root_open_end].to_owned(),
+        None => styles_root(super::doc_family(doc)).into_owned(),
+    };
+    default_styles(doc, &mut out);
+    for &id in ids {
+        let styles = layout.map_or(&[][..], |layout| &layout.styles);
+        let slot = styles.iter().rfind(|s| s.id.as_deref() == Some(id));
+        let Some(element) = slot.map(|slot| &xml[slot.start..slot.end]) else {
+            emit_new(id, doc, &mut out);
+            continue;
+        };
+        let changed = table.by_id.get(id);
+        let changed = changed.and_then(|rec| rewritten(element, rec, id, doc));
+        out.push_str(changed.as_deref().unwrap_or(element));
+    }
+    out.push_str("</w:styles>");
+    out
+}
+
+/// The default style of each kind by its name alone.
+fn default_styles(doc: &DocumentTree, out: &mut String) {
+    let paragraph = doc.styles.values().find(|s| s.is_default);
+    let paragraph = paragraph.map(|s| ("paragraph", &s.id, &s.name));
+    let character = doc.char_styles.values().find(|s| s.is_default);
+    let character = character.map(|s| ("character", &s.id, &s.name));
+    let table = doc.table_styles.values().find(|s| s.is_default);
+    let table = table.map(|s| ("table", &s.id, &s.name));
+    for (kind, id, name) in [paragraph, character, table].into_iter().flatten() {
+        let head = StyleHead {
+            kind,
+            id,
+            is_default: true,
+            name,
+            based_on: None,
+            next: None,
+            link: None,
+            gallery: &StyleGallery::default(),
+        };
+        emit_style_open(&head, out);
+        out.push_str("</w:style>");
+    }
+}
+
+/// Every definition of the part `xml` by its id, the last one of several.
+pub(crate) fn elements(xml: &[u8]) -> HashMap<String, String> {
+    let text = std::str::from_utf8(xml).unwrap_or_default();
+    let styles = scan(xml).map(|layout| layout.styles).unwrap_or_default();
+    let element = |slot: StyleSlot| Some((slot.id?, text.get(slot.start..slot.end)?.to_owned()));
+    styles.into_iter().filter_map(element).collect()
 }

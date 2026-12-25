@@ -28,6 +28,9 @@
 //! And what any other style says about its text (issue #1182): the next change
 //! of one style compares them all with the file's.
 //!
+//! The look of a paragraph's mark is whole since version 10 (issue #372). What
+//! an older build had no field for it left in the bytes of the mark.
+//!
 //! What a COMMAND can take away is asked of the version: a snapshot of a build
 //! that knew the value says it, and one without it says that it is gone. Read
 //! as "not recorded", a protection somebody had ended was back after a crash,
@@ -42,9 +45,13 @@ use crate::parts::document::{parse_recorded_sect_pr, parse_sect_pr_fragment};
 use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
 use crate::parts::styles::{StyleDef, StyleKind, StyleTable, parse_styles_xml};
+use crate::schema::ct_rpr::mark_rpr_style;
+use crate::writer::mark_rpr_fragment;
 use engine::builtin_table_styles::{builtin_table_style, builtin_table_style_named};
 use engine::numbering::{AbstractNum, LvlDef, NumberingDefinitions};
-use engine::{DocumentSettings, DocumentTree, PageGeometry, SectionProps, SpanStyle};
+use engine::{
+    DocumentSettings, DocumentTree, PageGeometry, Paragraph, RevisionKind, SectionProps, SpanStyle,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -65,6 +72,9 @@ const RECORDS_NOTE_NUMBERING: u8 = 8;
 
 /// The first one that records what lies over the page colour.
 const RECORDS_PAGE_FILL: u8 = 9;
+
+/// The first one that records the whole look of the paragraph marks.
+const RECORDS_MARK_LOOKS: u8 = 10;
 
 /// The first one all of whose builds recorded the document's protection.
 const RECORDS_PROTECTION: u8 = 3;
@@ -145,6 +155,9 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         if format < RECORDS_NOTE_MARKS {
             doc.complete_note_marks();
         }
+        if format < RECORDS_MARK_LOOKS {
+            *doc = doc.map_paragraphs(&complete_mark);
+        }
         doc.note_bound_controls();
     }
 }
@@ -176,6 +189,27 @@ fn complete_section(section: &mut SectionProps, page: PageGeometry, format: u8) 
     if let Some(change) = section.change.as_deref_mut() {
         complete(&mut change.before);
     }
+}
+
+/// `p` with the whole look of its mark. A change of the look recorded here (one
+/// from the file, with an id, holds its own) says what it was then: no command
+/// changed the part the model had no field for.
+fn complete_mark(p: &Paragraph) -> Paragraph {
+    let mut p = p.clone();
+    let spelled = mark_rpr_fragment(&p.props).map(mark_rpr_style);
+    let Some(beyond) = spelled.and_then(|look| look.grab_bag) else {
+        return p;
+    };
+    if let Some(look) = p.mark_style.as_deref_mut() {
+        look.grab_bag.get_or_insert_with(|| beyond.clone());
+    }
+    for change in &mut p.mark_revisions {
+        if change.kind == RevisionKind::FormatChange && change.id.is_none() {
+            let was = change.prev_attrs.get_or_insert_default();
+            was.grab_bag.get_or_insert_with(|| beyond.clone());
+        }
+    }
+    p
 }
 
 /// What the paragraph and character styles, and the document defaults, say

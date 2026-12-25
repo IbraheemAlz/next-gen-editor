@@ -355,6 +355,10 @@ pub struct TableStyle {
     /// style-level `<w:pPr>` / `<w:rPr>` / `<w:tcPr>` with
     /// `<w:tblStylePr w:type="wholeTable">` on top.
     pub parts: BTreeMap<TableRegion, TableStylePart>,
+    /// Issue #1301 — as [`crate::ParagraphStyle::source_xml`]: what the style
+    /// is saved as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_xml: Option<String>,
 }
 
 impl TableStyle {
