@@ -2085,16 +2085,22 @@ fn shape_group(
     let apart = bytes_of(crate::char_fx::stands_apart);
     let unkerned = bytes_of(crate::char_fx::unkerned);
     let mut features: Vec<(std::ops::Range<u32>, [u8; 4], bool)> = Vec::new();
+    /* Which of them the piece before asked for: only those can go on. */
+    let mut open: Vec<usize> = Vec::new();
     for p in members {
         let bytes = in_text(p.range.start)..in_text(p.range.end);
+        let before = std::mem::take(&mut open);
         for (tag, on) in crate::char_fx::features(&p.span.fx, p.complex) {
-            let goes_on = |f: &&mut (std::ops::Range<u32>, [u8; 4], bool)| {
-                (f.0.end, f.1, f.2) == (bytes.start, tag, on)
+            let same = |i: &usize| {
+                let (range, its, is_on) = &features[*i];
+                (range.end, *its, *is_on) == (bytes.start, tag, on)
             };
-            match features.iter_mut().find(goes_on) {
-                Some(f) => f.0.end = bytes.end,
+            let at = before.iter().copied().find(same);
+            match at {
+                Some(i) => features[i].0.end = bytes.end,
                 None => features.push((bytes.clone(), tag, on)),
             }
+            open.push(at.unwrap_or(features.len() - 1));
         }
     }
     let context = text_pipeline::ShapeContext {

@@ -525,14 +525,14 @@ impl RunLook {
                         }
                     }
                 }
-                "text-decoration-style" if through && !under => {
-                    if says(v, &["double"]) {
-                        s.letters.double_strike = Some(true);
-                        s.strike = outer.1;
-                    }
-                }
-                "text-decoration-style" if s.underline.is_some_and(UnderlineStyle::is_visible) => {
-                    if !named {
+                "text-decoration-style" => {
+                    let seen = s.underline.is_some_and(UnderlineStyle::is_visible);
+                    if through && !under {
+                        if says(v, &["double"]) {
+                            s.letters.double_strike = Some(true);
+                            s.strike = outer.1;
+                        }
+                    } else if seen && !named {
                         s.underline = line_style(v).or(s.underline);
                     }
                 }

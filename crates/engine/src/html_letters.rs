@@ -156,8 +156,11 @@ pub(crate) fn read(property: &str, v: &str, s: &mut SpanStyle) -> bool {
     true
 }
 
+/// Whether a look has something: `None` when it does not say.
+type Says = fn(&LetterLook) -> Option<bool>;
+
 /// What of `own` the words of `html_char_style` name: on, off.
-pub(crate) const OWN_WORDS: [(&str, &str, fn(&LetterLook) -> Option<bool>); 8] = [
+pub(crate) const OWN_WORDS: [(&str, &str, Says); 8] = [
     ("line-color", "", |l| l.says_line_color().then_some(true)),
     ("double-strike", "no-double-strike", |l| l.double_strike),
     ("border", "no-border", |l| {

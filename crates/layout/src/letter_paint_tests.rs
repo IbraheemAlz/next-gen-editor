@@ -132,7 +132,7 @@ fn rects(ink: &[LetterInk]) -> Vec<([f64; 4], [u8; 4])> {
 
 fn paths(ink: &[LetterInk]) -> Vec<&PathItem> {
     let path = |i| match i {
-        &LetterInk::Path(ref p) => Some(p),
+        LetterInk::Path(p) => Some(p),
         _ => None,
     };
     ink.iter().filter_map(path).collect()
