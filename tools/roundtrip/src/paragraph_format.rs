@@ -104,7 +104,7 @@ fn save_both(a: &format_docx::DocxArchive, doc: &engine::DocumentTree) -> Result
 /// c. Enter at the end of the bold run + typing saves the new paragraph
 ///    with a bold mark and a bold run, the original paragraph byte-
 ///    identical; typing into the italic-marked empty paragraph is a pure
-///    insertion of an italic run.
+///    insertion of an italic run in the mark's language (issue #372).
 /// d. `ModifyStyle` regenerates `styles.xml` with every display name as
 ///    read (`<w:name w:val="heading 1"/>`).
 pub(crate) fn run_paragraph_format_roundtrip() -> Result<()> {
@@ -169,7 +169,7 @@ pub(crate) fn run_paragraph_format_roundtrip() -> Result<()> {
     let out = String::from_utf8(extract_doc_xml(&bytes)?)?;
     let want = document_xml().replacen(
         r#"<w:lang w:val="en-GB"/></w:rPr></w:pPr></w:p>"#,
-        r#"<w:lang w:val="en-GB"/></w:rPr></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">slanted</w:t></w:r></w:p>"#,
+        r#"<w:lang w:val="en-GB"/></w:rPr></w:pPr><w:r><w:rPr><w:i/><w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve">slanted</w:t></w:r></w:p>"#,
         1,
     );
     if out != want {
