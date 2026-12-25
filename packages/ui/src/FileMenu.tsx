@@ -94,6 +94,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    documentPages,
     fileRead,
     looksLikePicture,
     nextDocumentFor,
@@ -418,7 +419,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     });
     onCleanup(() => printing.dispose());
     const preparingText = () => {
-        const count = state.pageCount();
+        const count = documentPages(state.pageCount());
         return count?.complete && count.laid > 1
             ? tn(
                   count.laid,

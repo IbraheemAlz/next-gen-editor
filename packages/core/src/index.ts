@@ -125,7 +125,7 @@ export type { Band, StoryPlace } from './storyBand';
 
 /* Issue #850 - the pages the document has (`pageCount()`), and which page a
  * point is on. */
-export { pageIndexAt } from './pageStack';
+export { documentPages, pageIndexAt } from './pageStack';
 export type { PageCount, PageStack } from './pageStack';
 
 /* Issue #737 - page 0's width at 100 % zoom, from the engine's page size. */

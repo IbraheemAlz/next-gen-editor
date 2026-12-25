@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isOnPage, pageIndexAt, type PageStack } from './pageStack';
+import { documentPages, isOnPage, pageIndexAt, type PageStack } from './pageStack';
 
 /** Three pages, 100 px apart by a 20 px gap; the middle one is landscape. */
 const pages: PageStack = { tops: [0, 120, 200], heights: [100, 60, 100] };
@@ -43,5 +43,17 @@ describe('isOnPage (#850)', () => {
         expect(isOnPage(pages, 2, 420)).toBe(false);
         expect(isOnPage(pages, 0, 110)).toBe(false);
         expect(isOnPage(pages, 7, 0)).toBe(false);
+    });
+});
+
+describe('documentPages (#1475)', () => {
+    it('tells all pages once they are known, though fewer are laid out now', () => {
+        expect(documentPages(undefined)).toBeUndefined();
+        const soFar = { laid: 4, complete: false };
+        expect(documentPages(soFar)).toEqual(soFar);
+        const all = { laid: 12, complete: true };
+        expect(documentPages({ ...soFar, total: 12 })).toEqual(all);
+        expect(documentPages({ ...all, total: 12 })).toEqual(all);
+        expect(documentPages(all)).toEqual(all);
     });
 });

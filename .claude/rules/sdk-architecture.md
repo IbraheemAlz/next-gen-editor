@@ -70,6 +70,10 @@ discipline.
     recovered; `@nge/ui` `StylesDropdown` renders it through the pure
     `styleMenuModel.ts` — the ENGINE orders, filters and names the
     styles, `engine::style_gallery`).
+    What a user is told of `pageCount` goes through `documentPages` (#1475):
+    a zoom lays out less of the document and changes no page, so the engine
+    goes on to say how many there are (`total`); `complete` is about what is
+    laid out now.
     A new engine event field lands here as one more signal, never as a
     second `subscribe`.
   - `src/createCaretReveal.ts` + `src/caretReveal.ts` — issue #387:

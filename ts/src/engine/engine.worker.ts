@@ -2248,6 +2248,8 @@ function broadcastPaintDims(): void {
         const dims = engine.paint_dims() as {
             document_height: number;
             page_count: number;
+            /** Issue #1475 — how many the document has, where that is known. */
+            total_pages?: number;
             estimated_document_height: number;
             is_full_layout: boolean;
             page_tops: number[];
@@ -2275,6 +2277,7 @@ function broadcastPaintDims(): void {
                 paint_ms: dims.paint_ms,
                 document_height: dims.document_height,
                 page_count: dims.page_count,
+                total_pages: dims.total_pages,
                 is_full_layout: dims.is_full_layout,
                 estimated_document_height: dims.estimated_document_height,
                 page_tops: dims.page_tops,

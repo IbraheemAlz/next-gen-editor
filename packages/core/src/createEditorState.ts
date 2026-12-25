@@ -800,7 +800,8 @@ function viewStateFor(engine: EngineHandle): ViewState {
         });
         /* Issue #850 — an equal count is no change: every keystroke paints. */
         const [pageCount, setPageCount] = createSignal<PageCount | undefined>(undefined, {
-            equals: (a, b) => a?.laid === b?.laid && a?.complete === b?.complete,
+            equals: (a, b) =>
+                a?.laid === b?.laid && a?.complete === b?.complete && a?.total === b?.total,
         });
         /* Issue #737 — page 0's width at 100 %, from the paint's own zoom. */
         const [pageWidthAt100, setPageWidthAt100] = createSignal<number | undefined>(undefined);
@@ -861,7 +862,11 @@ function viewStateFor(engine: EngineHandle): ViewState {
                     heights: evt.page_heights,
                     widths: evt.page_widths ?? [],
                 });
-                setPageCount({ laid: evt.page_tops.length, complete: evt.is_full_layout });
+                setPageCount({
+                    laid: evt.page_tops.length,
+                    complete: evt.is_full_layout,
+                    total: evt.total_pages,
+                });
                 /* Issue #737 - the reply to a `SET_ZOOM` fans out BEFORE its
                    repaint's `PAINTED`, so `zoom()` here is the zoom this
                    paint was made at (the shell's `ratio` capture relies on

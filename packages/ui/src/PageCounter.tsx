@@ -26,7 +26,7 @@ import {
     type Accessor,
     type Component,
 } from 'solid-js';
-import { createEditorCommands, createEditorState } from '@nge/core';
+import { createEditorCommands, createEditorState, documentPages } from '@nge/core';
 import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { t } from './language';
@@ -58,7 +58,7 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
     let openedFrom: Element | null = null;
 
     const page = () => {
-        const count = state.pageCount();
+        const count = documentPages(state.pageCount());
         const now = props.pageInView?.() ?? state.caretPage();
         if (count === undefined || now === undefined) return undefined;
         return { now: Math.min(now, count.laid), count };
@@ -107,7 +107,7 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
 
     const goTo = async (raw: string): Promise<boolean> => {
         forget();
-        const wanted = parsePageInput(raw, state.pageCount());
+        const wanted = parsePageInput(raw, documentPages(state.pageCount()));
         if ('refusal' in wanted) {
             setRefusal(wanted.refusal);
             return false;
@@ -147,7 +147,7 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
         const going = slowPage();
         if (going !== undefined) return t('Going to page {page}…', { page: going });
         const none = missing();
-        return none === undefined ? refusal() : noSuchPage(none, state.pageCount());
+        return none === undefined ? refusal() : noSuchPage(none, documentPages(state.pageCount()));
     };
 
     return (

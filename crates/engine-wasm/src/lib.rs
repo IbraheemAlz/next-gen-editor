@@ -1374,6 +1374,39 @@ struct LayoutSnapshot {
     info: LazyLayoutInfo,
 }
 
+/// Issue #1475 — how many pages the last layout that reached the end has, with
+/// what it was made from. Not the scale: a zoom lays out anew what is in view,
+/// and moves no line to another page.
+#[derive(Clone, PartialEq)]
+struct PageTotal {
+    pages: u32,
+    doc_revision: u64,
+    composition_active: bool,
+    code_view: bool,
+    active_empty_part: Option<(String, bool)>,
+}
+
+impl PageTotal {
+    fn of(snap: &LayoutSnapshot) -> Self {
+        Self {
+            pages: snap.pages.len() as u32,
+            doc_revision: snap.doc_revision,
+            composition_active: snap.composition_active,
+            code_view: snap.code_view,
+            active_empty_part: snap.active_empty_part.clone(),
+        }
+    }
+
+    /// The pages of the document `snap` shows the first of, if they are known.
+    fn known(&self, snap: &LayoutSnapshot) -> Option<u32> {
+        let same = Self {
+            pages: self.pages,
+            ..Self::of(snap)
+        };
+        (*self == same).then_some(self.pages)
+    }
+}
+
 /// Issue #505 — which header / footer parts [`Engine::build_pages_of`]
 /// lays out as bands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1416,6 +1449,8 @@ enum FieldMode {
 struct LastPaintDims {
     document_height: f32,
     page_count: u32,
+    /// Issue #1475 — mirrors `Event::Painted.total_pages`.
+    total_pages: Option<u32>,
     estimated_document_height: f32,
     is_full_layout: bool,
     /// Issue #26 — per-page absolute tops + heights (device px),
@@ -1922,6 +1957,9 @@ pub struct Engine {
     /// [`LayoutSnapshot`]). `RefCell` because `document_geometry` and
     /// friends populate it behind `&self`.
     layout_snapshot: RefCell<Option<LayoutSnapshot>>,
+    /// Issue #1475 — see [`PageTotal`]; dropped with the snapshot
+    /// (`invalidate_layout_snapshot`).
+    page_total: RefCell<Option<PageTotal>>,
     /// Issue #922 — what the next layout is made from (the pages of the last
     /// one are in the snapshot while that is valid).
     layout_memory: RefCell<Option<incremental_layout::LayoutMemory>>,
@@ -2231,6 +2269,7 @@ fn assemble_engine(
         copied_format: None,
         layout_cache: new_layout_cache(),
         layout_snapshot: RefCell::new(None),
+        page_total: RefCell::new(None),
         layout_memory: RefCell::new(None),
         live_fields: RefCell::default(),
         comment_marks: comment_marks::CommentMarks::default(),
@@ -2445,6 +2484,7 @@ impl Engine {
         serde_wasm_bindgen::to_value(&PaintDimsOut {
             document_height: dims.document_height,
             page_count: dims.page_count,
+            total_pages: dims.total_pages,
             estimated_document_height: dims.estimated_document_height,
             is_full_layout: dims.is_full_layout,
             page_tops: dims.page_tops,
@@ -2694,6 +2734,9 @@ fn comment_rows(doc: &engine::DocumentTree) -> Vec<CommentOut> {
 struct PaintDimsOut {
     document_height: f32,
     page_count: u32,
+    /// Issue #1475 — mirrors `Event::Painted.total_pages`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_pages: Option<u32>,
     /// Audit gap C.H1 — virtual scrollbar height the TS shell should
     /// size its backing CSS to. Equal to `document_height` once
     /// `is_full_layout` is `true`.
@@ -15192,6 +15235,7 @@ impl Engine {
     /// an IME composition update (composed text lives outside the doc).
     fn invalidate_layout_snapshot(&self) {
         self.retire_layout_snapshot();
+        self.page_total.replace(None);
         /* Phase 3 (#40) — the derived-sections memo shares the layout
         snapshot's staleness model exactly: revision-keyed, plus the
         same out-of-band invalidation chokepoints (stack swap resets
@@ -16739,6 +16783,9 @@ impl Engine {
             .expect("ensure_layout_snapshot populated the memo");
         let pages = &snap.pages;
         let info = snap.info.clone();
+        if info.is_full_layout {
+            self.page_total.replace(Some(PageTotal::of(snap)));
+        }
         let marks = self.shown_marks();
 
         let line_count = snap.facts.iter().map(|f| f.lines).sum();
@@ -16816,6 +16863,11 @@ impl Engine {
             is_full_layout: info.is_full_layout,
             estimated_document_height,
             page_count: pages.len() as u32,
+            total_pages: self
+                .page_total
+                .borrow()
+                .as_ref()
+                .and_then(|t| t.known(snap)),
             page_tops,
             page_heights,
             page_widths,
@@ -16857,6 +16909,7 @@ impl Engine {
             self.last_paint_dims = LastPaintDims {
                 document_height: stats.document_height,
                 page_count: stats.page_count,
+                total_pages: stats.total_pages,
                 estimated_document_height: stats.estimated_document_height,
                 is_full_layout: stats.is_full_layout,
                 page_tops: stats.page_tops.clone(),
@@ -16957,6 +17010,7 @@ impl Engine {
         self.last_paint_dims = LastPaintDims {
             document_height: stats.document_height,
             page_count: stats.page_count,
+            total_pages: stats.total_pages,
             estimated_document_height: stats.estimated_document_height,
             is_full_layout: stats.is_full_layout,
             page_tops: stats.page_tops.clone(),
@@ -17243,6 +17297,7 @@ impl Engine {
             paint_ms: dims.paint_ms,
             document_height: dims.document_height,
             page_count: dims.page_count,
+            total_pages: dims.total_pages,
             is_full_layout: dims.is_full_layout,
             estimated_document_height: dims.estimated_document_height,
             page_tops: dims.page_tops,
@@ -17330,6 +17385,7 @@ impl Engine {
             paint_ms: self.last_paint_ms,
             document_height: stats.document_height,
             page_count: stats.page_count,
+            total_pages: stats.total_pages,
             is_full_layout: stats.is_full_layout,
             estimated_document_height: stats.estimated_document_height,
             page_tops: stats.page_tops,
@@ -26962,6 +27018,8 @@ struct RenderStats {
     /// every emitted page's height summed plus inter-page gaps.
     document_height: f32,
     page_count: u32,
+    /// Issue #1475 — see [`PageTotal`].
+    total_pages: Option<u32>,
     /// Audit gap C.H1 — `true` when every body block was consumed;
     /// `false` when the viewport-cull budget stopped the paginator early.
     is_full_layout: bool,
@@ -27046,6 +27104,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -27927,6 +27986,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -28017,6 +28077,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -28098,6 +28159,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -28238,6 +28300,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -28996,6 +29059,7 @@ mod tests {
                 copied_format: None,
                 layout_cache: new_layout_cache(),
                 layout_snapshot: RefCell::new(None),
+                page_total: RefCell::new(None),
                 layout_memory: RefCell::new(None),
                 live_fields: RefCell::default(),
                 comment_marks: comment_marks::CommentMarks::default(),
@@ -32849,6 +32913,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            page_total: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
             comment_marks: comment_marks::CommentMarks::default(),
@@ -40456,6 +40521,10 @@ mod line_columns_tests;
 /* Issue #1032 - PageDown and PageUp cancel out. */
 #[cfg(test)]
 mod page_run_tests;
+
+/* Issue #1475 - a zoom leaves the number of pages. */
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_total_tests;
 
 #[cfg(test)]
 mod header_switch_undo_tests;
