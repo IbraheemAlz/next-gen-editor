@@ -33,7 +33,7 @@ pub(crate) fn push_attrs(own: &SpanStyle, theme: Option<&DocumentTheme>, out: &m
 /// What of the look of the text is `own`, in the words of [`OWN`]: every value
 /// the markup can say has one (issue #1284), `-cs` for the half that Arabic and
 /// Hebrew letters show. [`CharStyleSpan::formatting`] reads them.
-fn own_words(own: &SpanStyle, theme: Option<&DocumentTheme>) -> [Option<&'static str>; 28] {
+fn own_words(own: &SpanStyle, theme: Option<&DocumentTheme>) -> [Option<&'static str>; 30] {
     let SpanStyle {
         char_style: _,
         /* `says_color` and `shading` know how these go together. */
@@ -59,8 +59,8 @@ fn own_words(own: &SpanStyle, theme: Option<&DocumentTheme>) -> [Option<&'static
         vert_align,
         advanced,
         letters,
+        typography,
         /* The markup has no word for the rest. */
-        typography: _,
         rtl: _,
         font_theme: _,
         font_bindings: _,
@@ -118,6 +118,8 @@ fn own_words(own: &SpanStyle, theme: Option<&DocumentTheme>) -> [Option<&'static
         shadow,
         emboss,
         engrave,
+        typography.kern_from_half_pt.map(|_| "kerning"),
+        typography.ligatures.map(|_| "ligatures"),
     ]
 }
 
@@ -177,6 +179,8 @@ impl CharStyleSpan {
                 "spacing" => s.advanced.spacing_twips = look.advanced.spacing_twips,
                 "scale" => s.advanced.scale_pct = look.advanced.scale_pct,
                 "position" => s.advanced.position_half_pt = look.advanced.position_half_pt,
+                "kerning" => s.typography.kern_from_half_pt = look.typography.kern_from_half_pt,
+                "ligatures" => s.typography.ligatures = look.typography.ligatures,
                 "no-bold" => s.bold = Some(false),
                 "no-bold-cs" => s.bold_cs = Some(false),
                 "no-italic" => s.italic = Some(false),

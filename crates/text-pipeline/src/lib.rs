@@ -71,8 +71,8 @@ pub use line_break::{break_opportunities, grapheme_boundaries};
 pub use math_font::{GlyphExtents, KernCorner, MathConstants, Stretch, StretchPart};
 pub use named_face::{FontRights, serves_its_name};
 pub use script::{
-    Script, complex_script_tag, has_script, is_complex_script, script_of, segment_by_script,
-    segment_by_script_class, segment_by_script_class_in,
+    Script, complex_script_tag, has_script, is_complex_script, is_paired_sign, script_of,
+    segment_by_script, segment_by_script_class, segment_by_script_class_in,
 };
 pub use shape::{
     ShapeContext, ShapedGlyph, ShapedRun, ShapingDirection, continues_cluster, shape_text,

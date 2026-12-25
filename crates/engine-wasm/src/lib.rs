@@ -5154,7 +5154,10 @@ fn materialize_span(
             unkerned: !style.typography.kerns(size),
             unjoined: !style.typography.joins(),
             typography: style.typography,
-            letters: text_effects::letters(style, sctx.theme, scale),
+            letters: layout::LetterFx {
+                blank_lined: sctx.settings.is_some_and(|s| s.ul_trail_space),
+                ..text_effects::letters(style, sctx.theme, scale)
+            },
             language: forms(|lang| lang.val.as_deref()),
             language_cs: forms(|lang| lang.bidi.as_deref()),
             ..Default::default()
@@ -40817,6 +40820,10 @@ mod cache_after_commands_tests;
 /// Issue #87 — how deep the text is laid out behind a zoom.
 #[cfg(test)]
 mod zoom_band_tests;
+
+/// Issue #1483 — the line under the text ends with its last word.
+#[cfg(test)]
+mod underline_end_tests;
 
 #[cfg(test)]
 mod float_cache_tests;

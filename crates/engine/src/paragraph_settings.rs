@@ -242,6 +242,21 @@ impl ParagraphPatch {
         to
     }
 
+    /// Issue #1480 — in a file that does not say its look
+    /// ([`DocumentTree::look_is_assumed`]) the paragraph itself (`own`, after
+    /// this change) says what was asked for of the two settings that are
+    /// assumed of it: the lines and the space below.
+    fn say_assumed(&self, own: &mut ParaProperties) {
+        if let Ask::Is(line) = self.line {
+            own.line_height = Some(line);
+        }
+        if let Ask::Is(twips) = self.after
+            && own.auto_spacing.after != Some(true)
+        {
+            own.set_space_after(twips);
+        }
+    }
+
     fn indent_over(&self, own: Indent, rtl: bool, shown: Indent, beneath: Indent) -> Indent {
         let (at_start, at_end) = if rtl {
             (self.right, self.left)
@@ -307,6 +322,7 @@ impl DocumentTree {
         let cascade = self.style_cascade();
         let mut places = CellCascades::of(self);
         let mut blocks = self.blocks.clone();
+        let assumed = self.look_is_assumed();
         let mut turned = false;
         let changed = mutate_format_in_top(&mut blocks, &paths, |i, para| {
             let here = places.at(&paths[i]);
@@ -314,6 +330,9 @@ impl DocumentTree {
             let (beneath, auto) = self.settings_beneath(here, para);
             let patch = change(para, &shown);
             let mut own = patch.over(&para.direct_overrides, &shown, (&beneath, auto));
+            if assumed {
+                patch.say_assumed(&mut own);
+            }
             /* In a line without text the first letter decides the direction
             when nothing says it (issue #731), so there it is said. */
             if let Ask::Is(direction) = patch.direction

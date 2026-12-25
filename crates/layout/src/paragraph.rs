@@ -31,7 +31,8 @@ use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
 use text_pipeline::{
     Alignment, FontStack, LanguageForms, ParagraphBidi, RunOrder, Script, ShapingDirection,
-    SymbolFont, grapheme_boundaries, segment_by_script_class_in, shape_text,
+    SymbolFont, continues_cluster, grapheme_boundaries, is_paired_sign, segment_by_script_class_in,
+    shape_text,
 };
 
 /// Phase 7 — per-paragraph inline object metadata (image dimensions). The
@@ -1759,19 +1760,90 @@ struct Piece<'o> {
 /// face. A number there is Latin text (issue #1288), a span of its own
 /// (`engine::SpanStyle::font_stretches`).
 fn script_in_run(span: &StyleSpan, script: Script, complex: bool, text: &str) -> Script {
-    let marked = span.fx.order.is_some_and(RunOrder::is_rtl);
     let named = || span.face_for(complex).font_family.is_some();
     let number = || text.bytes().any(|b| b.is_ascii_digit());
     match script {
-        Script::Common if marked && !named() && !number() => Script::Arabic,
+        Script::Common if is_marked_rtl(span) && !named() && !number() => Script::Arabic,
         script => script,
     }
 }
 
+fn is_marked_rtl(span: &StyleSpan) -> bool {
+    span.fx.order.is_some_and(RunOrder::is_rtl)
+}
+
+/// The font `span` names, as it draws text without a letter.
+fn named_font<'f>(fonts: &'f FontStack, span: &StyleSpan) -> Option<text_pipeline::Resolved<'f>> {
+    let sf = span.face_for(false);
+    let script = script_in_run(span, Script::Common, false, "");
+    fonts.resolve_detailed(script, sf.font_family, sf.bold, sf.italic)
+}
+
+/// Issue #1489 — the script and the class whose face draws the brackets and the
+/// quotation marks of `span`: both signs of a pair, also where one of them
+/// stands among Arabic letters and the other between a number and a Latin word.
+///
+/// The font the run names draws them as it draws a number. Where nothing but an
+/// Arabic font stands in for it (`Traditional Arabic`), Arabic text has that
+/// one's signs.
+fn script_of_pairs(fonts: &FontStack, span: &StyleSpan) -> (Script, bool) {
+    let sf = span.face_for(false);
+    let found = |script| {
+        let family = sf.font_family?;
+        fonts.resolve_family(family, script, sf.bold, sf.italic)
+    };
+    let arabic = is_marked_rtl(span)
+        && sf.font_family.is_some()
+        && found(Script::Common).is_none()
+        && found(Script::Arabic).is_some();
+    match arabic {
+        true => (Script::Arabic, true),
+        false => (script_in_run(span, Script::Common, false, ""), false),
+    }
+}
+
+/// Where the first signs of [`script_of_pairs`] stand in the first `len` bytes
+/// of `text`, a piece of the script and the class `of` in `span` that another
+/// face draws, and what they are set in.
+///
+/// A sign that face does not have, or that carries a mark, stays with its word,
+/// and so does every other one: a full stop belongs to the word in front of it.
+fn signs_apart(
+    fonts: &FontStack,
+    span: &StyleSpan,
+    of: (Script, bool),
+    (text, len): (&str, usize),
+) -> Option<(std::ops::Range<usize>, (Script, bool))> {
+    let piece = &text[..len];
+    if !(of.1 || is_marked_rtl(span)) || !piece.contains(is_paired_sign) {
+        return None;
+    }
+    let of_pairs = script_of_pairs(fonts, span);
+    let face = |(script, complex): (Script, bool)| {
+        let sf = span.face_for(complex);
+        fonts.resolve_detailed(script, sf.font_family, sf.bold, sf.italic)
+    };
+    let (own, letters) = (face(of_pairs)?, face(of)?);
+    if of_pairs.1 == of.1 || own.id == letters.id {
+        return None;
+    }
+    let apart = |&(at, c): &(usize, char)| {
+        is_paired_sign(c)
+            && own.face.covers(c)
+            && !text[at + c.len_utf8()..].starts_with(continues_cluster)
+    };
+    let mut from_first = piece.char_indices().skip_while(|sign| !apart(sign));
+    let (start, first) = from_first.next()?;
+    let more = from_first.take_while(apart).last();
+    let (last, c) = more.unwrap_or((start, first));
+    Some((start..last + c.len_utf8(), of_pairs))
+}
+
 /// Cut `stretch` (paragraph byte `abs` onwards) into [`Piece`]s, logical
-/// order, at every script-class change, style-span boundary and own-piece
-/// object. A piece is a unit of FORMATTING; [`shape_stretch`] decides
-/// which pieces share a shaping buffer. `lead`: [`shape_stretch`]'s.
+/// order, at every script-class change, style-span boundary, own-piece object
+/// and sign of a pair that has another face ([`signs_apart`]). A piece is a unit
+/// of FORMATTING; [`shape_stretch`] decides which pieces share a shaping
+/// buffer. `lead`: [`shape_stretch`]'s.
 fn plan_pieces<'o>(
     fonts: &FontStack,
     stretch: &str,
@@ -1842,6 +1914,19 @@ fn plan_pieces<'o>(
                         symbol = Some(b);
                     }
                     Some((i, _)) => piece_end = cursor + i as u32,
+                    None => {}
+                }
+            }
+            let (mut script, mut complex) = (script, complex);
+            if marker.is_none() && symbol.is_none() {
+                let text = &stretch[(cursor - abs) as usize..];
+                let len = (piece_end - cursor) as usize;
+                match signs_apart(fonts, &span, (script, complex), (text, len)) {
+                    Some((signs, of_pairs)) if signs.start == 0 => {
+                        piece_end = cursor + signs.end as u32;
+                        (script, complex) = of_pairs;
+                    }
+                    Some((signs, _)) => piece_end = cursor + signs.start as u32,
                     None => {}
                 }
             }
@@ -2017,6 +2102,7 @@ fn shape_stretch<'f, 'o>(
                     unkerned: crate::char_fx::unkerned(&piece.span.fx, piece.complex),
                     features: crate::char_fx::features(&piece.span.fx, piece.complex).collect(),
                     language: piece.language,
+                    named: named_font(fonts, &piece.span),
                     formula: None,
                     name_missing: true,
                 };

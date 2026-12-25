@@ -16,7 +16,7 @@ const PX: f32 = 20.0;
 
 /// The faces the editor starts with, and the ones it shows for Calibri and
 /// Times New Roman.
-fn stack() -> FontStack {
+pub(crate) fn stack() -> FontStack {
     let face = |(id, file): (&str, &str)| {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ts/public/fonts");
         let bytes = std::fs::read(format!("{folder}/{file}-Regular.ttf")).expect("a face");
@@ -49,7 +49,7 @@ enum Look {
 
 /// What the runs say about their direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Marks {
+pub(crate) enum Marks {
     /// As the editor stores what is typed.
     AsTyped,
     /// A file whose runs say nothing: they are read from the left.
@@ -115,6 +115,16 @@ fn runs(
     out.into_iter().map(|(_, _, span)| span).collect()
 }
 
+/// [`runs`] of one look.
+pub(crate) fn plain_runs(
+    text: &str,
+    base: ShapingDirection,
+    marks: Marks,
+    family: &str,
+) -> Vec<StyleSpan> {
+    runs(text, base, marks, (0..0, Look::Nothing), family)
+}
+
 /// Where the characters begin that the line paints, from left to right. A mark
 /// or the second letter of a ligature goes with the one in front of it.
 fn painted(line: &LineBox) -> Vec<u32> {
@@ -145,7 +155,12 @@ fn ordered(text: &str, base: ShapingDirection, spans: &[StyleSpan]) -> Vec<u32> 
     out
 }
 
-fn laid_out(fonts: &FontStack, text: &str, base: ShapingDirection, spans: &[StyleSpan]) -> LineBox {
+pub(crate) fn laid_out(
+    fonts: &FontStack,
+    text: &str,
+    base: ShapingDirection,
+    spans: &[StyleSpan],
+) -> LineBox {
     let para = layout_paragraph(ParagraphConfig {
         text,
         fonts,

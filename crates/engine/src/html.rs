@@ -2033,7 +2033,7 @@ pub(crate) fn css_length_to_twips(v: &str) -> Option<i32> {
 }
 
 /// The same, however long.
-fn css_twips(v: &str) -> Option<f64> {
+pub(crate) fn css_twips(v: &str) -> Option<f64> {
     let v = v.trim().to_ascii_lowercase();
     let (num, per) = [
         ("pt", 20.0),

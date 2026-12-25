@@ -2090,6 +2090,11 @@ pub struct DocumentSettings {
     /// while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mirror_margins: bool,
+    /// Issue #1483 — `<w:compat><w:ulTrailSpace/>` (Word's "Draw underline on
+    /// trailing spaces"): an underline goes on under the blank a line was broken
+    /// at. Read-only ingest; absent from snapshots while off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ul_trail_space: bool,
     /// Issue #603 — `<w:compat><w:doNotExpandShiftReturn/>` (§17.15.3.4): a
     /// justified line that Shift+Enter ends keeps its natural width. Off,
     /// Word stretches it like a line that wrapped. Read-only ingest; absent
@@ -2259,6 +2264,7 @@ impl Default for DocumentSettings {
             protection: None,
             track_revisions: false,
             mirror_margins: false,
+            ul_trail_space: false,
             do_not_expand_shift_return: false,
             no_html_auto_spacing: false,
             default_tab_stop: None,

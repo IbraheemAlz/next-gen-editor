@@ -16,6 +16,9 @@
 //! [`write_docx`], [`DocxArchive`], [`DocxError`], and
 //! [`writer::build_minimal_docx`] keep their pre-refactor paths.
 
+/// Issue #1480 - what is chosen in a file without a styles part.
+#[cfg(test)]
+mod assumed_look_tests;
 #[cfg(test)]
 mod builtin_table_styles_tests;
 #[cfg(test)]

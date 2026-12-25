@@ -447,6 +447,9 @@ pub(super) fn build_settings_xml(
 /// §17.15.3) has them.
 fn compat_children(settings: &DocumentSettings) -> String {
     let mut out = String::new();
+    if settings.ul_trail_space {
+        out.push_str("<w:ulTrailSpace/>");
+    }
     if settings.do_not_expand_shift_return {
         out.push_str("<w:doNotExpandShiftReturn/>");
     }

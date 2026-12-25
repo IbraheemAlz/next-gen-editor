@@ -1,14 +1,18 @@
 //! Issues #1208 / #912: what is drawn at letters ([`LetterLook`]) in HTML, both
 //! directions. Word's own words where it has some (`text-underline`,
 //! `text-line-through`, `text-effect`), the web's beside them where a browser
-//! draws the same.
+//! draws the same. Issue #1485: from which size on pairs are kerned, and the
+//! ligatures ([`Typography`]), in Word's words alone.
 
-use crate::html::{color_to_hex, css_color_value};
+use crate::html::{color_to_hex, css_color_value, css_twips, twips_to_css_pt};
 use crate::html_grid::parse_border;
 use crate::html_run::Css;
 use crate::html_table::border_css;
 use crate::text_ground::AUTOMATIC;
-use crate::{BorderStyle, DocumentTheme, EmphasisMark, LetterLook, SpanStyle, UnderlineStyle};
+use crate::{
+    BorderStyle, DocumentTheme, EmphasisMark, LetterLook, Ligatures, MAX_FONT_SIZE_PT, SpanStyle,
+    Typography, UnderlineStyle,
+};
 
 /// The declarations of the element `<u>` around text that looks like `s`.
 pub(crate) fn underline_css(
@@ -94,6 +98,22 @@ pub(crate) fn push(l: &LetterLook, theme: Option<&DocumentTheme>, css: &mut Css)
     }
 }
 
+/// The kerning and the ligatures the text says; 0 pt and `none` switch them off.
+pub(crate) fn push_typography(t: &Typography, css: &mut Css) {
+    if let Some(half) = t.kern_from_half_pt {
+        css.push("mso-font-kerning", &twips_to_css_pt(i32::from(half) * 10));
+    }
+    if let Some(kinds) = t.ligatures {
+        css.push("mso-ligatures", &kinds.token().to_ascii_lowercase());
+    }
+}
+
+/// `mso-font-kerning` in half points; `None` for what is no size of a font.
+fn kerning(v: &str) -> Option<u16> {
+    let half = (css_twips(v)? / 10.0).round();
+    (half <= f64::from(MAX_FONT_SIZE_PT) * 2.0).then_some(half as u16)
+}
+
 type Flag = fn(&mut LetterLook) -> &mut Option<bool>;
 
 /// The effects by Word's words for them.
@@ -149,6 +169,16 @@ pub(crate) fn read(property: &str, v: &str, s: &mut SpanStyle) -> bool {
                 if has(word) {
                     *of(l) = Some(true);
                 }
+            }
+        }
+        "mso-font-kerning" => {
+            let own = &mut s.typography.kern_from_half_pt;
+            *own = kerning(v).or(*own);
+        }
+        "mso-ligatures" => {
+            let kinds = Ligatures::from_token(v);
+            if kinds.token().eq_ignore_ascii_case(v.trim()) {
+                s.typography.ligatures = Some(kinds);
             }
         }
         _ => return false,

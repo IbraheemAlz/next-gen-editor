@@ -23,7 +23,8 @@
 //!   the space inside it take room in the text line: at the sides where the
 //!   box begins and ends ([`make_room`]), above and below everywhere. At the
 //!   end of a line it closes behind the last word, and no line goes on under
-//!   the blank there ([`end_with_ink`]).
+//!   the blank there ([`end_with_ink`]), unless the document asks for one
+//!   ([`LetterFx::blank_lined`]).
 //! * A mark stands over (under) the middle of its letter; the line grows by
 //!   [`mark_room`], out of the line spacing where that leaves enough.
 //!
@@ -78,6 +79,9 @@ pub struct LetterFx {
     /// How wide the blank at their left and at their right is that the line was
     /// broken at ([`end_with_ink`]).
     pub blank: (f32, f32),
+    /// Issue #1483 — the line under them goes on under that blank: the
+    /// document has `<w:ulTrailSpace/>`.
+    pub blank_lined: bool,
 }
 
 /// `<w:bdr>`, resolved.
@@ -519,7 +523,15 @@ pub fn at_letters(
         has.then_some((a.underline, a.fx.letters.line_color.unwrap_or(a.color)))
     };
     let kind = |a: &(UnderlineStyle, [u8; 4]), b: &(UnderlineStyle, [u8; 4])| a.0 == b.0;
-    stretches(&runs, under, kind, |(style, _), whole| {
+    let mut lined = runs.clone();
+    for (run, x0, x1) in &mut lined {
+        let letters = &run.attrs.fx.letters;
+        if letters.blank_lined {
+            *x0 -= f64::from(letters.blank.0);
+            *x1 += f64::from(letters.blank.1);
+        }
+    }
+    stretches(&lined, under, kind, |(style, _), whole| {
         let origin = whole[0].1;
         let px = size_of(whole);
         stretches(whole, under, PartialEq::eq, |(_, color), part| {

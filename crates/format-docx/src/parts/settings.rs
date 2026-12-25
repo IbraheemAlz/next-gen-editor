@@ -29,6 +29,8 @@ pub struct SettingsPart {
     /// Issue #354 — `<w:mirrorMargins/>`: left / right margins are
     /// inside / outside, swapped on even-numbered pages.
     pub mirror_margins: bool,
+    /// Issue #1483 — `<w:ulTrailSpace/>` (a `<w:compat>` child).
+    pub ul_trail_space: bool,
     /// Issue #603 — `<w:doNotExpandShiftReturn/>` (a `<w:compat>` child).
     pub do_not_expand_shift_return: bool,
     /// Issue #826 — `<w:doNotUseHTMLParagraphAutoSpacing/>` (a `<w:compat>`
@@ -137,7 +139,10 @@ fn toggle_attr(attrs: quick_xml::events::attributes::Attributes<'_>) -> bool {
 fn is_setting(name: &[u8], depth: usize, in_compat: bool) -> bool {
     let of_compat = matches!(
         name,
-        b"w:compatSetting" | b"w:doNotExpandShiftReturn" | b"w:doNotUseHTMLParagraphAutoSpacing"
+        b"w:compatSetting"
+            | b"w:ulTrailSpace"
+            | b"w:doNotExpandShiftReturn"
+            | b"w:doNotUseHTMLParagraphAutoSpacing"
     );
     depth == 1 || depth == 2 && in_compat && of_compat
 }
@@ -234,6 +239,9 @@ pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
             }
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:mirrorMargins" => {
                 out.mirror_margins = toggle_attr(e.attributes());
+            }
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:ulTrailSpace" => {
+                out.ul_trail_space = toggle_attr(e.attributes());
             }
             Event::Empty(e) | Event::Start(e)
                 if e.name().as_ref() == b"w:doNotExpandShiftReturn" =>
@@ -411,6 +419,21 @@ mod tests {
         assert_eq!(s.clr_scheme_mapping.entries["t1"], "dark1");
         assert_eq!(s.clr_scheme_mapping.entries["hyperlink"], "hyperlink");
         assert_eq!(s.clr_scheme_mapping.entries.len(), 6);
+    }
+
+    /// Issue #1483 — it counts inside `<w:compat>` only.
+    #[test]
+    fn reads_whether_a_blank_at_the_end_of_a_line_is_underlined() {
+        let read = |children: &str| {
+            let ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+            let xml = format!(r#"<w:settings xmlns:w="{ns}">{children}</w:settings>"#);
+            let part = parse_settings_xml(xml.as_bytes()).expect("parse");
+            part.ul_trail_space
+        };
+        assert!(read("<w:compat><w:ulTrailSpace/></w:compat>"));
+        assert!(!read(r#"<w:compat><w:ulTrailSpace w:val="0"/></w:compat>"#));
+        assert!(!read("<w:compat><w:doNotExpandShiftReturn/></w:compat>"));
+        assert!(!read("<w:rsids><w:ulTrailSpace/></w:rsids>"));
     }
 
     /// Issue #603 — a `<w:compat>` child, off unless the document names it.

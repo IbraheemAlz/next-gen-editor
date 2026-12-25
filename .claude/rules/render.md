@@ -106,7 +106,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
     it begins and ends (`make_room`, in `shape_stretch`, so the filler, the
     caret and the paint agree), above and below in `line_pitch`.
   - Nothing is drawn at the blank a line was broken at, and a box closes before
-    it (`end_with_ink`); the blanks a paragraph ends with have their line.
+    it (`end_with_ink`); the blanks a paragraph ends with have their line (people
+    draw a line to write on that way). `<w:ulTrailSpace/>` asks for the underline
+    there too (#1483, `LetterFx::blank_lined`).
   - Marks and boxes make a line higher only by what the line spacing does not
     already leave (`LineRoom::spare`). Letters with marks form no ligature.
 - **Pairs are kerned and letters joined where the document asks (#912,
@@ -564,6 +566,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   run's own face as `metrics_font`: it never makes a line taller. A piece
   without glyph 0 never enters the module, so covered text is
   glyph-identical.
+- **Both signs of a pair have one font (issue #1489).** Brackets and quotation
+  marks (`text_pipeline::is_paired_sign`) come from the font their run names,
+  also among Arabic letters another font stands in for: `plan_pieces` cuts them
+  out (`signs_apart`). Where only an Arabic font stands in (Traditional Arabic),
+  from that one. A full stop stays with its word; a sign the stand-in lacks
+  comes from the font of the run too (`GapContext::named`).
 - **A big face loads when a character needs it (issue #763).** Never at boot
   and never from a hand-kept list: `fonts.json` `on_demand` rows carry the
   face's EXACT character map as `ranges` (`cargo test -p harness-fonts`

@@ -8,8 +8,8 @@
 //! Chinese, Japanese and Korean to [`Script::EastAsian`], and everything
 //! outside these and Arabic/Latin to [`Script::Other`].
 
-use icu_properties::CodePointMapData;
-use icu_properties::props::Script as UnicodeScript;
+use icu_properties::props::{GeneralCategory, QuotationMark, Script as UnicodeScript};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use std::ops::Range;
 
 /// Coarse script classification — the granularity font resolution needs.
@@ -37,6 +37,19 @@ pub fn has_script(c: char) -> bool {
 pub(crate) fn same_script(a: char, b: char) -> bool {
     let scripts = CodePointMapData::<UnicodeScript>::new();
     scripts.get(a) == scripts.get(b)
+}
+
+/// Issue #1489 — whether `c` is one of two signs that stand around something:
+/// a bracket or a quotation mark.
+pub fn is_paired_sign(c: char) -> bool {
+    use GeneralCategory as Kind;
+    match CodePointMapData::<Kind>::new().get(c) {
+        Kind::OpenPunctuation | Kind::ClosePunctuation => true,
+        Kind::InitialPunctuation | Kind::FinalPunctuation => true,
+        /* The straight quotes. */
+        Kind::OtherPunctuation => CodePointSetData::new::<QuotationMark>().contains(c),
+        _ => false,
+    }
 }
 
 /// Classify a character's script via its Unicode `Script` property.
@@ -228,6 +241,16 @@ mod tests {
             assert_eq!(script_of(c), Script::EastAsian, "{c}");
         }
         assert_eq!(script_of('α'), Script::Other);
+    }
+
+    #[test]
+    fn brackets_and_quotes_are_signs_of_a_pair() {
+        for c in "()[]{}\"'«»‹›“”‘’„⟨⟩﴾﴿".chars() {
+            assert!(is_paired_sign(c), "{c}");
+        }
+        for c in "aا5 .,،؛:!؟%-/<\u{640}\u{64b}".chars() {
+            assert!(!is_paired_sign(c), "{c}");
+        }
     }
 
     #[test]
