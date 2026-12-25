@@ -187,15 +187,17 @@ impl Look<'_> {
             if let Some(set) = set {
                 (out.letters.line_color, out.letters.line_color_theme) = set;
             }
-            /* `<w:u>` says the colour beside the kind. */
-            if out.letters.says_line_color() && out.underline.is_none() {
-                out.underline = shown.underline.or(Some(crate::UnderlineStyle::None));
-            }
         }
         /* The colour is the line's: it goes with it. */
         let taken = patch.underline.is_some_and(|line| !line.is_visible());
         if taken && !patch.letters.says_line_color() {
             (out.letters.line_color, out.letters.line_color_theme) = (None, None);
+        }
+        /* `<w:u>` says the colour beside the kind: a line of its own colour stays
+        its own, also where the style has one of that kind. */
+        if out.letters.says_line_color() && out.underline.is_none() {
+            let line = patch.underline.or(shown.underline);
+            out.underline = line.or(Some(crate::UnderlineStyle::None));
         }
         if patch.bg_color.is_some() || patch.bg_pattern.is_some() {
             let said = |s: &SpanStyle| (s.bg_color, s.bg_pattern.clone());

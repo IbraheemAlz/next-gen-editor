@@ -56,7 +56,12 @@ const PROPERTIES: &[Property] = &[
     },
     Property {
         carried: |s| s.underline.is_some(),
-        clear: |s| s.underline = None,
+        /* Its colour goes with it: no element would say it. */
+        clear: |s| {
+            s.underline = None;
+            s.letters.line_color = None;
+            s.letters.line_color_theme = None;
+        },
     },
     Property {
         carried: |s| s.strike.is_some(),
