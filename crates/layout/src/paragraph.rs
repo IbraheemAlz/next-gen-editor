@@ -2018,12 +2018,16 @@ fn shape_stretch<'f, 'o>(
     for shaped in &mut out {
         if let ShapedPiece::Text {
             piece,
+            resolved,
             range,
             glyphs,
-            ..
         } = shaped
         {
             let fx = &mut piece.span.fx;
+            /* Issue #861 — a picture has no contour and throws no shadow. */
+            if resolved.face.is_color() {
+                fx.letters.effect = engine::LetterEffect::Plain;
+            }
             crate::char_fx::space_and_scale(glyphs, fx, direction);
             /* Issue #1189 — the room a small text over the word asks for. */
             if let Some(room) = &fx.guide {

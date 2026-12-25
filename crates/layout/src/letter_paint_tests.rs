@@ -55,6 +55,15 @@ fn line_of(pieces: &[(&str, Look<'_>)], scale: f32) -> LineBox {
 }
 
 fn lines_of(pieces: &[(&str, Look<'_>)], scale: f32, max_width: f32) -> Vec<LineBox> {
+    lines_in(&fonts(), pieces, scale, max_width)
+}
+
+fn lines_in(
+    fonts: &FontStack,
+    pieces: &[(&str, Look<'_>)],
+    scale: f32,
+    max_width: f32,
+) -> Vec<LineBox> {
     let mut text = String::new();
     let mut spans = Vec::new();
     for (piece, look) in pieces {
@@ -79,12 +88,11 @@ fn lines_of(pieces: &[(&str, Look<'_>)], scale: f32, max_width: f32) -> Vec<Line
         look(&mut span);
         spans.push(span);
     }
-    let fonts = fonts();
     let metrics = fonts.face("latin").expect("face").line_metrics();
     let rtl = text.chars().any(|c| ('\u{600}'..='\u{6ff}').contains(&c));
     let para = layout_paragraph(ParagraphConfig {
         text: &text,
-        fonts: &fonts,
+        fonts,
         spans: &spans,
         base_direction: match rtl {
             true => ShapingDirection::Rtl,
@@ -794,5 +802,30 @@ fn effects_are_copies_and_contours() {
     assert_eq!(imprint.copies, [([1.0, 1.0], BLACK), ([-1.0, -1.0], GREY)]);
     for effect in [plain, outline, emboss, imprint] {
         assert_eq!(effect.color, RED);
+    }
+}
+
+/// Issue #861: an emoji is a picture in the colours of its face. A copy of it
+/// behind the letters would be a second one beside it.
+#[test]
+fn an_emoji_throws_no_shadow() {
+    let (id, bytes) = text_pipeline::test_fonts::emoji_faces().swap_remove(0);
+    let latin = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf").to_vec();
+    let faces = [("latin".to_string(), latin), (id.clone(), bytes)];
+    let faces = faces.map(|(id, bytes)| {
+        let font = LoadedFont::parse(id.clone(), bytes).expect("font");
+        (id, Arc::new(font))
+    });
+    let fonts = FontStack::from_faces(HashMap::from(faces), "latin");
+    for effect in [LetterEffect::Shadow, LetterEffect::Emboss] {
+        let look = |s: &mut StyleSpan| s.fx.letters.effect = effect;
+        let line = lines_in(&fonts, &[("a\u{1F600}b", &look)], 1.0, 500.0).remove(0);
+        let copies = |r: &VisualRun| letters(&r.attrs, BorderUnits::PDF).copies.len();
+        let shown: Vec<_> = line
+            .runs
+            .iter()
+            .map(|r| (r.font == id, copies(r) > 0))
+            .collect();
+        assert_eq!(shown, [(false, true), (true, false), (false, true)]);
     }
 }
