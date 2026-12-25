@@ -28,7 +28,10 @@
 //! one with that room: spaced out text, or the ز in front of a ي and the ك whose
 //! arm lies over the letter before it, in Amiri. Every reader takes the gap for a
 //! space ("وزير" was not found), and Firefox cuts the line where the next letter
-//! begins far inside this one ("شركة").
+//! begins far inside this one ("شركة"). In condensed text every letter gets one:
+//! where it reaches into the space behind it Firefox finds too thin a gap, cuts
+//! the line there too, and gives the words of a right-to-left one in the wrong
+//! order (issue #1504).
 //!
 //! The last kind is a glyph of another face, drawn once more: a line has one font
 //! ([`crate::line_font`]).
@@ -154,7 +157,10 @@ pub(crate) fn at_the_pen(
         0 => em / 20,
         _ => (em / 20).min(own / 3),
     };
-    let usual = own.saturating_sub(em / 6)..=own.saturating_add(more);
+    let usual = match run.attrs.fx.spacing_px < 0.0 {
+        true => own..=own,
+        false => own.saturating_sub(em / 6)..=own.saturating_add(more),
+    };
     let room = match room_of(run, face, glyph.x_advance)? {
         Room::Wide(wide) if usual.contains(&wide) => Room::Own,
         room => room,

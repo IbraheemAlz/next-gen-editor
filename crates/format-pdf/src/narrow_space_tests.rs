@@ -113,8 +113,37 @@ fn chrome_finds_the_words_of_spaced_and_condensed_text() {
     }
 }
 
-/// A narrow space stands where it was laid out: each code begins where the one
-/// before it ends, a bit further in. One of its own size is an object of its own.
+/// Firefox cuts a line at a gap under a tenth of the size, and gives the pieces of
+/// a right-to-left one in the wrong order. So no letter of condensed text, of a
+/// Latin word in it either, reaches into what comes behind it. (The لا and لى of
+/// Cairo, one glyph each, stand a little further to the left.)
+#[test]
+fn each_letter_of_condensed_text_begins_where_the_one_before_it_ends() {
+    let stack = with_cairo();
+    let number = "كتاب Word رقم 25 في المكتبة";
+    let verse = "الْحَمْدُ رَبِّ الْعَالَمِينَ، شُكْرًا جِدًا";
+    for (face, text) in [
+        ("cairo", number),
+        ("amiri", number),
+        ("amiri", verse),
+        ("amiri", "السلام على أهل الإسلام"),
+        ("noto-naskh", number),
+        ("noto-naskh", verse),
+        ("noto-naskh", "السلام على أهل الإسلام"),
+    ] {
+        for by in [-1.6, -1.2, -0.8, -0.3] {
+            let pdf = spaced(&stack, in_face(face, text), by, PdfProfile::A2u);
+            let codes = objects(&pdf).concat();
+            for pair in codes.windows(2).filter(|pair| pair[1].2 != " ") {
+                let gap = pair[1].0 - pair[0].1;
+                assert!(gap.abs() < 0.05, "{face}, {by}: {gap} {pair:?}");
+            }
+        }
+    }
+}
+
+/// A narrow space stands where it was laid out, one behind another too. One of its
+/// own size is an object of its own.
 #[test]
 fn a_space_that_joins_a_letter_stays_where_it_is() {
     let stack = stack();
@@ -125,9 +154,9 @@ fn a_space_that_joins_a_letter_stays_where_it_is() {
             let blank = |o: &Vec<(f32, f32, String)>| o.iter().all(|code| code.2 == " ");
             assert!(!objects.iter().any(blank), "{by}: {objects:?}");
             let codes = objects.concat();
-            for pair in codes.windows(2).filter(|pair| pair[0].2 == " ") {
+            for pair in codes.windows(2).filter(|pair| pair[1].2 == " ") {
                 let gap = pair[1].0 - pair[0].1;
-                assert!((gap - by).abs() < 0.3, "{by}: {gap} {pair:?}");
+                assert!((gap - by).abs() < 0.05, "{by}: {gap} {pair:?}");
             }
         }
     }

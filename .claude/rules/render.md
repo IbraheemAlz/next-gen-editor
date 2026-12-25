@@ -1619,7 +1619,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   lam of لك in Amiri, a Kashida) is one composite that reads as it
   (`moved_glyphs::joined`; a joiner, a no-break space too); (4) a letter whose room
   on the line is far from its own (a twentieth of an em or a third of its own more, a
-  sixth of an em less: spaced text, زي and ذك in Amiri) is a composite with that advance;
+  sixth of an em less: spaced text, زي and ذك in Amiri; in condensed text every one, or
+  Firefox finds no gap behind it) is a composite with that advance;
   the room of spaced text is its letter's, never a sign's (`layout::char_fx`), and a
   space narrower than its font's stands in one `TJ` with a letter, for PDFium passes
   over an object without ink (`narrow_space.rs`, issue #1504); (5) a right-to-left line
