@@ -1,13 +1,17 @@
 /* Issue #1092, point 7 - a jump to a place in the document (a link to a
  * bookmark, a heading, a cross-reference) shows it near the top of the view,
- * as Word for the web does; every other move of the caret keeps the smallest
- * scroll (#387).
+ * as Word for the web does. Page Down, Page Up and Ctrl+Home take the window
+ * along. Every other move of the caret keeps the smallest scroll (#387).
  *
  * No DOM here: a view that scrolls and tells so a task later, as a browser
  * does, over pages that are there once they are painted. Engine px = CSS px. */
 import { createRoot } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CARET_REVEAL_MARGIN_PX, PLACE_TOP_GAP_PX, placeTopScroll } from './caretReveal';
+import {
+    CARET_REVEAL_MARGIN_PX,
+    PLACE_TOP_GAP_PX,
+    placeTopScroll,
+} from './caretReveal';
 import type { DocumentPlace, Event } from './types';
 
 interface FakeEngine {
@@ -22,7 +26,8 @@ vi.mock('./EngineProvider', () => ({
     useEngine: () => current.engine,
     useDocumentDefaults: () => undefined,
 }));
-const { createCaretReveal, goToPlace } = await import('./createCaretReveal');
+const { createCaretReveal, goToPlace, holdCaret } = await import('./createCaretReveal');
+type Handle = Parameters<typeof holdCaret>[0];
 const { createEditorCommands } = await import('./createEditorCommands');
 
 const PAGE = 1000;
@@ -97,8 +102,9 @@ class View {
     }
 }
 
-/** The engine's `PAINTED`, and the cards of that many pages. */
-const paint = (view: View, count: number): void => {
+/** The engine's `PAINTED`, and the cards of that many pages; `all` of them, or
+ *  as far as the document is laid out. */
+const paint = (view: View, count: number, all = false): void => {
     emit({
         type: 'PAINTED',
         version: count,
@@ -106,7 +112,7 @@ const paint = (view: View, count: number): void => {
         page_heights: Array.from({ length: count }, () => PAGE),
         page_widths: Array.from({ length: count }, () => 800),
         estimated_document_height: 0,
-        is_full_layout: false,
+        is_full_layout: all,
     } as unknown as Event);
     view.pages = count;
 };
@@ -282,6 +288,189 @@ describe('goToPlace through the caret reveal (#1092)', () => {
         await h.cmd.goToPlace(BOOKMARK);
         await later();
         expect(h.view.scrollTop).toBe(0);
+        h.dispose();
+    });
+});
+
+describe('the keys that turn pages', () => {
+    /** One whole window, as in Word for the web. */
+    const KEY = VIEW;
+    const FIRST = 113;
+
+    it('take the window along by its height, there and back', async () => {
+        let y = FIRST;
+        const h = mount(() => caretAt(y));
+        paint(h.view, 20);
+        /* The caret lands on a line: a little higher, or behind the edge of a
+           page a good deal lower. The window does not mind. */
+        for (const [i, off] of [0, -9, 180, -3].entries()) {
+            y = FIRST + (i + 1) * KEY + off;
+            await h.cmd.moveCaret('PageDown');
+            /* In the task of the answer: no frame shows another place first. */
+            expect(h.view.scrollTop, `${i + 1} down`).toBe((i + 1) * KEY);
+            await later();
+            expect(h.view.scrollTop, `${i + 1} down`).toBe((i + 1) * KEY);
+        }
+        for (const i of [3, 2, 1, 0]) {
+            y = FIRST + i * KEY;
+            await h.cmd.moveCaret('PageUp');
+            await later();
+            expect(h.view.scrollTop, `back at ${i}`).toBe(i * KEY);
+        }
+        h.dispose();
+    });
+
+    it('pressed fast, past the pages laid out so far: each counts', async () => {
+        let y = FIRST;
+        const h = mount(() => caretAt((y += KEY)));
+        paint(h.view, 2);
+        await Promise.all([1, 2, 3, 4].map(() => h.cmd.moveCaret('PageDown')));
+        await later();
+        expect(h.view.scrollTop).toBe(4 * KEY);
+        paint(h.view, 9);
+        await later();
+        expect(h.view.scrollTop).toBe(4 * KEY);
+        await h.cmd.moveCaret('PageDown');
+        await later();
+        expect(h.view.scrollTop, 'and the next goes on from there').toBe(5 * KEY);
+        h.dispose();
+    });
+
+    it('a document that is not laid out to its end has room below with the next paint', async () => {
+        let y = FIRST;
+        const h = mount(() => caretAt((y += KEY)));
+        paint(h.view, 2);
+        /* The estimate was too short. */
+        h.view.scrollHeight = VIEW + KEY + 200;
+        for (let i = 0; i < 2; i++) {
+            await h.cmd.moveCaret('PageDown');
+            await later();
+        }
+        expect(h.view.scrollTop).toBe(KEY + 200);
+        h.view.scrollHeight = 40 * STEP;
+        paint(h.view, 3);
+        await later();
+        expect(h.view.scrollTop).toBe(2 * KEY);
+        /* Whoever scrolls meanwhile goes on from what they see. */
+        h.view.scrollHeight = VIEW + 2 * KEY + 200;
+        await h.cmd.moveCaret('PageDown');
+        await later();
+        h.view.wheelTo(2 * KEY + 50);
+        await later();
+        y = FIRST;
+        await h.cmd.moveCaret('PageUp');
+        await later();
+        expect(h.view.scrollTop).toBe(KEY + 50);
+        h.dispose();
+    });
+
+    it('go on from what one sees when the paper changed in between', async () => {
+        let y = FIRST;
+        const h = mount(() => caretAt((y += KEY)));
+        paint(h.view, 20);
+        await h.cmd.moveCaret('PageDown');
+        await later();
+        /* Narrow paper: the caret's line is further down, and keeps its height. */
+        const settled = holdCaret(current.engine as unknown as Handle)!;
+        emit(caretAt((y += 700), { document_revision: 2, reveal_caret: false }));
+        settled();
+        paint(h.view, 21);
+        await later();
+        expect(h.view.scrollTop).toBe(KEY + 700);
+        await h.cmd.moveCaret('PageDown');
+        await later();
+        expect(h.view.scrollTop).toBe(2 * KEY + 700);
+        h.dispose();
+    });
+
+    it('stop at the ends of the document, where the caret stays in view', async () => {
+        let y = FIRST;
+        const h = mount(() => caretAt(y));
+        paint(h.view, 1, true);
+        h.view.scrollHeight = VIEW + 300;
+        y = 900;
+        for (let i = 0; i < 2; i++) {
+            await h.cmd.moveCaret('PageDown');
+            await later();
+            expect(h.view.scrollTop).toBe(300);
+        }
+        y = FIRST;
+        await h.cmd.moveCaret('PageUp');
+        await later();
+        expect(h.view.scrollTop).toBe(0);
+        h.dispose();
+    });
+
+    it('a caret that was out of the window is brought back into it', async () => {
+        const h = mount(() => caretAt(FIRST + KEY));
+        paint(h.view, 20);
+        h.view.wheelTo(9_000);
+        await later();
+        await h.cmd.moveCaret('PageDown');
+        await later();
+        const under = h.view.under(FIRST + KEY);
+        expect(under).toBeGreaterThanOrEqual(0);
+        expect(under + LINE).toBeLessThanOrEqual(VIEW);
+        h.dispose();
+    });
+
+    it('a scroll of the user after the key is the last word', async () => {
+        const h = mount(() => caretAt(FIRST + KEY));
+        paint(h.view, 20);
+        const going = h.cmd.moveCaret('PageDown');
+        await later(1);
+        h.view.wheelTo(120);
+        await going;
+        await later();
+        expect(h.view.scrollTop).toBe(120);
+        h.dispose();
+    });
+
+    it('Ctrl+Home and Page Down behind it at once: the second window', async () => {
+        let y = 9_000;
+        const h = mount(() => caretAt(y));
+        paint(h.view, 20);
+        h.view.wheelTo(9_000);
+        await later();
+        y = FIRST;
+        const home = h.cmd.moveCaret('DocHome');
+        const down = h.cmd.moveCaret('PageDown');
+        await home;
+        y = FIRST + KEY;
+        await down;
+        emit(caretAt(y));
+        await later();
+        expect(h.view.scrollTop).toBe(KEY);
+        h.dispose();
+    });
+
+    it('Ctrl+Home shows the upper edge of the document, in a note only the caret', async () => {
+        let answer = caretAt(FIRST);
+        const h = mount(() => answer);
+        paint(h.view, 20);
+        h.view.wheelTo(9_000);
+        await later();
+        await h.cmd.moveCaret('DocHome');
+        await later();
+        expect(h.view.scrollTop).toBe(0);
+
+        h.view.wheelTo(3_000);
+        await later();
+        answer = caretAt(3_200, { editing_story: { kind: 'note', id: 1 } });
+        await h.cmd.moveCaret('DocHome');
+        await later();
+        expect(h.view.scrollTop).toBe(3_000);
+        h.dispose();
+    });
+
+    it('no other key takes the window along', async () => {
+        const h = mount(() => caretAt(FIRST + 300));
+        paint(h.view, 20);
+        for (const direction of ['Down', 'ParagraphDown', 'LineEnd', 'DocEnd'] as const) {
+            await h.cmd.moveCaret(direction);
+            await later();
+            expect(h.view.scrollTop, direction).toBe(0);
+        }
         h.dispose();
     });
 });

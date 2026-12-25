@@ -21,7 +21,13 @@
  * mirrored selection, which is one reply behind.
  */
 import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvider';
-import { goToPlace, holdCaret, holdThroughZoom, revealCaretPage } from './createCaretReveal';
+import {
+    goToPlace,
+    holdCaret,
+    holdThroughZoom,
+    moveCaret,
+    revealCaretPage,
+} from './createCaretReveal';
 import { clearOpenWarnings } from './createEditorState';
 import { beginZoomAnchor } from './createZoomAnchor';
 import { formatPainterFor } from './formatPainter';
@@ -1372,8 +1378,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         selectAll: () => dispatch({ type: 'SELECT_ALL' }),
         setSelection: (range, caret) => dispatch({ type: 'SET_SELECTION', range, caret }),
         extendSelection: (to) => dispatch({ type: 'EXTEND_SELECTION', to, modifier: 'None' }),
-        moveCaret: (direction, extend = false) =>
-            dispatch({ type: 'MOVE_CARET', direction, extend }),
+        moveCaret: (direction, extend) => moveCaret(engine, direction, extend),
 
         applyAttrs: (patch, range) => fmt(patch, range),
         setBold: (value, range, slot) => fmt(slotted({ bold: value }, slot), range),

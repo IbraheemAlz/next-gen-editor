@@ -128,9 +128,7 @@ export function pageTopScroll(
     if (page === undefined || !isOnPage(pages, page, caret.y) || !(caret.h > 0)) return undefined;
     const perDevicePx = box.height / caret.h;
     const pageTop = box.top - (caret.y - (pages.tops[page] ?? 0)) * perDevicePx;
-    const top = Math.max(0, pageTop - PAGE_TOP_GAP_PX);
-    const kept = revealScroll({ ...ofView(view), scrollTop: top }, box, margin);
-    return { top: kept?.top ?? top, left: kept?.left ?? view.scrollLeft };
+    return windowAt(view, pageTop - PAGE_TOP_GAP_PX, box, margin);
 }
 
 /** How far (CSS px) under the view's upper edge a jump puts the line it goes
@@ -151,9 +149,21 @@ export function placeTopScroll(
     margin: number = CARET_REVEAL_MARGIN_PX,
 ): { top: number; left: number } {
     const above = Math.min(PLACE_TOP_GAP_PX, view.clientHeight / 4);
-    const top = Math.max(0, box.top - above);
-    const kept = revealScroll({ ...ofView(view), scrollTop: top }, box, margin);
-    return { top: kept?.top ?? top, left: kept?.left ?? view.scrollLeft };
+    return windowAt(view, box.top - above, box, margin);
+}
+
+/** The scroll offsets of a window that begins at `top`, or as near to it as
+ *  the view goes and `box` is still in it. */
+export function windowAt(
+    view: ScrollView,
+    top: number,
+    box: ViewBox,
+    margin: number = CARET_REVEAL_MARGIN_PX,
+): { top: number; left: number } {
+    const last = Math.max(0, (view.scrollHeight ?? Infinity) - view.clientHeight);
+    const from = Math.min(last, Math.max(0, top));
+    const kept = revealScroll({ ...ofView(view), scrollTop: from }, box, margin);
+    return { top: kept?.top ?? from, left: kept?.left ?? view.scrollLeft };
 }
 
 /** The numbers of a view: an `HTMLElement`'s live on its prototype, where a
