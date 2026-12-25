@@ -136,12 +136,11 @@ pub struct LogicalRange {
 /// `Object` (issues #1024 / #903) is one picture, shape or line of
 /// [`ImageRect`] selected as an object: the range covers exactly its
 /// character, no caret and no highlight (`rects`) is shown, what is typed or
-/// put in goes behind it and formatting is its paragraph's. `inserted`: it is
-/// selected because it was just put in, not by the user, so a paste goes
-/// behind it too instead of replacing it (issue #789). `marked`: it was marked
-/// from the text (issue #1388: Shift and an arrow, a drag), so the selection
-/// has a moving end and the next Shift+arrow goes on from there; one taken as a
-/// whole (a click, Tab, an Undo) grows to the side of the key.
+/// put in goes behind it and formatting is its paragraph's. `marked`: it was
+/// marked from the text (issue #1388: Shift and an arrow, a drag), so the
+/// selection has a moving end and the next Shift+arrow goes on from there; one
+/// taken as a whole (a click, Tab, an Undo, put in just now) grows to the side
+/// of the key.
 ///
 /// `Equation` (issue #898) is a caret (`anchor` = `caret`) or a selected part
 /// INSIDE an equation, whose character the range covers: typing, the keys and
@@ -160,8 +159,6 @@ pub enum SelectionKind {
         to_col: u32,
     },
     Object {
-        #[serde(default)]
-        inserted: bool,
         #[serde(default)]
         marked: bool,
     },

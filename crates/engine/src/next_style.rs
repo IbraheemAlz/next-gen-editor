@@ -51,15 +51,12 @@ impl DocumentTree {
 
 impl Paragraph {
     /// The new paragraph of a split, begun in the style `next` (module
-    /// docs). With `unmodeled` the children only its mark's recorded
-    /// `<w:rPr>` spells go as well ([`Self::clear_unmodeled_mark`]). The
-    /// caller re-stamps the list markers.
+    /// docs). The caller re-stamps the list markers.
     pub(crate) fn begin_in_style(
         &mut self,
         next: String,
         cascade: &StyleCascade<'_>,
         defaults: &ParaProperties,
-        unmodeled: bool,
     ) {
         let in_a_list = self
             .direct_list_binding()
@@ -76,9 +73,6 @@ impl Paragraph {
                 bg_color: None,
                 ..crate::clear_format::cleared_run(mark)
             };
-        }
-        if unmodeled {
-            self.clear_unmodeled_mark();
         }
     }
 }

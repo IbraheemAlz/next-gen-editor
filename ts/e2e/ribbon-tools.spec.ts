@@ -190,9 +190,7 @@ test('the Picture tab comes with a selected picture and sets its size in inches'
     const [picture] = await waitForImages(page, 1);
     const tab = page.locator('.nge-ribbon').getByRole('tab', { name: 'Picture', exact: true });
     await clickRect(page, picture!.rect);
-    await expect(tab).toBeVisible();
-    await expect(tab).toHaveAttribute('aria-selected', 'false');
-    await openTab(page, 'Picture');
+    await expect(tab, 'it opens, as in Word for the web').toHaveAttribute('aria-selected', 'true');
     const height = page.getByRole('spinbutton', { name: 'Height (inches)' });
     const width = page.getByRole('spinbutton', { name: 'Width (inches)' });
     await expect(width).toHaveValue('1.67');

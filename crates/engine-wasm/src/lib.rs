@@ -40354,6 +40354,10 @@ mod object_selection_tests;
 #[cfg(test)]
 mod object_by_keys_tests;
 
+/// Issue #372 — typed text has the whole look of the mark of its line.
+#[cfg(test)]
+mod whole_mark_tests;
+
 /// Issues #1143 / #1146 — "off" over a style that says "on", on the page.
 #[cfg(test)]
 mod style_off_tests;

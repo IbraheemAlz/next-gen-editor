@@ -7,7 +7,7 @@
 use super::tests::document_xml_of;
 use super::*;
 use crate::opc::archive::read_docx;
-use engine::{Block, BlockPath, DocumentTree, LogicalPos};
+use engine::{Block, BlockPath, DocumentTree, GrabBag, LogicalPos};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -127,7 +127,7 @@ fn with_mark(doc: &DocumentTree, i: u32, mark: SpanStyle) -> DocumentTree {
     out
 }
 
-/// The reader models the mark (modeled children only); a zero-edit save
+/// The reader models the mark, whole (issue #372); a zero-edit save
 /// is byte-identical, an edit of the paragraph's text keeps the verified
 /// source `<w:pPr>` (mark included) byte for byte, and typing into the
 /// empty paragraph comes out italic — through a save and a re-read.
@@ -139,7 +139,8 @@ fn the_paragraph_mark_rpr_is_modeled_and_round_trips() {
     let m0 = mark_of(doc, 0).expect("mark read");
     assert_eq!(m0.bold, Some(true));
     assert_eq!(m0.color, Some([0xFF, 0, 0, 255]));
-    assert!(m0.grab_bag.is_none(), "<w:lang> stays in the pPr bag");
+    let unmodeled = GrabBag::fragments_of(&m0.grab_bag);
+    assert_eq!(unmodeled, [br#"<w:lang w:val="en-GB"/>"#.to_vec()]);
     assert_eq!(mark_of(doc, 1).map(|m| m.italic), Some(Some(true)));
 
     let bytes = write_docx(&parsed, doc).expect("write");
@@ -167,8 +168,7 @@ fn the_paragraph_mark_rpr_is_modeled_and_round_trips() {
 /// A changed mark regenerates ONLY the mark `<w:rPr>`: the new modeled
 /// children, the unmodeled ones (`<w:lang>`) kept, an unchanged child in
 /// its source spelling (`w:themeColor` on `<w:color>`); the re-read mark
-/// is the new one. A mark with nothing left to say keeps only the
-/// unmodeled children.
+/// is the new one. A mark with nothing left to say has no `<w:rPr>`.
 #[test]
 fn a_changed_mark_regenerates_the_mark_rpr_keeping_its_unmodeled_children() {
     let parsed = read_docx(&package(STYLES_XML, &document(MARK_BODY))).expect("read");
@@ -192,9 +192,7 @@ fn a_changed_mark_regenerates_the_mark_rpr_keeping_its_unmodeled_children() {
     let plain = with_mark(&parsed.document, 0, SpanStyle::default());
     let out = document_xml_of(&write_docx(&parsed, &plain).expect("write plain"));
     assert!(
-        out.contains(
-            r#"<w:pPr><w:jc w:val="center"/><w:rPr><w:lang w:val="en-GB"/></w:rPr></w:pPr>"#
-        ),
+        out.contains(r#"<w:pPr><w:jc w:val="center"/></w:pPr>"#),
         "{out}"
     );
 }
@@ -232,9 +230,8 @@ fn enter_after_a_bold_run_saves_a_bold_mark_on_the_new_paragraph() {
 /// Issue #295 × #293 — a REGENERATED mark `<w:rPr>` keeps its
 /// `<w:rPrChange>` history, and its annotation `w:id` is never written
 /// twice. Issue #372 — the record is modeled (a mark `FormatChange`) and
-/// travels with the mark, which a split gives to the RIGHT half: the left
-/// half's fresh mark carries none, so the source id is written once, on
-/// the right half, after the regenerated formatting.
+/// is on both marks a split makes of one, as the look it is about: the
+/// source id is the right half's, the left half's record gets its own.
 #[test]
 fn a_regenerated_mark_rpr_gets_package_unique_annotation_ids() {
     let body = concat!(
@@ -252,11 +249,17 @@ fn a_regenerated_mark_rpr_gets_package_unique_annotation_ids() {
     let bytes = write_docx(&parsed, &both).expect("write");
     crate::check_document_xml_well_formed(&bytes).expect("well-formed");
     let out = document_xml_of(&bytes);
-    assert_eq!(out.matches("<w:rPrChange ").count(), 1, "{out}");
-    assert!(
-        out.contains(r#"<w:rPr><w:b/><w:i/><w:rPrChange w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> cd</w:t>"#),
-        "{out}"
-    );
+    assert_eq!(out.matches("<w:rPrChange ").count(), 2, "{out}");
+    for (id, text) in [(8, "ab"), (7, " cd")] {
+        let half = format!(
+            concat!(
+                r#"<w:rPr><w:b/><w:i/><w:rPrChange w:id="{}" w:author="A" w:date="2026-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr></w:pPr>"#,
+                r#"<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">{}</w:t>"#
+            ),
+            id, text
+        );
+        assert!(out.contains(&half), "{half}\n{out}");
+    }
     assert_eq!(
         out.matches("<w:i/>").count(),
         2,

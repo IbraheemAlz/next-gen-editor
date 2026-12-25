@@ -80,8 +80,16 @@ impl Engine {
         self.stashed_body_selection = outside.stash;
     }
 
-    /// `Command::StepOut` — Escape.
+    /// `Command::StepOut` — Escape. A picture in a line of the body is nothing
+    /// one is in: it stays selected, as in Word for the web (issue #1388). A
+    /// text box is, and of an object that floats Escape is the only key that
+    /// leads back to the text: the arrows move it.
     pub(super) fn do_step_out(&mut self) -> Event {
+        let no_way_out =
+            |o: &engine::InlineObject| !matches!(o.kind, engine::InlineKind::TextBox { .. });
+        if self.active_story == StoryTarget::Body && self.one_in_the_line_is_selected(no_way_out) {
+            return self.selection_changed();
+        }
         if self.object_is_selected() {
             let front = self.selection.take();
             self.selection = front.map(|s| caret_at(ordered(s.anchor, s.caret).0));
@@ -96,7 +104,7 @@ impl Engine {
         self.go_out_to(outer);
         self.caret_affinity = CaretAffinity::default();
         self.pending_format = None;
-        self.selection = Some(object_selection(engine_to_bridge_path(path), at, false));
+        self.selection = Some(object_selection(engine_to_bridge_path(path), at));
         self.announce_box("Text box selected");
         self.selection_changed()
     }

@@ -348,7 +348,7 @@ fn a_source_mark_rprchange_is_modeled_and_kept_verbatim() {
     let out = save(&archive, &rejected);
     assert!(!out.contains("rPrChange"), "{out}");
     assert!(
-        out.contains("<w:pPr><w:rPr><w:i/></w:rPr></w:pPr>"),
+        out.contains(r#"<w:pPr><w:rPr><w:i/><w:lang w:val="en-GB"/></w:rPr></w:pPr>"#),
         "{out}"
     );
 }

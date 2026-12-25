@@ -148,11 +148,13 @@ test('while a header is edited a drop goes into it, and one on the text back to 
     await colour(page, inHeader!, RED);
     await expect(page.locator('.image-handles')).toBeVisible();
 
-    /* The toolbar's picker works here too, behind the selected picture. */
+    /* The toolbar's picker works here too: the first picture takes the place
+       of the selected one (#965), the other one goes behind it. */
     await choose(page, [green, red]);
-    const three = await waitForImages(page, 3);
-    await colour(page, three[1]!, GREEN);
-    expect(three.map((i) => i.at)).toEqual([0, 3, 6]);
+    const two = await waitForImages(page, 2);
+    await colour(page, two[0]!, GREEN);
+    await colour(page, two[1]!, RED);
+    expect(two.map((i) => i.at)).toEqual([0, 3]);
 
     await drop(page, { x: middle, y: card.top + 192 + 10 }, [green]);
     await expect(page.locator('.story-band')).toHaveCount(0);

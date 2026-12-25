@@ -325,7 +325,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 </RibbonGroup>
             </RibbonTab>
 
-            <RibbonTab label="Review">
+            <RibbonTab label="Review" stays>
                 <RibbonGroup label="Proofing" icon={<Icon name="word-count" />}>
                     <WordCountButton />
                 </RibbonGroup>
@@ -387,7 +387,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 </RibbonGroup>
             </RibbonTab>
 
-            <RibbonTab label="Picture" when={isPicture()}>
+            <RibbonTab label="Picture" when={isPicture()} opens>
                 <RibbonGroup label="Adjust" icon={<Icon name="picture-reset" />} keep={1}>
                     <ChangePictureButton />
                     <ResetPictureButton />

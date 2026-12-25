@@ -453,3 +453,67 @@ fn an_older_sessions_note_marks_stay_small() {
         }
     }
 }
+
+/// Issue #372 — builds before version 10 left what they had no field for in the
+/// bytes of a paragraph's mark, and never changed it there: it belongs to the
+/// look of the mark, and to what was recorded of that look here.
+#[test]
+fn an_older_sessions_marks_are_whole() {
+    let kern = "<w:kern w:val=\"28\"/>";
+    let mark = |rpr: String| format!("<w:p><w:pPr><w:rPr>{rpr}</w:rPr></w:pPr></w:p>");
+    let change = "<w:rPrChange w:id=\"9\" w:author=\"Reader\"><w:rPr><w:i/></w:rPr></w:rPrChange>";
+    let cell = format!(
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc>\
+         <w:tcPr/>{}</w:tc></w:tr></w:tbl>",
+        mark(format!("<w:b/>{kern}"))
+    );
+    let recorded = mark(format!("<w:b/>{kern}{change}"));
+    let docx = settings_docx(&format!("{recorded}{cell}{recorded}"), "", "", "");
+    let doc = read_docx(&docx).expect("read").document;
+
+    /* The change of the last one was made by that build: without an id, and
+    without the kerning the mark had then too. */
+    let mut old = doc.map_paragraphs(&|p| {
+        let mut p = p.clone();
+        if let Some(look) = p.mark_style.as_deref_mut() {
+            assert!(look.grab_bag.take().is_some());
+        }
+        p
+    });
+    let last = old.blocks.len() - 1;
+    let Some(engine::Block::Paragraph(p)) = old.blocks.get_mut(last) else {
+        panic!("a paragraph");
+    };
+    p.mark_revisions[0].id = None;
+    p.dirty = true;
+    let mut history = [old.clone(), old.clone()];
+    complete_restored_settings(&mut history, 9);
+    for back in &history {
+        let looks = |d: &DocumentTree| {
+            let paragraphs = (0..3).filter_map(|i| d.nth_paragraph(i).cloned());
+            paragraphs.map(|p| p.mark_style).collect::<Vec<_>>()
+        };
+        assert_eq!(looks(back), looks(&doc));
+        let saved = save_docx(back).expect("save");
+        let saved = String::from_utf8(part(&saved, "word/document.xml")).expect("text");
+        let was = |i: usize| saved.split("<w:rPrChange ").nth(i).expect("a change");
+        assert!(
+            !was(1)
+                .split("</w:rPrChange>")
+                .next()
+                .unwrap()
+                .contains(kern)
+        );
+        assert!(
+            was(2)
+                .split("</w:rPrChange>")
+                .next()
+                .unwrap()
+                .contains(kern)
+        );
+    }
+    /* A build that knew the whole look says so. */
+    let mut history = [old.clone()];
+    complete_restored_settings(&mut history, 10);
+    assert_eq!(history[0].nth_paragraph(0), old.nth_paragraph(0));
+}

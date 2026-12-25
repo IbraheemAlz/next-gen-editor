@@ -29,7 +29,7 @@ use crate::schema::breaks::BreakKind;
 use crate::schema::change_tag;
 use crate::schema::comment_anchors;
 use crate::schema::ct_ppr::ppr_child_rank;
-use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
+use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank};
 use crate::schema::ct_shd::{push_theme_ref, shd_xml};
 use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_rank};
 use crate::schema::drawing_patch::{
@@ -1911,7 +1911,7 @@ fn splice_source_ppr(
 
 /// Issue #293 — the paragraph-mark `<w:rPr>` fragment riding the pPr
 /// grab bag, if any.
-fn mark_rpr_fragment(props: &ParaProperties) -> Option<&[u8]> {
+pub(crate) fn mark_rpr_fragment(props: &ParaProperties) -> Option<&[u8]> {
     engine::GrabBag::fragments_of(&props.grab_bag)
         .iter()
         .find(|f| fragment_qname(f) == b"w:rPr")
@@ -1919,42 +1919,23 @@ fn mark_rpr_fragment(props: &ParaProperties) -> Option<&[u8]> {
 }
 
 /// Issue #293 — `true` while the mark `<w:rPr>` in `props`' bag (or its
-/// absence) still spells `mark` (`Paragraph::mark_style`, modeled fields
-/// only); a `None` mark is not modeled — the bag is the truth.
+/// absence) still spells `mark` (`Paragraph::mark_style`); a `None` mark is
+/// not modeled — the bag is the truth.
 fn mark_rpr_is_current(props: &ParaProperties, mark: Option<&SpanStyle>) -> bool {
-    let Some(mark) = mark else {
-        return true;
-    };
-    let spelled = mark_rpr_fragment(props)
-        .map(mark_rpr_style)
-        .unwrap_or_default();
-    spelled
-        == SpanStyle {
-            grab_bag: None,
-            ..mark.clone()
-        }
+    let spelled = || mark_rpr_fragment(props).map(mark_rpr_style);
+    mark.is_none_or(|mark| spelled().unwrap_or_default() == *mark)
 }
 
 /// Issue #293 — `props` with the mark `<w:rPr>` fragment regenerated from
 /// `mark` when the recorded one no longer spells it (`None` when it
-/// still does): the modeled children from `mark`, the recorded
-/// fragment's unmodeled ones (`<w:lang>`, `<w:rStyle>`, the
-/// `<w:rPrChange>` history …) kept, each unchanged child in its source
-/// spelling ([`emit_rpr_adopting`]). A mark with nothing to say drops
-/// the fragment.
+/// still does), each unchanged child in its source spelling
+/// ([`emit_rpr_adopting`]). A mark with nothing to say drops the fragment.
 fn with_mark_style(props: &ParaProperties, mark: Option<&SpanStyle>) -> Option<ParaProperties> {
     if mark_rpr_is_current(props, mark) {
         return None;
     }
-    let mark = mark?;
-    let old = mark_rpr_fragment(props);
-    let kept = old.map(unmodeled_rpr_children).unwrap_or_default();
-    let style = SpanStyle {
-        grab_bag: (!kept.is_empty()).then(|| Box::new(engine::GrabBag { fragments: kept })),
-        ..mark.clone()
-    };
     let mut rpr = String::new();
-    emit_rpr_adopting(&style, old, &mut rpr);
+    emit_rpr_adopting(mark?, mark_rpr_fragment(props), &mut rpr);
     let mut p = props.clone();
     let bag = p.grab_bag.get_or_insert_with(Default::default);
     let at = bag
@@ -2018,25 +1999,7 @@ fn with_mark_revisions(
         .as_deref()
         .is_some_and(|f| f.windows(12).any(|w| w == b"<w:rPrChange"));
     let tail = match revs.iter().find(|r| r.kind == RevisionKind::FormatChange) {
-        Some(rev) if !spells_change => {
-            /* An engine-made record (no source `w:id`) holds the mark's
-            MODELED formatting; the editor never changes the unmodeled
-            children (`<w:rtl>`, `<w:lang>`, `<w:rStyle>` …), so the mark
-            had the ones it has now — the record spells them too, or a
-            reject in Word would strip them. A record read from the file
-            already holds its own. */
-            let mut rev = rev.clone();
-            if rev.id.is_none()
-                && let Some(frag) = rpr.as_deref()
-            {
-                let kept = unmodeled_rpr_children(frag);
-                if !kept.is_empty() {
-                    let prev = rev.prev_attrs.get_or_insert_with(SpanStyle::default);
-                    prev.grab_bag = Some(Box::new(engine::GrabBag { fragments: kept }));
-                }
-            }
-            format_change::rpr_change_xml(&rev, &tags.start(&rev))
-        }
+        Some(rev) if !spells_change => format_change::rpr_change_xml(rev, &tags.start(rev)),
         _ => String::new(),
     };
     if head.is_empty() && tail.is_empty() {

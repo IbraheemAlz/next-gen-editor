@@ -51,6 +51,7 @@ export const SHELL_ARABIC: Readonly<Record<string, string | ArabicPlural>> = {
     'A selected picture or shape': 'صورة محددة أو شكل محدد',
     Window: 'النافذة',
     'Select all': 'تحديد الكل',
+    'Select the nearest picture or shape': 'تحديد أقرب صورة أو شكل',
     'Delete the word before the caret': 'حذف الكلمة قبل المؤشر',
     'Delete the word after the caret': 'حذف الكلمة بعد المؤشر',
     'Open the link at the caret': 'فتح الارتباط عند المؤشر',

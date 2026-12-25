@@ -773,37 +773,75 @@ export function createEngineStore(client: EngineClient) {
         }
     });
 
-    /** Issue #789 — Tab / Shift+Tab with a picture selected: select the next /
-     *  previous picture of its story (`adjacentPicture`), then `onSelected`
-     *  (bring it into view). None: the selection stays. The engine lists the
-     *  pictures of the laid-out pages only, so on the way down the layout
-     *  grows - doubling, a handful of rounds at most - while the document
-     *  holds pictures that are not listed yet. */
-    const stepSelectedImage = async (forward: boolean, onSelected: () => void): Promise<void> => {
-        const from = selectedImageForKeys();
-        if (!from) return;
-        let next = adjacentPicture(imageRectsSig(), from, forward);
+    /** Select the next / previous picture of `story` from `from`
+     *  (`adjacentPicture`), then `onSelected` (bring it into view). `false`:
+     *  there is none, and the selection stays. The engine lists the pictures of
+     *  the laid-out pages only, so on the way down the layout grows - doubling,
+     *  a handful of rounds at most - while the document holds pictures that are
+     *  not listed yet. Another key or a click that comes first wins: then
+     *  `from` is not where the selection is (`still`). */
+    const selectAdjacentImage = async (
+        from: Pick<SelectedImageForKeys, 'path' | 'at'>,
+        story: ActiveStory | undefined,
+        forward: boolean,
+        still: () => boolean,
+        onSelected: () => void,
+    ): Promise<boolean> => {
+        const find = () => adjacentPicture(imageRectsSig(), from, story, forward);
+        let next = find();
         while (
             !next &&
             forward &&
-            storyOfImage(from) === undefined &&
+            story === undefined &&
             !isFullLayout() &&
             imageRectsSig().length < imageCount
         ) {
             const laidOut = documentHeight();
             await client.dispatch({ type: 'EXPAND_LAYOUT', target_y: (2 * laidOut) / paintScale() });
             await refreshImageRects();
-            /* Another key or a click came first: it wins. */
-            const sel = selectedImageSig();
-            if (!sel || !sameImageAddr(sel, from)) return;
-            next = adjacentPicture(imageRectsSig(), from, forward);
+            if (!still()) return true;
+            next = find();
             if (documentHeight() <= laidOut) break;
         }
-        if (!next) return;
+        if (!next) return false;
         await selectImage(client, next);
         /* Its page is mounted with the caret (issue #922), the handles too. */
         const sel = selectedImageSig();
         if (sel && sameImageAddr(sel, next)) onSelected();
+        return true;
+    };
+
+    /** Issue #789 — Tab / Shift+Tab with a picture selected. */
+    const stepSelectedImage = async (forward: boolean, onSelected: () => void): Promise<void> => {
+        const from = selectedImageForKeys();
+        if (!from) return;
+        const still = (): boolean => {
+            const sel = selectedImageSig();
+            return sel !== null && sameImageAddr(sel, from);
+        };
+        await selectAdjacentImage(from, storyOfImage(from), forward, still, onSelected);
+    };
+
+    /** Issue #1453 — Ctrl+Alt+5: select the picture nearest to the caret in its
+     *  story, the next one behind it, else the last one in front of it. From a
+     *  selected picture the key goes on like Tab. */
+    const selectNearestImage = async (onSelected: () => void): Promise<void> => {
+        if (selectedImageForKeys()) return stepSelectedImage(true, onSelected);
+        /* The answer comes behind those to the keys pressed before. */
+        await refreshImageRects();
+        const { start: caret } = selection().range;
+        const still = (): boolean => {
+            const { start } = selection().range;
+            const there = start.offset === caret.offset && samePath(start.path, caret.path);
+            return there && selectedImageSig() === null;
+        };
+        if (selectedImageSig() !== null) return;
+        /* As if the character in front of the caret were the selected one: a
+           picture right behind the caret is the next. */
+        const from = { path: caret.path, at: caret.offset - 1 };
+        const story = activeStoryForKeys();
+        const found = await selectAdjacentImage(from, story, true, still, onSelected);
+        if (!found) await selectAdjacentImage(from, story, false, still, onSelected);
     };
 
     client.onCommandReply((cmd, evt) => {
@@ -1023,6 +1061,7 @@ export function createEngineStore(client: EngineClient) {
         caretHeld: caretHeldSig,
         refreshImageRects,
         stepSelectedImage,
+        selectNearestImage,
         /* Phase 3 (#39) — active story for overlays + control gating. */
         editingStory: editingStorySig,
         /* Issue #77 — Alt+F9 field-code view flag. */
