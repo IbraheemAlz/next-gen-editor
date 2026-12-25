@@ -590,7 +590,8 @@ impl<'c, 'a> Probe<'c, 'a> {
         let width = if stop.ends_clean {
             stop.width
         } else if let Some(from) = self.last_clean(line, far) {
-            far[from].width + self.advance(line, far[from].at..stop.at)
+            /* Nothing in front of a clean cut hangs on what is behind it. */
+            far[from].width + self.alone(line, far[from].at..stop.at)
         } else {
             return whole();
         };
