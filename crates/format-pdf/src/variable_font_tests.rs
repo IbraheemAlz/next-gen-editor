@@ -22,7 +22,8 @@ const PROFILES: [PdfProfile; 4] = [
 fn stack(file: Vec<u8>) -> FontStack {
     let cairo = LoadedFont::parse("cairo".into(), file).expect("a font");
     let mut faces: HashMap<String, Arc<LoadedFont>> = HashMap::new();
-    for style in cairo.other_styles() {
+    let named = cairo.named_weights();
+    for style in cairo.other_styles().into_iter().chain(named) {
         faces.insert(style.id().to_string(), Arc::new(style));
     }
     faces.insert("cairo".into(), Arc::new(cairo));
@@ -109,6 +110,36 @@ fn bold_text_is_in_the_file_as_the_axis_draws_it() {
         if profile == PdfProfile::A1b {
             assert!(said.contains("/StemV 140"), "the weight");
             assert!(said.contains("/W [0 [") && said.contains("667"));
+        }
+    }
+}
+
+/// Issue #1479 — text in "Cairo SemiBold" takes the outlines of weight 600 along.
+#[test]
+fn a_weight_with_a_name_is_in_the_file_as_its_place_draws_it() {
+    let stack = stack(CAIRO.to_vec());
+    let paras = ["Hamburg", "السلام عليكم"].map(|text| Para {
+        face: "Cairo SemiBold",
+        ..bold(text, text != "Hamburg")
+    });
+    let paras = paras.map(|para| Para {
+        style: (false, false),
+        ..para
+    });
+    let laid = page(&stack, &paras);
+    let semi = stack.face("cairo:600").expect("the weight");
+    for profile in PROFILES {
+        let pdf = export(&laid, &stack, &paras, profile);
+        assert_eq!(embedded_font_names(&pdf), ["cairo:600"], "{profile:?}");
+        assert!(extracted_text(&pdf).concat().contains("Hamburg"));
+        let files = font_files(&pdf);
+        let embedded = Face::parse(&files[0], 0).expect("a font");
+        let h = semi.glyph_id('H').expect("H");
+        assert_eq!(embedded.glyph_hor_advance(GlyphId(1)), Some(673));
+        let of = |id: &str| stack.face(id).expect("a face").face_rustybuzz();
+        assert!(alike((&embedded, 1), (of("cairo:600"), h)), "{profile:?}");
+        for other in ["cairo", "cairo:bold"] {
+            assert!(!alike((&embedded, 1), (of(other), h)), "{profile:?}");
         }
     }
 }

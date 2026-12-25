@@ -5,6 +5,7 @@
 
 use crate::fonts::LoadedFont;
 use crate::justify_kashida::ALAPH;
+use crate::language::LanguageForms;
 use crate::script::{has_script, same_script};
 use rustybuzz::ttf_parser::Tag;
 use rustybuzz::{BufferClusterLevel, Direction, Face, Feature, Script, ShapePlan, UnicodeBuffer};
@@ -83,6 +84,9 @@ pub struct ShapeContext<'a> {
     /// Issue #912 — features of the font a byte range of the BUFFER asks for,
     /// or asks to leave out.
     pub features: &'a [(Range<u32>, [u8; 4], bool)],
+    /// Issue #1454 — whose letters the buffer is set in, where the face has
+    /// forms for the language.
+    pub language: Option<LanguageForms>,
 }
 
 /// The end of a range that holds every text and is not the open one.
@@ -141,7 +145,7 @@ pub fn continues_cluster(c: char) -> bool {
 #[derive(Default)]
 pub(crate) struct ShapePlans(Mutex<Vec<(PlanKey, Arc<ShapePlan>)>>);
 
-type PlanKey = (Direction, Script, Vec<Feature>);
+type PlanKey = (Direction, Script, Option<LanguageForms>, Vec<Feature>);
 
 /// How many plans a face keeps: two directions, a few scripts, pairs and
 /// ligatures on or off.
@@ -149,14 +153,22 @@ const KEPT_PLANS: usize = 24;
 
 impl ShapePlans {
     /// The plan `rustybuzz::shape` would make for `buffer`, whose script and
-    /// direction are known.
-    fn of(&self, face: &Face<'_>, buffer: &UnicodeBuffer, features: &[Feature]) -> Arc<ShapePlan> {
+    /// direction are known, in a `language` the face has forms for.
+    fn of(
+        &self,
+        face: &Face<'_>,
+        buffer: &UnicodeBuffer,
+        language: Option<LanguageForms>,
+        features: &[Feature],
+    ) -> Arc<ShapePlan> {
         let (direction, script) = (buffer.direction(), buffer.script());
         let make = || {
             let script = (script != rustybuzz::script::UNKNOWN).then_some(script);
             #[cfg(test)]
             PLANS_MADE.set(PLANS_MADE.get() + 1);
-            Arc::new(ShapePlan::new(face, direction, script, None, features))
+            let told = language.and_then(LanguageForms::language);
+            let plan = ShapePlan::new(face, direction, script, told.as_ref(), features);
+            Arc::new(plan)
         };
         /* A plan for a part of one buffer serves no other text. */
         if features
@@ -166,7 +178,8 @@ impl ShapePlans {
             return make();
         }
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let same = |k: &PlanKey| k.0 == direction && k.1 == script && k.2 == features;
+        let same =
+            |(d, s, l, f): &PlanKey| (*d, *s, *l) == (direction, script, language) && f == features;
         if let Some((_, plan)) = kept.iter().find(|(key, _)| same(key)) {
             return Arc::clone(plan);
         }
@@ -174,7 +187,8 @@ impl ShapePlans {
         if kept.len() == KEPT_PLANS {
             kept.remove(0);
         }
-        kept.push(((direction, script, features.to_vec()), Arc::clone(&plan)));
+        let key = (direction, script, language, features.to_vec());
+        kept.push((key, Arc::clone(&plan)));
         plan
     }
 }
@@ -225,10 +239,11 @@ pub fn shape_text_in_context(
         ShapingDirection::Ltr => Direction::LeftToRight,
         ShapingDirection::Rtl => Direction::RightToLeft,
     });
-    /* Infer script + language from the input codepoints unless caller has set them. */
+    /* The script is that of the first letter. */
     buffer.guess_segment_properties();
     let features = switched(&context, text.len() as u32, direction);
-    let plan = font.shape_plans().of(face, &buffer, &features);
+    let language = font.with_forms(context.language);
+    let plan = font.shape_plans().of(face, &buffer, language, &features);
     let glyph_buf = rustybuzz::shape_with_plan(face, &plan, buffer);
     let infos = glyph_buf.glyph_infos();
     let positions = glyph_buf.glyph_positions();

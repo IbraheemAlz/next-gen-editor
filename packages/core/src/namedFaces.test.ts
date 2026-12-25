@@ -17,6 +17,15 @@ describe('namedFaces (#1196)', () => {
         expect(namedFaces(['"Noto Naskh  arabic"'], FONTS)).toEqual(['noto-naskh']);
     });
 
+    /* Issue #1479 - the static files of Cairo are families of their own. */
+    it('knows the file a weight with a name is in', () => {
+        const fonts = [{ ...FONTS[1]!, weights: ['Light', 'SemiBold'] }, FONTS[2]!];
+        expect(namedFaces(['cairo-semibold'], fonts)).toEqual(['cairo']);
+        expect(namedFaces(['Cairo  Light', 'cairo'], fonts)).toEqual(['cairo']);
+        expect(namedFaces(['Cairo Black', 'SemiBold', 'Light'], fonts)).toEqual([]);
+        expect(namedFaces(['Noto Naskh Arabic Light'], fonts)).toEqual([]);
+    });
+
     it('leaves a font alone that the list does not have', () => {
         expect(namedFaces(['Calibri', 'Cairo Play', '', ' - '], FONTS)).toEqual([]);
         expect(namedFaces([], FONTS)).toEqual([]);

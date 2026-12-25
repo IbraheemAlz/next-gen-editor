@@ -43,9 +43,14 @@ fn face_id(family: &str, bold: bool, italic: bool) -> String {
 impl Engine {
     /// A font that a file was loaded as, and the other styles its axes hold
     /// (issue #1329): each is a face like one with a file of its own, which
-    /// comes before it.
+    /// comes before it. So are its weights that have a name (issue #1479); a
+    /// document's font has the names of its table and no others.
     fn take_face(&mut self, face: LoadedFont) {
-        for style in face.other_styles() {
+        let weights = match face.id().starts_with("doc:") {
+            true => Vec::new(),
+            false => face.named_weights(),
+        };
+        for style in face.other_styles().into_iter().chain(weights) {
             let held = self.fonts.get(style.id());
             if held.is_none_or(|held| held.style_of().is_some()) {
                 self.fonts.insert(style.id().to_string(), Arc::new(style));

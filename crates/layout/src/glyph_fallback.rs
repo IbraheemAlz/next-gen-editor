@@ -56,8 +56,8 @@ use engine::run_content::UNKNOWN_SYMBOL;
 use std::borrow::Cow;
 use std::ops::Range;
 use text_pipeline::{
-    FontStack, LoadedFont, Resolved, ShapeContext, ShapedGlyph, ShapingDirection, Synthesis,
-    emoji_presentation, grapheme_boundaries, may_hold_emoji, needs_glyph, shape_text,
+    FontStack, LanguageForms, LoadedFont, Resolved, ShapeContext, ShapedGlyph, ShapingDirection,
+    Synthesis, emoji_presentation, grapheme_boundaries, may_hold_emoji, needs_glyph, shape_text,
     shape_text_in_context,
 };
 
@@ -101,6 +101,8 @@ pub(crate) struct GapContext<'f, 's> {
     pub(crate) unkerned: bool,
     /// What it asks of its font ([`crate::char_fx::features`]).
     pub(crate) features: Vec<([u8; 4], bool)>,
+    /// Whose letters it is set in (issue #1454).
+    pub(crate) language: Option<LanguageForms>,
     /// Issue #858 — of words inside a formula: the formula's own face. It is
     /// asked before the stack, whose walk leaves such a face out.
     pub(crate) formula: Option<Resolved<'f>>,
@@ -309,6 +311,7 @@ impl<'f> GapContext<'f, '_> {
             no_ligatures: all_if(self.apart),
             no_kerning: all_if(self.unkerned),
             features: &features,
+            language: self.language,
         };
         let shaped = shape_text_in_context(face, &text, self.direction, self.px_size, context);
         let mut glyphs = shaped.glyphs;

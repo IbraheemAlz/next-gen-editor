@@ -9,7 +9,9 @@
 //! places its caret by the same advances.
 
 use crate::boxes::SpanFx;
-use text_pipeline::{FontStack, Resolved, ShapedGlyph, ShapingDirection};
+use text_pipeline::{
+    FontStack, LanguageForms, Resolved, ShapedGlyph, ShapingDirection, continues_cluster,
+};
 
 /// The small letters of small capitals (`<w:smallCaps>`), of the large ones.
 const SMALL_CAPS_SCALE: f32 = 0.8;
@@ -113,6 +115,23 @@ pub(crate) fn unkerned(fx: &SpanFx, complex: bool) -> bool {
     fx.unkerned && !complex
 }
 
+/// The language text with the effects `fx` is in (issue #1454), where fonts
+/// have letters for it.
+pub(crate) fn language(fx: &SpanFx, complex: bool) -> Option<LanguageForms> {
+    if complex { fx.language_cs } else { fx.language }
+}
+
+/// How much of `text`, which begins at the byte `border`, is the rest of the
+/// word in front of it.
+pub(crate) fn rest_of_word(text: &str, border: usize) -> usize {
+    let of_word = |c: char| c.is_alphabetic() || continues_cluster(c);
+    let rest = &text[border..];
+    match text[..border].chars().next_back() {
+        Some(before) if of_word(before) => rest.find(|c| !of_word(c)).unwrap_or(rest.len()),
+        _ => 0,
+    }
+}
+
 /// The features the font is asked for in text with the effects `fx` (issue
 /// #912).
 pub(crate) fn features(
@@ -130,3 +149,7 @@ pub(crate) fn features(
 #[cfg(test)]
 #[path = "char_fx_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "language_tests.rs"]
+mod language_tests;
