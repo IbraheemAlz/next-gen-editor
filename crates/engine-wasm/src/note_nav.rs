@@ -61,7 +61,16 @@ impl Engine {
     }
 
     /// The mark under a double-click is followed; `None` when it is a word.
+    /// The other end is seldom where the pointer is, so the view goes along.
     pub(crate) fn follow_note_mark(&mut self, geom: &[LineGeom], at: BridgePoint) -> Option<Event> {
+        let mut evt = self.followed_mark(geom, at)?;
+        if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
+            *reveal_caret = true;
+        }
+        Some(evt)
+    }
+
+    fn followed_mark(&mut self, geom: &[LineGeom], at: BridgePoint) -> Option<Event> {
         let (path, WordTarget::Char(offset)) = word_target_geom(geom, at.x, at.y) else {
             return None;
         };

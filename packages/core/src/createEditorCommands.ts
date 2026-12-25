@@ -21,7 +21,13 @@
  * mirrored selection, which is one reply behind.
  */
 import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvider';
-import { holdCaret, holdThroughZoom, revealCaretPage } from './createCaretReveal';
+import {
+    goToPlace,
+    holdCaret,
+    holdThroughZoom,
+    moveCaret,
+    revealCaretPage,
+} from './createCaretReveal';
 import { clearOpenWarnings } from './createEditorState';
 import { beginZoomAnchor } from './createZoomAnchor';
 import { formatPainterFor } from './formatPainter';
@@ -605,9 +611,10 @@ export interface EditorCommands {
     /** The place of the text nearest to such a point, without moving the caret
      *  (`HIT_RESULT`). */
     hitTestInPage(page: number, at: Point): Promise<Event>;
-    /** Issues #149 / #850 / #866 — put the caret at a bookmark or heading,
-     *  whatever story it is in, and reveal it, also on a page that is not
-     *  laid out yet. `select` selects what the bookmark covers. */
+    /** Issues #149 / #850 / #866 / #1092 — put the caret at a bookmark or
+     *  heading, whatever story it is in, and show it near the top of the view,
+     *  also on a page that is not laid out yet. `select` selects what the
+     *  bookmark covers. */
     goToPlace(place: DocumentPlace, select?: boolean): Promise<Event>;
 
     /* Tables — every method maps 1:1 onto a `Command` variant in
@@ -1385,8 +1392,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         selectAll: () => dispatch({ type: 'SELECT_ALL' }),
         setSelection: (range, caret) => dispatch({ type: 'SET_SELECTION', range, caret }),
         extendSelection: (to) => dispatch({ type: 'EXTEND_SELECTION', to, modifier: 'None' }),
-        moveCaret: (direction, extend = false) =>
-            dispatch({ type: 'MOVE_CARET', direction, extend }),
+        moveCaret: (direction, extend) => moveCaret(engine, direction, extend),
 
         applyAttrs: (patch, range) => fmt(patch, range),
         setBold: (value, range, slot) => fmt(slotted({ bold: value }, slot), range),
@@ -1555,7 +1561,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         getLinkContext: () => dispatch({ type: 'GET_LINK_CONTEXT' }),
         resolveLinkAtPoint: (page, at) => dispatch({ type: 'RESOLVE_LINK_AT_POINT', page, at }),
         hitTestInPage: (page, at) => dispatch({ type: 'HIT_TEST_IN_PAGE', page, at }),
-        goToPlace: (place, select = false) => dispatch({ type: 'GO_TO_PLACE', place, select }),
+        goToPlace: (place, select) => goToPlace(engine, place, select),
 
         getFindSeed: () => dispatch({ type: 'GET_FIND_SEED' }),
         find: (query, first_row, rows) => dispatch({ type: 'FIND', query, first_row, rows }),

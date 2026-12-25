@@ -28,22 +28,23 @@ fn a11y_change(r: &Revision) -> A11yChange {
             RevisionKind::MoveTo => A11yChangeKind::MovedHere,
             RevisionKind::Insert | RevisionKind::FormatChange => A11yChangeKind::Inserted,
         },
-        author: told_author(&r.author),
+        author: told_name(&r.author),
     }
 }
 
 /// Issue #1434 — how many threads one run names, and how long the name of an
-/// author in it may be. Every run has its own copy of both, and the file says
-/// how many there are: 6,200 comments over 6,200 paragraphs, 64 KB, were 38
-/// million names. Nobody listens to more than some: they are those that begin
-/// last, the nearest to the text, and the page says the others in the list of
-/// comments, which has every one. Word takes 255 characters for a name.
+/// author (or the tip of a link, issue #1092) in it may be. Every run has its
+/// own copy of both, and the file says how many there are: 6,200 comments over
+/// 6,200 paragraphs, 64 KB, were 38 million names. Nobody listens to more than
+/// some: they are those that begin last, the nearest to the text, and the page
+/// says the others in the list of comments, which has every one. Word takes 255
+/// characters for a name.
 const MAX_THREADS_OF_RUN: usize = 16;
-const MAX_AUTHOR_CHARS: usize = 255;
+const MAX_NAME_CHARS: usize = 255;
 
-/// `name` as far as [`MAX_AUTHOR_CHARS`].
-fn told_author(name: &str) -> String {
-    name.chars().take(MAX_AUTHOR_CHARS).collect()
+/// `name` as far as [`MAX_NAME_CHARS`].
+pub(crate) fn told_name(name: &str) -> String {
+    name.chars().take(MAX_NAME_CHARS).collect()
 }
 
 /// What the text of a run is besides text.
@@ -423,7 +424,7 @@ mod limit_tests {
         let second = RunFacts::at(p, &[], &[], &comments, 2);
         assert_eq!(second.comments.len(), MAX_THREADS_OF_RUN);
         assert_eq!(second.comments[MAX_THREADS_OF_RUN - 1], "comment-1000");
-        assert_eq!(told_author(&"A".repeat(100_000)).len(), MAX_AUTHOR_CHARS);
-        assert_eq!(told_author("Sara"), "Sara");
+        assert_eq!(told_name(&"A".repeat(100_000)).len(), MAX_NAME_CHARS);
+        assert_eq!(told_name("Sara"), "Sara");
     }
 }

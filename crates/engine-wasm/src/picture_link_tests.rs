@@ -565,19 +565,21 @@ fn a_linked_picture_is_a_link_in_the_web_page() {
     }
 }
 
-/// The screen reader's copy says that the picture is a link and where to.
+/// The screen reader's copy says that the picture is a link, where to, and
+/// its tip.
 #[test]
 fn the_mirror_names_the_link_of_a_picture() {
     let e = page();
     let text = format!("{:?}", e.build_a11y_nodes());
     for address in PICTURE_LINKS {
         let link = match address.strip_prefix('#') {
-            Some(name) => format!("Place {{ name: {name:?} }}"),
-            None => format!("Url {{ url: {address:?} }}"),
+            Some(name) => format!("Place {{ name: {name:?}"),
+            None => format!("Url {{ url: {address:?}"),
         };
-        let link = format!("alt: Some(\"A flag\") }}), link: Some({link})");
+        let link = format!("alt: Some(\"A flag\") }}), link: Some({link}, tip: ");
         assert!(text.contains(&link), "{link}: {text}");
     }
+    assert!(text.contains("tip: Some(\"Tips & tricks\")"), "{text}");
 }
 
 /// Where only recorded changes are allowed, the link of a picture stays: it is

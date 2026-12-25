@@ -27,7 +27,6 @@ import {
     onMount,
     Show,
     untrack,
-    type Accessor,
     type Component,
 } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
@@ -47,9 +46,6 @@ export interface StatusBarProps {
     /** The words are counted again so long after a change at the latest, in
      *  ms. Default 1500. */
     pollMs?: number;
-    /** Issue #850 — the page the user is looking at, 1-based (the host owns
-     *  the scrolling). Default: the caret's page. */
-    pageInView?: Accessor<number | undefined> | undefined;
 }
 
 export const StatusBar: Component<StatusBarProps> = (props) => {
@@ -91,7 +87,7 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
     return (
         <div class="nge-statusbar" role="status">
             <div class="nge-statusbar__group">
-                <PageCounter pageInView={props.pageInView} />
+                <PageCounter />
                 <Show when={(state.sectionGeometry()?.section_count ?? 1) > 1}>
                     <span class="nge-statusbar__stat" title={t('The section the caret is in')}>
                         {t('Section {section} of {count}', {

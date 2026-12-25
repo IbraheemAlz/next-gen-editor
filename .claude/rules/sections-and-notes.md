@@ -141,8 +141,8 @@ paths:
   place, at every door that makes one.
 - **From a reference to its note and back (#133): `note_nav.rs`, one command, `GoToNote`** (Ctrl+F8, a double-click on
   either mark, Escape, Close); back means behind the reference, never the caret of before. The double-click is followed
-  on `dblclick`, not on the second press, or a drag from a mark could not select. The tip over a reference is
-  `LINK_TARGET.note`.
+  on `dblclick`, not on the second press, or a drag from a mark could not select; the view goes along (`reveal_caret`,
+  said by the handler: a pointer's command does not ask for it). The tip over a reference is `LINK_TARGET.note`.
 - **What a reference shows outside the page (copy, export, tip) is `Engine::painted_note_markers`** (#238), handed to
   the model as `NoteLabels`; document order only without a layout.
 - **Notes count as a reader meets them (#319; not measured: Word offers no note in a band):** each page from its header

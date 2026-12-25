@@ -65,7 +65,7 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 - **Home** — caret to start of current line. **Shift+Home** — extend. **Ctrl+Home** — caret to document start.
 - **End** — caret to end of current line. **Shift+End** — extend. **Ctrl+End** — caret to document end: the end of the LAST paragraph in document order, inside a trailing table's last laid-out cell when the story ends in one (a vertically merged continuation cell is never a caret home); Select All and Shift+Down past the last line end there too (`story_edge_pos`, issues #637 / #638). `[DONE]` (issue #738, Word for the web and Google Docs, epic #733 rows A1 / A2): on a WRAPPED line (the paragraph's next line starts where it ends) a collapsed End stops BEFORE the separators the line ends in (`engine::words::trailing_separators_start`), so a letter typed there joins the line's last word on that line (`zeta |eta` → `zetaQ eta`); a wrapped line broken inside a word, and the paragraph's last line, end at the line's end. Shift+End still extends to the wrap point, through the trailing space (owner decision 2026-12-23, row B4: Google Docs and ours agree, only Word for the web differs). The line is the ONE `caret_line` resolution (epic #555).
 - **Ctrl+Up / Ctrl+Down** `[DONE]` (issue #739, epic #733 row A4) — `MoveDirection::ParagraphUp`: the caret to the start of its paragraph, or, already there, to the start of the previous paragraph; `ParagraphDown`: to the start of the next paragraph (the story's last paragraph: its end). Logical document order (`doc_paragraph_neighbor`: into and out of table cells, inside the active story), the same in an RTL paragraph. **Shift** extends paragraph-wise. Applied to the caret overlay at once, like the other vertical moves (`isVerticalMove`).
-- **PageUp / PageDown** — caret moves by one viewport-height in line geometry; `ideal_x` preserved. As many up as down end on the line they began on (issue #1032, Word for the web): a run of these keys counts its steps from the depth it began at, not from line to line; any other key, a click or an edit begins a new run. **Ctrl+PageUp / PageDown** — page-card-boundary jump (start of next/previous paginated page).
+- **PageUp / PageDown** `[DONE]` (issue #1477, measured in Word for the web, 25 Dec 2026) — caret moves by one viewport-height in line geometry; `ideal_x` preserved. **The window goes along by its whole height**: the line behind the last one stands at the upper edge, and the caret keeps its height in the window (between two pages it takes the nearest line, and the window gives way as far as it takes to see it); at the ends of the document the window goes to its end (#673). With the caret out of the window the key goes on from the CARET, not from what one sees, and brings it back into view. **Ctrl+Home** shows the upper edge of the first page (Word for the web cuts 30 px of it off). Every other key moves the view only as far as it takes to see the caret. As many up as down end on the line they began on (issue #1032, Word for the web): a run of these keys counts its steps from the depth it began at, not from line to line; any other key, a click or an edit begins a new run. **Ctrl+PageUp / PageDown** — page-card-boundary jump (start of next/previous paginated page).
 
 ### I.3 — Mouse pointer
 
@@ -393,7 +393,7 @@ A match in a text box inside a note or a table in a table is listed, highlighted
 
 ### VI.4 — Headings
 
-The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start, shows it and gives the document the keyboard, so one types there at once; Enter or Space on a heading leave the keyboard in the list (#1291). The search box filters the list while this tab is open. Headings inside tables are not listed (Word). "Go to page" is `[TODO]` (#850).
+The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start, shows it near the top of the view (§X.4) and gives the document the keyboard, so one types there at once; Enter or Space on a heading leave the keyboard in the list (#1291). The search box filters the list while this tab is open. Headings inside tables are not listed (Word).
 
 ---
 
@@ -447,8 +447,8 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Key | Command | Source |
 |---|---|---|
 | Ctrl+B / I / U | bold / italic / underline | web |
-| Alt+Shift+5 (Mac: Cmd+Shift+X) | strikethrough | Docs (macOS Word) |
-| Ctrl+= / Ctrl+Shift+= | subscript / superscript | Win (until 2024, see below) |
+| Ctrl+Shift+X (also Alt+Shift+5) | strikethrough | web (measured), macOS Word (Docs) |
+| Ctrl+= / Ctrl+Shift+= | subscript / superscript | Win (until 2024, see below) / web (measured) |
 | Ctrl+Shift+A / Ctrl+Shift+K | all caps / small caps | Win |
 | Ctrl+] / Ctrl+[ | font size + / - 1 pt | web, Win |
 | Ctrl+Shift+> / Ctrl+Shift+< | next / previous size of the size list | Win |
@@ -480,10 +480,10 @@ Document them here so they aren't lost; pick them up when a user requests them.
 - **The alignment keys toggle, the buttons do not** (Word for the web, read from its saved files, 2026-12-24). When every selected paragraph is aligned so already, the key takes it back: Ctrl+E on centred, Ctrl+J on justified and Ctrl+R on right-aligned text go to the paragraph's start side; Ctrl+L makes left-aligned text justified and justified text left-aligned. Ctrl+L / Ctrl+R are the sides of the PAGE, so a right-to-left paragraph is the mirror image: Ctrl+R is its start side. Measured in a right-to-left paragraph (2026-12-24): Ctrl+L goes to the left edge and back; the second Ctrl+E goes to the LEFT edge in Word for the web, stays centred in Google Docs, and goes back to the paragraph's own side here (#905). Ctrl+R itself is by analogy.
 - **More ways to justify** (#1271). The Paragraph dialog has Distributed, Justify Low, Justify Medium and Justify High beside Justified. No alignment button is pressed for them, and Ctrl+J makes such a paragraph plainly justified (Word for the web, 2026-12-25).
 - **Tab never takes the place of whole paragraphs** (#1109; Word for the web and Google Docs, 2026-12-24). Over a selection that reaches several paragraphs, or one whole one (a triple-click; Home, Shift+End), Tab and Shift+Tab move the paragraphs one indent step, the text and the selection stay. A PART of one paragraph gives way to a tab character; a list item changes its level, a cell goes to the next one.
-- **Which of these keys Word for the web has** (tried 2026-12-24): Ctrl+M, Ctrl+Shift+M, Ctrl+Q, Shift+F3 and Ctrl+Shift+> work there too; Ctrl+1 / 2 / 5 and Ctrl+Shift+Space do nothing.
+- **Which of these keys Word for the web has** (measured 2026-12-24, #905): Ctrl+M, Ctrl+Shift+M, Ctrl+Q, Shift+F3 and Ctrl+Shift+> work there too; Ctrl+1 / 2 / 5 and Ctrl+Shift+Space do nothing. Its menu Home > "..." names three keys: Ctrl+Shift+X for strikethrough and Ctrl+Shift+= for superscript are ours too; **Ctrl+Shift+- for subscript is not**: that key types the non-breaking hyphen here, as in Word on a computer, and subscript has Ctrl+=. Not measured: Ctrl+=, Ctrl+R, Ctrl+D, Ctrl+Alt+C / V.
 - **Ctrl+Shift+N opens a private window in Chrome** before the page sees the key (an installed app's window delivers it): Ctrl+Alt+0 is the key that always works, and the one the style menu shows.
 - **Ctrl+Alt+D is the system's on Ubuntu** (it shows the desktop), and Cmd+Option+D on a Mac (the Dock): the page never sees either. On a Mac the endnote has E, as in Word there.
-- **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Windows Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
+- **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
 - Not bound here: Ctrl+F / H / K / P (find, replace, link, print), Ctrl+Shift+D (the Dev HUD).
 
 ### IX.2 — Clear All Formatting, Ctrl+Space, Ctrl+Q
@@ -544,10 +544,11 @@ Every command of this section is one undo step (none when nothing changes), work
 
 ### X.4 — Page counter and Go to page (issue #850)
 
-- The status bar shows the page in view: "Page 3 of 12", or "Page 3 of 14+" while the rest of a long document is not laid out yet.
+- The status bar names the page of the caret: "Page 3 of 12", or "Page 3 of 14+" while the rest of a long document is not laid out yet. Scrolling alone does not change it, also when that page is out of the window; in a header or footer it is the page whose header or footer is open. Measured in Word for the web, 2026-12-25. `[INVARIANT]`
 - A click opens a small box with that number selected. Enter puts the caret on the first line of the page typed and shows it from its top; focus goes back to the document. Arabic and Persian digits are read too.
 - Pages are counted from the start of the document, whatever number a section prints.
 - What is no page number, or a page the document does not have, is refused in the box and moves nothing. `[INVARIANT]`
+- **A jump to a place shows it near the top** (issue #1092): a link to a bookmark or heading, a cross-reference, a line of the table of contents, a heading in the navigation pane, a bookmark chosen in its dialog. The caret goes to the start of the place and its line stands 112 px under the upper edge of the view, going down and going up, so that one reads what comes behind it; the view moves there also when the place was in it already. Only where the document ends sooner does it stand lower. Measured in Word for the web, 2026-12-24 (110 to 115 px of 735); Google Docs has about 55 px. Typing, the arrow keys, Find and a click on a comment or a note scroll only as far as it takes to show the caret. `[INVARIANT]`
 
 ### X.4a — Insert > Page Numbers (issue #1050)
 
@@ -603,12 +604,18 @@ Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
 
 `[INVARIANT]` Text typed at the start or the end of a link is **outside** it and does not look like one, also right after Insert; text typed inside is part of it. Word joins text typed at the END to the link. This difference is deliberate: Google Docs does what this editor always did.
 
+### XI.2a — An address that is typed (issue #893)
+
+- `https://…`, `www.…` and `name@example.com` become links while one types: at the space or Enter behind them, or at once with a sign that cannot go on with the address (a closing bracket, a quotation mark, a comma behind a mail address). `www.example.com` leads to `https://www.example.com`; `example.com` alone stays text. Measured in Word for the web, 2026-12-24 (#1092): the same, at the space or Enter only.
+- The signs of the sentence around it (`( ) , ; : ! ? .` and quotation marks) stay outside the link. Measured, 2026-12-24.
+- The first Ctrl+Z takes only the link; the text and the space stay. Measured, 2026-12-24.
+
 ### XI.3 — The card and following it
 
-- A plain click on a link places the caret and shows a card under it: where it leads, the full stored address, Copy, Edit, Remove. A character that reorders the text around it is spelled out in the address (`%E2%80%AE`), so one address cannot be drawn as another. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
-- Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and scrolls to it, also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
-- Alt+Enter follows the link the caret is in (issue #891: Google Docs' key, Word for the web's is not measured). On a link that leads nowhere it shows the card, which says why; outside a link it does nothing.
-- A pointer that rests on a link for half a second gets a tip: the document's own tip for it, where it leads in full, and how to follow it. A key, a press, a scroll or leaving the link takes it away.
+- A plain click on a link places the caret and shows a card under it: where it leads, what the document itself says about it (its ScreenTip), the full stored address, Copy, Edit, Remove. A character that reorders the text around it is spelled out in the address (`%E2%80%AE`), so one address cannot be drawn as another. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
+- Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and shows it near the top of the view (§X.4), also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
+- Alt+Enter follows the link the caret is in (issue #891: Google Docs' key; in Word for the web it does nothing, measured 2026-12-24). On a link that leads nowhere it shows the card, which says why; outside a link it does nothing.
+- No tip comes up over a link, however long the pointer rests there: neither in Word for the web nor in Google Docs, not even the document's own (measured 2026-12-24, #1092). The card has it, and a screen reader hears it at the link. Over the number of a note there is one: the note's text (#133).
 - An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed. The exported PDF makes no such address clickable either.
 - Remove keeps the text and takes the link's look off.
 - A picture, a shape or a chart with a link of its own is followed the same way (issue #894); its card stands at the frame while it is selected. Of a linked picture inside linked text the text's link counts.

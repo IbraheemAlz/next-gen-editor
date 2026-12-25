@@ -140,7 +140,12 @@ fn a_reference_is_followed_from_the_keyboard_and_never_edited() {
 fn a_reference_is_a_link_to_a_screen_reader_and_in_the_pdf() {
     let doc = referring();
     let p = doc.blocks[0].as_paragraph().unwrap();
-    let to = |name: &str| Some(A11yLink::Place { name: name.into() });
+    let to = |name: &str| {
+        Some(A11yLink::Place {
+            name: name.into(),
+            tip: None,
+        })
+    };
     let runs = a11y_runs(p, &[], None, &[]).into_iter();
     let links: Vec<_> = runs.filter(|r| r.link.is_some()).collect();
     let links: Vec<_> = links.into_iter().map(|r| (r.text, r.link)).collect();

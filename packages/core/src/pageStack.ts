@@ -4,8 +4,8 @@
  *
  * `PAINTED` reports every laid-out page's absolute top and height in
  * document device px, the space of the caret. Pure (unit-tested): the page
- * counter reads it (`createEditorState().pageCount()` / `caretPage()`), and so
- * does the scroll that shows a page from its top (`caretReveal.ts`).
+ * counter reads the count (`createEditorState().pageCount()`), and the scroll
+ * that shows a page from its top the place (`caretReveal.ts`).
  */
 
 /** Per-page tops and heights, index-aligned (`EditorState.pageGeometry`). */

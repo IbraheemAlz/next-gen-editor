@@ -41,7 +41,6 @@ import {
     type EngineStore,
 } from './state/engine-store';
 import { createMountedPages, pagesShown } from './state/mounted-pages';
-import { createPageInView } from './state/page-in-view';
 import { createPictureDesk } from './state/picture-desk';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
@@ -375,8 +374,6 @@ export function App() {
     /* Issue #853 — first of all listeners on `window`: see there. */
     const crop = createPictureDesk(store, client);
 
-    /* Issue #850 — the status bar's page counter follows the view. */
-    const pageInView = createPageInView(store, () => viewportEl);
     /* Issue #922 — a canvas and overlays only for the pages around the view. */
     const pageMounted = createMountedPages(store, () => viewportEl);
 
@@ -579,7 +576,6 @@ export function App() {
                 startFailed={() => failure() !== undefined}
                 onRevealCaret={revealCaret}
                 selectedObject={selectedObject}
-                pageInView={pageInView}
             >
                 <div
                     class="editor-viewport"

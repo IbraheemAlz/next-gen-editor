@@ -220,29 +220,34 @@ function buildRun(run: A11yRun, around: TextLanguage | undefined): HTMLElement[]
     });
 }
 
+/** Where a link leads, in words; an address is the element's own `href`. */
+function whereTo(link: A11yLink): string {
+    if (link.type === 'URL') return '';
+    if (link.type === 'BLOCKED') {
+        return t('Cannot be opened: {address}', { address: shownAddress(link.address) });
+    }
+    return link.name !== '' && !link.name.startsWith('_')
+        ? t('Leads to the place {name} in this document', { name: link.name })
+        : t('Leads to a place in this document');
+}
+
 /** Issue #892 — the element around the text of a link. `role="link"` is said
  *  aloud, the address is the element's own (`href`, or in words for a place in
- *  the document); following it is `AccessibilityTree`'s, never the browser's: a
- *  followed `<a>` would take the page away from under the document. Out of the
- *  tab order like every link here: the hidden textarea owns the focus. */
+ *  the document), the document's own tip comes before it (issue #1092: nothing
+ *  on the page shows it before a click); following it is `AccessibilityTree`'s,
+ *  never the browser's: a followed `<a>` would take the page away from under the
+ *  document. Out of the tab order like every link here: the hidden textarea owns
+ *  the focus. */
 function buildLink(link: A11yLink): HTMLElement {
     const a = document.createElement('a');
     a.setAttribute('role', 'link');
     a.tabIndex = -1;
-    if (link.type === 'URL') {
-        a.href = link.url;
-    } else if (link.type === 'PLACE') {
-        a.dataset.ngePlace = link.name;
-        const named = link.name !== '' && !link.name.startsWith('_');
+    if (link.type === 'URL') a.href = link.url;
+    else if (link.type === 'PLACE') a.dataset.ngePlace = link.name;
+    else a.setAttribute('aria-disabled', 'true');
+    if (link.type !== 'URL' || link.tip) {
         say(a, 'aria-description', () =>
-            named
-                ? t('Leads to the place {name} in this document', { name: link.name })
-                : t('Leads to a place in this document'),
-        );
-    } else {
-        a.setAttribute('aria-disabled', 'true');
-        say(a, 'aria-description', () =>
-            t('Cannot be opened: {address}', { address: shownAddress(link.address) }),
+            [link.tip, whereTo(link)].filter((words) => words).join('. '),
         );
     }
     return a;

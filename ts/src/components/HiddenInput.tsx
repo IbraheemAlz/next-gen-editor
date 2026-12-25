@@ -11,6 +11,7 @@ import {
     forMenu,
     formatPainterFor,
     headingShortcut,
+    moveCaret,
     nextDocumentFor,
     onApple,
     onUiRequest,
@@ -407,7 +408,8 @@ export function HiddenInput(props: {
            bounds (`DocHome` / `DocEnd`). Shift extends as with arrows.
            Issue #462 — PageDown / PageUp move one viewport height; the
            engine lays out past the lazy band itself before resolving any
-           of these, so a burst never stops at the band's edge. */
+           of these, so a burst never stops at the band's edge. The window
+           goes along (`moveCaret`). */
         const docJump = chord === 'ctrl';
         const lineMotion: MoveDirection | undefined =
             e.key === 'Home'
@@ -425,11 +427,11 @@ export function HiddenInput(props: {
                       : undefined;
         if (lineMotion) {
             e.preventDefault();
-            void post({
-                type: 'MOVE_CARET',
-                direction: lineMotion,
-                extend: e.shiftKey,
-            });
+            const extend = e.shiftKey;
+            void order.run(
+                () => moveCaret(props.client as unknown as EngineHandle, lineMotion, extend),
+                { type: 'MOVE_CARET', direction: lineMotion, extend },
+            );
             return;
         }
 

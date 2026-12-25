@@ -2,10 +2,12 @@
  * PageCounter - "Page 3 of 12" in the status bar, and the box behind it that
  * goes to a page (issue #850).
  *
- * The counter shows the page the user is looking at (the host knows it:
- * `pageInView`; without it, the caret's page). While the engine has laid out
- * only part of a long document the total reads "14+": there are at least that
- * many pages, and the number must not pass for the real one.
+ * The counter names the page of the CARET, always, as Word for the web does
+ * (measured 2026-12-25): scrolling alone does not change it, also when that
+ * page is out of the window; in a header it is the page whose header is open.
+ * While the engine has laid out only part of a long document the total reads
+ * "14+": there are at least that many pages, and the number must not pass for
+ * the real one.
  *
  * The box: Enter puts the caret on the page's first line and shows the page
  * from its top (`cmd.goToPage`, also for a page not laid out yet); a number
@@ -23,26 +25,20 @@ import {
     onCleanup,
     Show,
     untrack,
-    type Accessor,
     type Component,
 } from 'solid-js';
 import { createEditorCommands, createEditorState, documentPages } from '@nge/core';
 import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { t } from './language';
-import { noSuchPage, parsePageInput } from './pageInput';
+import { countedPage, noSuchPage, parsePageInput } from './pageInput';
 import './PageCounter.css';
-
-export interface PageCounterProps {
-    /** The page the user is looking at, 1-based. Default: the caret's. */
-    pageInView?: Accessor<number | undefined> | undefined;
-}
 
 /** Going to a page takes this long before the box says that it is on its
  *  way (a far page of a long document has to be laid out first). */
 const SLOW_MS = 300;
 
-export const PageCounter: Component<PageCounterProps> = (props) => {
+export const PageCounter: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const [open, setOpen] = createSignal(false);
@@ -59,9 +55,9 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
 
     const page = () => {
         const count = documentPages(state.pageCount());
-        const now = props.pageInView?.() ?? state.caretPage();
-        if (count === undefined || now === undefined) return undefined;
-        return { now: Math.min(now, count.laid), count };
+        const caret = state.caretPage();
+        if (count === undefined || caret === undefined) return undefined;
+        return { ...countedPage(caret, count), complete: count.complete };
     };
 
     const close = (focus: 'document' | 'back' | 'leave') => {
@@ -89,7 +85,7 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
     };
 
     /* After the render that mounted the box: fill it in, once. `untrack`: the
-     * page in view changes under an open box, the text in it is the user's. */
+     * page may change under an open box, the text in it is the user's. */
     createEffect(() => {
         if (!open()) return;
         if (input) {
@@ -161,17 +157,17 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
                         aria-haspopup="dialog"
                         aria-expanded={open()}
                         aria-label={t(
-                            at().count.complete
+                            at().complete
                                 ? 'Page {page} of {count}. Go to page'
                                 : 'Page {page} of at least {count}. Go to page',
-                            { page: at().now, count: at().count.laid },
+                            { page: at().now, count: at().laid },
                         )}
                         title={t('Go to page')}
                         onClick={toggle}
                     >
                         {t('Page {page} of {count}', {
                             page: at().now,
-                            count: `${at().count.laid}${at().count.complete ? '' : '+'}`,
+                            count: `${at().laid}${at().complete ? '' : '+'}`,
                         })}
                     </button>
                     <Show when={open()}>
@@ -213,7 +209,7 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
                                 />
                                 <span class="nge-page-box__total">
                                     {t('of {count}', {
-                                        count: `${at().count.laid}${at().count.complete ? '' : '+'}`,
+                                        count: `${at().laid}${at().complete ? '' : '+'}`,
                                     })}
                                 </span>
                                 <button class="nge-btn" type="submit">

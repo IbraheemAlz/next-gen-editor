@@ -727,6 +727,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         equation: Option<crate::EquationState>,
+        /// Issue #850 — the page `caret` stands on, counted from 0 like the
+        /// pages of [`Event::Painted`]; in a header or footer the page whose
+        /// band is open. The status bar names it, wherever the view is.
+        #[serde(default)]
+        #[tsify(optional)]
+        caret_page: u32,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -3290,15 +3296,32 @@ pub struct A11yGuide {
 
 /// Issue #892 — where a link in the accessibility mirror leads. Only what the
 /// paragraph itself says: whether a place exists is asked when it is followed.
+/// `tip` is the document's own tip for the link (issue #1092): no pointer
+/// brings it up any more, so whoever does not see the card hears it here.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum A11yLink {
     /// An address outside the document that may be opened.
-    Url { url: String },
+    Url {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        tip: Option<String>,
+    },
     /// The bookmark `name` of this document.
-    Place { name: String },
+    Place {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        tip: Option<String>,
+    },
     /// An address an editor does not open (a script, a local file).
-    Blocked { address: String },
+    Blocked {
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        tip: Option<String>,
+    },
 }
 
 /// Table node — mirrored as `<table role="table">` in the DOM. PR 3b

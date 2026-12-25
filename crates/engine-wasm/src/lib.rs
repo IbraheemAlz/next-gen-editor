@@ -12565,9 +12565,10 @@ impl Engine {
         /* Issue #260 — a handler builds its `SelectionChanged` reply
         before the bump above lands, so stamp the revision the command
         actually left the document at. Issue #387 — and whether the
-        shell should scroll the caret it reports into view. */
+        shell should scroll the caret it reports into view: for a pointer
+        only when the handler said so (a mark that was followed, #133). */
         if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
-            *reveal_caret = reveals_caret;
+            *reveal_caret |= reveals_caret;
         }
         self.lazy_layout.goes_to_end = false;
         self.stamp_revisions(&mut evt);
@@ -19838,24 +19839,26 @@ impl Engine {
                     .map(str::to_owned)
             })
         };
+        let caret = self.equation_caret_rect(&geom).unwrap_or_else(|| {
+            caret_rect_geom(
+                &geom,
+                &self.with_selection_doc(|d| {
+                    CaretWalk::of(d).drawn(&geom, placed, self.caret_line_hint)
+                }),
+                fallback,
+                CARET_WIDTH * scale,
+                self.caret_affinity,
+                self.caret_line_hint,
+                |path| self.caret_mark_extents(path),
+            )
+        });
         Event::SelectionChanged {
             range: BridgeLogicalRange {
                 start: start.clone(),
                 end: end.clone(),
             },
-            caret: self.equation_caret_rect(&geom).unwrap_or_else(|| {
-                caret_rect_geom(
-                    &geom,
-                    &self.with_selection_doc(|d| {
-                        CaretWalk::of(d).drawn(&geom, placed, self.caret_line_hint)
-                    }),
-                    fallback,
-                    CARET_WIDTH * scale,
-                    self.caret_affinity,
-                    self.caret_line_hint,
-                    |path| self.caret_mark_extents(path),
-                )
-            }),
+            caret_page: self.page_index_at_y(caret.y + caret.h / 2.0),
+            caret,
             direction,
             rects,
             /* A collapsed caret reflects any armed pending style; a real
@@ -39211,6 +39214,9 @@ mod lazy_nav;
 /// Epic #555 row 40 — Up and Down through the columns of a page.
 mod line_columns;
 
+/// ... and the page of the caret, which the status bar names.
+#[cfg(test)]
+mod caret_page_tests;
 /// Issue #850 — `Command::GoToPage` (the status bar's "Go to page").
 mod go_to_page;
 #[cfg(test)]

@@ -2437,7 +2437,6 @@ export const ARABIC: Words = {
     'Display name': 'الاسم المعروض',
     'Word knows its built-in styles by their names, so this one keeps its name.':
         'يتعرّف Word على أنماطه المضمنة من أسمائها، لذلك يبقى اسم هذا النمط كما هو.',
-    '{keys}+click to follow': 'اضغط {keys} وانقر لفتح الارتباط',
     'Notes inside table cells aren’t supported yet': 'لا يمكن بعد إدراج الحواشي داخل خلايا الجدول',
 
     /* A file that was changed elsewhere */
