@@ -946,6 +946,19 @@ export const ARABIC: Words = {
         'يظهر النص المكتوب به بخط آخر، لذلك قد تنكسر الأسطر والصفحات في مواضع أخرى. ولم يتغير المستند نفسه.',
     'Text in them is shown in another font, so lines and pages may break elsewhere. The document itself is not changed.':
         'يظهر النص المكتوب بها بخط آخر، لذلك قد تنكسر الأسطر والصفحات في مواضع أخرى. ولم يتغير المستند نفسه.',
+    'Lines and pages may break elsewhere.': 'قد تنكسر الأسطر والصفحات في مواضع أخرى.',
+    'If you have the font file, choose it here. The editor keeps it in this browser for the next time.':
+        'إذا كان لديك ملف الخط، فاختره هنا. ويحتفظ به المحرر في هذا المتصفح للمرة التالية.',
+    'If you have the font files, choose them here. The editor keeps them in this browser for the next time.':
+        'إذا كانت لديك ملفات الخطوط، فاخترها هنا. ويحتفظ بها المحرر في هذا المتصفح للمرة التالية.',
+    'This document does not use it. Choose the file of a font the document uses.':
+        'لا يستخدمه هذا المستند. اختر ملف خط يستخدمه المستند.',
+    'This document does not use them. Choose the file of a font the document uses.': {
+        two: 'لا يستخدمهما هذا المستند. اختر ملف خط يستخدمه المستند.',
+        few: 'لا يستخدمها هذا المستند. اختر ملف خط يستخدمه المستند.',
+        many: 'لا يستخدمها هذا المستند. اختر ملف خط يستخدمه المستند.',
+        other: 'لا يستخدمها هذا المستند. اختر ملف خط يستخدمه المستند.',
+    },
     'If you have the font file, add it with “Add a font…” at the end of the font list.':
         'إذا كان لديك ملف الخط، فأضفه من «إضافة خط…» في نهاية قائمة الخطوط.',
     'If you have the font files, add them with “Add a font…” at the end of the font list.':
@@ -1348,6 +1361,7 @@ export const ARABIC: Words = {
     '{font} — from the document theme': '{font}: من نسق المستند',
     '{font} — drawn with {substitute}': '{font}: يُرسم بالخط {substitute}',
     '(theme → {font})': '(النسق ← {font})',
+    '({font})': '({font})',
     '{font} comes from the document theme and is not installed; the document is laid out with {substitute}':
         'الخط {font} من نسق المستند وهو غير مثبّت؛ يُعرض المستند بالخط {substitute}',
     '{font} is not installed; the document is laid out with {substitute}':

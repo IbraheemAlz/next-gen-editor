@@ -155,9 +155,12 @@ const readable = (name: string): string =>
         : name.replaceAll('-', ' ').replace(/(^| )\p{Ll}/gu, (start) => start.toUpperCase());
 
 /** Issue #907 - the fonts of the document that others stand in for
- *  (`FontRegistry.replaced()`), said while a click can bring them; none for
- *  none. */
-export function replacedFontNotice(names: readonly string[]): RecoveryNotice | undefined {
+ *  (`FontRegistry.replaced()`); none for none. The bar takes their files;
+ *  `askable`: the browser can be asked for the computer's fonts as well. */
+export function replacedFontNotice(
+    names: readonly string[],
+    askable: boolean,
+): RecoveryNotice | undefined {
     if (names.length === 0) return undefined;
     const more = names.length - NAMED;
     const shown = names.slice(0, NAMED).map((name) => `“${readable(name)}”`);
@@ -165,9 +168,19 @@ export function replacedFontNotice(names: readonly string[]): RecoveryNotice | u
     return {
         kind: 'replaced-fonts',
         title: t('This document uses {names}, shown with other fonts', { names: list }),
-        detail: t(
-            'Lines and pages may break elsewhere. If this computer has the fonts, the editor can ' +
-                'use them; the browser asks you once, and the fonts stay on this computer.',
+        detail: askable
+            ? t(
+                  'Lines and pages may break elsewhere. If this computer has the fonts, the ' +
+                      'editor can use them; the browser asks you once, and the fonts stay on this ' +
+                      'computer.',
+              )
+            : t('Lines and pages may break elsewhere.'),
+        action: tn(
+            names.length,
+            'If you have the font file, choose it here. The editor keeps it in this browser for ' +
+                'the next time.',
+            'If you have the font files, choose them here. The editor keeps them in this browser ' +
+                'for the next time.',
         ),
     };
 }

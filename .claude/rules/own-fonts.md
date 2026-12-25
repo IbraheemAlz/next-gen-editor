@@ -39,6 +39,6 @@ paths:
   Playwright starts Chrome without the API; `computer-fonts.spec.ts` brings a stand-in.
 - **PDF:** `rights()` (`fsType`) decides: in part, whole, or laid out in the substitute with a `FontNotEmbeddable` note
   (`Engine::export_pdf`); so does `format_pdf::can_embed` (no outlines).
-- **Text no font has (issue #907):** the bar takes a font file itself (`AddFontFiles`), in every browser; a `.ttc` gives all its
-  fonts (`fontsIn`). A file that does not have the letters is said to (`fontFilesNotice`), after `settled()`: until then the
-  notice stays as it was, and the button in it keeps the focus.
+- **Text no font has, and a font the document names and others stand in for (issue #907):** the bar takes a font file itself
+  (`AddFontFiles`), in every browser; a `.ttc` gives all its fonts (`fontsIn`). A file that did not help (without the
+  letters, of another name) is said to be one (`fontFilesNotice`), after `settled()`.

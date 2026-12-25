@@ -37,24 +37,35 @@ export function addedLine(added: readonly AddedFont[]): string {
     return t('Added {names}.', { names: tList(new Set(names), 'en') });
 }
 
-/** What became of the files chosen for text without a font; none where that text
- *  is there now and the fonts stay. `boxes`: there is some without one still. */
+/** What the chosen files did not bring: the letters shown as boxes, or a font the
+ *  document names. */
+export type StillLacking = 'letters' | 'name';
+
+const NO_HELP: Record<StillLacking, (n: number) => string> = {
+    letters: (n) =>
+        tn(
+            n,
+            'It does not have the letters that are shown as boxes. Choose another font file.',
+            'They do not have the letters that are shown as boxes. Choose another font file.',
+        ),
+    name: (n) =>
+        tn(
+            n,
+            'This document does not use it. Choose the file of a font the document uses.',
+            'This document does not use them. Choose the file of a font the document uses.',
+        ),
+};
+
+/** What became of the files chosen in the bar; none where they helped and the
+ *  fonts stay. */
 export function fontFilesNotice(
     added: readonly AddedFont[],
-    boxes: boolean,
+    lacking?: StillLacking,
 ): RecoveryNotice | undefined {
     const lines = problemLines(added);
     const names = [...new Set(added.flatMap(({ family }) => family ?? []))];
     const n = names.length;
-    if (boxes && n > 0) {
-        lines.unshift(
-            tn(
-                n,
-                'It does not have the letters that are shown as boxes. Choose another font file.',
-                'They do not have the letters that are shown as boxes. Choose another font file.',
-            ),
-        );
-    }
+    if (lacking && n > 0) lines.unshift(NO_HELP[lacking](n));
     const [detail, ...rest] = lines;
     if (detail === undefined) return undefined;
     const quoted = tList(

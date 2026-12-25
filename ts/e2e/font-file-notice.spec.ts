@@ -6,13 +6,15 @@ import { caretBox } from './helpers/images';
 import { ar, Walk } from './helpers/interface-walk';
 import { collectionOf, documentOf, madeFont } from './helpers/made-font';
 
-/* Issue #907 - Chinese, Japanese, Korean, Thai or Hindi text in a browser that
- * cannot be asked for the fonts of the computer (`playwright.config.ts` leaves
- * the API out): the bar that says there is no font takes a font file. */
+/* Issue #907 - a browser that cannot be asked for the fonts of the computer
+ * (`playwright.config.ts` leaves the API out): the bar about the fonts a file of
+ * an Arabic office names, and the one about text without any font, take a font
+ * file. */
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 const fontList = (page: Page) => page.getByRole('combobox', { name: 'Font family' });
 const bar = (page: Page) => page.locator('[data-kind="missing-font"]');
+const named = (page: Page) => page.locator('[data-kind="replaced-fonts"]');
 const answer = (page: Page) => page.locator('[data-kind="font-files"]');
 const CHINESE = { 中: 'M', 文: 'W', 字: 'H' };
 
@@ -31,9 +33,26 @@ async function choose(
     await chooser.setFiles(files);
 }
 
-async function lineWidth(page: Page): Promise<number> {
+/** Arabic letters, each drawn as one of Liberation Sans. */
+const ARABIC = Object.fromEntries([...'كتاب مدرسة'].map((c) => [c, 'M']));
+/** A line as Arabic Word writes it: its font is the one for Arabic text. */
+const arabicLine = (font: string, latin: string) =>
+    `<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="${latin}" w:hAnsi="${latin}" ` +
+    `w:cs="${font}"/><w:szCs w:val="28"/><w:rtl/></w:rPr><w:t>كتاب مدرسة</w:t></w:r>` +
+    `<w:r><w:rPr><w:rFonts w:ascii="${latin}" w:hAnsi="${latin}" w:cs="${font}"/>` +
+    '<w:sz w:val="28"/></w:rPr><w:t xml:space="preserve"> Report</w:t></w:r></w:p>';
+const latinLine = (font: string) =>
+    `<w:p><w:r><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}"/><w:sz w:val="28"/></w:rPr>` +
+    '<w:t>Annual report</w:t></w:r></w:p>';
+
+/** Of the line the caret is in, or of the `nth` one. */
+async function lineWidth(page: Page, nth?: number): Promise<number> {
     await settle(page);
     await page.locator(INPUT).focus();
+    if (nth !== undefined) {
+        await page.keyboard.press('ControlOrMeta+Home');
+        for (let i = 0; i < nth; i += 1) await page.keyboard.press('ArrowDown');
+    }
     await page.keyboard.press('Home');
     await settle(page);
     const from = (await caretBox(page))!.x;
@@ -41,6 +60,73 @@ async function lineWidth(page: Page): Promise<number> {
     await settle(page);
     return (await caretBox(page))!.x - from;
 }
+
+test('the fonts a file of an Arabic office names are taken as files, one after the other', async ({
+    page,
+    context,
+}) => {
+    const letter = documentOf(arabicLine('Sakkal Majalla', 'Arial') + latinLine('Dubai'));
+    const widths = async (of: Page) => ({
+        arabic: Math.abs(await lineWidth(of, 0)),
+        latin: await lineWidth(of, 1),
+    });
+    await boot(page);
+    await openFile(page, letter);
+    await expect(named(page)).toContainText(
+        'This document uses “Dubai” and “Sakkal Majalla”, shown with other fonts',
+    );
+    await expect(named(page)).toContainText('If you have the font files, choose them here.');
+    await expect(named(page).getByRole('button', { name: "Use this computer's fonts" })).toHaveCount(
+        0,
+    );
+    const others = await widths(page);
+
+    page.on('filechooser', () => undefined);
+    const button = named(page).getByRole('button', { name: 'Choose a font file…' });
+    await button.focus();
+    const enter = () => page.keyboard.press('Enter');
+    await choose(page, [file('yard.ttf', madeFont({ family: 'Yard' }))], enter);
+    await expect(answer(page)).toContainText('The font “Yard” was added');
+    await expect(answer(page)).toContainText('This document does not use it.');
+    await expect(button).toBeFocused();
+
+    const majalla = madeFont({ family: 'Sakkal Majalla', letters: ARABIC });
+    await choose(page, [file('majalla.ttf', majalla)], enter);
+    await expect(named(page)).toContainText('This document uses “Dubai”, shown with other fonts');
+    await expect(button, 'the next one').toBeVisible();
+    await expect(answer(page), 'it helped').toHaveCount(0);
+    const one = await widths(page);
+    expect(one.arabic).not.toBeCloseTo(others.arabic, 0);
+    expect(one.latin).toBeCloseTo(others.latin, 1);
+    await button.focus();
+    await choose(page, [file('dubai.ttf', madeFont({ family: 'Dubai' }))], enter);
+    await expect(named(page)).toHaveCount(0);
+    await expect(page.locator(INPUT), 'typing goes on').toBeFocused();
+    const both = await widths(page);
+    expect(both.arabic).toBeCloseTo(one.arabic, 1);
+    expect(both.latin / one.latin).toBeCloseTo(1.4, 1);
+    expect(await pdfFonts(page)).toEqual(expect.arrayContaining(['SakkalMajalla', 'Dubai']));
+
+    const later = await context.newPage();
+    await boot(later);
+    await openFile(later, letter);
+    const next = await widths(later);
+    expect(next.arabic, 'the next time').toBeCloseTo(both.arabic, 1);
+    expect(next.latin).toBeCloseTo(both.latin, 1);
+    await expect(named(later)).toHaveCount(0);
+});
+
+test('fonts put aside are not named again', async ({ page }) => {
+    await boot(page);
+    await openFile(page, documentOf(arabicLine('Andalus', 'Arial')));
+    await expect(named(page)).toContainText('“Andalus”');
+    await page.getByRole('button', { name: 'Dismiss recovery notice' }).click();
+    await openFile(page, documentOf(arabicLine('Andalus', 'Times New Roman')));
+    await settle(page);
+    await expect(named(page)).toHaveCount(0);
+    await openFile(page, documentOf(arabicLine('Sakkal Majalla', 'Calibri')));
+    await expect(named(page)).toContainText('This document uses “Sakkal Majalla”, shown');
+});
 
 test('a font file chosen in the bar draws the text at once, in the PDF and the next time', async ({
     page,
@@ -158,5 +244,16 @@ test('the bar with a font file speaks Arabic too', async ({ page }) => {
     await choose(page, [file('notes.ttf', Buffer.from('no font'))], press);
     await expect(answer(page)).toContainText(ar('No font was added'));
     await walk.look('no font at all');
+    await openFile(page, documentOf(arabicLine('Sakkal Majalla', 'Dubai')));
+    await expect(named(page)).toBeVisible();
+    await walk.look('fonts the document names');
+    const chosen = [file('barn.ttf', madeFont({ family: 'Barn' }))];
+    await choose(page, chosen, () =>
+        named(page)
+            .getByRole('button', { name: ar('Choose a font file…') })
+            .click(),
+    );
+    await expect(answer(page)).toBeVisible();
+    await walk.look('a font the document does not name');
     expect(walk.found).toEqual([]);
 });

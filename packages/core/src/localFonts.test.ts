@@ -178,12 +178,25 @@ describe('the fonts of this computer (#907)', () => {
     });
 
     it('are named in one line', () => {
-        expect(replacedFontNotice([])).toBeUndefined();
-        expect(replacedFontNotice(['sakkal-majalla', 'Dubai'])?.title).toBe(
+        expect(replacedFontNotice([], true)).toBeUndefined();
+        const two = replacedFontNotice(['sakkal-majalla', 'Dubai'], false);
+        expect(two?.title).toBe(
             'This document uses “Sakkal Majalla” and “Dubai”, shown with other fonts',
         );
-        expect(replacedFontNotice(['A', 'B', 'C', 'D', 'E'])?.title).toBe(
+        expect(replacedFontNotice(['A', 'B', 'C', 'D', 'E'], true)?.title).toBe(
             'This document uses “A”, “B”, “C”, and 2 more, shown with other fonts',
+        );
+    });
+
+    it('can be had as files, in every browser', () => {
+        const [here, there] = [true, false].map((ask) => replacedFontNotice(['Dubai'], ask)!);
+        expect(here!.detail).toContain('the browser asks you once');
+        expect(there!.detail).toBe('Lines and pages may break elsewhere.');
+        for (const notice of [here!, there!]) {
+            expect(notice.action).toMatch(/^If you have the font file, choose it here\./);
+        }
+        expect(replacedFontNotice(['Dubai', 'Tajawal'], false)!.action).toMatch(
+            /^If you have the font files, choose them here\./,
         );
     });
 });

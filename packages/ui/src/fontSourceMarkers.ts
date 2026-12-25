@@ -37,7 +37,7 @@ export function standInOf(
 /** The marker beside the family picker for a substituted family:
  *  "(Carlito)", or "(theme → Carlito)" when a theme binding named it. */
 export function substituteMarker(substitute: string, fromTheme: boolean): string {
-    return fromTheme ? t('(theme → {font})', { font: substitute }) : `(${substitute})`;
+    return t(fromTheme ? '(theme → {font})' : '({font})', { font: substitute });
 }
 
 /** The marker's tooltip. */
