@@ -40278,7 +40278,11 @@ mod caret_reach_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod full_stop_tests;
 
-/// Epic #555 row 2 — the caret between the lam and the alef of لا.
+/// Issue #1449 — a space and a bracket between a number and a Latin word.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod bracket_order_tests;
+
+/// Issue #1471 — the caret between the lam and the alef of لا.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod lam_alef_tests;
 

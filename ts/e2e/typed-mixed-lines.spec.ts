@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { boot } from './helpers/editor';
-import { keys, open, sameAfterReopening, spoken, type, withPictures } from './helpers/arabic';
+import { keys, open, sameAfterReopening, spoken, type, withPictures, xmlOf } from './helpers/arabic';
 import { docxPackage, sectPr } from './helpers/picture-docx';
 
 /* Lines as people write them, Arabic and Latin, numbers and signs together,
@@ -51,7 +51,33 @@ const SIGNS: [line: string, seen: string][] = [
 ];
 const ALL = [...LINES, ...SIGNS.map(([line]) => line)];
 
-const paragraph = (rtl: boolean): string => `<w:p><w:pPr><w:bidi w:val="${rtl ? 1 : 0}"/></w:pPr></w:p>`;
+/** Signs in a row between a number and a word: in Arial and in Times New Roman
+ *  a space and a bracket changed places (#1449). */
+const ROWS = [
+    'مرحبا 123 (abc) عالم!',
+    'نسخة 2 [beta] جديدة',
+    'سنة 2026 (أولا) ثم 12 [ب]',
+    'قال 3 مرات "Yes" ثم خرج',
+    'الرمز 9 !? (ok) تم',
+];
+
+const paragraph = (rtl: boolean, font?: string): string => {
+    const fonts = font ? `<w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/></w:rPr>` : '';
+    return `<w:p><w:pPr><w:bidi w:val="${rtl ? 1 : 0}"/>${fonts}</w:pPr></w:p>`;
+};
+
+/** A document of these empty paragraphs, the lines typed into each, one after
+ *  the other with Enter. */
+async function write(page: Page, lines: string[], paragraphs: string[]): Promise<void> {
+    await withPictures(page);
+    await boot(page);
+    await open(page, docxPackage({ body: paragraphs.join('') + sectPr(1440) }));
+    await keys(page, 'Control+Home');
+    for (const n of paragraphs.keys()) {
+        if (n > 0) await keys(page, 'ArrowDown');
+        await type(page, lines.join('\n'));
+    }
+}
 
 /** The letters of paragraph `block`, from left to right. */
 async function onThePage(page: Page, block: number, text: string): Promise<string> {
@@ -122,29 +148,40 @@ async function byUnicode(page: Page, text: string, rtl: boolean): Promise<string
     );
 }
 
+/** The lines whose letters stand in another order than in the browser. */
+async function misplaced(page: Page, lines: string[], rtl: boolean): Promise<string> {
+    const wrong: string[] = [];
+    for (const [n, line] of lines.entries()) {
+        const [ours, theirs] = [await onThePage(page, n, line), await byUnicode(page, line, rtl)];
+        if (ours !== theirs) wrong.push(`${line}\n  page:    ${ours}\n  browser: ${theirs}`);
+    }
+    return wrong.join('\n');
+}
+
 for (const rtl of [false, true]) {
     test(`mixed lines typed into a ${rtl ? 'right-to-left' : 'left-to-right'} paragraph`, async ({ page }) => {
         test.setTimeout(240_000);
-        await withPictures(page);
-        await boot(page);
-        await open(page, docxPackage({ body: ALL.map(() => paragraph(rtl)).join('') + sectPr(1440) }));
-        await keys(page, 'Control+Home');
-        for (const [n, line] of ALL.entries()) {
-            if (n > 0) await keys(page, 'ArrowDown');
-            await type(page, line);
-        }
+        await write(page, ALL, [paragraph(rtl)]);
         const dir = rtl ? 'rtl' : 'ltr';
         expect(await spoken(page)).toEqual(ALL.map((line) => `${dir}: ${line}`));
 
-        const wrong: string[] = [];
-        for (const [n, line] of ALL.entries()) {
-            const [ours, theirs] = [await onThePage(page, n, line), await byUnicode(page, line, rtl)];
-            if (ours !== theirs) wrong.push(`${line}\n  page:    ${ours}\n  browser: ${theirs}`);
-        }
-        expect(wrong.join('\n')).toBe('');
+        expect(await misplaced(page, ALL, rtl)).toBe('');
         for (const [n, [line, seen]] of [...SIGNS.entries()].filter(() => rtl)) {
             expect(await onThePage(page, LINES.length + n, line)).toContain(seen);
         }
         await sameAfterReopening(page);
     });
 }
+
+test('rows of signs typed in Arial and in Times New Roman', async ({ page }) => {
+    test.setTimeout(240_000);
+    const fonts = ['Arial', 'Times New Roman'];
+    await write(page, ROWS, fonts.map((font) => paragraph(true, font)));
+    const written = await xmlOf(page);
+    for (const font of fonts) {
+        const runs = written.match(new RegExp(`<w:r>(?:(?!</w:r>).)*"${font}"(?:(?!</w:r>).)*<w:t`, 'gs'));
+        expect(runs!.length, font).toBeGreaterThanOrEqual(ROWS.length);
+    }
+    expect(await misplaced(page, fonts.flatMap(() => ROWS), true)).toBe('');
+    await sameAfterReopening(page);
+});
