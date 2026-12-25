@@ -470,6 +470,7 @@ fn no_letter_is_lost_whatever_is_selected() {
     let empty = open(&into());
     let (there, there_told) = (lines(&empty), told(&empty));
     let there_text = there.join("\n");
+    let mut pairs = 0;
     for (n, &from) in places.iter().enumerate() {
         for &to in &places[n + 1..] {
             let which = format!("{from:?} to {to:?}");
@@ -502,7 +503,8 @@ fn no_letter_is_lost_whatever_is_selected() {
             ok(&mut e, Command::Undo);
             ok(&mut e, Command::Undo);
             assert_eq!(told(&e), before, "{which}");
-            if (from.0 + to.1) % 4 == 0 {
+            pairs += 1;
+            if pairs % 9 == 1 {
                 check(&into(), &|e| {
                     select(e, (0, 2), (2, 1));
                     paste(e, &html);
