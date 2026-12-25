@@ -17,6 +17,7 @@ const CASE_FACES: Readonly<Record<string, readonly string[]>> = {
     'editing-arabic': ['noto-naskh'],
     'docx-round-trip': ['noto-naskh'],
     'a4-justified-mixed': MIXED,
+    'a4-kashida': MIXED,
     'rich-text': MIXED,
     'rich-text-cs-size': MIXED,
     shading: MIXED,

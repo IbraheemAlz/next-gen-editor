@@ -27,6 +27,7 @@ type WorkerMsg =
 function canvasSizeForCase(testCase: string): { w: number; h: number } {
     if (
         testCase === 'a4-justified-mixed' ||
+        testCase === 'a4-kashida' ||
         testCase === 'rich-text' ||
         testCase === 'editing-arabic' ||
         testCase === 'docx-round-trip' ||

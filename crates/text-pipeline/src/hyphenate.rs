@@ -87,7 +87,7 @@ impl Hyphenator {
                             if ch == '-' {
                                 breaks.push(word.chars().count());
                             } else {
-                                word.extend(ch.to_lowercase());
+                                word.push(small(ch));
                             }
                         }
                         exceptions.insert(word.into(), breaks.into());
@@ -128,7 +128,7 @@ impl Hyphenator {
     /// ascending, honouring [`Self::left_min`] / [`Self::right_min`].
     /// `word` must be letters only; anything else returns no break.
     pub fn hyphenate(&self, word: &str) -> Vec<usize> {
-        let chars: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
+        let chars: Vec<char> = word.chars().map(small).collect();
         let n = chars.len();
         if n < self.left_min + self.right_min || !chars.iter().all(|c| c.is_alphabetic()) {
             return Vec::new();
@@ -164,6 +164,17 @@ impl Hyphenator {
             .filter(|i| values[i + 1] % 2 == 1)
             .filter(in_bounds)
             .collect()
+    }
+}
+
+/// The small letter of `c`, one for one: a break is counted in the letters of
+/// the word as it is written. `İ`, whose small form is two characters, is in no
+/// pattern and stays (issue #704).
+fn small(c: char) -> char {
+    let mut of = c.to_lowercase();
+    match (of.next(), of.next()) {
+        (Some(small), None) => small,
+        _ => c,
     }
 }
 
@@ -225,6 +236,17 @@ mod tests {
         assert_eq!(split(h, "associate"), "as-so-ciate");
         assert_eq!(split(h, "table"), "ta-ble");
         assert_eq!(split(h, "project"), "project");
+    }
+
+    /// Issue #704 — the only letter whose small form is two characters moves no
+    /// break, in a word and in a list of exceptions.
+    #[test]
+    fn a_break_is_counted_in_the_letters_as_they_are_written() {
+        let h = Hyphenator::en_us();
+        assert_eq!(split(h, "İhyphenation"), "İhy-phen-ation");
+        let list = "\\patterns{\n}\n\\hyphenation{\nİs-tan-bul\n}\n";
+        let own = Hyphenator::from_tex(list, 2, 3);
+        assert_eq!(split(&own, "İSTANBUL"), "İS-TAN-BUL");
     }
 
     #[test]

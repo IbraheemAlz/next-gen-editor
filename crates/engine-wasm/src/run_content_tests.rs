@@ -461,5 +461,7 @@ fn without_auto_hyphenation_nothing_moves() {
 /// `0x639724a73d29dacb`). Issue #861 — the Arabic paragraph has no face in
 /// this engine: its letters take the visible stand-in's advance instead of
 /// the empty `.notdef`'s; were `0x7ac200dabe9125eb` / `0xe8fab4a20862b03c`.
-const PINNED_HYPHENATION_ON: u64 = 0xa751a04d16048196;
-const PINNED_HYPHENATION_OFF: u64 = 0xb7d2a3af624037dc;
+/// Issue #1271 — the Arabic paragraph is `both`: its spaces fill its lines, no
+/// letter is drawn out; were `0xa751a04d16048196` / `0xb7d2a3af624037dc`.
+const PINNED_HYPHENATION_ON: u64 = 0x8b500df99db98ffe;
+const PINNED_HYPHENATION_OFF: u64 = 0x37ee8699411fab1e;

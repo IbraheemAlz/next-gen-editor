@@ -353,7 +353,9 @@ pub(crate) fn paragraph_layout_key(
 
     /* ---- paragraph properties ---- */
     let engine::ParaProperties {
-        alignment,
+        // With the document's, as the layout gets it (`StyleContext::
+        // alignment`): hashed below.
+        alignment: _,
         indent,
         // Stacked around the box by `build_pages` / the cell stacker.
         spacing: _,
@@ -389,7 +391,7 @@ pub(crate) fn paragraph_layout_key(
         // Issue #382 — a tracked change's record, not a layout input.
         change: _,
     } = props;
-    engine_align_disc(*alignment).hash(&mut h);
+    tp_align_disc(sctx.alignment(para, cfg)).hash(&mut h);
     /* Phase 9c — paragraph base direction is part of the layout contract
     (`resolve_base_direction` prefers the explicit override). */
     match direction {
@@ -517,7 +519,8 @@ pub(crate) fn paragraph_layout_key(
         ground: _,
         charts,
         media,
-        // Part of `StyleContext::break_rules`, hashed below.
+        // Part of `StyleContext::break_rules`, hashed below, and of the
+        // alignment, hashed above.
         measuring: _,
         // Issue #163 — only says whether a box fits its text: the height
         // is hashed (`text_box_fit::keyed`).
@@ -688,7 +691,8 @@ pub(crate) fn paragraph_layout_key(
         base_direction,
         px_size,
         line_height: cfg_line_height,
-        alignment: cfg_alignment,
+        // With the paragraph's own, above.
+        alignment: _,
         // Paint-side scale / zoom are not layout inputs: the layout scale
         // is the explicit `scale` argument, hashed below.
         scale: _,
@@ -699,7 +703,6 @@ pub(crate) fn paragraph_layout_key(
     matches!(base_direction, ShapingDirection::Rtl).hash(&mut h);
     px_size.to_bits().hash(&mut h);
     cfg_line_height.to_bits().hash(&mut h);
-    tp_align_disc(*cfg_alignment).hash(&mut h);
     scale.to_bits().hash(&mut h);
 
     /* Issue #326 — automatic hyphenation is a layout input: the settings

@@ -5,7 +5,8 @@
 
 use engine::numbering::{LvlAlign, LvlSuffix};
 use engine::{
-    Block, BorderStroke, BorderStyle, DocumentTree, Paragraph, TabKind, TabLeader, TabStop,
+    Alignment, Block, BorderStroke, BorderStyle, DocumentTree, Paragraph, TabKind, TabLeader,
+    TabStop,
 };
 
 use crate::describe::assert_survives_a_save;
@@ -383,4 +384,33 @@ fn styles_keep_their_place_in_the_style_menu() {
     assert_eq!(quote.link.as_deref(), Some("Heading1"));
     let g = quote.gallery;
     assert!(g.hidden && g.semi_hidden && g.unhide_when_used && !g.q_format);
+}
+
+/// Issue #1271 — the logical value (sprmPJc) names Word's ways to justify; the
+/// older physical one (sprmPJc80) counts in the same numbers how far
+/// punctuation is compressed.
+#[test]
+fn a_justification_draws_letters_out_only_by_its_logical_value() {
+    let ways = [
+        (3, Alignment::Justify),
+        (4, Alignment::Distribute),
+        (5, Alignment::MediumKashida),
+        (7, Alignment::HighKashida),
+        (8, Alignment::LowKashida),
+        (9, Alignment::Justify),
+    ];
+    let para = |props: Vec<u8>| Para::new(vec![run("text", Vec::new())], props);
+    let logical = ways.map(|(value, _)| para(sprm::jc(value)));
+    let physical = ways.map(|(value, _)| para(sprm::jc80(value)));
+    /* Word writes both; the later one counts. */
+    let both = para([sprm::jc80(5), sprm::jc(8)].concat());
+    let paras = [&logical[..], &physical[..], &[both]].concat();
+    let d = import(&DocSpec::new(paras));
+    let read: Vec<_> = (body(&d).iter())
+        .map(|p| p.props.alignment.expect("aligned"))
+        .collect();
+    let mut wanted = ways.map(|(_, way)| way).to_vec();
+    wanted.extend([Alignment::Justify; 6]);
+    wanted.push(Alignment::LowKashida);
+    assert_eq!(read, wanted);
 }

@@ -674,6 +674,14 @@ fn the_sides_of_right_to_left_smart_art_text() {
     assert_eq!(side("algn=\"r\" rtl=\"1\""), None, "the right is its start");
     assert_eq!(side("algn=\"l\" rtl=\"1\""), Some(Alignment::End));
     assert_eq!(side("algn=\"ctr\" rtl=\"1\""), Some(Alignment::Center));
+    for (algn, way) in [
+        ("just", Alignment::Justify),
+        ("justLow", Alignment::LowKashida),
+        ("dist", Alignment::Distribute),
+        ("thaiDist", Alignment::Justify),
+    ] {
+        assert_eq!(side(&format!("algn=\"{algn}\"")), Some(way), "{algn}");
+    }
 }
 
 /// Shapes with text inside shapes with text are read as deep as the model

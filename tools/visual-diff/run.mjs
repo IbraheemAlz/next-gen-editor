@@ -87,6 +87,7 @@ const update = process.env.UPDATE === '1';
    and single-word cases stay 400x400. VIEWPORT=WxH overrides. */
 const VIEWPORTS = {
     'a4-justified-mixed': { width: 595, height: 842 },
+    'a4-kashida': { width: 595, height: 842 },
     'rich-text': { width: 595, height: 842 },
     'editing-arabic': { width: 595, height: 842 },
     'docx-round-trip': { width: 595, height: 842 },

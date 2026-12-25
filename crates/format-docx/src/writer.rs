@@ -781,6 +781,10 @@ fn jc_val(a: Alignment) -> &'static str {
         Alignment::End => "right",
         Alignment::Center => "center",
         Alignment::Justify => "both",
+        Alignment::Distribute => "distribute",
+        Alignment::LowKashida => "lowKashida",
+        Alignment::MediumKashida => "mediumKashida",
+        Alignment::HighKashida => "highKashida",
     }
 }
 

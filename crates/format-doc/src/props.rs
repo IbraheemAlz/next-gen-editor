@@ -845,12 +845,12 @@ impl ParaProps {
     }
 
     /// The final properties of this level over `under`, what the styles
-    /// under it give, in a document with these `lists`. Jc (2.9.130): 0 left,
-    /// 1 center, 2 right, 3 both, 4 distributed, 5 / 7 / 8 the Kashida
-    /// justifications, 9 Thai distributed. A logical value (sprmPJc) is
-    /// relative to the reading order, like the engine's `Start` / `End`; a
-    /// physical one (sprmPJc80) is turned around for a right-to-left
-    /// paragraph.
+    /// under it give, in a document with these `lists`. A logical value
+    /// (sprmPJc) is relative to the reading order, like the engine's `Start`
+    /// / `End`; a physical one (sprmPJc80) is turned around for a
+    /// right-to-left paragraph. The two have the first four in common: behind
+    /// them the older one counts how far punctuation is compressed (issue
+    /// #1271).
     pub(crate) fn finish(
         mut self,
         under: &ParaProperties,
@@ -884,6 +884,10 @@ impl ParaProps {
                 0 if flip => Alignment::End,
                 2 if flip => Alignment::Start,
                 2 => Alignment::End,
+                4 if !physical => Alignment::Distribute,
+                5 if !physical => Alignment::MediumKashida,
+                7 if !physical => Alignment::HighKashida,
+                8 if !physical => Alignment::LowKashida,
                 3..=9 => Alignment::Justify,
                 _ => Alignment::Start,
             });

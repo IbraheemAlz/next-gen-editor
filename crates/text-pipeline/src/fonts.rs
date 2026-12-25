@@ -457,6 +457,7 @@ impl LoadedFont {
             family_names: self.family_names.clone(),
             family_name: self.family_name.clone(),
             line_metrics: word_line_metrics(file.face()),
+            script_offsets: self.script_offsets,
             weight,
             italic,
             color: self.color,

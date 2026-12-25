@@ -55,7 +55,6 @@ use crate::tabs::{
 };
 use std::ops::Range;
 use std::sync::Arc;
-use text_pipeline::Alignment;
 
 /// One composed line before it is positioned: the shaped box, and how it
 /// was filled — what justification and alignment go by.
@@ -188,7 +187,7 @@ fn lead_of(tabs: &[PlacedTab]) -> f32 {
 pub(crate) struct LineFiller<'c, 'a> {
     pub cfg: &'c ParagraphConfig<'a>,
     /// The paragraph's order (#706) and the widths of its text.
-    probe: Probe<'c, 'a>,
+    pub probe: Probe<'c, 'a>,
     /// Where a line may end, over the whole text, ascending
     /// ([`line_opportunities`]).
     breaks: Vec<usize>,
@@ -288,17 +287,18 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                 let tab = tabs.next_if(|t| t.at < b);
                 let to = tab.map_or(b, |t| t.at);
                 if f.placed < to {
-                    if self.overflows(start, f.placed, to, width - f.advance) {
-                        return self.wrap(f, to, width, whole, previous);
+                    let room = self.room(&f, width);
+                    if self.overflows(start, f.placed, to, room - f.advance) {
+                        return self.wrap(f, to, room, whole, previous);
                     }
                     let advance = self.probe.advance(start, f.placed..to);
-                    if !segment_fits(&self.probe, start, width, f.advance, f.placed, to, advance) {
-                        if tab.is_none() && self.squeezes(&f, to, width) {
+                    if !segment_fits(&self.probe, start, room, f.advance, f.placed, to, advance) {
+                        if tab.is_none() && self.squeezes(&f, to, room) {
                             let mut fit = f.end(to, LineHyphen::None);
                             fit.squeezed = true;
                             return Some(fit);
                         }
-                        return self.wrap(f, to, width, whole, previous);
+                        return self.wrap(f, to, room, whole, previous);
                     }
                     f.advance += advance;
                     f.placed = to;
@@ -307,7 +307,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                     continues past it at its natural (invisible) width. */
                     if tab.is_some()
                         || !ends_at_soft_hyphen(self.cfg.text, to)
-                        || f.advance + break_hyphen_advance(self.cfg, start, to) <= width
+                        || f.advance + break_hyphen_advance(self.cfg, start, to) <= room
                     {
                         f.last_fit = to;
                     }
@@ -331,11 +331,29 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                 f.tabs.push(placed);
             }
         }
-        let needs = f.tabs.is_empty().then_some(f.advance);
+        let needs = f.advance / self.cfg.alignment.fill();
+        let needs = f.tabs.is_empty().then_some(needs);
         Some(LineFit {
             needs,
             ..f.end(hi, LineHyphen::None)
         })
+    }
+
+    /// Issue #1271 — how far the text of the line `f`, which is `width` wide,
+    /// may go. A line that keeps some of its width for the strokes of Arabic
+    /// letters ([`text_pipeline::Alignment::fill`]) does so once a word is on
+    /// it: the first one takes what it needs. Behind a tab the text has the
+    /// rest of the line.
+    fn room(&self, f: &Filling, width: f32) -> f32 {
+        let fill = self.cfg.alignment.fill();
+        let (at, from) = match f.tabs.last() {
+            Some(tab) => (tab.end, tab.text_from()),
+            None => (f.start, 0.0),
+        };
+        if fill == 1.0 || f.placed <= at {
+            return width;
+        }
+        from + (width - from) * fill
     }
 
     /// Issue #1241 — the text `[f.placed..to)` overflows `f`: does the line
@@ -344,7 +362,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
     fn squeezes(&self, f: &Filling, to: usize, width: f32) -> bool {
         let text = self.cfg.text;
         let tab = f.tabs.last();
-        if self.cfg.alignment != Alignment::Justify
+        if !self.cfg.alignment.squeezes()
             || !self.cfg.breaks.squeeze_spaces
             || tab.is_some_and(|tab| tab.is_aligned())
             || ends_at_soft_hyphen(text, to)
@@ -548,7 +566,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         /* Issue #882 — like every aligned tab in front of text that wrapped
         and is justified, the lead gives its room to the text's spaces. */
         if wrapped
-            && self.cfg.alignment == Alignment::Justify
+            && self.cfg.alignment.is_justified()
             && let Some(tab) = last_tab.filter(|tab| tab.is_leading() && tab.is_aligned())
             && self.cfg.text[start..ink_end(self.cfg.text, start, fit.end)]
                 .contains(char::is_whitespace)

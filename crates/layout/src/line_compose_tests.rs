@@ -342,27 +342,36 @@ fn justified_wrapped_lines_are_flush_and_the_trailing_space_is_not_stretched() {
             "كتب"
         };
         let (text, max) = wrapped(&fonts, words, dir);
-        let para = lay(&fonts, &text, max, dir, Alignment::Justify);
         let space = natural(&fonts, &format!("{words} "), dir) - natural(&fonts, words, dir);
-        let last = para.lines.len() - 1;
-        assert!(last >= 2, "{dir:?}");
-        for (i, line) in para.lines.iter().enumerate().take(last) {
-            let (left, right) = ink_extent(line, &text);
-            close(left, 0.0, &format!("{dir:?} line {i} left edge"));
-            close(right, max, &format!("{dir:?} line {i} right edge"));
-            let (start, end) = line_range(&para, i);
-            assert!(text[start..end].ends_with(' '));
-            let trailing: f32 = line
-                .runs
-                .iter()
-                .flat_map(|r| {
-                    r.glyphs
-                        .iter()
-                        .filter(move |g| (r.source_range.start + g.cluster) as usize == end - 1)
-                })
-                .map(|g| g.x_advance)
-                .sum();
-            close(trailing, space, &format!("{dir:?} line {i} trailing space"));
+        for alignment in [
+            Alignment::Justify,
+            Alignment::Distribute,
+            Alignment::LowKashida,
+            Alignment::MediumKashida,
+            Alignment::HighKashida,
+        ] {
+            let para = lay(&fonts, &text, max, dir, alignment);
+            let last = para.lines.len() - 1;
+            let dir = (dir, alignment);
+            assert!(last >= 2, "{dir:?}");
+            for (i, line) in para.lines.iter().enumerate().take(last) {
+                let (left, right) = ink_extent(line, &text);
+                close(left, 0.0, &format!("{dir:?} line {i} left edge"));
+                close(right, max, &format!("{dir:?} line {i} right edge"));
+                let (start, end) = line_range(&para, i);
+                assert!(text[start..end].ends_with(' '));
+                let trailing: f32 = line
+                    .runs
+                    .iter()
+                    .flat_map(|r| {
+                        r.glyphs
+                            .iter()
+                            .filter(move |g| (r.source_range.start + g.cluster) as usize == end - 1)
+                    })
+                    .map(|g| g.x_advance)
+                    .sum();
+                close(trailing, space, &format!("{dir:?} line {i} trailing space"));
+            }
         }
     }
 }

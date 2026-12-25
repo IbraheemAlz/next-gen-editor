@@ -731,7 +731,10 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             break;
 
+        /* Issue #1271 — the same text twice: justified by its spaces, and with
+           its letters drawn out. */
         case 'a4-justified-mixed':
+        case 'a4-kashida':
             paintEvt = await dispatch({
                 type: 'RENDER_PAGE',
                 text: A4_TEXT,
@@ -739,7 +742,7 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 base_direction: 'RTL',
                 px_size: 18,
                 line_height: 26,
-                align: 'JUSTIFY',
+                align: testCase === 'a4-kashida' ? 'MEDIUM_KASHIDA' : 'JUSTIFY',
             } as Command);
             break;
 

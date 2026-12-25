@@ -29,7 +29,9 @@ fn paragraph(p: &Node, theme: &ShapeTheme, scale: f64, left: &mut usize) -> Para
         let rtl = props.on("rtl");
         out.props.alignment = match props.attr("algn").as_deref() {
             Some("ctr") => Some(Alignment::Center),
-            Some("just" | "dist") => Some(Alignment::Justify),
+            Some("just" | "thaiDist") => Some(Alignment::Justify),
+            Some("dist") => Some(Alignment::Distribute),
+            Some("justLow") => Some(Alignment::LowKashida),
             Some("r") if !rtl => Some(Alignment::End),
             None | Some("l") if rtl => Some(Alignment::End),
             _ => None,

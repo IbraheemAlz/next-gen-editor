@@ -84,7 +84,11 @@ impl<'a> CellSpot<'a> {
     fn fitted(&self, tl: &mut TableLayout<'_, '_>, width: f32) -> Vec<LayoutBlock> {
         let endless = twips_to_layout_px(UNWRAPPED_TWIPS, tl.scale);
         let blocks = &self.cell.blocks;
+        /* No line is filled to a margin that is nowhere. */
+        let around = tl.sctx;
+        tl.sctx = around.measuring();
         let mut out = self.flow(tl, endless);
+        tl.sctx = around;
         for (laid, block) in out.iter_mut().zip(blocks) {
             let (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(p)) = (laid, block) else {
                 continue;

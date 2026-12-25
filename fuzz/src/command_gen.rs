@@ -1221,6 +1221,8 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                     Alignment::Justify,
                     Alignment::Left,
                     Alignment::Right,
+                    Alignment::Distribute,
+                    Alignment::MediumKashida,
                 ])
                 .ok()?,
         },

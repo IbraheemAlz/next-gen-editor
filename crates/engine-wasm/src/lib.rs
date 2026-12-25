@@ -374,12 +374,7 @@ impl RenderConfig {
             },
             px_size,
             line_height,
-            alignment: match align.to_ascii_uppercase().as_str() {
-                "JUSTIFY" => Alignment::Justify,
-                "END" => Alignment::End,
-                "CENTER" => Alignment::Center,
-                _ => Alignment::Start,
-            },
+            alignment: align_named(&align.to_ascii_uppercase()),
             scale: base_scale,
             base_scale,
             zoom: 1.0,
@@ -498,13 +493,7 @@ impl LayoutCfgSnapshot {
             rtl: matches!(cfg.base_direction, ShapingDirection::Rtl),
             px_size: cfg.px_size,
             line_height: cfg.line_height,
-            align: match cfg.alignment {
-                Alignment::Start => "START",
-                Alignment::End => "END",
-                Alignment::Center => "CENTER",
-                Alignment::Justify => "JUSTIFY",
-            }
-            .to_string(),
+            align: align_name(cfg.alignment).to_string(),
             base_scale: cfg.base_scale,
             zoom: cfg.zoom,
         }
@@ -532,12 +521,7 @@ impl LayoutCfgSnapshot {
             },
             px_size: self.px_size,
             line_height: self.line_height,
-            alignment: match self.align.as_str() {
-                "JUSTIFY" => Alignment::Justify,
-                "END" => Alignment::End,
-                "CENTER" => Alignment::Center,
-                _ => Alignment::Start,
-            },
+            alignment: align_named(&self.align),
             scale: compose_paint_scale(base_scale, zoom),
             base_scale,
             zoom,
@@ -3688,6 +3672,38 @@ fn layout_align(a: EngineAlignment) -> Alignment {
         EngineAlignment::End => Alignment::End,
         EngineAlignment::Center => Alignment::Center,
         EngineAlignment::Justify => Alignment::Justify,
+        EngineAlignment::Distribute => Alignment::Distribute,
+        EngineAlignment::LowKashida => Alignment::LowKashida,
+        EngineAlignment::MediumKashida => Alignment::MediumKashida,
+        EngineAlignment::HighKashida => Alignment::HighKashida,
+    }
+}
+
+/// What a snapshot calls the alignment of a document that says none.
+fn align_name(a: Alignment) -> &'static str {
+    match a {
+        Alignment::Start => "START",
+        Alignment::End => "END",
+        Alignment::Center => "CENTER",
+        Alignment::Justify => "JUSTIFY",
+        Alignment::Distribute => "DISTRIBUTE",
+        Alignment::LowKashida => "LOW_KASHIDA",
+        Alignment::MediumKashida => "MEDIUM_KASHIDA",
+        Alignment::HighKashida => "HIGH_KASHIDA",
+    }
+}
+
+/// The alignment of that name ([`align_name`]), `Start` for any other word.
+fn align_named(name: &str) -> Alignment {
+    match name {
+        "END" => Alignment::End,
+        "CENTER" => Alignment::Center,
+        "JUSTIFY" => Alignment::Justify,
+        "DISTRIBUTE" => Alignment::Distribute,
+        "LOW_KASHIDA" => Alignment::LowKashida,
+        "MEDIUM_KASHIDA" => Alignment::MediumKashida,
+        "HIGH_KASHIDA" => Alignment::HighKashida,
+        _ => Alignment::Start,
     }
 }
 
@@ -3698,6 +3714,10 @@ fn bridge_align(a: Alignment) -> BridgeAlignment {
         Alignment::End => BridgeAlignment::End,
         Alignment::Center => BridgeAlignment::Center,
         Alignment::Justify => BridgeAlignment::Justify,
+        Alignment::Distribute => BridgeAlignment::Distribute,
+        Alignment::LowKashida => BridgeAlignment::LowKashida,
+        Alignment::MediumKashida => BridgeAlignment::MediumKashida,
+        Alignment::HighKashida => BridgeAlignment::HighKashida,
     }
 }
 
@@ -3715,6 +3735,10 @@ fn engine_side(a: BridgeAlignment) -> engine::AlignTo {
         BridgeAlignment::Justify => engine::AlignTo::Justify,
         BridgeAlignment::Left => engine::AlignTo::Left,
         BridgeAlignment::Right => engine::AlignTo::Right,
+        BridgeAlignment::Distribute => engine::AlignTo::Distribute,
+        BridgeAlignment::LowKashida => engine::AlignTo::LowKashida,
+        BridgeAlignment::MediumKashida => engine::AlignTo::MediumKashida,
+        BridgeAlignment::HighKashida => engine::AlignTo::HighKashida,
     }
 }
 
@@ -4897,10 +4921,19 @@ impl<'a> StyleContext<'a> {
 
     /// This context for a layout that only asks how wide its text is (a
     /// table column): a soft break stretches a justified line to whatever
-    /// width it is offered (issue #603), which says nothing about the text.
+    /// width it is offered (issue #603), and `distribute` the last one
+    /// ([`Self::alignment`]), which says nothing about the text.
     fn measuring(mut self) -> Self {
         self.measuring = true;
         self
+    }
+
+    /// How the lines of `para` stand: as it says, else as the document does.
+    fn alignment(&self, para: &engine::Paragraph, cfg: &RenderConfig) -> Alignment {
+        match para.props.alignment.map_or(cfg.alignment, layout_align) {
+            Alignment::Distribute if self.measuring => Alignment::Justify,
+            align => align,
+        }
     }
 
     /// The run baseline of a `style_id` paragraph (`docDefaults → pStyle
@@ -7858,19 +7891,22 @@ fn cell_natural_width(
             engine::Block::Paragraph(p) => {
                 let sctx = tl.sctx.in_cell(layer).measuring();
                 let p = sctx.cell_paragraph(p);
-                layout_paragraph_cached(
+                let probe_width = probe_width.max(1.0);
+                let line = layout_paragraph_cached(
                     &p,
                     tl.fonts,
                     tl.cfg,
                     tl.scale,
-                    probe_width.max(1.0),
+                    probe_width,
                     sctx,
                     tl.cache,
                 )
                 .lines
                 .iter()
                 .map(|l| table_widths::asked_line_width(&p, l))
-                .fold(0.0_f32, f32::max)
+                .fold(0.0_f32, f32::max);
+                let fill = sctx.alignment(&p, tl.cfg).fill();
+                line.max(table_widths::unwrapped_room(&p, line, fill).min(probe_width))
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
@@ -8283,7 +8319,7 @@ fn with_paragraph_config<R>(
         max_width,
         line_height: lh_px,
         line_height_exact: lh_exact,
-        alignment: para.props.alignment.map_or(cfg.alignment, layout_align),
+        alignment: sctx.alignment(para, cfg),
         indent_start_px: ind_s,
         indent_end_px: ind_e,
         first_line_indent_px: ind_fl,
@@ -8603,17 +8639,6 @@ fn layout_cell_blocks(
     out
 }
 
-/// Discriminant for an optional paragraph alignment (the enum has no `Hash`).
-fn engine_align_disc(a: Option<EngineAlignment>) -> u8 {
-    match a {
-        None => 0,
-        Some(EngineAlignment::Start) => 1,
-        Some(EngineAlignment::End) => 2,
-        Some(EngineAlignment::Center) => 3,
-        Some(EngineAlignment::Justify) => 4,
-    }
-}
-
 /// Discriminant for a layout-crate alignment (the enum has no `Hash`).
 fn tp_align_disc(a: Alignment) -> u8 {
     match a {
@@ -8621,6 +8646,10 @@ fn tp_align_disc(a: Alignment) -> u8 {
         Alignment::End => 1,
         Alignment::Center => 2,
         Alignment::Justify => 3,
+        Alignment::Distribute => 4,
+        Alignment::LowKashida => 5,
+        Alignment::MediumKashida => 6,
+        Alignment::HighKashida => 7,
     }
 }
 
@@ -8632,6 +8661,7 @@ fn tp_align_disc(a: Alignment) -> u8 {
 fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<RunGeom> {
     let mut runs: Vec<RunGeom> = Vec::new();
     let mut pen = 0.0_f32;
+    let line_end = line.runs.iter().map(|r| r.source_range.end).max();
     for run in &line.runs {
         let run_start_x = line_abs_x + pen;
         let run_advance: f32 = run.glyphs.iter().map(|g| g.x_advance).sum();
@@ -8643,9 +8673,10 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
         logical end (the trailing glyph of an LTR run, the leading one of an
         RTL run): the end-of-run caret stops BEFORE it, at the last
         character, not past ink that is not text. The glyphs of a note's
-        number or a list's entry are synthetic too, and are no hyphen. */
+        number or a list's entry are synthetic too, and are no hyphen; nor is
+        the stroke a letter is drawn out with where another run begins. */
         let hyphen_adv = |glyphs: &mut dyn Iterator<Item = &layout::PositionedGlyph>| -> f32 {
-            if line.hyphen.is_none() || spells_object {
+            if line.hyphen.is_none() || spells_object || line_end != Some(run.source_range.end) {
                 return 0.0;
             }
             glyphs
@@ -24453,6 +24484,10 @@ impl Engine {
             BridgeAlignment::Justify => "Justified",
             BridgeAlignment::Left => "Aligned left",
             BridgeAlignment::Right => "Aligned right",
+            BridgeAlignment::Distribute => "Distributed",
+            BridgeAlignment::LowKashida => "Justify Low",
+            BridgeAlignment::MediumKashida => "Justify Medium",
+            BridgeAlignment::HighKashida => "Justify High",
         };
         self.announce(AnnouncementPriority::Polite, label);
         self.selection_changed()
@@ -40252,6 +40287,10 @@ mod float_wrap_cap_tests;
 /// Issue #1159 — so is a line with too many Kashida strokes.
 #[cfg(test)]
 mod kashida_cap_tests;
+
+/// Issue #1271 — the ways to justify, in every place and through each command.
+#[cfg(test)]
+mod justified_ways_tests;
 
 /// Issue #457 — the paragraph layout cache is weighted in bytes.
 #[cfg(test)]

@@ -99,7 +99,7 @@ fn side(
     let share = match p.props.alignment.map_or(cfg.alignment, layout_align) {
         Alignment::Center => 0.5,
         Alignment::End => f32::from(u8::from(!rtl)),
-        Alignment::Start | Alignment::Justify => f32::from(u8::from(rtl)),
+        _ => f32::from(u8::from(rtl)),
     };
     (insets, share)
 }

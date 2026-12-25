@@ -3,7 +3,7 @@
 //! Phase 1 weeks 5–6:  `fonts` (load + metrics + raster via swash).
 //! Phase 1 weeks 7–9:  `shape` (rustybuzz integration).
 //! Phase 1 weeks 10–13:`bidi` + `line_break` + `justify`.
-//! Phase 3: `justify_kashida` (priority-band Kashida) + `script` (Unicode
+//! Phase 3: `justify_kashida` (which letters are drawn out) + `script` (Unicode
 //! script detection + per-script font resolution, §13.A).
 //! Issue #329: `substitution` (metric-compatible font substitution table).
 //! Issue #730: `symbol_fonts` (Symbol / Wingdings code pages -> Unicode).
@@ -59,7 +59,7 @@ pub use fonts::{
 };
 pub use hyphenate::Hyphenator;
 pub use instance::style_id;
-pub use justify::{Alignment, JustifyMode};
+pub use justify::Alignment;
 pub use justify_kashida::joined_across;
 pub use line_break::{break_opportunities, grapheme_boundaries};
 pub use math_font::{GlyphExtents, KernCorner, MathConstants, Stretch, StretchPart};

@@ -39,8 +39,10 @@ mod glyph_fallback;
 pub mod guide;
 mod hidden;
 pub mod hyphen;
+mod justify;
 #[cfg(test)]
 mod justify_space_tests;
+mod kashida;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
@@ -112,7 +114,7 @@ pub use boxes::{
     PageBox, PageColumn, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph,
     ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
     TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
-    stacked_height,
+    for_each_paragraph_in_blocks, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK, NoteMark, line_opportunities};
 pub use cell_diagonal::CellDiagonal;

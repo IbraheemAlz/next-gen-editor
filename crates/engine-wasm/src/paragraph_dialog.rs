@@ -19,6 +19,10 @@ fn bridge_side(side: AlignTo) -> BridgeAlignment {
         AlignTo::Center => BridgeAlignment::Center,
         AlignTo::Right => BridgeAlignment::Right,
         AlignTo::Justify => BridgeAlignment::Justify,
+        AlignTo::Distribute => BridgeAlignment::Distribute,
+        AlignTo::LowKashida => BridgeAlignment::LowKashida,
+        AlignTo::MediumKashida => BridgeAlignment::MediumKashida,
+        AlignTo::HighKashida => BridgeAlignment::HighKashida,
         AlignTo::Start => BridgeAlignment::Start,
         AlignTo::End => BridgeAlignment::End,
     }
