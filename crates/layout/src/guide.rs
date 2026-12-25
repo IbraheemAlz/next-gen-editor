@@ -239,12 +239,15 @@ impl Guided {
 
     /// `p`, composed with the room, with the small texts over their words. One
     /// whose word is on two lines, for it is longer than a line, stands over
-    /// the beginning of it.
+    /// the beginning of it: where only the rest of the word is in `p`, it goes
+    /// on from another page, and has none.
     pub(crate) fn over_words(&self, mut p: ParagraphBox) -> ParagraphBox {
         if self.held_back {
             p.flow.fits_from = None;
         }
-        let mut open = vec![true; self.set.len()];
+        let from = p.lines.first().map_or(0, |line| line.source_start);
+        let begins = |(_, small): &(GuideAlign, GuideBox)| small.word.start >= from;
+        let mut open: Vec<bool> = self.set.iter().map(begins).collect();
         for line in &mut p.lines {
             let mut here: Vec<(usize, f32, f32)> = Vec::new();
             let mut x = 0.0_f32;

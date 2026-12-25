@@ -2,7 +2,7 @@ use crate::boxes::{LineBox, ParagraphBox, StyleSpan};
 use crate::guide::{GuideBox, WordGuide};
 use crate::paragraph::{ParagraphConfig, layout_paragraph, layout_paragraph_fragment};
 use crate::tabs::DEFAULT_TAB_GRID_PT;
-use crate::{BreakRules, WrapCutout, layout_paragraph_wrapped};
+use crate::{BreakRules, WrapCutout, layout_fragment_wrapped, layout_paragraph_wrapped};
 use engine::phonetic_guide::GuideAlign;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -298,6 +298,17 @@ fn a_guided_word_longer_than_a_line_is_cut() {
     assert_eq!(over.iter().sum::<usize>(), 1);
     assert_eq!(over[1], 1, "{over:?}");
     assert_eq!(p.lines[1].source_start, 2);
+    /* The rest of the paragraph on another page, from inside the word on: its
+    small text stands on the page the word begins on. */
+    let rest = p.lines[2].source_start as usize..text.len();
+    let alone = page.with(|cfg| layout_paragraph_fragment(cfg, rest.clone()));
+    let beside = page.with(|cfg| layout_fragment_wrapped(cfg, &[], 100, rest));
+    for q in [&alone, &beside.paragraph] {
+        let wide = |lines: &[LineBox]| lines.iter().map(|l| l.width).collect::<Vec<_>>();
+        assert_eq!(wide(&q.lines), wide(&p.lines[2..]));
+        let small = q.lines.iter().map(|l| l.runs.guides().len());
+        assert_eq!(small.sum::<usize>(), 0, "no second small text");
+    }
 }
 
 /// A small text wider than the column makes no word wider than that, and goes
@@ -433,7 +444,16 @@ fn it_is_the_same_beside_an_object_and_in_another_column() {
     let wrapped = page.with(|cfg| layout_paragraph_wrapped(cfg, &cut).paragraph);
     let word = text.find("six").expect("it");
     let tail = page.with(|cfg| layout_paragraph_fragment(cfg, word..text.len()));
-    for p in [&wrapped, &tail] {
+    /* The rest of a paragraph on the next page, beside a letterhead's logo
+    (issue #1360): that rest alone. */
+    let beside = page.with(|cfg| layout_fragment_wrapped(cfg, &cut, 100, word..text.len()));
+    let beside = beside.paragraph;
+    assert_eq!(beside.lines[0].source_start as usize, word);
+    assert!(
+        beside.lines[0].origin.x >= 60.0,
+        "it runs around the object"
+    );
+    for p in [&wrapped, &tail, &beside] {
         let (line, small) = only(p);
         let (left, right) = extent(line, small.word.clone());
         close(small.line.origin.x, left, "over its word");
@@ -465,6 +485,38 @@ fn a_stretched_word_has_its_small_text_in_the_middle() {
     let (left, right) = extent(line, 4..13);
     let middle = small.line.origin.x + small.line.width / 2.0;
     close(middle, (left + right) / 2.0, "in the middle");
+}
+
+/// The strokes that draw a line out move the word in it; the room it has for
+/// its small text goes along.
+#[test]
+fn a_word_keeps_its_room_in_a_line_drawn_out() {
+    let text = "كتاب جميل عن مكتبة قديمة في مدينة بعيدة عن البحر";
+    let word = "عن";
+    let guides = [guide(text, word, "about it", GuideAlign::Center)];
+    let start = text.find(word).expect("it") as u32;
+    let mut drawn_out = 0;
+    for width in (140..300).step_by(10) {
+        let page = Page {
+            width: width as f32,
+            dir: RTL,
+            alignment: Alignment::HighKashida,
+            ..page(text, &guides)
+        };
+        let p = page.with(layout_paragraph);
+        let (line, small) = only(&p);
+        let (left, right) = extent(line, start..start + word.len() as u32);
+        let (wide, room) = (small.line.width, right - left);
+        /* The word can have a stroke too. */
+        assert!(room > wide - 0.05, "{width}: {room} for {wide}");
+        let middle = small.line.origin.x + wide / 2.0;
+        close(middle, (left + right) / 2.0, "in the middle");
+        let glyphs = line.runs.iter().map(|run| run.glyphs.len());
+        let ends = line.runs.iter().map(|run| run.source_range.end);
+        let shown = line.source_start as usize..ends.max().unwrap_or(0) as usize;
+        drawn_out += usize::from(glyphs.sum::<usize>() > text[shown].chars().count());
+    }
+    assert!(drawn_out > 5, "{drawn_out}");
 }
 
 /// Ranges that are no words of the text are left alone.

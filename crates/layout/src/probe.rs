@@ -388,7 +388,8 @@ impl<'c, 'a> Probe<'c, 'a> {
     }
 
     /// The advance of the U+0020s of `text[piece]` together, on a line that
-    /// starts at byte `line`: what justification changes.
+    /// starts at byte `line`: what justification changes. The room of a box
+    /// that begins or ends with one, and of a small text over it, is not.
     pub(crate) fn spaces(&self, line: usize, piece: Range<usize>) -> f32 {
         let cfg = self.cfg;
         let runs = self.runs.get_or_init(|| Runs::of(cfg.text, &self.bidi));
@@ -405,11 +406,15 @@ impl<'c, 'a> Probe<'c, 'a> {
             wide += match known.iter().find(|(k, _)| *k == kind) {
                 Some((_, width)) => *width,
                 None => {
+                    let mut look = cfg.spans.get(span).cloned();
+                    if let Some(look) = &mut look {
+                        (look.fx.letters.border, look.fx.guide) = (None, None);
+                    }
                     let width = measure_text(
                         cfg.fonts,
                         " ",
                         at as u32,
-                        cfg.spans,
+                        look.as_slice(),
                         kind.1,
                         cfg.inline_objects,
                         kind.2,

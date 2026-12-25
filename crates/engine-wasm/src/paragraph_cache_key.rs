@@ -507,9 +507,12 @@ pub(crate) fn paragraph_layout_key(
             (0x1226_u16, ticked).hash(&mut h);
         }
     }
-    /* Issue #910 — the screen shows what this one hides. Mixed in only there:
-    the others are not laid out again when that view is turned. */
-    if sctx.hidden.is_shown() && !sctx.hidden.shown(false).ranges(para).is_empty() {
+    /* Issue #910 — the screen shows what this one hides, also in a small text
+    over a word. Mixed in only there: the others are not laid out again when
+    that view is turned. */
+    if sctx.hidden.is_shown()
+        && (!sctx.hidden.shown(false).ranges(para).is_empty() || !para.guided_words().is_empty())
+    {
         0x910_u16.hash(&mut h);
     }
     /* Issue #558 — the default character style sits between that base

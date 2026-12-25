@@ -1,11 +1,11 @@
 //! Issues #1342 / #1208 / #912: what is drawn at letters, in the PDF. The
 //! geometry is the page's (`layout::letter_paint`).
 
+use crate::drawing::LETTER_EM;
 use crate::{FAUX_ITALIC_SHEAR, Res, fill_decoration_rect, run_advance, stroke_borders, text_map};
 use layout::letter_paint::{self, LetterInk};
 use layout::{BorderUnits, ParagraphBox};
-use pdf_writer::types::TextRenderingMode;
-use pdf_writer::{Content, Name, Str, TextStr};
+use pdf_writer::{Content, Name};
 
 /// The lines under and through the letters of `para`, the boxes around them
 /// and the marks on them. Outside any text object.
@@ -41,8 +41,9 @@ fn set_fill(content: &mut Content, color: [u8; 4]) {
     content.set_fill_rgb(r, g, b);
 }
 
-/// The shadow and the relief behind the letters of `para`: the glyphs once
-/// more, which say nothing to a reader. Outside any text object.
+/// The shadow and the relief behind the letters of `para`, as shapes: Firefox
+/// reads the letters of a text twice where they are shown twice, and Chrome some
+/// of them, whatever an `/ActualText` says. Outside any text object.
 pub(crate) fn copies(
     content: &mut Content,
     page_h: f32,
@@ -57,50 +58,49 @@ pub(crate) fn copies(
             let from = x;
             x += run_advance(run);
             let look = letter_paint::letters(&run.attrs, BorderUnits::PDF);
-            let font = res.fonts.iter().find(|(id, _)| id == &run.font);
-            let Some((_, fo)) = font.filter(|_| !look.copies.is_empty()) else {
-                continue;
-            };
-            let a = &run.attrs;
-            if !(from.is_finite() && baseline.is_finite() && a.px_size.is_finite()) {
+            if look.copies.is_empty() {
                 continue;
             }
-            content.begin_text();
-            content
-                .begin_marked_content_with_properties(Name(b"Span"))
-                .properties()
-                .actual_text(TextStr(""));
-            content.set_font(Name(fo.resource.as_bytes()), a.px_size);
+            let face = res.stack.face(&run.font).filter(|f| !f.is_color());
+            let a = &run.attrs;
+            let scale = a.px_size / LETTER_EM;
+            let Some(face) = face.filter(|_| scale.is_finite() && scale > 0.0) else {
+                continue;
+            };
             let shear = if a.faux_italic {
                 FAUX_ITALIC_SHEAR
             } else {
                 0.0
             };
-            let wide = a.fx.x_scale;
+            let wide = a.fx.x_scale * scale;
+            let mut key = (run.font.clone(), 0, a.faux_bold);
+            content.save_state();
+            if a.faux_bold {
+                content.set_line_width((a.px_size / 22.0).max(0.25) / scale);
+            }
             for ([dx, dy], color) in look.copies {
                 set_fill(content, color);
-                if a.faux_bold {
-                    let [r, g, b, _] = color.map(|c| f32::from(c) / 255.0);
-                    content.set_stroke_rgb(r, g, b);
-                    content.set_line_width((a.px_size / 22.0).max(0.25));
-                    content.set_text_rendering_mode(TextRenderingMode::FillStroke);
-                }
+                let [r, g, b, _] = color.map(|c| f32::from(c) / 255.0);
+                content.set_stroke_rgb(r, g, b);
                 let mut pen = from + dx as f32;
                 let foot = page_h - (baseline - a.baseline_shift_px + dy as f32);
                 for glyph in &run.glyphs {
                     let at = [pen + glyph.x_offset, foot + glyph.y_offset];
                     pen += glyph.x_advance;
-                    if text_map::shows(glyph) && at.iter().all(|v| v.is_finite()) {
-                        content.set_text_matrix([wide, 0.0, shear * wide, 1.0, at[0], at[1]]);
-                        content.show(Str(&fo.show_code(glyph.id).to_be_bytes()));
+                    if !text_map::shows(glyph) || !at.iter().all(|v| v.is_finite()) {
+                        continue;
                     }
+                    key.1 = glyph.id;
+                    let Some(shape) = res.drawings.borrow_mut().letter(&key, face) else {
+                        continue;
+                    };
+                    content.save_state();
+                    content.transform([wide, 0.0, shear * wide, scale, at[0], at[1]]);
+                    content.x_object(Name(shape.as_bytes()));
+                    content.restore_state();
                 }
             }
-            if a.faux_bold {
-                content.set_text_rendering_mode(TextRenderingMode::Fill);
-            }
-            content.end_marked_content();
-            content.end_text();
+            content.restore_state();
         }
     }
 }

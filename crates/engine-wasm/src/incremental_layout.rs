@@ -632,6 +632,42 @@ impl Point {
     }
 }
 
+/// How far one layout of a document goes.
+pub(super) struct Band<'a> {
+    pub(super) pages: &'a [PageBox],
+    pub(super) open_from_page: Option<usize>,
+    /// How many blocks of the document are not laid out.
+    pub(super) blocks_behind: u32,
+}
+
+impl<'a> Band<'a> {
+    pub(super) fn of(pages: &'a [PageBox], info: &LazyLayoutInfo) -> Self {
+        Self {
+            pages,
+            open_from_page: info.open_from_page,
+            blocks_behind: info.remaining_blocks,
+        }
+    }
+
+    /// Issue #87 — what is wrong between two layouts of the same document: the
+    /// deeper one has the pages of the other. Which of them is the deeper one, the
+    /// blocks say and not the pages. A layout goes a little further than the window
+    /// shows, so behind a zoom in the next one stops sooner, often on the very page
+    /// the last one ended on.
+    pub(super) fn mismatch(&self, next: &Self) -> Option<layout::FastPathMismatch> {
+        if self.blocks_behind >= next.blocks_behind {
+            return layout::verify_prefix_open(self.pages, next.pages, self.open_from_page).err();
+        }
+        /* The rest of a note can have a page of its own where the text stops. */
+        if next.pages.len() > self.pages.len() {
+            return None;
+        }
+        let open = [self.open_from_page, next.open_from_page];
+        let open = open.into_iter().flatten().min();
+        layout::verify_prefix_open(next.pages, self.pages, open).err()
+    }
+}
+
 /// The first paragraph the two plans say something else about.
 fn plans_differ_from(a: &layout::WrapPlan, b: &layout::WrapPlan) -> u32 {
     let (mut a, mut b) = (a.iter(), b.iter());
@@ -1166,15 +1202,23 @@ impl Reuse {
             let page = pairs.position(|(now, then)| now != then && !same_but_titled(now, then))?;
             Some(Some((run.kept + page) as u32))
         };
-        /* Issue #87 — a deeper layout of the same document has the pages of
-        the last one. */
         let shorter = || {
             if !self.unchanged || !old.end.culled || old.pages.len() > total - run.kept {
                 return None;
             }
-            let open = old.end.open_from_page;
-            let open = open.map(|p| p.saturating_sub(run.kept));
-            let wrong = layout::verify_prefix_open(&old.pages, &pages[run.kept..], open).err()?;
+            let open = |page: Option<usize>| page.map(|p| p.saturating_sub(run.kept));
+            let then = Band {
+                pages: &old.pages,
+                open_from_page: open(old.end.open_from_page),
+                blocks_behind: (self.inputs.doc.blocks.len() as u32)
+                    .saturating_sub(old.end.processed),
+            };
+            let now = Band {
+                pages: &pages[run.kept..],
+                open_from_page: open(built.3.open_from_page),
+                blocks_behind: built.3.remaining_blocks,
+            };
+            let wrong = then.mismatch(&now)?;
             Some(fast_path_mismatch_page(wrong).map(|p| p + run.kept as u32))
         };
         /* What reused nothing is the layout made in full. */

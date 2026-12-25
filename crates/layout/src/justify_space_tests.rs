@@ -276,3 +276,51 @@ fn a_soft_break_behind_a_tab_stretches_only_the_text_behind_it() {
     same(text, &right);
     same("a b c\t\u{2028}end", &plain);
 }
+
+/// Issue #1241 — a space gives up a quarter of its width at most. A box around
+/// text that begins with a blank has its room in front of that blank: it is no
+/// width of a space, and none of the others in that text.
+#[test]
+fn a_line_squeezes_its_spaces_and_not_the_room_of_a_box() {
+    let latin = "one two six ten one two six ten one two six ten one two six ten";
+    let arabic = "من عام في كل من عام في كل من عام في كل من عام في كل من عام في كل";
+    let fonts = stack();
+    let line = engine::BorderStroke {
+        size_eighth_pt: 4,
+        space_pt: Some(8),
+        ..Default::default()
+    };
+    for (text, dir) in [
+        (latin, ShapingDirection::Ltr),
+        (arabic, ShapingDirection::Rtl),
+    ] {
+        let [plain] = spans(text);
+        let begin = text.find(' ').expect("a blank") as u32;
+        let mut boxed = plain.clone();
+        boxed.start = begin;
+        boxed.fx.letters.border = crate::letter_paint::TextBorder::of(&line, 1.0);
+        let runs = [
+            StyleSpan {
+                end: begin,
+                ..plain
+            },
+            boxed,
+        ];
+        let (mut least, mut lines) = (f32::MAX, 0);
+        for width in 60..300 {
+            let para = layout_paragraph(ParagraphConfig {
+                max_width: width as f32,
+                ..cfg(text, &fonts, &runs, dir, BreakRules::default())
+            });
+            lines += para.lines.len();
+            for line in &para.lines {
+                least = advances(line, text, ' ').into_iter().fold(least, f32::min);
+            }
+        }
+        let face = fonts.face(if text == latin { "latin" } else { "naskh" });
+        let blank = face.expect("font").glyph_metrics(' ', PX).expect("a blank");
+        let share = least / blank.advance_width;
+        assert!(lines > 500 && share < 0.8, "some are squeezed: {share}");
+        assert!(share > 0.749, "by a quarter at most: {share}");
+    }
+}

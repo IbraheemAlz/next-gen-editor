@@ -171,3 +171,42 @@ fn a_line_under_a_giant_run_is_one_rectangle() {
         assert_eq!(count(&ops, "re"), 1, "{kind:?}");
     }
 }
+
+/// Firefox reads whatever a page shows as text, and Chrome some of it, also under
+/// an empty `/ActualText`: what lies behind the letters is drawn.
+#[test]
+fn a_shadow_and_a_relief_are_shapes_and_no_text() {
+    let shown = |ops: &[(String, Vec<f32>)]| count(ops, "Tj") + count(ops, "TJ");
+    for profile in [PdfProfile::Plain, PdfProfile::A1b, PdfProfile::Ua1] {
+        /* Six letters of five kinds; the vowel sign is one more. */
+        for (text, letters, kinds) in [("Effect", 6, 5), ("كِتاب", 5, 5)] {
+            let para = || match text.is_ascii() {
+                true => Para::ltr(text),
+                false => Para::arabic(text),
+            };
+            let plain = operators(&file(para(), profile, |_| {}));
+            for (effect, copies) in [
+                (LetterEffect::Plain, 0),
+                (LetterEffect::Outline, 0),
+                (LetterEffect::Shadow, 1),
+                (LetterEffect::OutlineShadow, 2),
+                (LetterEffect::Emboss, 2),
+                (LetterEffect::Imprint, 2),
+            ] {
+                for bold in [false, true] {
+                    let pdf = file(para(), profile, |a| {
+                        (a.fx.letters.effect, a.faux_bold) = (effect, bold);
+                    });
+                    let what = format!("{text:?}, {effect:?}, {profile:?}, bold: {bold}");
+                    let ops = operators(&pdf);
+                    assert_eq!(shown(&ops), shown(&plain), "{what}");
+                    assert_eq!(count(&ops, "Do"), copies * letters, "{what}");
+                    /* Each letter is in the file once. */
+                    let whole = test_support::searchable_text(&pdf);
+                    let forms = whole.matches("/Subtype /Form").count();
+                    assert_eq!(forms, if copies > 0 { kinds } else { 0 }, "{what}");
+                }
+            }
+        }
+    }
+}
