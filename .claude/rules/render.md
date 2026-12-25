@@ -82,8 +82,25 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   matrix), never the height. A raised / lowered run adds what it reaches
   past the line AFTER the line-spacing multiple (`line_pitch::from_faces`) and
   shifts through `baseline_shift_px`. The paragraph cache key hashes all of
-  it (`hash_span_style`, exhaustive). `<w:em>` is transported, not laid out
-  (#912).
+  it (`hash_span_style`, exhaustive).
+- **What is drawn AT letters is `layout::letter_paint`, for both painters
+  (#1342 / #1208 / #912):** the line under them in all 17 kinds, one or two
+  lines through them, the box around them, a mark on each, and what outline,
+  shadow and relief make of them. Its numbers are those of the PDF Word makes
+  (8 to 48 pt letters in four fonts); on the screen Word for the web draws
+  every kind of line as a plain one.
+  - Neighbours with one kind of line have ONE line at one height, as thick as
+    their sizes ask for on average; a pattern has the same length in points at
+    every size and goes on where the colour changes (`stretches`).
+  - A wave is 2 pt long. Under 8 pixels it is drawn column by column on whole
+    pixels, at least 4 long and 2 deep; else, and in the PDF, as one stroke.
+  - A box takes room: its line and the space inside it, in the advances where
+    it begins and ends (`make_room`, in `shape_stretch`, so the filler, the
+    caret and the paint agree), above and below in `line_pitch`.
+  - Nothing is drawn at the blank a line was broken at, and a box closes before
+    it (`end_with_ink`); the blanks a paragraph ends with have their line.
+  - Marks and boxes make a line higher only by what the line spacing does not
+    already leave (`LineRoom::spare`). Letters with marks form no ligature.
 - **Pairs are kerned and letters joined where the document asks (#912,
   measured in Word's PDF).** `engine::Typography`: `<w:kern>` (from which size
   on), `<w14:ligatures>`; `SpanFx::{unkerned, unjoined}` hand it to the shaper,
@@ -94,8 +111,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   order. A FILE that says nothing means neither
   (`Typography::OF_SILENCE`, laid under its styles by
   `word_defaults::complete_run_defaults`); text no file speaks for has both.
-  The number of a note follows its text (`shape_mark`), the numbers of lines in
-  the margin (`decor.rs`) do not yet.
+  The number of a note follows its text (`shape_mark`); the numbers of lines in
+  the margin are never kerned (`decor.rs`). The filler adds the pair a space
+  makes with the letter behind it (`Probe::joint`): the line is painted so.
   Word's Arial, Times New Roman and Cambria have no ligatures: a face that
   stands in for them must have none in `liga` either (tested).
 - **Letters are drawn out for `w:jc` `lowKashida` / `mediumKashida` /
@@ -456,9 +474,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   document and set of loaded faces; an opened document is read whole, so an
   export waits for far pages too), and the registry loads what the family
   ships, all of one report with ONE repaint. What ships no such file (Amiri,
-  Caladea, Gelasio, Selawik, Scheherazade New) stays thickened or slanted;
-  `tools/style-fonts` takes the files in once they are on the computer. Cairo
-  has its styles in its one file (`own-fonts.md`).
+  Caladea, Gelasio, Selawik, Scheherazade New) stays thickened or slanted
+  (`synth::slant` leans a row by parts of a pixel: by whole ones a stem was a
+  staircase, #900); `tools/style-fonts` takes the files in once they are on the
+  computer. Cairo has its styles in its one file (`own-fonts.md`).
   - A style file never draws a character its regular face lacks
     (`FontStack::walk_families`): two Liberation italics have private-use
     signs, and a page must not depend on which file came first.
@@ -1194,8 +1213,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
   in by what was rounded.
 - **What belongs to a text stands on whole pixels too (#1213).** The canvas cuts
   the place of a letter to a pixel row, so everything counts from that row,
-  `BorderUnits::row`: `render/src/text_lines.rs` (underline, strike, leaders; a
-  pattern goes on over runs of one look), the highlight, the rules of formulas,
+  `BorderUnits::row`: a vowel sign over the letter (`mark_row_tests.rs`, #900),
+  `layout::letter_paint` (above), `render/src/text_lines.rs`
+  (leaders, the lines of a formula), the highlight, the rules of formulas,
   check boxes, the lines between columns and above notes. `span` / `line` /
   `thick` round (two that touch still do), nothing is a literal pixel. Turned
   text has no rows: `units_under` hands it exact units, as the PDF's painter

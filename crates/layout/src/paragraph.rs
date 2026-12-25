@@ -605,6 +605,10 @@ fn layout_paragraph_in(
         /* Issue #702 — the white space a wrapped line ends with hangs past
         the trailing margin: only the ink is aligned. */
         let hang = hanging_advance(&line, cfg.text, broke, avail);
+        if broke {
+            let ink = trailing_white_space(&line, cfg.text).0;
+            crate::letter_paint::end_with_ink(&mut line, ink);
+        }
         let inner_origin = text_origin_x(&line, lead, hang, avail, cfg.base_direction);
         /* The first-line indent insets the LEADING edge. For LTR that edge is
         the physical LEFT, so the line origin shifts right by `first_line_extra`.
@@ -1247,6 +1251,10 @@ fn compose_band(
         room = room.beside(LineRoom::of(cfg, &line, number.filter(|_| k == 0)));
         /* Issue #702 / #808 — see `layout_paragraph`. */
         let hang = hanging_advance(&line, cfg.text, broke, width);
+        if broke {
+            let ink = trailing_white_space(&line, cfg.text).0;
+            crate::letter_paint::end_with_ink(&mut line, ink);
+        }
         let inner = text_origin_x(&line, lead, hang, width, cfg.base_direction);
         let left = if rtl && to_margin { 0.0 } else { seg.x0 };
         line.origin = Point { x: left + inner, y };
@@ -1977,6 +1985,7 @@ fn shape_stretch<'f, 'o>(
                     caps: piece.span.caps_transform,
                     apart: crate::char_fx::stands_apart(&piece.span.fx, piece.complex),
                     unkerned: crate::char_fx::unkerned(&piece.span.fx, piece.complex),
+                    features: crate::char_fx::features(&piece.span.fx, piece.complex).collect(),
                     formula: None,
                     name_missing: true,
                 };
@@ -2014,11 +2023,13 @@ fn shape_stretch<'f, 'o>(
             ..
         } = shaped
         {
-            crate::char_fx::space_and_scale(glyphs, &piece.span.fx, direction);
+            let fx = &mut piece.span.fx;
+            crate::char_fx::space_and_scale(glyphs, fx, direction);
             /* Issue #1189 — the room a small text over the word asks for. */
-            if let Some(room) = &piece.span.fx.guide {
+            if let Some(room) = &fx.guide {
                 crate::guide::make_room(glyphs, range.start, room);
             }
+            crate::letter_paint::make_room(spans, range, &mut fx.letters, glyphs, direction);
         }
     }
     out
@@ -2114,12 +2125,32 @@ fn shape_group(
     };
     let apart = bytes_of(crate::char_fx::stands_apart);
     let unkerned = bytes_of(crate::char_fx::unkerned);
+    let mut features: Vec<(std::ops::Range<u32>, [u8; 4], bool)> = Vec::new();
+    /* Which of them the piece before asked for: only those can go on. */
+    let mut open: Vec<usize> = Vec::new();
+    for p in members {
+        let bytes = in_text(p.range.start)..in_text(p.range.end);
+        let before = std::mem::take(&mut open);
+        for (tag, on) in crate::char_fx::features(&p.span.fx, p.complex) {
+            let same = |i: &usize| {
+                let (range, its, is_on) = &features[*i];
+                (range.end, *its, *is_on) == (bytes.start, tag, on)
+            };
+            let at = before.iter().copied().find(same);
+            match at {
+                Some(i) => features[i].0.end = bytes.end,
+                None => features.push((bytes.clone(), tag, on)),
+            }
+            open.push(at.unwrap_or(features.len() - 1));
+        }
+    }
     let context = text_pipeline::ShapeContext {
         pre: &stretch[..g_start],
         post: &stretch[g_end..],
         mark_clusters: seam_in_grapheme,
         no_ligatures: &apart,
         no_kerning: &unkerned,
+        features: &features,
     };
     let mut shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
     #[cfg(test)]
@@ -2631,6 +2662,7 @@ pub(crate) fn line_runs(
             });
         }
     }
+    crate::letter_paint::settle(cfg.fonts, (line_text, start), &mut runs);
     runs
 }
 

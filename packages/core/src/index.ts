@@ -318,6 +318,8 @@ export type {
     PackageLimitsOverride,
     TextAttrsPatch,
     TextEffectsPatch,
+    EmphasisMark,
+    Ligatures,
     UnderlineStyle,
     VerticalScript,
     FormattingToggle,

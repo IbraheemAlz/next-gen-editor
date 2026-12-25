@@ -18,17 +18,13 @@ import {
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
 import { t } from './language';
+import { UNDERLINE_STYLES } from './letterLooks';
 import { protectionGate } from './protectionGate';
 import { underlineShown } from './underlineShown';
 import './UnderlineStyleDropdown.css';
 
-export const UNDERLINE_STYLES = [
-    { value: 'Single', label: 'Single', line: 'solid' },
-    { value: 'Double', label: 'Double', line: 'double' },
-    { value: 'Dotted', label: 'Dotted', line: 'dotted' },
-    { value: 'Dashed', label: 'Dashed', line: 'dashed' },
-    { value: 'Wavy', label: 'Wavy', line: 'wavy' },
-] as const satisfies readonly { value: UnderlineStyle; label: string; line: string }[];
+/** The rest are in the Font dialog. */
+const ON_RIBBON = UNDERLINE_STYLES.flatMap((style) => ('line' in style ? [style] : []));
 
 export interface UnderlineStyleDropdownProps {
     /** Default style applied when the U button is clicked directly. */
@@ -101,7 +97,7 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
             </button>
             <Show when={menu.open()}>
                 <ul class="nge-menu nge-underline__menu" {...menu.list}>
-                    <For each={UNDERLINE_STYLES}>
+                    <For each={ON_RIBBON}>
                         {(s) => (
                             <li role="none">
                                 <button

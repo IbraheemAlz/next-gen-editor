@@ -8,9 +8,9 @@
 //! - the attributes of `<w:p>` (`w:rsidR`, `w:rsidRDefault`, `w14:paraId`,
 //!   `w14:textId`, …), `<w:r>` (`w:rsidR`, `w:rsidRPr`, `w:rsidDel`) and
 //!   `<w:t>` (a bare `<w:t>` vs `xml:space="preserve"`);
-//! - the unread attributes of *modeled* property children (`<w:u
-//!   w:color>`, `<w:rFonts w:eastAsia w:hint>`, `<w:color w:themeColor>`,
-//!   `<w:shd w:themeFill>`, …) and the source spelling of the property
+//! - the unread attributes of *modeled* property children (`<w:rFonts
+//!   w:eastAsia w:hint>`, `<w:color w:themeColor>`, `<w:shd
+//!   w:themeFill>`, …) and the source spelling of the property
 //!   elements (`w:left` vs `w:start`, `<w:b w:val="1"/>`, attribute order);
 //! - the source run boundaries (adjacent runs with equal formatting were
 //!   coalesced into one span);
@@ -30,9 +30,9 @@
 //!   source twin when that twin carries every regenerated attribute with
 //!   the same value and differs only by extra attributes other than `w:val`
 //!   ([`adopt_source_children`] — the #106 attribute bag for modeled
-//!   elements: `<w:u w:val="single" w:color="FF0000"/>` keeps its colour
-//!   when the run is bolded, but a changed font never inherits the source's
-//!   `w:asciiTheme`, which would override it);
+//!   elements: `<w:rFonts w:ascii="Arial" w:eastAsia="SimSun"/>` keeps its
+//!   Chinese font when the run is bolded, but a changed font never inherits
+//!   the source's `w:asciiTheme`, which would override it);
 //! - markers and run boundaries: at their (remapped) text offsets.
 
 use crate::schema::change_tag;
@@ -1806,7 +1806,7 @@ pub fn unread_twin<T: PartialEq + Default>(
 /// [`SpanStyle`] folding it alone into the default produces
 /// ([`crate::schema::ct_rpr::apply_rpr`], plus `<w:rStyle>` as
 /// [`SpanStyle::char_style`]). `None` for anything but one empty element.
-fn fold_rpr_child(xml: &[u8]) -> Option<SpanStyle> {
+pub(crate) fn fold_rpr_child(xml: &[u8]) -> Option<SpanStyle> {
     let mut reader = Reader::from_reader(xml);
     let mut buf = Vec::new();
     let mut style = SpanStyle::default();
@@ -1844,17 +1844,12 @@ fn fold_rpr_child(xml: &[u8]) -> Option<SpanStyle> {
 /// Issue #249 — attributes of a modeled `<w:rPr>` child the model does not
 /// own: a CHANGED value keeps them (`w:hint` survives a font change, but for
 /// the `eastAsia` the model holds, and the name Word caches beside an East
-/// Asian theme font as long as `regenerated` still has that; `w:color` an
-/// underline-style change). Everything else is owned — a stale `w:themeColor`
-/// must never override a new explicit colour.
+/// Asian theme font as long as `regenerated` still has that). Everything else
+/// is owned — a stale `w:themeColor` must never override a new explicit colour.
 fn rpr_attr_is_unowned(elem: &[u8], attr: &[u8], value: &[u8], regenerated: &str) -> bool {
     match elem {
         b"w:rFonts" if attr == b"w:eastAsia" => regenerated.contains(" w:eastAsiaTheme="),
         b"w:rFonts" => attr == b"w:hint" && value != b"eastAsia",
-        b"w:u" => matches!(
-            attr,
-            b"w:color" | b"w:themeColor" | b"w:themeShade" | b"w:themeTint"
-        ),
         _ => false,
     }
 }
@@ -1894,8 +1889,7 @@ fn with_extra_attrs(regenerated: &str, extra: &[(Vec<u8>, Vec<u8>)]) -> String {
 ///    ([`fold_rpr_child`]): `<w:b w:val="false" />` survives as written
 ///    (it equals the regenerated `<w:b w:val="0"/>`), `<w:rFonts
 ///    w:ascii="Cambria" />` survives without the `w:hAnsi` regeneration
-///    adds, `<w:u w:val="words"/>` and a patterned `<w:shd>` keep their
-///    spelling.
+///    adds, a patterned `<w:shd>` keeps its spelling.
 /// 2. A same-name twin with a CHANGED value is not adopted; the
 ///    regenerated element gains the twin's attributes the model does not
 ///    own ([`rpr_attr_is_unowned`]).

@@ -1,7 +1,7 @@
 /*
  * FontDialog — sibling stylesheet (issue #420). The two script-slot
- * sections sit side by side and stack on a narrow viewport, the effects
- * (issues #857 / #855) below them across the dialog; every value
+ * sections sit side by side and stack on a narrow viewport, what is for text
+ * of every script (`FontEffectsSection`) below them across the dialog; every value
  * comes from the theme tokens.
  */
 
@@ -113,8 +113,17 @@
     white-space: nowrap;
 }
 
+/* Two fields side by side. */
+.nge-font-dialog__pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: end;
+    gap: var(--nge-space-3);
+}
+
 @media (max-width: 560px) {
-    .nge-font-dialog__offsets {
+    .nge-font-dialog__offsets,
+    .nge-font-dialog__pair {
         grid-template-columns: 1fr;
     }
 }

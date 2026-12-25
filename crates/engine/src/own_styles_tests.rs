@@ -1221,6 +1221,18 @@ fn every_field_is_a_unit() {
                 scale_pct: _,
                 position_half_pt: _,
             },
+        letters:
+            crate::LetterLook {
+                line_color: _,
+                line_color_theme: _,
+                double_strike: _,
+                border: _,
+                emphasis: _,
+                outline: _,
+                shadow: _,
+                emboss: _,
+                imprint: _,
+            },
         rtl: _,
         raw_font_family: _,
         font_theme: _,

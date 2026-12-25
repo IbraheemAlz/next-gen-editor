@@ -43,6 +43,7 @@ mod justify;
 #[cfg(test)]
 mod justify_space_tests;
 mod kashida;
+pub mod letter_paint;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
@@ -130,6 +131,7 @@ pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
 pub use format_marks::{BreakKind, BreakNames, Mark, MarkSheet, ParagraphSource};
 pub use guide::{GuideBox, WordGuide};
+pub use letter_paint::{LetterFx, LetterInk, TextBorder, TextLine};
 pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;

@@ -366,7 +366,8 @@ impl TextSlots for BridgeStyleProperties {
             borders: _,
             next,
         } = self;
-        for run in [run_props, complex_script].into_iter().flatten() {
+        let sets = [run_props.as_mut(), complex_script.as_deref_mut()];
+        for run in sets.into_iter().flatten() {
             run.visit_text("properties.run_props", TextClass::Nested, f)?;
         }
         based_on.visit_text("properties.based_on", TextClass::Line, f)?;

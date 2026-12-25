@@ -115,8 +115,7 @@ impl Look<'_> {
         /* Every property is asked about below, but for what no hand sets as a
         value of its own: the name of a style, the mark of the direction
         (`run_direction`), the language (it goes to its own letters,
-        `text_language`), the font's own features (`typography`), what the
-        reader keeps as it was. */
+        `text_language`), what the reader keeps as it was. */
         let SpanStyle {
             font_size: _,
             font_size_cs: _,
@@ -141,6 +140,7 @@ impl Look<'_> {
             vert_align: _,
             vanish: _,
             advanced: _,
+            letters: _,
             char_style: _,
             rtl: _,
             lang: _,
@@ -171,7 +171,31 @@ impl Look<'_> {
             bold; bold_cs; italic; italic_cs; strike; caps; small_caps; vanish;
             underline; vert_align;
             advanced.spacing_twips; advanced.scale_pct; advanced.position_half_pt;
+            letters.double_strike; letters.border; letters.emphasis;
+            letters.outline; letters.shadow; letters.emboss; letters.imprint;
+            typography.kern_from_half_pt; typography.ligatures;
             highlight;
+        }
+        if patch.letters.says_line_color() {
+            let said = |s: &SpanStyle| (s.letters.line_color, s.letters.line_color_theme.clone());
+            let own = &mut own.letters;
+            let set = match settled(&said(&out), &said(&shown), &said(&beneath)) {
+                Own::Stays => Some((own.line_color, own.line_color_theme.take())),
+                Own::Goes => Some((None, None)),
+                Own::Is => None,
+            };
+            if let Some(set) = set {
+                (out.letters.line_color, out.letters.line_color_theme) = set;
+            }
+            /* `<w:u>` says the colour beside the kind. */
+            if out.letters.says_line_color() && out.underline.is_none() {
+                out.underline = shown.underline.or(Some(crate::UnderlineStyle::None));
+            }
+        }
+        /* The colour is the line's: it goes with it. */
+        let taken = patch.underline.is_some_and(|line| !line.is_visible());
+        if taken && !patch.letters.says_line_color() {
+            (out.letters.line_color, out.letters.line_color_theme) = (None, None);
         }
         if patch.bg_color.is_some() || patch.bg_pattern.is_some() {
             let said = |s: &SpanStyle| (s.bg_color, s.bg_pattern.clone());
@@ -223,6 +247,9 @@ impl Look<'_> {
         if let Some(from) = font(complex) {
             slots_of(&mut out, from, |to, from| to.cs = from.cs);
             out.font_family_cs = from.font_family_cs.clone();
+        }
+        if !patch.typography.is_unset() {
+            out.drop_stale_typography();
         }
         out
     }

@@ -27,7 +27,8 @@
 //! Cost: every segment is measured once and its width added to the line's,
 //! so a paragraph costs O(breaks) measurements, not the O(breaks²) of
 //! measuring every growing prefix. The widths add up because an opportunity
-//! falls on a space, where no ligature, kerning or cursive join crosses it.
+//! falls on a space, where no ligature or cursive join crosses it; a pair a
+//! face kerns there is reckoned with (`Probe::joint`, #912).
 //! Of a segment longer than a line only the line's share is shaped (#1160,
 //! [`crate::probe::Probe::opening`]): whatever a line asks of the text is
 //! bounded by what it holds, never by what is left.

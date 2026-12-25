@@ -28,12 +28,16 @@
 //!   they stand in counts like a picture as high as one of its lines, and
 //!   nothing hangs below the baseline: a decorative line of no height still
 //!   takes a line;
+//! * the emphasis marks on letters and the box around them make their line
+//!   higher where they stand; of the space between the lines they take first
+//!   what is more than one line (issues #912 / #1208, [`crate::letter_paint`]);
 //! * a list item's number reaches up like a picture: its ascent makes the line
 //!   higher, its descent does not (issue #886);
 //! * small text over a word (issue #1189) makes the line higher by what it
 //!   reaches past the text, like a raised run (issue #855).
 
 use crate::boxes::{LineBox, StyleSpan, VisualRun};
+use crate::letter_paint::mark_room;
 use crate::paragraph::{FontLinePitch, ParagraphConfig};
 use text_pipeline::FontStack;
 
@@ -97,10 +101,19 @@ fn larger(x: (f32, f32), y: (f32, f32)) -> (f32, f32) {
 /// Ascent and descent of the font `run` is measured by, at the size whose
 /// line it has.
 fn face_of(fonts: &FontStack, run: &VisualRun) -> Option<(f32, f32)> {
+    let size = run.attrs.px_size.max(run.attrs.fx.line_px);
+    Some(measure(fonts, run)?.scaled(size))
+}
+
+/// The same at the size of its own letters.
+pub(crate) fn letters_of(fonts: &FontStack, run: &VisualRun) -> Option<(f32, f32)> {
+    Some(measure(fonts, run)?.scaled(run.attrs.px_size))
+}
+
+fn measure(fonts: &FontStack, run: &VisualRun) -> Option<text_pipeline::LineMetrics> {
     let named = run.metrics_font.as_deref();
     let named = named.and_then(|id| fonts.line_metrics(id));
-    let metrics = named.or_else(|| fonts.line_metrics(&run.font))?;
-    Some(metrics.scaled(run.attrs.px_size.max(run.attrs.fx.line_px)))
+    named.or_else(|| fonts.line_metrics(&run.font))
 }
 
 /// The same of the break that ends `line`, a line without text. `None`: none
@@ -138,6 +151,9 @@ fn from_faces(
     let mut picture = 0.0_f32;
     /* How far the text reaches from the baseline, moved as it is. */
     let mut reach = (0.0_f32, 0.0_f32);
+    /* Issues #912 / #1208 — and with the marks on its letters and the boxes
+    around them. */
+    let mut marked = (0.0_f32, 0.0_f32);
     /* The largest face of each kind of run the line holds. */
     type Largest = Option<(f32, f32)>;
     let (mut text, mut beside_pictures) = (Largest::None, Largest::None);
@@ -163,6 +179,15 @@ fn from_faces(
         } else {
             let raise = run.attrs.fx.raise_px;
             reach = larger(reach, (size.0 + raise, size.1 - raise));
+            let letters = run.attrs.fx.letters;
+            let (above, below) = mark_room(letters.mark);
+            let line = letters.border.map_or(0.0, |b| b.room_px);
+            if above + below + line > 0.0 {
+                let (px, up) = (run.attrs.px_size, run.attrs.baseline_shift_px);
+                let own = letters_of(fonts, run).unwrap_or(size);
+                let own = (own.0 + above * px + up, own.1 + below * px - up);
+                marked = larger(marked, (own.0 + line, own.1 + line));
+            }
             &mut text
         };
         *kind = Some(kind.map_or(size, |most| larger(most, size)));
@@ -187,11 +212,16 @@ fn from_faces(
     };
     /* Issue #1189 — and so does small text over a word. */
     let above = above.max(guides_reach(line) - ascent);
+    /* Issues #912 / #1208 — so do marks and boxes, first out of the space
+    between the lines. */
+    let marks = larger((0.0, 0.0), (marked.0 - ascent, marked.1 - descent));
+    let with = |room: f32, mark: f32| if mark > 0.0 { room.max(mark) } else { room };
+    let (above, below) = (with(above, marks.0), with(below, marks.1));
     let cut = pitch.multiple.min(1.0);
     let mut room = LineRoom {
         ascent: (ascent * cut + above).max(number * cut).max(picture),
         descent: descent * cut + below,
-        spare: single * (pitch.multiple - 1.0).max(0.0),
+        spare: (single * (pitch.multiple - 1.0).max(0.0) - marks.0 - marks.1).max(0.0),
     };
     room.ascent += (pitch.at_least - room.height()).max(0.0);
     room

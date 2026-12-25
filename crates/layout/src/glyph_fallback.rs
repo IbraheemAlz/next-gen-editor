@@ -99,6 +99,8 @@ pub(crate) struct GapContext<'f, 's> {
     pub(crate) apart: bool,
     /// Its pairs are not kerned ([`crate::char_fx::unkerned`]).
     pub(crate) unkerned: bool,
+    /// What it asks of its font ([`crate::char_fx::features`]).
+    pub(crate) features: Vec<([u8; 4], bool)>,
     /// Issue #858 — of words inside a formula: the formula's own face. It is
     /// asked before the stack, whose walk leaves such a face out.
     pub(crate) formula: Option<Resolved<'f>>,
@@ -294,12 +296,15 @@ impl<'f> GapContext<'f, '_> {
                 &[]
             }
         };
+        let of_all = |&(tag, on): &([u8; 4], bool)| (whole.clone(), tag, on);
+        let features: Vec<_> = self.features.iter().map(of_all).collect();
         let context = ShapeContext {
             pre: &self.stretch[..lo],
             post: &self.stretch[hi..],
             mark_clusters: false,
             no_ligatures: all_if(self.apart),
             no_kerning: all_if(self.unkerned),
+            features: &features,
         };
         let shaped = shape_text_in_context(face, &text, self.direction, self.px_size, context);
         let mut glyphs = shaped.glyphs;

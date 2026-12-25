@@ -140,10 +140,27 @@ impl DocumentTree {
         mut change: StyleChange,
     ) -> Result<Option<Self>, StyleRefusal> {
         let doc = self.settled_change(style_id, &mut change)?;
+        if let Some(run) = &mut change.run {
+            self.name_line_of_color(style_id, run);
+        }
         Ok(match doc.styles.contains_key(style_id) {
             true => doc.change_paragraph_style(style_id, change),
             false => doc.try_modify_char_style(style_id, change.run, change.based_on, change.name),
         })
+    }
+
+    /// `<w:u>` says a colour beside a kind of line: a style that takes a colour
+    /// and has the line from the style it is based on says that line too.
+    fn name_line_of_color(&self, style_id: &str, run: &mut SpanStyle) {
+        let own = match self.styles.get(style_id) {
+            Some(style) => Some(&style.run),
+            None => self.char_styles.get(style_id).map(|s| &s.run),
+        };
+        let silent = own.is_some_and(|own| own.underline.is_none());
+        if run.letters.says_line_color() && run.underline.is_none() && silent {
+            let shown = self.style_text_look(style_id).and_then(|s| s.underline);
+            run.underline = shown.or(Some(crate::UnderlineStyle::None));
+        }
     }
 
     fn change_paragraph_style(&self, style_id: &str, change: StyleChange) -> Option<Self> {

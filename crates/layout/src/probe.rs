@@ -72,6 +72,8 @@ pub(crate) struct Probe<'c, 'a> {
     last: Cell<(usize, usize, Option<ScriptClass>, f32)>,
     /// How wide a U+0020 is: by style span, and by the script it stands in.
     spaces: RefCell<Vec<(SpaceKind, f32)>>,
+    /// [`Probe::joint`], by style span and letter.
+    joints: RefCell<Vec<((usize, char), f32)>>,
     /// The last opening, and the start of the line it was measured for.
     opening: RefCell<Option<(usize, Rc<Opening>)>>,
     /// What the last opening took to overflow its line: how many bytes for
@@ -202,6 +204,7 @@ impl<'c, 'a> Probe<'c, 'a> {
             runs: OnceCell::new(),
             last: Cell::new((0, 0, None, 0.0)),
             spaces: RefCell::default(),
+            joints: RefCell::default(),
             opening: RefCell::new(None),
             pace: Cell::new(None),
             #[cfg(test)]
@@ -240,7 +243,7 @@ impl<'c, 'a> Probe<'c, 'a> {
     pub(crate) fn advance(&self, line: usize, piece: Range<usize>) -> f32 {
         let from = self.hangs_on(line, piece.start);
         if from == piece.start {
-            return self.alone(line, piece);
+            return self.joint(line, piece.start) + self.alone(line, piece);
         }
         self.alone(line, from..piece.end) - self.alone(line, from..piece.start)
     }
@@ -274,7 +277,39 @@ impl<'c, 'a> Probe<'c, 'a> {
         near.last().map_or(at, |(from, _)| line + from)
     }
 
-    /// The advance of `text[piece]` by itself.
+    /// Issue #912 — how much the letter at `at` moves to the space in front of
+    /// it on a line that starts at byte `line`: the line is shaped as a whole,
+    /// and many faces kern a space with the T or the A behind it.
+    fn joint(&self, line: usize, at: usize) -> f32 {
+        let cfg = self.cfg;
+        let behind_space = at > line && cfg.text.as_bytes()[at - 1] == b' ';
+        let kerned = |s: &crate::StyleSpan| !s.fx.unkerned && (s.start as usize) < at;
+        if !behind_space || !style_at(cfg.spans, at as u32).is_some_and(kerned) {
+            return 0.0;
+        }
+        let letter = cfg.text[at..].chars().next();
+        let Some(letter) = letter.filter(|&c| c.is_alphabetic() && !is_complex_script(c)) else {
+            return 0.0;
+        };
+        let span = cfg.spans.partition_point(|s| s.end as usize <= at);
+        let known = self
+            .joints
+            .borrow()
+            .iter()
+            .find(|j| j.0 == (span, letter))
+            .copied();
+        if let Some((_, joint)) = known {
+            return joint;
+        }
+        let wide = |piece: Range<usize>| self.alone(line, piece);
+        let end = at + letter.len_utf8();
+        let joint = wide(at - 1..end) - wide(at - 1..at) - wide(at..end);
+        self.joints.borrow_mut().push(((span, letter), joint));
+        joint
+    }
+
+    /// The advance of `text[piece]` on a line that starts at byte `line`,
+    /// whatever is in front of it.
     fn alone(&self, line: usize, piece: Range<usize>) -> f32 {
         let cfg = self.cfg;
         let mut parts = self.parts(line, piece.clone()).peekable();

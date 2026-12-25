@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
+use crate::command::BridgeBorderStroke;
+
 /// Caret/anchor position in the document model: a `BlockPath` that
 /// terminates at a `Block::Paragraph` plus a byte offset inside that
 /// paragraph's UTF-8 text.
@@ -686,8 +688,8 @@ pub struct BridgePageMarks {
     pub page_numbers: bool,
 }
 
-/// Underline decoration style.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+/// Underline decoration style: every kind a `.docx` names (`ST_Underline`).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum UnderlineStyle {
     None,
@@ -696,6 +698,43 @@ pub enum UnderlineStyle {
     Dotted,
     Dashed,
     Wavy,
+    /// Issue #1208 — nothing under the spaces.
+    Words,
+    /// The heavy kinds are twice as thick.
+    Thick,
+    DottedHeavy,
+    DashedHeavy,
+    DashLong,
+    DashLongHeavy,
+    DotDash,
+    DotDashHeavy,
+    DotDotDash,
+    DotDotDashHeavy,
+    WavyHeavy,
+    WavyDouble,
+}
+
+/// Issue #912 — `<w:em>`: the mark over (`UnderDot`: under) every letter.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum EmphasisMark {
+    #[default]
+    None,
+    Dot,
+    Comma,
+    Circle,
+    UnderDot,
+}
+
+/// Issue #912 — `<w14:ligatures>`: which kinds of letters grow together.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct Ligatures {
+    pub standard: bool,
+    pub contextual: bool,
+    pub historical: bool,
+    pub discretional: bool,
 }
 
 /// Sub-/super-script positioning.
@@ -864,6 +903,23 @@ pub struct TextEffects {
     pub scale_pct: f32,
     /// `<w:position>` — how far above the baseline, points; negative lowers.
     pub position_pt: f32,
+    /// Issue #1208 — `<w:dstrike/>`.
+    pub double_strike: bool,
+    /// `<w:u w:color>`; absent: the line has the colour of the text.
+    #[tsify(optional)]
+    pub underline_color: Option<Color>,
+    pub outline: bool,
+    pub shadow: bool,
+    pub emboss: bool,
+    pub imprint: bool,
+    /// `<w:bdr>` — the box around the text; absent: none.
+    #[tsify(optional)]
+    pub border: Option<BridgeBorderStroke>,
+    /// Issue #912 — `<w:em>`.
+    pub emphasis: EmphasisMark,
+    /// `<w:kern>` — text of this size and above is kerned, points; 0: none.
+    pub kerning_from_pt: f32,
+    pub ligatures: Ligatures,
 }
 
 impl Default for TextEffects {
@@ -873,6 +929,16 @@ impl Default for TextEffects {
             spacing_pt: 0.0,
             scale_pct: 100.0,
             position_pt: 0.0,
+            double_strike: false,
+            underline_color: None,
+            outline: false,
+            shadow: false,
+            emboss: false,
+            imprint: false,
+            border: None,
+            emphasis: EmphasisMark::None,
+            kerning_from_pt: 0.0,
+            ligatures: Ligatures::default(),
         }
     }
 }

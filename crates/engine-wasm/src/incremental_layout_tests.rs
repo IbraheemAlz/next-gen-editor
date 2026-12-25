@@ -1118,11 +1118,11 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
     documents(2, plain, 1.0e9, 60, JOINED, |twins, rng, what| {
         let blocks = twins.quick.undo.current().blocks.len();
         let at = bpos_top(rng.below(blocks) as u32, 0);
-        let edge = rng.chance(75).then(|| line.clone());
+        let edge = rng.chance(75).then_some(line);
         let borders = bridge::BridgeCellBorders {
-            top: edge.clone(),
-            left: edge.clone(),
-            bottom: edge.clone(),
+            top: edge,
+            left: edge,
+            bottom: edge,
             right: edge,
             ..Default::default()
         };

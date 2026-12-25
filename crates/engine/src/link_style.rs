@@ -105,10 +105,12 @@ impl LinkLook {
             typography: _,
             vanish: _,
             advanced,
+            letters,
             /* No character style says it (issue #852). */
             rtl: _,
         } = &self.run;
         out.advanced = out.advanced.beyond(*advanced);
+        out.letters = out.letters.beyond(letters);
         drop_given!(
             font_size,
             font_size_cs,

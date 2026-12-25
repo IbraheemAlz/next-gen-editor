@@ -25,9 +25,9 @@ fn boxed(shadow: Option<bool>) -> BridgeCellBorders {
         ..Default::default()
     });
     BridgeCellBorders {
-        top: edge.clone(),
-        left: edge.clone(),
-        bottom: edge.clone(),
+        top: edge,
+        left: edge,
+        bottom: edge,
         right: edge,
         between: None,
         ..BridgeCellBorders::default()

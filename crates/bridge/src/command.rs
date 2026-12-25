@@ -5,9 +5,10 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, ChartData, Color,
-    ControlValue, Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode,
-    LogicalPos, LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
-    RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
+    ControlValue, Direction, DocFormat, EmphasisMark, FontPriority, FormattingMarkNames,
+    ImageWrapMode, Ligatures, LogicalPos, LogicalRange, PaperSize, PictureFraming, PictureOffset,
+    PictureSize, Point, Rect, RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle,
+    VerticalScript,
 };
 use crate::event::ProtectionMode;
 use crate::paragraph::ParagraphPropertiesPatch;
@@ -2913,7 +2914,7 @@ pub struct ParagraphBordersPatch {
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
 /// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` is the
 /// automatic colour.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
@@ -3614,14 +3615,14 @@ pub struct BridgeStyleProperties {
     pub clear_based_on: Option<bool>,
     pub display_name: Option<String>,
     /// Issue #1348 — `run_props` for the complex-script set alone (font, size,
-    /// bold, italic), so that both sets change in one step.
+    /// bold, italic), so that both sets change in one step. In a box, like the
+    /// two below: every command is as large as the largest one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
-    pub complex_script: Option<BridgeSpanStylePatch>,
+    pub complex_script: Option<Box<BridgeSpanStylePatch>>,
     /// Issue #1348 — the settings of the Paragraph dialog, laid over
     /// `para_props`: a value the style shows already is not written, one the
-    /// style it is based on gives is left to that one. In a box, like the
-    /// lines: every command is as large as the largest one.
+    /// style it is based on gives is left to that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub paragraph: Option<Box<ParagraphPropertiesPatch>>,
@@ -3736,6 +3737,31 @@ pub struct TextEffectsPatch {
     pub scale_pct: Option<f32>,
     #[tsify(optional)]
     pub position_pt: Option<f32>,
+    /// Issue #1208 — a double line through the text and a single one
+    /// (`strike`) take each other's place.
+    #[tsify(optional)]
+    pub double_strike: Option<bool>,
+    /// A transparent colour is "Automatic": that of the text.
+    #[tsify(optional)]
+    pub underline_color: Option<Color>,
+    #[tsify(optional)]
+    pub outline: Option<bool>,
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
+    #[tsify(optional)]
+    pub emboss: Option<bool>,
+    #[tsify(optional)]
+    pub imprint: Option<bool>,
+    /// The style `None` takes the box away.
+    #[tsify(optional)]
+    pub border: Option<BridgeBorderStroke>,
+    /// Issue #912.
+    #[tsify(optional)]
+    pub emphasis: Option<EmphasisMark>,
+    #[tsify(optional)]
+    pub kerning_from_pt: Option<f32>,
+    #[tsify(optional)]
+    pub ligatures: Option<Ligatures>,
 }
 
 /// How an inserted image is sized relative to the text area it lands in

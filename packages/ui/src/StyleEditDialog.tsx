@@ -20,7 +20,6 @@ import {
     useFontRegistry,
     type StyleGalleryEntry,
     type StyleReport,
-    type UnderlineStyle,
 } from '@nge/core';
 import { NO_EDGES } from './borderDraft';
 import { HIGHLIGHT_SWATCHES } from './ColorPickers';
@@ -33,6 +32,7 @@ import { slotFromTheme } from './fontSourceMarkers';
 import type { SlotDraft } from './fontSlots';
 import { interfaceLanguage, t } from './language';
 import { languagesFor, type LanguageSet } from './languages';
+import { LinesAndMarks } from './LinesAndMarks';
 import { ParagraphBorderEditor } from './ParagraphBorderEditor';
 import { ParagraphFields } from './ParagraphFields';
 import {
@@ -48,17 +48,10 @@ import {
     withNow,
     type StyleForm,
 } from './styleForm';
+import { Swatches, TEXT_SWATCHES } from './Swatches';
 import { TabStopFields } from './TabStopFields';
 import { TriCheckbox } from './TriCheckbox';
-import { UNDERLINE_STYLES } from './UnderlineStyleDropdown';
 import './StyleEditDialog.css';
-
-/** Small fixed swatch row — the discrete-palette discipline from
- *  ColorPickers.tsx (one dispatch per commit, no continuous wheel). */
-const TEXT_SWATCHES: readonly string[] = [
-    '#000000', '#666666', '#980000', '#ff0000',
-    '#ff9900', '#38761d', '#1155cc', '#9900ff',
-];
 
 const ID = 'nge-style-edit';
 const SLOT_ID = { latin: `${ID}-latin`, complex_script: `${ID}-cs` } as const;
@@ -272,6 +265,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                 </div>
 
                 <Swatches
+                    data-nge-command="MODIFY_STYLE"
                     id={`${ID}-color`}
                     label={t('Text colour')}
                     none={{ value: AUTOMATIC, label: t('Automatic') }}
@@ -281,6 +275,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     onPick={(color) => change({ color })}
                 />
                 <Swatches
+                    data-nge-command="MODIFY_STYLE"
                     id={`${ID}-behind`}
                     label={t('Highlight colour')}
                     none={{ value: NO_COLOR, label: t('No colour') }}
@@ -289,36 +284,16 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     value={form().behind}
                     onPick={(behind) => change({ behind })}
                 />
-                <div class="nge-form__row">
-                    <label class="nge-form__label" for={`${ID}-underline`}>
-                        {t('Underline')}
-                    </label>
-                    <select
-                        id={`${ID}-underline`}
-                        class="nge-form__select"
-                        data-nge-command="MODIFY_STYLE"
-                        onChange={(e) => {
-                            const line = e.currentTarget.value as UnderlineStyle | '';
-                            change({ underline: line === '' ? undefined : line });
-                        }}
-                    >
-                        <Show when={opened.underline === undefined}>
-                            <option value="" selected={form().underline === undefined}>
-                                {t('As in the paragraph')}
-                            </option>
-                        </Show>
-                        <option value="None" selected={form().underline === 'None'}>
-                            {t('None')}
-                        </option>
-                        <For each={UNDERLINE_STYLES}>
-                            {({ value, label }) => (
-                                <option value={value} selected={form().underline === value}>
-                                    {t(label)}
-                                </option>
-                            )}
-                        </For>
-                    </select>
-                </div>
+                <LinesAndMarks
+                    id={ID}
+                    data-nge-command="MODIFY_STYLE"
+                    underline={form().underline}
+                    onUnderline={(underline) => change({ underline })}
+                    opened={opened.effects.line}
+                    draft={form().effects}
+                    onChange={changeEffects}
+                    unset={ofCharacters() ? t('As in the paragraph') : undefined}
+                />
 
                 <fieldset class="nge-font-dialog__slot">
                     <legend class="nge-font-dialog__legend">
@@ -436,58 +411,3 @@ const LanguageField: Component<{
         </select>
     </div>
 );
-
-/** One of `colors`, the style's own first where they have none like it, or none
- *  of them: a button with words in front of the row. */
-const Swatches: Component<{
-    id: string;
-    label: string;
-    none: { value: string; label: string };
-    colors: readonly string[];
-    opened: string | undefined;
-    value: string | undefined;
-    onPick: (value: string) => void;
-}> = (props) => {
-    const colors = (): readonly string[] => {
-        const own = props.opened;
-        const known = own === undefined || own === props.none.value || props.colors.includes(own);
-        return known ? props.colors : [own, ...props.colors];
-    };
-    return (
-        <div class="nge-form__row">
-            <span class="nge-form__label" id={`${props.id}-label`}>
-                {props.label}
-            </span>
-            <div
-                class="nge-style-edit__swatches"
-                role="group"
-                aria-labelledby={`${props.id}-label`}
-            >
-                <button
-                    class="nge-btn nge-btn--sm"
-                    type="button"
-                    aria-pressed={props.value === props.none.value}
-                    data-active={props.value === props.none.value}
-                    data-nge-command="MODIFY_STYLE"
-                    onClick={() => props.onPick(props.none.value)}
-                >
-                    {props.none.label}
-                </button>
-                <For each={colors()}>
-                    {(color) => (
-                        <button
-                            class="nge-style-edit__swatch"
-                            type="button"
-                            aria-label={color}
-                            aria-pressed={props.value === color}
-                            title={color}
-                            style={{ background: color }}
-                            data-active={props.value === color}
-                            onClick={() => props.onPick(color)}
-                        />
-                    )}
-                </For>
-            </div>
-        </div>
-    );
-};

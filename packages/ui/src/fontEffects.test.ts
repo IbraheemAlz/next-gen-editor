@@ -20,12 +20,61 @@ describe('the Font dialog effects', () => {
             undefined,
         );
         expect(seed).toEqual({
+            ...NO_EFFECTS,
             hidden: true,
             scale: 150,
             spacing: { way: 'less', by: 0.5 },
             position: { way: 'more', by: 3 },
         });
         expect(effectsSeed(undefined, undefined)).toEqual(NO_EFFECTS);
+    });
+
+    /* Issues #1208 / #912. */
+    it('shows and changes lines, marks, kerning and ligatures', () => {
+        const kinds = { standard: true, contextual: true, historical: false, discretional: false };
+        const seed = effectsSeed(
+            attrs({
+                double_strike: true,
+                underline_color: { r: 255, g: 0, b: 0, a: 255 },
+                emphasis: 'UnderDot',
+                kerning_from_pt: 14,
+                ligatures: kinds,
+            }),
+            undefined,
+        );
+        expect(seed).toEqual({
+            ...NO_EFFECTS,
+            double_strike: true,
+            line: '#ff0000',
+            mark: 'UnderDot',
+            kerning: 14,
+            ligatures: 'contextual',
+        });
+        expect(effectsPatch(seed, seed)).toBeUndefined();
+        const none = effectsPatch(seed, NO_EFFECTS);
+        expect(none).toMatchObject({ double_strike: false, emphasis: 'None', kerning_from_pt: 0 });
+        /* The text's own colour is "automatic" on the wire. */
+        expect(none?.underline_color?.a).toBe(0);
+        expect(none?.ligatures).toEqual({ ...kinds, standard: false, contextual: false });
+        expect(effectsPatch(NO_EFFECTS, { ...NO_EFFECTS, line: '#1155cc' })).toEqual({
+            underline_color: { r: 0x11, g: 0x55, b: 0xcc, a: 255 },
+        });
+    });
+
+    it('offers no choice for ligatures Word has no words for', () => {
+        const odd = { standard: true, contextual: false, historical: true, discretional: false };
+        const seed = effectsSeed(attrs({ ligatures: odd }), undefined);
+        expect(seed.ligatures).toBeUndefined();
+        expect(effectsPatch(seed, seed)).toBeUndefined();
+        expect(effectsPatch(seed, { ...seed, ligatures: 'none' })?.ligatures?.standard).toBe(false);
+    });
+
+    it('asks for a size kerning can begin at', () => {
+        for (const kerning of [Number.NaN, 0.5, 1639]) {
+            expect(effectsProblem({ ...NO_EFFECTS, kerning })).toContain('Kerning');
+        }
+        expect(effectsProblem({ ...NO_EFFECTS, kerning: 1 })).toBeNull();
+        expect(effectsProblem({ ...NO_EFFECTS, kerning: 0 })).toBeNull();
     });
 
     it('sends only what changed', () => {
@@ -62,6 +111,11 @@ describe('the Font dialog effects', () => {
             scale: undefined,
             spacing: undefined,
             position: undefined,
+            double_strike: undefined,
+            line: undefined,
+            mark: undefined,
+            kerning: undefined,
+            ligatures: undefined,
         };
         const patch = (now: object) => effectsPatch(silent, { ...silent, ...now });
         expect(patch({})).toBeUndefined();
@@ -77,9 +131,24 @@ describe('the Font dialog effects', () => {
     /* Issue #1344 - what the text does not agree on is an empty box. */
     it('opens empty where the text differs, and every value is a choice', () => {
         const flags = { scale: true, spacing: true, position: true } as AttrsMixed;
+        const drawn = { double_strike: true, underline_color: true, emphasis: true };
+        const asked = { kerning: true, ligatures: true };
+        const open = effectsSeed(attrs(undefined), { ...drawn, ...asked } as AttrsMixed);
+        expect(open).toEqual({
+            ...NO_EFFECTS,
+            double_strike: undefined,
+            line: undefined,
+            mark: undefined,
+            kerning: undefined,
+            ligatures: undefined,
+        });
+        expect(effectsPatch(open, open)).toBeUndefined();
+        expect(effectsProblem(open, open)).toBeNull();
+        expect(effectsPatch(open, { ...open, kerning: 0 })).toEqual({ kerning_from_pt: 0 });
         const first = attrs({ hidden: false, scale_pct: 100, spacing_pt: 0, position_pt: 3 });
         const seed = effectsSeed(first, flags);
         expect(seed).toEqual({
+            ...NO_EFFECTS,
             hidden: false,
             scale: undefined,
             spacing: undefined,
@@ -107,6 +176,7 @@ describe('the Font dialog effects', () => {
         /* One differs, the others are shown. */
         const some = effectsSeed(first, { scale: true } as AttrsMixed);
         expect(some).toEqual({
+            ...NO_EFFECTS,
             hidden: false,
             scale: undefined,
             spacing: { way: 'normal', by: 0 },
