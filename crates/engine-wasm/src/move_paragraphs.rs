@@ -46,7 +46,7 @@ impl Engine {
         self.announce(AnnouncementPriority::Polite, moved_words(up));
         let reply = self.commit_in_selection_doc(edited, anchor, caret);
         match mark {
-            Some(by_paragraphs) if !matches!(reply, Event::Error { .. }) => {
+            Some(by_paragraphs) if !self.is_refusal(&reply) => {
                 self.note_mark(by_paragraphs);
                 self.selection_changed()
             }

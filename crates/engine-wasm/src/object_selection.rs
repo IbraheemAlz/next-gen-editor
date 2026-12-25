@@ -308,8 +308,7 @@ impl Engine {
         evt: &mut Event,
     ) {
         let changed = (self.undo.revision(), self.mutation_seq) != was.document;
-        let composes =
-            command == CommandKind::BeginComposition && !matches!(evt, Event::Error { .. });
+        let composes = command == CommandKind::BeginComposition && !self.is_refusal(evt);
         if was.left && !changed && !composes {
             if let Some(outside) = was.entered {
                 self.go_back_to(outside);

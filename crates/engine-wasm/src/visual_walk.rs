@@ -37,6 +37,11 @@ use super::{
 /// Places of the caret nearer to each other than this are one (device px).
 const ONE_PLACE: f32 = 0.5;
 
+/// Whether the caret stands at the same place at `a` and at `b`.
+pub(super) fn is_one_place(a: f32, b: f32) -> bool {
+    (a - b).abs() <= ONE_PLACE
+}
+
 /// A place on a line where the caret stops.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Stop {

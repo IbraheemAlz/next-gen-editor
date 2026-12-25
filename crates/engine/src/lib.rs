@@ -7327,15 +7327,21 @@ impl Paragraph {
             end,
             rep_len,
         );
+        /* Of the looks that meet inside the range, the first has the whole
+        replacement: two over the same text would say it twice. */
+        let mut taken = 0;
         out.spans = self
             .spans
             .iter()
             .filter_map(|s| {
-                let (ns, ne) = (map_start(s.start), map_end(s.end));
-                (ns < ne).then(|| StyleRun {
-                    start: ns,
-                    end: ne,
-                    style: s.style.clone(),
+                let (ns, ne) = (map_start(s.start).max(taken), map_end(s.end));
+                (ns < ne).then(|| {
+                    taken = ne;
+                    StyleRun {
+                        start: ns,
+                        end: ne,
+                        style: s.style.clone(),
+                    }
                 })
             })
             .collect();
@@ -21531,6 +21537,19 @@ mod tests {
         when replacement is empty) drops. */
         let gone = p.with_spliced_range(6, 7, "");
         assert!(gone.spans.iter().all(|r| r.start < r.end));
+        /* Of the spans that meet inside, the first has the replacement. */
+        let spans = [(0, 6), (6, 7), (7, 12)].map(|(start, end)| StyleRun {
+            start,
+            end,
+            style: SpanStyle::default(),
+        });
+        let several = Paragraph {
+            spans: spans.to_vec(),
+            ..p
+        };
+        let one = several.with_spliced_range(5, 8, "12");
+        let spans: Vec<_> = one.spans.iter().map(|r| (r.start, r.end)).collect();
+        assert_eq!(spans, [(0, 7), (7, 11)]);
     }
 
     #[test]

@@ -12441,7 +12441,7 @@ impl Engine {
         {
             let begin = Command::BeginComposition { at: None };
             let begun = self.apply_whole(begin).await;
-            if matches!(begun, Event::Error { .. }) {
+            if self.is_refusal(&begun) {
                 return begun;
             }
         }
@@ -19876,7 +19876,8 @@ impl Engine {
             caret_rect_geom(
                 &geom,
                 &self.with_selection_doc(|d| {
-                    CaretWalk::of(d).drawn(&geom, placed, self.caret_line_hint)
+                    let (side, hint) = (self.caret_affinity, self.caret_line_hint);
+                    CaretWalk::of(d).drawn(&geom, placed, side, hint)
                 }),
                 fallback,
                 CARET_WIDTH * scale,

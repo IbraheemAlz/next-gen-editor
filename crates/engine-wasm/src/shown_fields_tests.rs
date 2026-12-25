@@ -224,6 +224,41 @@ fn a_part_of_a_date_is_the_part_one_sees() {
     }
 }
 
+/// Word keeps the look of every word of a result: today's date in the place of
+/// such a one has the first of them and is said once, on the page, by the
+/// screen reader and in the document that is brought up to date.
+#[test]
+fn a_date_in_the_place_of_several_looks_is_said_once() {
+    let mut p = dated("On {D} here");
+    let look = |start, end, style| engine::StyleRun { start, end, style };
+    let bold = SpanStyle {
+        bold: Some(true),
+        ..Default::default()
+    };
+    let italic = SpanStyle {
+        italic: Some(true),
+        ..Default::default()
+    };
+    p.spans = vec![
+        look(3, 4, bold.clone()),
+        look(4, 10, italic.clone()),
+        look(10, 20, bold.clone()),
+    ];
+    let mut e = opened(of(vec![p]));
+    let mut mirror = Mirror::default();
+    assert_eq!(mirror.follow(&mut e), [format!("On {TODAY} here")]);
+
+    ok(&mut e, Command::UpdateFields);
+    assert_eq!(mirror.follow(&mut e), [format!("On {TODAY} here")]);
+    let doc = e.undo.stored();
+    let p = doc.blocks[0].as_paragraph().expect("a paragraph");
+    let end = 3 + TODAY.len() as u32;
+    assert_eq!(
+        p.spans,
+        [look(3, end, bold.clone()), look(end, end + 5, bold)]
+    );
+}
+
 #[test]
 fn a_story_is_copied_as_its_page_shows_it() {
     let mut e = opened(everywhere());

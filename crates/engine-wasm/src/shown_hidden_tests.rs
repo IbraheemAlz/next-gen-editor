@@ -602,3 +602,30 @@ fn a_hidden_small_text_over_a_word_comes_with_the_view() {
         assert_eq!(small(&e), usize::from(shown), "{shown}");
     }
 }
+
+/// Whether the lines of the page have [`SECRET`] in them.
+fn shows_the_secret(e: &Engine) -> bool {
+    let lines = e.document_geometry().expect("geometry");
+    let place = |byte| lines[0].slots.iter().find(|s| s.byte == byte).map(|s| s.x);
+    place(2) != place(8) && place(4).is_some()
+}
+
+/// A page that shows changes another way than they are stored is made of the
+/// stored document: the switch reaches that, and stays when the page goes.
+#[test]
+fn the_switch_works_in_every_view_of_the_changes() {
+    use bridge::MarkupView::{AllMarkup, NoMarkup, Original};
+    for view in [NoMarkup, Original] {
+        let mut e = painted(seam());
+        caret_to(&mut e, bpos_top(1, 0));
+        run(&mut e, Command::ToggleTrackChanges { enabled: true });
+        type_text(&mut e, "new ");
+        run(&mut e, Command::SetMarkupView { view });
+        for on in [true, false, true] {
+            show(&mut e, on, on);
+            assert_eq!(e.in_view(|e| shows_the_secret(e)), on, "{view:?}");
+        }
+        run(&mut e, Command::SetMarkupView { view: AllMarkup });
+        assert!(shows_the_secret(&e), "{view:?}");
+    }
+}

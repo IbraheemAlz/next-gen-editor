@@ -29,7 +29,7 @@ impl Engine {
             .ok()
             .map(|geom| {
                 let drawn =
-                    self.with_selection_doc(|d| CaretWalk::of(d).drawn(&geom, &place, hint));
+                    self.with_selection_doc(|d| CaretWalk::of(d).drawn(&geom, &place, side, hint));
                 caret_rect_geom(
                     &geom,
                     &drawn,

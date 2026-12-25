@@ -139,6 +139,38 @@ fn a_hidden_run_leaves_no_gap() {
     assert_eq!((drawn(&b), drawn(&c)), (seam, seam));
 }
 
+/// Between words read in opposite directions the two ends of a hidden one are
+/// far apart: a press beside `Hello` shows the caret there, and not at the other
+/// side of the Arabic word, where the hidden one begins.
+#[test]
+fn a_press_beside_a_hidden_word_draws_the_caret_where_it_went() {
+    let run = |look: &str, text: &str| {
+        format!("<w:r><w:rPr>{look}</w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
+    };
+    let line = |hidden: &str| {
+        let arabic = run("<w:rtl/>", "\u{633}\u{644}\u{627}\u{645} ");
+        let words = [run("", "word "), arabic, hidden.into(), run("", "Hello")];
+        docx(&format!("<w:p>{}</w:p>", words.concat()))
+    };
+    for hidden in ["", "hid "] {
+        let hides = run("<w:vanish/>", hidden);
+        let mut e = tests::test_engine_with_doc(line(if hidden.is_empty() { "" } else { &hides }));
+        let hello = 14 + hidden.len() as u32;
+        let geometry = e.document_geometry().expect("geometry");
+        let slot = geometry[0].slots.iter().find(|s| s.byte == hello + 1);
+        let behind_h = slot.expect("behind the H").x;
+        let y = geometry[0].y_top + geometry[0].height / 2.0;
+        let edge = {
+            let left = geometry[0].slots.iter().filter(|s| s.x < behind_h - 1.0);
+            left.map(|s| s.x).fold(0.0, f32::max)
+        };
+        let at = BridgePoint { x: edge + 1.0, y };
+        let evt = apply(&mut e, Command::PlaceCaretAtPoint { page: 0, at });
+        assert_eq!(caret(&e), bpos_top(0, hello), "{hidden:?}");
+        assert!((drawn(&evt)[0] - edge).abs() < 1.5, "{hidden:?}: {evt:?}");
+    }
+}
+
 #[test]
 fn a_paragraph_hidden_with_its_mark_takes_no_line_and_no_spacing() {
     let spaced = |mut p: engine::Paragraph| {

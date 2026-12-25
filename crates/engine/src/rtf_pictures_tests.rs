@@ -109,6 +109,19 @@ fn every_picture_goes_to_its_place() {
     assert_eq!(read(&text, &html), want);
 }
 
+/// The picture is the last thing said of a shape: the size of that shape is not
+/// the size of the next picture in the text.
+#[test]
+fn a_picture_behind_a_shape_has_a_size_of_its_own() {
+    let shape =
+        floating(B, &png(1)).replace("{\\sp{\\sn fillBlip}{\\sv {\\pict\\pngblip eeee}}}", "");
+    assert!(!shape.contains("fillBlip"));
+    let text = rtf(&(shape + &in_line("pngblip", A, &png(2))));
+    let html = img("shape", B) + &img("text", A);
+    let want = [("shape".to_owned(), png(1)), ("text".to_owned(), png(2))];
+    assert_eq!(read(&text, &html), want);
+}
+
 /// The whole way: both pictures are in the document, under keys of its own.
 #[test]
 fn the_html_shows_them() {
