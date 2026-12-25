@@ -273,8 +273,13 @@ export interface SlotFormatPatch {
     fontSize?: number;
     bold?: boolean;
     italic?: boolean;
+    /** The line under the text and the one through it; so for text of every
+     *  script, whichever slot they ride on, as the effects are. */
+    underline?: UnderlineStyle;
+    strike?: boolean;
     /** Issues #857 / #855 — hidden text, character spacing, scale and
-     *  position: for text of every script, whichever slot they ride on. */
+     *  position; what else is drawn at letters (#1208), and what they ask of
+     *  their font (#912). */
     effects?: TextEffectsPatch;
 }
 
@@ -1332,6 +1337,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         if (format.fontSize !== undefined) patch.font_size = format.fontSize;
         if (format.bold !== undefined) patch.bold = format.bold;
         if (format.italic !== undefined) patch.italic = format.italic;
+        if (format.underline !== undefined) patch.underline = format.underline;
+        if (format.strike !== undefined) patch.strike = format.strike;
         if (format.effects !== undefined) patch.effects = format.effects;
         return patch;
     };

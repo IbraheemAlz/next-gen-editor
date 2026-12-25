@@ -2,6 +2,7 @@
     "about": "Issue #698 - the cases the visual-diff farm MUST compare, per renderer. A case listed here with no golden fails the run; a golden not listed here fails it too (register a new case / update on a rename). An empty list is never a pass. Adding a case: add the name here, a VIEWPORTS entry in run.mjs, and seed the golden with UPDATE=1 (then eyeball it).",
     "canvas2d": [
         "a4-justified-mixed",
+        "a4-kashida",
         "autofit-long-url-overflow",
         "border-styles",
         "cell-paragraph-decor",

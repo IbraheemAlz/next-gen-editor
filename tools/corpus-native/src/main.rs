@@ -1,8 +1,8 @@
 //! `corpus-native` — issue #88 real-document corpus harness, native driver.
 //!
 //! Walks a directory of `.docx` files and runs [`pipeline::run_one`] on each:
-//! `read_docx` -> full layout (`crates/layout`) -> PDF export of every page
-//! (`crates/format-pdf`) -> `write_docx` -> `read_docx` again, asserting no
+//! `read_docx` -> `write_docx` -> `read_docx` again -> the editor's layout, its
+//! PDF export of every page and the layout of what was written, asserting no
 //! panic, sibling byte-identity, `document.xml` stability, plain-text
 //! equality, and stable page count (plus an optional scripted-edit fidelity
 //! check, issue #251: primarily `source_bytes_rewritten == 0`, plus a
@@ -18,15 +18,16 @@
 //!     --out /data/corpus/results.jsonl
 //! ```
 //!
-//! ## Production layout timing (issue #318)
+//! ## Layout (issues #318 / #606)
 //!
-//! The reduced layout above flattens tables, so it can never see a
-//! table-layout cost. Each document is therefore also laid out by the
-//! PRODUCTION pipeline (`engine-wasm`'s `Engine::build_pages`, through its
-//! canvas-less `fuzz-native` surface) and the record carries
+//! Each document is laid out by the PRODUCTION pipeline (`engine-wasm`'s
+//! `Engine::build_pages`, through its canvas-less `fuzz-native` surface, with
+//! the editor's own fonts): there is no second layout here whose line
+//! heights or page counts could differ from the editor's. The record carries
 //! `engine_layout_ms`, `engine_page_count`, `engine_fingerprint` (the
 //! `layout::geometry_fingerprint`, so two runs on two engine builds diff
-//! document by document) and `engine_degradations`. The stage runs under a
+//! document by document) and `engine_degradations`; the PDF and the layout of
+//! the resaved document (`page_count_after`) follow it. Each step runs under a
 //! per-document budget, `--layout-budget-ms` (default
 //! [`DEFAULT_LAYOUT_BUDGET_MS`]): a layout still running past it reports
 //! `outcome: "timeout"`, `stage: "engine_layout"` with every other column
@@ -70,7 +71,6 @@
 
 mod drift;
 mod fonts;
-mod nativelayout;
 mod panics;
 mod pipeline;
 mod regen;
@@ -218,17 +218,8 @@ fn run_worker(
             return ExitCode::FAILURE;
         }
     };
-    let fonts = fonts::bundled_stack();
     let label = path.to_string_lossy();
-    let rec = pipeline::run_one(
-        &label,
-        &bytes,
-        &fonts,
-        with_edit,
-        dump_drift,
-        engine,
-        regen_check,
-    );
+    let rec = pipeline::run_one(&label, &bytes, with_edit, dump_drift, engine, regen_check);
     match serde_json::to_string(&rec) {
         Ok(json) => {
             println!("{json}");
@@ -632,13 +623,12 @@ fn main() -> ExitCode {
             let ms = |v: Option<u128>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
             eprintln!(
                 "[corpus-native] time {label}: outcome={:?} engine_layout_ms={} \
-                 engine_layout_cpu_ms={} engine_pages={} reduced_layout_ms={} elapsed_ms={}",
+                 engine_layout_cpu_ms={} engine_pages={} elapsed_ms={}",
                 rec.outcome,
                 ms(rec.engine_layout_ms),
                 ms(rec.engine_layout_cpu_ms),
                 rec.engine_page_count
                     .map_or_else(|| "-".to_string(), |v| v.to_string()),
-                ms(rec.layout_ms),
                 rec.elapsed_ms
             );
         }

@@ -18,8 +18,10 @@ pub(crate) struct DocumentFonts {
     package: Option<Arc<engine::SourcePackage>>,
     families: Vec<String>,
     refused: Vec<RefusedFont>,
-    /// The names of its font table.
+    /// The names in its font table, as it spells them.
     listed: Vec<String>,
+    /// What the table says of them.
+    pub(crate) table: Arc<text_pipeline::FontTable>,
     /// The shell has not been told yet.
     news: bool,
 }
@@ -72,14 +74,31 @@ impl Engine {
             .as_deref()
             .map(format_docx::parts::embedded_fonts::embedded_fonts)
             .unwrap_or_default();
+        let mut listed = Vec::with_capacity(read.listed.len());
+        let mut table = text_pipeline::FontTable::default();
+        for font in read.listed {
+            let facts = text_pipeline::FontFacts {
+                other_name: font.other_name,
+                charset: font.charset,
+                roman: font.roman,
+            };
+            table.entry(family_key(&font.name)).or_insert(facts);
+            listed.push(font.name);
+        }
         let before = std::mem::replace(
             &mut self.document_fonts,
             DocumentFonts {
                 package,
-                listed: read.listed,
+                listed,
+                table: Arc::new(table),
                 ..DocumentFonts::default()
             },
         );
+        /* Issue #1288 — a font nobody has may have another stand-in here. */
+        if before.table != self.document_fonts.table {
+            self.layout_cache.get_mut().clear();
+            self.invalidate_layout_snapshot();
+        }
         if !before.families.is_empty() {
             self.fonts.retain(|id, _| !id.starts_with("doc:"));
         }

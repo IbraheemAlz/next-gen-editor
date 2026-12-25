@@ -17,6 +17,8 @@ mod color_canvas;
 pub mod dirty;
 #[cfg(test)]
 mod drawing_tests;
+#[cfg(test)]
+mod mark_row_tests;
 pub mod outline;
 #[cfg(test)]
 mod painted_line_tests;

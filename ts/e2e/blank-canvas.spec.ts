@@ -46,15 +46,18 @@ test('whoever comes back to the tab finds every page painted', async ({ page }) 
         (text) => (window as any).__dispatch({ type: 'PASTE_PLAIN', text }),
         line.repeat(120),
     );
-    const three = async (): Promise<number[]> => {
+    /* The window went with the caret to the end of what was pasted; at the top
+     * it holds two pages. */
+    await page.keyboard.press('Control+Home');
+    const two = async (): Promise<number[]> => {
         const ink = await inkOf(page);
-        return [0, 1, 2].map((i) => ink[i] ?? -1);
+        return [0, 1].map((i) => ink[i] ?? -1);
     };
-    await expect.poll(async () => Math.min(...(await three()))).toBeGreaterThan(MIN_INK);
-    const before = await three();
+    await expect.poll(async () => Math.min(...(await two()))).toBeGreaterThan(MIN_INK);
+    const before = await two();
 
-    for (const idx of [0, 1, 2]) await empty(page, idx);
-    expect(await three()).toEqual([0, 0, 0]);
+    for (const idx of [0, 1]) await empty(page, idx);
+    expect(await two()).toEqual([0, 0]);
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await expect.poll(three).toEqual(before);
+    await expect.poll(two).toEqual(before);
 });

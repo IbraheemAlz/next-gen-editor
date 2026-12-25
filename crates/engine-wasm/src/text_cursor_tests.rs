@@ -555,6 +555,7 @@ fn utf8_len(s: &str) -> u32 {
 fn a_composition_over_a_double_clicked_word_keeps_its_trailing_space() {
     let mut e = engine_for("one two three");
     select(&mut e, 4, 8);
+    e.note_words();
     apply(&mut e, Command::BeginComposition { at: None });
     compose(&mut e, "X");
     assert_eq!(preview_len(&e), utf8_len("one X three"));

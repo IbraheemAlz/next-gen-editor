@@ -227,6 +227,41 @@ fn click_then_type(e: Engine) {
     );
 }
 
+/// The space behind a double-clicked word stays when somebody types over it
+/// (`Engine::word_selection`): after a recovery too, from the journal and from
+/// a snapshot made between the click and the key.
+#[test]
+fn a_double_clicked_word_typed_over_replays_with_its_space() {
+    let doc = DocumentTree::from_text("one two three");
+    let mut s = Session::new(tests::test_engine_with_doc(doc));
+    s.run(open_text("one two three"));
+    let at = point_at(&s.e, &top(0), 6);
+    s.run(Command::SelectWordAt { at });
+    let base = Command::Snapshot {
+        seq: None,
+        detach_package: None,
+        known_package_hash: None,
+        detach_parts: None,
+    };
+    let Event::Snapshot { bytes, .. } = apply(&mut s.e, base) else {
+        panic!("a snapshot");
+    };
+    s.run(type_text("X"));
+    assert_eq!(s.text(), "one X three", "the live session");
+    let (b, _) = recover(&s.journal);
+    assert_eq!(
+        b.undo.current().to_plain_text(),
+        "one X three",
+        "the journal"
+    );
+    let (b, _) = recover_from(&bytes, &s.journal[2..]);
+    assert_eq!(
+        b.undo.current().to_plain_text(),
+        "one X three",
+        "a snapshot"
+    );
+}
+
 /// Issue #850 — a "Go to page" resolves the page against the layout, so it
 /// is journalled as the caret it left, not as a page number: typing after
 /// the jump replays on that page, also when the jump left a header, and a

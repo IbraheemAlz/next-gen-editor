@@ -95,28 +95,33 @@ fn window_max(
 
 /// Faux italic — shear the alpha mask so rows above the baseline lean right
 /// and rows below lean left, pivoting on the baseline. The mask widens to hold
-/// the lean; `left` shifts so the pen origin still lands correctly.
+/// the lean; `left` shifts so the pen origin still lands correctly. A row leans
+/// by parts of a pixel too, shared out between two columns: moved by whole
+/// ones a stem is a staircase, and Arabic has hardly another italic (#900).
 pub fn slant(g: &RasterizedGlyph) -> RasterizedGlyph {
     if g.width == 0 || g.height == 0 {
         return g.clone();
     }
     let (w, h) = (g.width as i32, g.height as i32);
-    /* Bitmap row `top` sits on the baseline — `top` counts rows above it. */
-    let dx_of = |y: i32| -> i32 { (((g.top - y) as f32) * SHEAR).round() as i32 };
-    let mut min_dx = 0;
-    let mut max_dx = 0;
-    for y in 0..h {
-        let d = dx_of(y);
-        min_dx = min_dx.min(d);
-        max_dx = max_dx.max(d);
-    }
+    /* Bitmap row `top` sits on the baseline — `top` counts rows above it. How
+    far the middle of a row leans: whole pixels, and the part of the next. */
+    let lean = |y: i32| -> (i32, f32) {
+        let dx = ((g.top - y) as f32 - 0.5) * SHEAR;
+        (dx.floor() as i32, dx - dx.floor())
+    };
+    let min_dx = lean(h - 1).0.min(0);
+    let max_dx = lean(0).0.max(0) + 1;
     let nw = w + max_dx - min_dx;
     let mut alpha = vec![0u8; (nw * h) as usize];
     for y in 0..h {
-        let shift = dx_of(y) - min_dx; // always >= 0
-        for x in 0..w {
-            let v = g.alpha[(y * w + x) as usize];
-            alpha[(y * nw + x + shift) as usize] = v;
+        let (whole, part) = lean(y);
+        let from = (y * nw + whole - min_dx) as usize;
+        let row = &g.alpha[(y * w) as usize..((y + 1) * w) as usize];
+        let mut last = 0.0;
+        for (out, v) in alpha[from..].iter_mut().zip(row.iter().chain([&0])) {
+            let v = f32::from(*v);
+            *out = (v * (1.0 - part) + last * part).round() as u8;
+            last = v;
         }
     }
     RasterizedGlyph {
@@ -127,6 +132,10 @@ pub fn slant(g: &RasterizedGlyph) -> RasterizedGlyph {
         alpha,
     }
 }
+
+#[cfg(test)]
+#[path = "slant_tests.rs"]
+mod slant_tests;
 
 #[cfg(test)]
 mod tests {

@@ -14,26 +14,24 @@ use crate::boxes::{
     LineBox, LineSegment, ParagraphBox, Point, PositionedGlyph, ReadsAs, Size, SpanFace, StyleSpan,
     TextAttrs, VisualRun,
 };
-use crate::break_rules::{BreakRules, SpaceShares, is_justify_space};
+use crate::break_rules::BreakRules;
+use crate::char_fx::script_shift;
 use crate::check_box;
 use crate::clear_break::Cleared;
 use crate::format_marks::ParagraphSource;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
+use crate::justify::justify;
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
 use crate::line_pitch::LineRoom;
-use crate::marker::{ListMarker, MarkerLead, ShapedMarker, is_ticked};
+use crate::marker::{ListMarker, ShapedMarker, is_ticked};
 use crate::missing_text::text_face;
 use crate::probe::Probe;
-use crate::tabs::{LineFrame, PlacedTab, TabRules};
+use crate::tabs::{LineFrame, TabRules};
 use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
-use std::mem::take;
 use text_pipeline::{
-    Alignment, FontStack, JustifyMode, ParagraphBidi, RunOrder, Script, ShapingDirection,
-    SymbolFont, grapheme_boundaries,
-    justify::is_arabic_codepoint,
-    justify_kashida::{JoinRole, KashidaPriority, join_role, kashida_point},
-    segment_by_script_class_in, shape_text,
+    Alignment, FontStack, ParagraphBidi, RunOrder, Script, ShapingDirection, SymbolFont,
+    grapheme_boundaries, segment_by_script_class_in, shape_text,
 };
 
 /// Phase 7 — per-paragraph inline object metadata (image dimensions). The
@@ -114,9 +112,10 @@ pub enum InlineObjectInfoKind {
     },
     /// Issue #357 — a `<w:sym>`: the sentinel shapes as `text` (the
     /// symbol's Unicode equivalent, `engine::run_content::symbol_char`)
-    /// at the run's size, in the run's face when it covers the character,
-    /// else in the first loaded face that does. One caret stop.
-    Symbol { text: String },
+    /// at the run's size, in the font it names ([`symbol_font`]) when that
+    /// has the character, else in the first loaded face that does. One caret
+    /// stop.
+    Symbol { text: String, font: String },
     /// Issue #357 — a `<w:ptab>`: the sentinel is a tab whose stop is
     /// fixed by the margins / indents (`crate::tabs` resolves it), never
     /// by the paragraph's tab stops.
@@ -129,10 +128,6 @@ pub enum InlineObjectInfoKind {
     Math(std::sync::Arc<crate::math::MathBox>),
 }
 
-/// A superscript is this large, of the size of its run …
-pub const SUPERSCRIPT_SCALE: f32 = 0.65;
-/// … and raised by this much of it above the baseline.
-pub const SUPERSCRIPT_RAISE: f32 = 0.33;
 /// UTF-8 length of the U+FFFC anchor sentinel.
 pub(crate) const SENTINEL_LEN: u32 = 3;
 
@@ -273,6 +268,28 @@ fn symbol_face<'f>(
     let stand_in = engine::run_content::UNKNOWN_SYMBOL.to_string();
     let (id, face) = covering(&stand_in).unwrap_or(run_face);
     (id, face, Cow::Owned(stand_in))
+}
+
+/// Issue #1288 — what a `<w:sym>` of `font` is set in, in a run set in `run`:
+/// in that font, where it is loaded or another stands in for it. Of a font
+/// whose measures are all there is (Symbol, Wingdings) it has the line, and
+/// stays in the run's face.
+fn symbol_font<'f>(
+    fonts: &'f FontStack,
+    font: &str,
+    sf: SpanFace<'_>,
+    run: text_pipeline::Resolved<'f>,
+) -> text_pipeline::Resolved<'f> {
+    let named = Some(font).filter(|f| !f.trim().is_empty());
+    let own = named.and_then(|f| text_face(fonts, Script::Common, Some(f), sf.bold, sf.italic));
+    match own {
+        Some(own) if own.matched.is_some() => own,
+        Some(own) if own.metrics_id.is_some() => text_pipeline::Resolved {
+            metrics_id: own.metrics_id,
+            ..run
+        },
+        _ => run,
+    }
 }
 
 /// Issues #763 / #790 — the face whose metrics a symbol or note mark drawn
@@ -495,10 +512,8 @@ fn layout_paragraph_in(
     in the shrunken content space — alignment_origin_x positions inside it
     — and the leading-edge shift drops onto the line origin. */
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
-    /* Issue #460 — where the fragment sits in its paragraph (a whole
-    paragraph is both). */
+    /* Issue #460 — where the fragment sits in its paragraph. */
     let starts_paragraph = fragment.as_ref().is_none_or(|r| r.start == 0);
-    let ends_paragraph = fragment.as_ref().is_none_or(|r| r.end >= cfg.text.len());
     let first_line_index = usize::from(!starts_paragraph);
     let fragment_start = fragment.as_ref().map_or(0, |r| r.start as u32);
     /* The number of a list item stands on the paragraph's first line. */
@@ -512,34 +527,18 @@ fn layout_paragraph_in(
     width: the first line's is narrowed (widened) by the first-line
     (hanging) indent. */
     let widths = LineWidths::of(&cfg, content_width);
-    let mut composed = match &fragment {
-        None => compose_lines(&cfg, widths, number_lead),
-        Some(range) => compose_fragment(&cfg, widths, range.clone(), number_lead),
+    let filler = (!cfg.text.is_empty()).then(|| LineFiller::new(&cfg, number_lead));
+    let mut composed = match (&filler, &fragment) {
+        (None, _) => Vec::new(),
+        (Some(filler), None) => compose_lines(filler, widths),
+        (Some(filler), Some(range)) => compose_fragment(filler, widths, range.clone()),
     };
 
-    /* Justify every line except the last and any hard-broken (overflow)
-    line — a soft break stretches its line too (issue #603). */
     let mut strokes_capped = false;
-    if cfg.alignment == Alignment::Justify {
-        let last = composed.len().saturating_sub(1);
-        for (i, line) in composed.iter_mut().enumerate() {
-            if line.squeezed {
-                squeeze_line(&mut line.line, line.width - line.lead, &cfg, line.last_tab);
-                continue;
-            }
-            /* Issue #460 — a fragment's last line is the paragraph's last
-            only when the fragment ends the paragraph. */
-            if i == last && ends_paragraph {
-                continue;
-            }
-            strokes_capped |= justify_ended_line(
-                &mut line.line,
-                line.broke,
-                line.width - line.lead,
-                &cfg,
-                line.last_tab,
-            );
-        }
+    for line in &mut composed {
+        strokes_capped |= filler
+            .as_ref()
+            .is_some_and(|f| justify(line, &cfg, &f.probe.bidi));
     }
 
     /* Issue #1071 — in a cell of another width the same line stands
@@ -551,6 +550,8 @@ fn layout_paragraph_in(
         && [cfg.indent_start_px, cfg.indent_end_px, widths.offset(0)] == [0.0; 3];
     let fits_from = match &composed[..] {
         [] => Some(0.0),
+        /* `distribute` makes it as wide as the cell. */
+        [_] if cfg.alignment == Alignment::Distribute => None,
         [only] => only.needs.map(|needs| needs.max(only.line.width)),
         _ => None,
     }
@@ -604,6 +605,10 @@ fn layout_paragraph_in(
         /* Issue #702 — the white space a wrapped line ends with hangs past
         the trailing margin: only the ink is aligned. */
         let hang = hanging_advance(&line, cfg.text, broke, avail);
+        if broke {
+            let ink = trailing_white_space(&line, cfg.text).0;
+            crate::letter_paint::end_with_ink(&mut line, ink);
+        }
         let inner_origin = text_origin_x(&line, lead, hang, avail, cfg.base_direction);
         /* The first-line indent insets the LEADING edge. For LTR that edge is
         the physical LEFT, so the line origin shifts right by `first_line_extra`.
@@ -1165,7 +1170,6 @@ fn compose_band(
         usable.reverse();
     }
     let mut band: Vec<(ComposedLine, usize, LineSegment)> = Vec::new();
-    let mut ended_paragraph = false;
     let mut cleared = None;
     let mut before = start;
     for (k, &(si, seg)) in usable.iter().enumerate() {
@@ -1215,10 +1219,7 @@ fn compose_band(
                     /* A page break ends in front of the next line itself. */
                     cfg.breaks.clears_at(hi).filter(|_| lo > hi && !full)
                 }
-                None => {
-                    ended_paragraph = true;
-                    None
-                }
+                None => None,
             };
             /* Issue #1077 — from the first part of the line to the next. */
             if clear == Some(engine::BreakClear::Leading) && k == 0 && usable.len() > 1 {
@@ -1231,31 +1232,29 @@ fn compose_band(
     if band.is_empty() {
         return None;
     }
-    let last_in_band = band.len() - 1;
     let band_lead = band[0].0.lead;
     let mut room = LineRoom::default();
     let mut laid: Vec<LineBox> = Vec::with_capacity(band.len());
     let mut strokes_capped = false;
-    for (k, (composed, si, seg)) in band.into_iter().enumerate() {
+    for (k, (mut composed, si, seg)) in band.into_iter().enumerate() {
+        strokes_capped |= justify(&mut composed, cfg, &filler.probe.bidi);
         let ComposedLine {
             mut line,
             broke,
             width,
             to_margin,
-            last_tab,
-            squeezed,
+            last_tab: _,
+            squeezed: _,
             lead,
             needs: _,
         } = composed;
-        let paragraph_last = ended_paragraph && k == last_in_band;
-        if squeezed {
-            squeeze_line(&mut line, width - lead, cfg, last_tab);
-        } else if cfg.alignment == Alignment::Justify && !paragraph_last {
-            strokes_capped |= justify_ended_line(&mut line, broke, width - lead, cfg, last_tab);
-        }
         room = room.beside(LineRoom::of(cfg, &line, number.filter(|_| k == 0)));
         /* Issue #702 / #808 — see `layout_paragraph`. */
         let hang = hanging_advance(&line, cfg.text, broke, width);
+        if broke {
+            let ink = trailing_white_space(&line, cfg.text).0;
+            crate::letter_paint::end_with_ink(&mut line, ink);
+        }
         let inner = text_origin_x(&line, lead, hang, width, cfg.base_direction);
         let left = if rtl && to_margin { 0.0 } else { seg.x0 };
         line.origin = Point { x: left + inner, y };
@@ -1291,18 +1290,13 @@ fn compose_band(
 /// broken (justified like any mid-paragraph line). Issue #760 — only a
 /// fragment that starts the paragraph has a first line.
 fn compose_fragment(
-    cfg: &ParagraphConfig<'_>,
+    /* Issue #706 — it holds the WHOLE paragraph's levels; the fragment's lines
+    are reordered from them. */
+    filler: &LineFiller<'_, '_>,
     widths: LineWidths,
     range: std::ops::Range<usize>,
-    number: Option<MarkerLead>,
 ) -> Vec<ComposedLine> {
-    if cfg.text.is_empty() {
-        return vec![];
-    }
-    let segments = soft_break_segments(cfg.text);
-    /* Issue #706 — the filler holds the WHOLE paragraph's levels; the
-    fragment's lines are reordered from them. */
-    let filler = LineFiller::new(cfg, number);
+    let segments = soft_break_segments(filler.cfg.text);
     let first_line_index = usize::from(range.start != 0);
     let mut lines: Vec<ComposedLine> = vec![];
     for (lo, hi) in segments {
@@ -1320,7 +1314,7 @@ fn compose_fragment(
         };
         let base = first_line_index + lines.len();
         lines.extend(compose_width_lines(
-            &filler,
+            filler,
             clo,
             chi,
             widths,
@@ -1405,33 +1399,23 @@ impl LineWidths {
     }
 }
 
-/// Compose the whole paragraph, every line in its own width. `number` stands
-/// on the first one.
-fn compose_lines(
-    cfg: &ParagraphConfig<'_>,
-    widths: LineWidths,
-    number: Option<MarkerLead>,
-) -> Vec<ComposedLine> {
-    if cfg.text.is_empty() {
-        return vec![];
-    }
-    let segments = soft_break_segments(cfg.text);
-    let filler = LineFiller::new(cfg, number);
+/// Compose the whole paragraph, every line in its own width.
+fn compose_lines(filler: &LineFiller<'_, '_>, widths: LineWidths) -> Vec<ComposedLine> {
+    let segments = soft_break_segments(filler.cfg.text);
 
     /* Each U+2028 LINE SEPARATOR (inserted by Shift+Enter) forces a line
     break WITHOUT splitting the paragraph block. Width-break every hard
     segment independently and concatenate (no soft break, the overwhelmingly
     common case: one segment, the whole text). The separator is excluded from
     every segment's byte range (see `soft_break_segments`), so it never
-    shapes to a glyph. The line that ends a segment did not wrap, so justify
-    leaves it ragged like the paragraph's final line. The key consequence
+    shapes to a glyph. The key consequence
     for indentation: every line a soft break produces lands at
     visual index `i > 0` in `layout_paragraph`, so `first_line_indent`
     applies to the paragraph's absolute first line only. */
     let mut lines: Vec<ComposedLine> = vec![];
     for (lo, hi) in segments {
         let base = lines.len();
-        lines.extend(compose_width_lines(&filler, lo, hi, widths, base, false));
+        lines.extend(compose_width_lines(filler, lo, hi, widths, base, false));
     }
     lines
 }
@@ -1574,7 +1558,7 @@ pub(crate) fn segment_fits(
 
 /// Issue #702 — `(ink end, advance)` of the white space `line` ends with:
 /// the byte where it starts and the summed advance of its glyphs.
-fn trailing_white_space(line: &LineBox, text: &str) -> (usize, f32) {
+pub(crate) fn trailing_white_space(line: &LineBox, text: &str) -> (usize, f32) {
     let start = line.source_start as usize;
     let end = line
         .runs
@@ -2001,6 +1985,7 @@ fn shape_stretch<'f, 'o>(
                     caps: piece.span.caps_transform,
                     apart: crate::char_fx::stands_apart(&piece.span.fx, piece.complex),
                     unkerned: crate::char_fx::unkerned(&piece.span.fx, piece.complex),
+                    features: crate::char_fx::features(&piece.span.fx, piece.complex).collect(),
                     formula: None,
                     name_missing: true,
                 };
@@ -2038,11 +2023,13 @@ fn shape_stretch<'f, 'o>(
             ..
         } = shaped
         {
-            crate::char_fx::space_and_scale(glyphs, &piece.span.fx, direction);
+            let fx = &mut piece.span.fx;
+            crate::char_fx::space_and_scale(glyphs, fx, direction);
             /* Issue #1189 — the room a small text over the word asks for. */
-            if let Some(room) = &piece.span.fx.guide {
+            if let Some(room) = &fx.guide {
                 crate::guide::make_room(glyphs, range.start, room);
             }
+            crate::letter_paint::make_room(spans, range, &mut fx.letters, glyphs, direction);
         }
     }
     out
@@ -2138,12 +2125,32 @@ fn shape_group(
     };
     let apart = bytes_of(crate::char_fx::stands_apart);
     let unkerned = bytes_of(crate::char_fx::unkerned);
+    let mut features: Vec<(std::ops::Range<u32>, [u8; 4], bool)> = Vec::new();
+    /* Which of them the piece before asked for: only those can go on. */
+    let mut open: Vec<usize> = Vec::new();
+    for p in members {
+        let bytes = in_text(p.range.start)..in_text(p.range.end);
+        let before = std::mem::take(&mut open);
+        for (tag, on) in crate::char_fx::features(&p.span.fx, p.complex) {
+            let same = |i: &usize| {
+                let (range, its, is_on) = &features[*i];
+                (range.end, *its, *is_on) == (bytes.start, tag, on)
+            };
+            let at = before.iter().copied().find(same);
+            match at {
+                Some(i) => features[i].0.end = bytes.end,
+                None => features.push((bytes.clone(), tag, on)),
+            }
+            open.push(at.unwrap_or(features.len() - 1));
+        }
+    }
     let context = text_pipeline::ShapeContext {
         pre: &stretch[..g_start],
         post: &stretch[g_end..],
         mark_clusters: seam_in_grapheme,
         no_ligatures: &apart,
         no_kerning: &unkerned,
+        features: &features,
     };
     let mut shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
     #[cfg(test)]
@@ -2275,15 +2282,15 @@ pub(crate) fn narrowest_line(cfg: &ParagraphConfig<'_>) -> f32 {
 }
 
 /// What the runs of a line are made from, beside its text.
-struct RunInputs<'a> {
-    fonts: &'a FontStack,
-    spans: &'a [StyleSpan],
-    inline_objects: &'a [InlineObjectInfo],
+pub(crate) struct RunInputs<'a> {
+    pub fonts: &'a FontStack,
+    pub spans: &'a [StyleSpan],
+    pub inline_objects: &'a [InlineObjectInfo],
 }
 
 /// The runs of `line_text`, which starts at byte `start` of its paragraph,
 /// from left to right.
-fn line_runs(
+pub(crate) fn line_runs(
     cfg: &RunInputs<'_>,
     line_text: &str,
     start: usize,
@@ -2321,11 +2328,26 @@ fn line_runs(
             };
             let span = &piece.span;
             let sf = span.face_for(piece.complex);
+            let marker = piece.marker;
+            let resolved = match marker.map(|m| &m.kind) {
+                Some(InlineObjectInfoKind::Symbol { font, .. }) => {
+                    symbol_font(cfg.fonts, font, sf, resolved)
+                }
+                _ => resolved,
+            };
+            let sf = SpanFace {
+                baseline_shift_px: script_shift(
+                    sf.baseline_shift_px,
+                    sf.px_size.max(span.fx.capital_px),
+                    cfg.fonts,
+                    &resolved,
+                ),
+                ..sf
+            };
             let (font_id, face, synth) = (resolved.id, resolved.face, resolved.synthesis);
             /* Issue #329 — a substituted family's line metrics may come
             from the original's metric clone (`FontLinePitch`). */
             let metrics_font = resolved.metrics_id.map(str::to_string);
-            let marker = piece.marker;
             let piece_range = piece.range.clone();
             let form_box = match marker.map(|m| &m.kind) {
                 Some(InlineObjectInfoKind::FormBox { checked, size_px }) => Some((
@@ -2333,7 +2355,7 @@ fn line_runs(
                     form_box_measure(*size_px, sf.px_size),
                     0.0,
                 )),
-                Some(InlineObjectInfoKind::Symbol { text }) => text
+                Some(InlineObjectInfoKind::Symbol { text, .. }) => text
                     .chars()
                     .next()
                     .and_then(|c| drawn_box(face, c))
@@ -2345,6 +2367,16 @@ fn line_runs(
                     .map(|c| character_box(c, sf.px_size)),
             };
             if let Some((reads_as, (px_size, x_advance), x_offset)) = form_box {
+                /* Issue #1288 — a box that stands in the text itself has the
+                line of any other sign its font lacks. MS Gothic has it: the
+                box of a content control. */
+                let text = line_text.get(piece_range.start as usize - start..);
+                let text = text.unwrap_or_default();
+                let typed = piece.symbol.is_some_and(|c| text.starts_with(c));
+                let metrics_font = match typed && metrics_font.as_deref() != Some("MS Gothic") {
+                    true => Some(crate::glyph_fallback::SIGNS.to_string()),
+                    false => metrics_font,
+                };
                 runs.push(VisualRun {
                     glyphs: vec![PositionedGlyph {
                         x_advance,
@@ -2365,7 +2397,7 @@ fn line_runs(
                         baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
                         fx: span.fx.only_raised(),
                     },
-                    metrics_font: metrics_font.clone(),
+                    metrics_font,
                     reads_as: Some(ReadsAs::Symbol(reads_as)),
                     math: None,
                 });
@@ -2419,7 +2451,7 @@ fn line_runs(
                 continue;
             }
             if let Some(info) = marker
-                && let InlineObjectInfoKind::Symbol { text } = &info.kind
+                && let InlineObjectInfoKind::Symbol { text, .. } = &info.kind
             {
                 let (sym_id, sym_face, sym_text) = symbol_face(cfg.fonts, text, (font_id, face));
                 runs.push(VisualRun {
@@ -2630,6 +2662,7 @@ fn line_runs(
             });
         }
     }
+    crate::letter_paint::settle(cfg.fonts, (line_text, start), &mut runs);
     runs
 }
 
@@ -3070,19 +3103,22 @@ fn object_advance(
             direction,
             piece.range.clone(),
         )),
-        Some(InlineObjectInfoKind::Symbol { text: sym })
-            if sym
-                .chars()
-                .next()
-                .is_some_and(|c| drawn_box(resolved.face, c).is_some()) =>
-        {
-            character_box('\u{2610}', sf.px_size).1.1
-        }
         Some(
-            InlineObjectInfoKind::NoteMarker { text: sym, .. }
-            | InlineObjectInfoKind::Symbol { text: sym },
+            kind @ (InlineObjectInfoKind::NoteMarker { text: sym, .. }
+            | InlineObjectInfoKind::Symbol { text: sym, .. }),
         ) => {
-            let (_, sym_face, sym_text) = symbol_face(fonts, sym, (resolved.id, resolved.face));
+            let own = match kind {
+                InlineObjectInfoKind::Symbol { font, .. } => {
+                    let own = symbol_font(fonts, font, sf, *resolved);
+                    let first = sym.chars().next();
+                    if first.is_some_and(|c| drawn_box(own.face, c).is_some()) {
+                        return character_box('\u{2610}', sf.px_size).1.1;
+                    }
+                    own
+                }
+                _ => *resolved,
+            };
+            let (_, sym_face, sym_text) = symbol_face(fonts, sym, (own.id, own.face));
             shape_mark(sym_face, &sym_text, &piece.span, sf.px_size).total_advance
         }
         Some(InlineObjectInfoKind::Math(math)) => math.width,
@@ -3092,8 +3128,9 @@ fn object_advance(
 
 /// Horizontal offset of a line within its paragraph's content width.
 /// `Center` centres the line; `End` flushes it to the writing-direction
-/// trailing edge; `Start` / `Justify` flush to the leading edge — which is the
-/// right edge for an RTL base, so a short RTL line still hugs the margin.
+/// trailing edge; `Start` and the justified ones flush to the leading edge —
+/// which is the right edge for an RTL base, so a short RTL line still hugs the
+/// margin.
 ///
 /// Issue #702 — `hang` is the advance of the line's trailing white space
 /// that hangs past the trailing margin ([`hanging_advance`]): only the INK
@@ -3124,11 +3161,15 @@ fn alignment_origin_x(
                 content_width - ink
             }
         }
-        /* `Start` leads; `Justify` already stretched the line to the full
-        width, so its leftover offset follows the same leading-edge rule. An
-        RTL line's leading (right) edge is its ink's, whatever hangs on the
-        left. */
-        Alignment::Start | Alignment::Justify => {
+        /* `Start` leads; a justified line already goes from edge to edge, so
+        its leftover offset follows the same leading-edge rule. An RTL line's
+        leading (right) edge is its ink's, whatever hangs on the left. */
+        Alignment::Start
+        | Alignment::Justify
+        | Alignment::Distribute
+        | Alignment::LowKashida
+        | Alignment::MediumKashida
+        | Alignment::HighKashida => {
             if rtl && ink < content_width - 0.5 {
                 content_width - line_width
             } else if rtl {
@@ -3155,486 +3196,6 @@ fn text_origin_x(
         ShapingDirection::Ltr => origin + lead,
         ShapingDirection::Rtl => origin,
     }
-}
-
-/// A glyph located within a line's run tree, tagged with the source character
-/// it maps to — the working unit for justification.
-struct JustifySlot {
-    run: usize,
-    glyph: usize,
-    ch: char,
-    arabic: bool,
-}
-
-/// Flatten a line's glyphs into [`JustifySlot`]s in visual order, resolving the
-/// source character of each via its run's `source_range` + `cluster`.
-fn line_glyph_slots(line: &LineBox, source_text: &str) -> Vec<JustifySlot> {
-    let mut slots: Vec<JustifySlot> = Vec::new();
-    for (ri, run) in line.runs.iter().enumerate() {
-        for (gi, g) in run.glyphs.iter().enumerate() {
-            let offset = (run.source_range.start + g.cluster) as usize;
-            let ch = source_text[offset..].chars().next().unwrap_or(' ');
-            slots.push(JustifySlot {
-                run: ri,
-                glyph: gi,
-                ch,
-                arabic: is_arabic_codepoint(ch),
-            });
-        }
-    }
-    slots
-}
-
-/// Justify a line of the middle of the paragraph by how it ended: it wrapped
-/// (`broke`), or — issue #603 — a soft break ends it, which stretches it like
-/// Word unless the document says otherwise ([`BreakRules`]). A soft break may
-/// leave most of the line empty, so only its spaces take the room: a Kashida
-/// that long is no letter any more, and a line of one word stays as it is.
-/// Text a center / right / decimal tab placed did not wrap here, so it stays
-/// at its stop (issue #808). `true`: see [`justify_line`].
-fn justify_ended_line(
-    line: &mut LineBox,
-    broke: bool,
-    width: f32,
-    cfg: &ParagraphConfig<'_>,
-    last_tab: Option<PlacedTab>,
-) -> bool {
-    let stretches = broke
-        || (cfg.breaks.stretches(line, cfg.text) && !last_tab.is_some_and(|t| t.is_aligned()));
-    stretches && justify_line(line, width, cfg.text, cfg.fonts, broke, last_tab)
-}
-
-/// Issue #1241 — `line` took one word more than fits `width`: the spaces
-/// justification moves become narrower until the line's ink ends there.
-fn squeeze_line(
-    line: &mut LineBox,
-    width: f32,
-    cfg: &ParagraphConfig<'_>,
-    last_tab: Option<PlacedTab>,
-) {
-    let (slots, hang) = justify_slots(line, cfg.text, last_tab);
-    let over = (line.width - hang) - width;
-    if over > 0.0 {
-        distribute_to_spaces(line, &slots, -over, cfg.fonts);
-        line.width = line_advance(&line.runs);
-    }
-}
-
-/// The glyphs of `line` justification may move: those behind its last tab and
-/// in front of the white space it ends with, which hangs past the margin
-/// (issue #702) and whose advance comes second.
-fn justify_slots(
-    line: &LineBox,
-    source_text: &str,
-    last_tab: Option<PlacedTab>,
-) -> (Vec<JustifySlot>, f32) {
-    let (ink_end, hang) = trailing_white_space(line, source_text);
-    let from = last_tab.map_or(0, |tab| tab.end);
-    let mut slots = line_glyph_slots(line, source_text);
-    slots.retain(|s| {
-        let run = &line.runs[s.run];
-        (from..ink_end).contains(&((run.source_range.start + run.glyphs[s.glyph].cluster) as usize))
-    });
-    (slots, hang)
-}
-
-/// Pick a justify strategy for the line — Kashida for Arabic, spaces for Latin,
-/// a weighted split for mixed — and stretch the line to `target_width`. Without
-/// `kashida` only spaces stretch.
-///
-/// Issue #808 — only the text behind the line's last tab stretches, as in
-/// Word: what stands in front of a tab keeps its place, and a tab is never
-/// a gap to widen. An ALIGNED last tab whose text wrapped gives its room
-/// back to that text's spaces.
-///
-/// `true`: the line asks for more strokes than [`MAX_LINE_STROKES`], and some
-/// of the room stays white ([`DegradeReason::KashidaCapped`]).
-fn justify_line(
-    line: &mut LineBox,
-    target_width: f32,
-    source_text: &str,
-    fonts: &FontStack,
-    kashida: bool,
-    last_tab: Option<PlacedTab>,
-) -> bool {
-    let (slots, hang) = justify_slots(line, source_text, last_tab);
-    let from = last_tab.map_or(0, |tab| tab.end);
-    if let Some(tab) = last_tab
-        && tab.is_aligned()
-        && slots.iter().any(|s| is_justify_space(s.ch))
-    {
-        crate::tabs::collapse(line, &tab);
-    }
-    let extra = target_width - (line.width - hang);
-    if extra <= 0.0 || slots.is_empty() {
-        return false;
-    }
-
-    let arabic_count = slots.iter().filter(|s| s.arabic).count();
-    let mode = if arabic_count == 0 || !kashida {
-        JustifyMode::Space
-    } else if arabic_count == slots.len() {
-        JustifyMode::Kashida
-    } else {
-        JustifyMode::Mixed
-    };
-
-    let mut capped = false;
-    match mode {
-        JustifyMode::None => {}
-        JustifyMode::Space => distribute_to_spaces(line, &slots, extra, fonts),
-        JustifyMode::Kashida => {
-            capped = distribute_to_kashida_points(line, source_text, from, extra, fonts);
-        }
-        JustifyMode::Mixed => {
-            let space_count = slots.iter().filter(|s| is_justify_space(s.ch)).count();
-            let arabic_share = if space_count == 0 {
-                extra
-            } else {
-                extra * (arabic_count as f32) / (arabic_count + space_count * 2) as f32
-            };
-            /* Spaces first: `distribute_to_kashida_points` inserts Tatweel
-            glyphs, which would shift the space slots' glyph indices. */
-            distribute_to_spaces(line, &slots, extra - arabic_share, fonts);
-            capped = distribute_to_kashida_points(line, source_text, from, arabic_share, fonts);
-        }
-    }
-
-    line.width = line_advance(&line.runs);
-    capped
-}
-
-/// Issue #1159 — the most Kashida strokes (Tatweel glyphs) one line may hold:
-/// as many as fill an A4 page on its side from margin to margin in 8 pt
-/// letters. At a character scale of 1 % a line asks for a hundred thousand of
-/// them, each a glyph to keep and to paint, and nobody sees one.
-const MAX_LINE_STROKES: usize = 500;
-
-/// Give the line's inter-word spaces, the U+0020s ([`is_justify_space`], issue
-/// #603), the room `extra`, less than nothing when they are squeezed: each its
-/// share by how wide a space of its text is ([`SpaceShares`], issue #1363). A
-/// line without one keeps its width.
-fn distribute_to_spaces(line: &mut LineBox, slots: &[JustifySlot], extra: f32, fonts: &FontStack) {
-    let spaces: Vec<&JustifySlot> = slots.iter().filter(|s| is_justify_space(s.ch)).collect();
-    let mut widths: Vec<f32> = Vec::with_capacity(spaces.len());
-    for (i, s) in spaces.iter().enumerate() {
-        widths.push(match i.checked_sub(1) {
-            Some(last) if spaces[last].run == s.run => widths[last],
-            _ => space_width(&line.runs[s.run], fonts),
-        });
-    }
-    let Some(shares) = SpaceShares::of(&widths, extra) else {
-        return;
-    };
-    for (s, width) in spaces.into_iter().zip(widths) {
-        line.runs[s.run].glyphs[s.glyph].x_advance += shares.at(width);
-    }
-}
-
-/// How wide a space of `run` is by itself. The one on the line may be kerned
-/// with the letter behind it, which says nothing about its share of the room.
-fn space_width(run: &VisualRun, fonts: &FontStack) -> f32 {
-    let face = fonts.face(&run.font);
-    let space = face.and_then(|face| face.glyph_metrics(' ', run.attrs.px_size).ok());
-    let fx = &run.attrs.fx;
-    space.map_or(0.0, |space| {
-        (space.advance_width * fx.x_scale + fx.spacing_px).max(0.0)
-    })
-}
-
-/// Issue #700 — one shaped cluster of a line, the unit Kashida scoring
-/// works on: the glyphs of a run that share a `cluster` value (a base and
-/// its marks, a ligature's one glyph, Amiri's two lam-alef glyphs are two
-/// clusters), with the source characters they were shaped from.
-struct LineCluster {
-    run: usize,
-    /// The cluster's glyphs in its run, visual order.
-    glyphs: std::ops::Range<usize>,
-    /// Paragraph-absolute source bytes.
-    src: std::ops::Range<usize>,
-    join: ClusterJoin,
-}
-
-/// How a cluster takes part in cursive joining, read off ALL its
-/// characters (never only the first one).
-#[derive(Clone, Copy)]
-enum ClusterJoin {
-    /// Only combining marks (a haraka in a cluster of its own): invisible
-    /// to joining, it rides with the letter before it.
-    Transparent,
-    /// Space, punctuation, an object, a synthetic glyph: ends the word.
-    Break,
-    /// A letter cluster: its logical-start side joins through `first`
-    /// (its first non-mark character), its logical-end side through
-    /// `last` (its last one) — a lam-alef ligature receives a stroke as a
-    /// lam and gives none, because it ends in an alef.
-    Letter { first: char, last: char },
-}
-
-/// Every cluster of `line`, visual order (runs left to right, each run's
-/// glyphs left to right).
-fn line_clusters(line: &LineBox, source_text: &str) -> Vec<LineCluster> {
-    let mut out = Vec::new();
-    for (ri, run) in line.runs.iter().enumerate() {
-        let base = run.source_range.start as usize;
-        let end = (run.source_range.end as usize).min(source_text.len());
-        /* The run's distinct clusters, ascending — they partition its
-        source bytes (exactly `format-pdf`'s `/ToUnicode` reading). */
-        let mut starts: Vec<usize> = run
-            .glyphs
-            .iter()
-            .filter(|g| !g.synthetic)
-            .map(|g| base + g.cluster as usize)
-            .collect();
-        starts.sort_unstable();
-        starts.dedup();
-        let mut gi = 0;
-        while gi < run.glyphs.len() {
-            let g = &run.glyphs[gi];
-            if g.synthetic {
-                out.push(LineCluster {
-                    run: ri,
-                    glyphs: gi..gi + 1,
-                    src: 0..0,
-                    join: ClusterJoin::Break,
-                });
-                gi += 1;
-                continue;
-            }
-            let mut gj = gi + 1;
-            while gj < run.glyphs.len()
-                && !run.glyphs[gj].synthetic
-                && run.glyphs[gj].cluster == g.cluster
-            {
-                gj += 1;
-            }
-            let start = base + g.cluster as usize;
-            let stop = starts
-                .get(starts.partition_point(|&c| c <= start))
-                .copied()
-                .unwrap_or(end)
-                .min(end);
-            let chars = source_text.get(start..stop).unwrap_or("");
-            let mut letters = chars
-                .chars()
-                .filter(|&c| join_role(c) != JoinRole::Transparent);
-            let join = match (letters.next(), letters.next_back()) {
-                (None, _) if chars.is_empty() => ClusterJoin::Break,
-                (None, _) => ClusterJoin::Transparent,
-                (Some(first), last) => {
-                    let last = last.unwrap_or(first);
-                    if join_role(first) == JoinRole::NonJoining
-                        && join_role(last) == JoinRole::NonJoining
-                    {
-                        ClusterJoin::Break
-                    } else {
-                        ClusterJoin::Letter { first, last }
-                    }
-                }
-            };
-            out.push(LineCluster {
-                run: ri,
-                glyphs: gi..gj,
-                src: start..stop,
-                join,
-            });
-            gi = gj;
-        }
-    }
-    out
-}
-
-/// `true` when the clusters `seq` (any order) cover one contiguous byte
-/// range — nothing of the text between them is missing from the line here.
-fn logically_contiguous(seq: &[&LineCluster]) -> bool {
-    let mut ranges: Vec<std::ops::Range<usize>> = seq.iter().map(|c| c.src.clone()).collect();
-    ranges.sort_unstable_by_key(|r| r.start);
-    ranges.windows(2).all(|w| w[0].end == w[1].start)
-}
-
-/// Distribute `extra` width across Kashida elongation points.
-///
-/// Candidates are cursive JUNCTIONS between two letter clusters
-/// (issue #700), scored by Unicode `Joining_Type` (PHASE_3_RENDER_RTL.md
-/// §6): the logically-earlier cluster's LAST letter must carry a
-/// left-joining form and the later cluster's FIRST letter a right-joining
-/// form. A Tatweel never lands inside a cluster (a ligature, a base and
-/// its marks) and never between a lam and its alef; mark-only clusters
-/// ride with the letter before them. Each candidate is scored into a
-/// Microsoft priority band, and one kashida per word — at the word's
-/// highest-priority stroke — receives an equal share of `extra`. Only the
-/// text from byte `from` on takes part (#808: what is behind the line's
-/// last tab). `true`: some of them past [`MAX_LINE_STROKES`] stay white.
-fn distribute_to_kashida_points(
-    line: &mut LineBox,
-    source_text: &str,
-    from: usize,
-    extra: f32,
-    fonts: &FontStack,
-) -> bool {
-    let clusters = line_clusters(line, source_text);
-    /* Walk the clusters in visual order, grouping logically adjacent
-    letter clusters into words: a break cluster (or a gap in the text)
-    ends a word, mark-only clusters are transparent. Each pair of letter
-    clusters next to each other — only marks between them — is a junction
-    candidate; its Tatweel gap is on the LATER letter's side facing the
-    earlier one, so the marks between stay with the earlier letter. */
-    let mut words: Vec<Vec<((usize, usize), KashidaPriority)>> = Vec::new();
-    let mut word: Vec<((usize, usize), KashidaPriority)> = Vec::new();
-    let mut prev_letter: Option<usize> = None;
-    let mut since_prev: Vec<usize> = Vec::new();
-    for (ci, c) in clusters.iter().enumerate() {
-        let join = if c.src.start < from {
-            ClusterJoin::Break
-        } else {
-            c.join
-        };
-        match join {
-            ClusterJoin::Transparent => since_prev.push(ci),
-            ClusterJoin::Break => {
-                if !word.is_empty() {
-                    words.push(take(&mut word));
-                }
-                prev_letter = None;
-                since_prev.clear();
-            }
-            ClusterJoin::Letter { .. } => {
-                if let Some(pi) = prev_letter {
-                    let mut seq: Vec<&LineCluster> = vec![&clusters[pi], c];
-                    seq.extend(since_prev.iter().map(|&k| &clusters[k]));
-                    if logically_contiguous(&seq) {
-                        let (left, right) = (&clusters[pi], c);
-                        /* The logically earlier of the two reads first. */
-                        let (earlier, later, gap) = if right.src.start < left.src.start {
-                            /* Right-to-left: the gap follows the later
-                            (left) cluster's last glyph. */
-                            (right, left, (left.run, left.glyphs.end))
-                        } else {
-                            /* Left-to-right: the gap precedes the later
-                            (right) cluster's first glyph. */
-                            (left, right, (right.run, right.glyphs.start))
-                        };
-                        if let (
-                            ClusterJoin::Letter { last: after, .. },
-                            ClusterJoin::Letter { first: next, .. },
-                        ) = (earlier.join, later.join)
-                            && let Some(priority) = kashida_point(after, next)
-                        {
-                            word.push((gap, priority));
-                        }
-                    } else if !word.is_empty() {
-                        words.push(take(&mut word));
-                    }
-                }
-                prev_letter = Some(ci);
-                since_prev.clear();
-            }
-        }
-    }
-    if !word.is_empty() {
-        words.push(word);
-    }
-
-    /* One kashida per word, at its highest-priority stroke (the first —
-    leftmost — on a tie); `extra` splits evenly across those points. */
-    let mut sites: Vec<(usize, usize)> = words
-        .iter()
-        .filter_map(|w| w.iter().min_by_key(|&&(_, p)| p).map(|&(gap, _)| gap))
-        .collect();
-    if sites.is_empty() {
-        return false;
-    }
-    let per = extra / sites.len() as f32;
-    sites.sort_unstable();
-    sites.dedup();
-    let mut room = MAX_LINE_STROKES;
-    let mut capped = false;
-    for of_run in sites.chunk_by(|a, b| a.0 == b.0) {
-        let gaps = of_run.iter().map(|&(_, gap)| gap);
-        capped |= inject_kashida(&mut line.runs[of_run[0].0], gaps, per, &mut room, fonts);
-    }
-    capped
-}
-
-/// Fill a Kashida elongation of width `extra` at each of the glyph `gaps` of
-/// `run` (`gap`: between `glyphs[gap - 1]` and `glyphs[gap]`; ascending) with
-/// real Tatweel (U+0640) ink instead of white space (Backlog #2).
-///
-/// Tiles `n` natural-width Tatweel glyphs — the count nearest `extra /
-/// tatweel advance` — and parks the sub-Tatweel remainder on the glyph
-/// before the gap (the first Tatweel at a run's start) so the total
-/// elongation width stays exact. Every synthetic glyph copies the cluster
-/// of the glyph it stretches (the one before the gap, else the one after
-/// it), so it maps to the same source byte and the byte<->glyph map used
-/// by hit-testing is preserved. Falls back to a plain advance bump when
-/// the font carries no Tatweel glyph, and when the line has no `room` for
-/// that many (`true`: that happened).
-fn inject_kashida(
-    run: &mut VisualRun,
-    gaps: impl Iterator<Item = usize>,
-    extra: f32,
-    room: &mut usize,
-    fonts: &FontStack,
-) -> bool {
-    if run.glyphs.is_empty() {
-        return false;
-    }
-    let tatweel = fonts.face(&run.font).and_then(|face| {
-        let gid = face.glyph_id('\u{0640}')?;
-        let adv = face
-            .glyph_metrics('\u{0640}', run.attrs.px_size)
-            .ok()?
-            .advance_width
-            * run.attrs.fx.x_scale;
-        (adv > 0.0).then_some((gid, adv))
-    });
-    let mut capped = false;
-    /* In one pass: a gap at a time, each one moves the rest of the run. */
-    let mut letters = take(&mut run.glyphs).into_iter();
-    let mut read = 0;
-    for gap in gaps {
-        run.glyphs.extend(letters.by_ref().take(gap - read));
-        read = gap;
-        let strokes = tatweel.map(|(gid, adv)| {
-            let n = ((extra / adv).round() as i64).max(1) as usize;
-            (gid, adv, n)
-        });
-        let fits = strokes.filter(|&(_, _, n)| n <= *room);
-        capped |= strokes.is_some() && fits.is_none();
-        let stretched = run.glyphs.len().checked_sub(1);
-        let Some((id, adv, n)) = fits else {
-            /* The white gap of Phase 3. */
-            match stretched {
-                Some(i) => run.glyphs[i].x_advance += extra,
-                None => {
-                    let first = letters.next();
-                    read += usize::from(first.is_some());
-                    run.glyphs.extend(first.map(|g| PositionedGlyph {
-                        x_advance: g.x_advance + extra,
-                        ..g
-                    }));
-                }
-            }
-            continue;
-        };
-        *room -= n;
-        let cluster = match stretched {
-            Some(i) => run.glyphs[i].cluster,
-            None => letters.as_slice().first().map_or(0, |g| g.cluster),
-        };
-        let first = run.glyphs.len();
-        let stroke = PositionedGlyph {
-            id,
-            cluster,
-            x_advance: adv,
-            synthetic: true,
-            ..PositionedGlyph::placeholder()
-        };
-        run.glyphs.extend(std::iter::repeat_n(stroke, n));
-        run.glyphs[stretched.unwrap_or(first)].x_advance += extra - (n as f32) * adv;
-    }
-    run.glyphs.extend(letters);
-    capped
 }
 
 #[cfg(test)]
@@ -4589,7 +4150,7 @@ mod symbol_font_layout_tests;
 /// Issues #700 / #701 — Kashida junctions and shaping across style seams.
 #[cfg(test)]
 #[path = "arabic_shaping_tests.rs"]
-mod arabic_shaping_tests;
+pub(crate) mod arabic_shaping_tests;
 
 /// Issue #1159 — how many Kashida strokes a line holds.
 #[cfg(test)]

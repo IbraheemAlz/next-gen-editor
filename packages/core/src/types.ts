@@ -22,6 +22,8 @@ export type {
     PackageLimitsOverride,
     TextAttrsPatch,
     TextEffectsPatch,
+    EmphasisMark,
+    Ligatures,
     UnderlineStyle,
     VerticalScript,
     FormattingToggle,
@@ -597,6 +599,8 @@ export type ChangedLook =
     | 'not-underline'
     | 'strikethrough'
     | 'not-strikethrough'
+    | 'double-strikethrough'
+    | 'not-double-strikethrough'
     | 'superscript'
     | 'not-superscript'
     | 'subscript'
@@ -613,9 +617,17 @@ export type ChangedLook =
     | 'not-highlight'
     | 'font'
     | 'character-spacing'
+    | 'underline-color'
+    | 'emphasis-mark'
+    | 'text-border'
+    | 'text-effects'
     | 'language'
     | 'centered'
     | 'justified'
+    | 'distributed'
+    | 'justified-low'
+    | 'justified-medium'
+    | 'justified-high'
     | 'align-left'
     | 'align-right'
     | 'indent'

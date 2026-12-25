@@ -1530,6 +1530,12 @@ pub struct StyleSilence {
     pub small_caps: bool,
     pub script: bool,
     pub behind: bool,
+    /// Issues #1208 / #912.
+    pub double_strike: bool,
+    pub underline_color: bool,
+    pub emphasis: bool,
+    pub kerning: bool,
+    pub ligatures: bool,
     /// The language of its Latin and of its complex-script text.
     pub language: bool,
     pub language_cs: bool,
@@ -2265,7 +2271,7 @@ pub struct BridgeParagraphSpacing {
     #[serde(default)]
     pub end_pt: Option<f32>,
     /// Issue #1200 — the side of the page all of them stand at: `Left`,
-    /// `Right`, `Center` or `Justify`, never `Start` / `End`.
+    /// `Right`, `Center` or one of the justified ones, never `Start` / `End`.
     #[serde(default)]
     pub align: Option<Alignment>,
     /// Issue #1200 — the indents from the left and the right margin.
@@ -2595,6 +2601,25 @@ pub struct AttrsMixed {
     #[serde(default)]
     #[tsify(optional)]
     pub position: Option<bool>,
+    /// Issue #1208 — part of the selection has a double line through it; the
+    /// lines under it have more than one colour.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub double_strike: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub underline_color: Option<bool>,
+    /// Issue #912 — more than one emphasis mark, size kerning begins at, set
+    /// of ligatures.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub emphasis: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub kerning: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub ligatures: Option<bool>,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the

@@ -42,9 +42,9 @@
 //!   extraction (`format_pdf::text_map` sees a glyph that does not spell
 //!   its cluster and writes the `/ActualText`) all have the real character;
 //! * the LINE PITCH and the caret: [`Resolved::metrics_id`] names the face
-//!   the text was resolved to, so neither another face nor a stand-in makes
-//!   a line taller — also not when a face arrives while the document is
-//!   open;
+//!   the text was resolved to, or the one Word takes for such a sign
+//!   ([`SIGNS`]), so no line changes its height when a face arrives while
+//!   the document is open;
 //! * a character that is not meant to be seen
 //!   ([`text_pipeline::needs_glyph`]): it keeps its glyph 0;
 //! * a piece with no gap and no emoji, glyph for glyph — the nominal path
@@ -60,6 +60,18 @@ use text_pipeline::{
     emoji_presentation, grapheme_boundaries, may_hold_emoji, needs_glyph, shape_text,
     shape_text_in_context,
 };
+
+/// Issue #1288 — the font Word draws a sign or a picture ([`is_sign`]) in that
+/// the text's own font does not have. Its lines are higher than most.
+pub(crate) const SIGNS: &str = "Segoe UI Symbol";
+
+/// Whether `c` is one of the miscellaneous symbols, the dingbats or the
+/// pictures. Boxes, arrows and mathematical signs Word takes from fonts whose
+/// lines are no higher than the text's (measured: `kinds-more` of
+/// `tools/layout-compare/make_probes.py`).
+fn is_sign(c: char) -> bool {
+    matches!(u32::from(c), 0x2600..=0x27BF | 0x1F000..=0x1FAFF)
+}
 
 /// A share of a shaped text piece that ONE face draws.
 pub(crate) struct ShapedText<'f> {
@@ -87,6 +99,8 @@ pub(crate) struct GapContext<'f, 's> {
     pub(crate) apart: bool,
     /// Its pairs are not kerned ([`crate::char_fx::unkerned`]).
     pub(crate) unkerned: bool,
+    /// What it asks of its font ([`crate::char_fx::features`]).
+    pub(crate) features: Vec<([u8; 4], bool)>,
     /// Issue #858 — of words inside a formula: the formula's own face. It is
     /// asked before the stack, whose walk leaves such a face out.
     pub(crate) formula: Option<Resolved<'f>>,
@@ -169,6 +183,10 @@ fn fill<'f>(
             j += 1;
         }
         let bytes = parts[i].range.start..parts[j - 1].range.end;
+        let metrics_id = match source[bytes.clone()].contains(is_sign) {
+            true => Some(SIGNS),
+            false => borrowed_metrics,
+        };
         let range = text.range.start + bytes.start as u32..text.range.start + bytes.end as u32;
         let shaped = match &parts[i].painter {
             Painter::Own => {
@@ -189,7 +207,7 @@ fn fill<'f>(
             }
             Painter::Face(face) => {
                 let resolved = Resolved {
-                    metrics_id: borrowed_metrics,
+                    metrics_id,
                     ..*face
                 };
                 let glyphs = ctx.shape(face.face, &range);
@@ -216,7 +234,10 @@ fn fill<'f>(
                         glyphs.reverse();
                     }
                     ShapedText {
-                        resolved: s.resolved,
+                        resolved: Resolved {
+                            metrics_id,
+                            ..s.resolved
+                        },
                         range: range.clone(),
                         glyphs,
                     }
@@ -275,12 +296,15 @@ impl<'f> GapContext<'f, '_> {
                 &[]
             }
         };
+        let of_all = |&(tag, on): &([u8; 4], bool)| (whole.clone(), tag, on);
+        let features: Vec<_> = self.features.iter().map(of_all).collect();
         let context = ShapeContext {
             pre: &self.stretch[..lo],
             post: &self.stretch[hi..],
             mark_clusters: false,
             no_ligatures: all_if(self.apart),
             no_kerning: all_if(self.unkerned),
+            features: &features,
         };
         let shaped = shape_text_in_context(face, &text, self.direction, self.px_size, context);
         let mut glyphs = shaped.glyphs;

@@ -29,7 +29,7 @@ use engine::numbering::NumberingDefinitions;
 use engine::tab_stops;
 use engine::text_ground::{AUTOMATIC, NO_COLOR};
 use engine::{
-    Alignment, BorderStroke, CellBorders, GrabBag, LineHeight, MAX_POINT_FIELD_TWIPS,
+    Alignment, BorderStroke, CellBorders, EmphasisMark, GrabBag, LineHeight, MAX_POINT_FIELD_TWIPS,
     MAX_TAB_STOPS, NumPr, ParaProperties, SpanStyle, TabKind, TabLeader, TabStop, TextDirection,
     UnderlineStyle, VertAlign,
 };
@@ -80,6 +80,9 @@ const C_F_OUTLINE: u16 = 0x0838;
 const C_F_SHADOW: u16 = 0x0839;
 const C_F_IMPRINT: u16 = 0x0854;
 const C_F_EMBOSS: u16 = 0x0858;
+const C_CV_UL: u16 = 0x6877;
+const C_BRC80: u16 = 0x6865;
+const C_BRC: u16 = 0xCA72;
 const C_SHD80: u16 = 0x4866;
 const C_SHD: u16 = 0xCA71;
 const C_F_RMARK_INS: u16 = 0x0801;
@@ -238,7 +241,12 @@ const T_CAPS: usize = 5;
 const T_SMALL_CAPS: usize = 6;
 const T_VANISH: usize = 7;
 const T_RTL: usize = 8;
-const TOGGLED: usize = 9;
+const T_D_STRIKE: usize = 9;
+const T_OUTLINE: usize = 10;
+const T_SHADOW: usize = 11;
+const T_EMBOSS: usize = 12;
+const T_IMPRINT: usize = 13;
+const TOGGLED: usize = 14;
 
 /// The engine slot of toggled property `i`.
 fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
@@ -251,6 +259,11 @@ fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
         T_CAPS => &mut s.caps,
         T_VANISH => &mut s.vanish,
         T_RTL => &mut s.rtl,
+        T_D_STRIKE => &mut s.letters.double_strike,
+        T_OUTLINE => &mut s.letters.outline,
+        T_SHADOW => &mut s.letters.shadow,
+        T_EMBOSS => &mut s.letters.emboss,
+        T_IMPRINT => &mut s.letters.imprint,
         _ => &mut s.small_caps,
     }
 }
@@ -275,24 +288,6 @@ pub(crate) struct Special {
     pub(crate) symbol: Option<(u16, u16)>,
 }
 
-/// What the model has no field for, and the child of `<w:rPr>` that says it:
-/// kept for the next save, as that of a `.docx`.
-const EFFECTS: [(u16, &str); 5] = [
-    (C_F_D_STRIKE, "dstrike"),
-    (C_F_OUTLINE, "outline"),
-    (C_F_SHADOW, "shadow"),
-    (C_F_EMBOSS, "emboss"),
-    (C_F_IMPRINT, "imprint"),
-];
-
-/// `<w:em w:val>` for the emphasis mark `kcd` of `sprmCKcd`; `None` for a value
-/// that names none.
-fn emphasis_mark(kcd: u8) -> Option<&'static str> {
-    ["none", "dot", "comma", "circle", "underDot"]
-        .get(usize::from(kcd))
-        .copied()
-}
-
 /// The character formatting of one level (a run's direct `Chpx` and its
 /// piece's `Prm`, or a style's `UpxChpx`) as read: plain values already
 /// on `style`; the toggles, the fonts and the character style still as
@@ -302,9 +297,6 @@ pub(crate) struct CharProps {
     style: SpanStyle,
     /// The last ToggleOperand of each toggled property ([`toggled`]).
     toggles: [Option<Toggle>; TOGGLED],
-    effects: [Option<Toggle>; EFFECTS.len()],
-    /// `sprmCKcd`: the mark on each letter, by its name in a `.docx`.
-    emphasis: Option<&'static str>,
     /// `sprmCIstd`: the character style (an `istd` into the STSH).
     pub(crate) istd: Option<u16>,
     /// `sprmCRgFtc0` (ASCII) / `sprmCRgFtc2` (other, high-ANSI) /
@@ -332,32 +324,38 @@ impl CharProps {
     /// Apply one character sprm (any other sprm is ignored).
     pub(crate) fn apply(&mut self, p: &Prl) {
         let toggle = Toggle::of(p);
-        if let Some(i) = EFFECTS.iter().position(|(op, _)| *op == p.op) {
-            self.effects[i] = toggle;
-        }
         let s = &mut self.style;
         match p.op {
             C_F_BOLD => self.toggles[T_BOLD] = toggle,
             C_F_ITALIC => self.toggles[T_ITALIC] = toggle,
-            C_F_STRIKE | C_F_D_STRIKE => self.toggles[T_STRIKE] = toggle,
+            C_F_STRIKE => self.toggles[T_STRIKE] = toggle,
+            C_F_D_STRIKE => self.toggles[T_D_STRIKE] = toggle,
+            C_F_OUTLINE => self.toggles[T_OUTLINE] = toggle,
+            C_F_SHADOW => self.toggles[T_SHADOW] = toggle,
+            C_F_EMBOSS => self.toggles[T_EMBOSS] = toggle,
+            C_F_IMPRINT => self.toggles[T_IMPRINT] = toggle,
             C_F_BOLD_BI => self.toggles[T_BOLD_CS] = toggle,
             C_F_ITALIC_BI => self.toggles[T_ITALIC_CS] = toggle,
             C_F_CAPS => self.toggles[T_CAPS] = toggle,
             C_F_SMALL_CAPS => self.toggles[T_SMALL_CAPS] = toggle,
             C_F_VANISH => self.toggles[T_VANISH] = toggle,
             C_F_BIDI => self.toggles[T_RTL] = toggle,
-            /* Kul (2.9.135), mapped by meaning onto the variants the
-            renderer draws — the same folding the .docx reader applies to
-            `w:u/@w:val`. */
+            /* Kul (2.9.135). */
             C_KUL => {
-                s.underline = Some(match p.operand.first().copied().unwrap_or(0) {
-                    0x00 => UnderlineStyle::None,
-                    0x03 | 0x2B => UnderlineStyle::Double,
-                    0x04 | 0x14 => UnderlineStyle::Dotted,
-                    0x07 | 0x09 | 0x0A | 0x17 | 0x19 | 0x1A | 0x27 | 0x37 => UnderlineStyle::Dashed,
-                    0x0B | 0x1B => UnderlineStyle::Wavy,
-                    _ => UnderlineStyle::Single,
-                });
+                let kul = p.operand.first().copied().unwrap_or(0);
+                s.underline = Some(UnderlineStyle::from_kul(kul));
+            }
+            /* Issue #1208 — the line's own colour, and the box around text. */
+            C_CV_UL => {
+                if let [r, g, b, auto, ..] = p.operand {
+                    let named = [*r, *g, *b, 255];
+                    s.letters.line_color = Some(if *auto == 0xFF { AUTOMATIC } else { named });
+                }
+            }
+            C_BRC80 => s.letters.border = brc80(p.operand, true).map(Box::new),
+            C_BRC => {
+                let line = after_size(p).and_then(|b| brc(b, true));
+                s.letters.border = line.map(Box::new);
             }
             /* An Ico, 0 = automatic: over what a style gives (issue #1070). */
             C_ICO => {
@@ -425,8 +423,9 @@ impl CharProps {
                 }
             }
             C_KCD => {
-                let mark = p.operand.first().and_then(|kcd| emphasis_mark(*kcd));
-                self.emphasis = mark.or(self.emphasis);
+                let mark = p.operand.first();
+                let mark = mark.and_then(|kcd| EmphasisMark::from_kcd(*kcd));
+                s.letters.emphasis = mark.or(s.letters.emphasis);
             }
             C_SHD80 => self.shading = shd80(p.operand).flatten(),
             C_SHD => self.shading = fill_said(p),
@@ -508,23 +507,6 @@ impl CharProps {
                 let on = toggled(&mut shown_view, i).unwrap_or(false);
                 *toggled(&mut own, i) = t.resolve(style, on);
             }
-        }
-        for ((_, name), effect) in EFFECTS.iter().zip(self.effects) {
-            let says = match effect {
-                Some(Toggle::On | Toggle::NotStyle) => format!("<w:{name}/>"),
-                Some(Toggle::Off) => format!("<w:{name} w:val=\"0\"/>"),
-                Some(Toggle::Style) | None => continue,
-            };
-            GrabBag::push_into(&mut own.grab_bag, says.into_bytes());
-        }
-        let kern = own.typography.kern_from_half_pt;
-        let named = [
-            kern.map(|from| format!("<w:kern w:val=\"{from}\"/>")),
-            self.emphasis
-                .map(|mark| format!("<w:em w:val=\"{mark}\"/>")),
-        ];
-        for says in named.into_iter().flatten() {
-            GrabBag::push_into(&mut own.grab_bag, says.into_bytes());
         }
         /* The Latin slot: the ASCII font, else the high-ANSI one (the
         `.docx` reader's `w:ascii`, else `w:hAnsi`). */
@@ -845,12 +827,12 @@ impl ParaProps {
     }
 
     /// The final properties of this level over `under`, what the styles
-    /// under it give, in a document with these `lists`. Jc (2.9.130): 0 left,
-    /// 1 center, 2 right, 3 both, 4 distributed, 5 / 7 / 8 the Kashida
-    /// justifications, 9 Thai distributed. A logical value (sprmPJc) is
-    /// relative to the reading order, like the engine's `Start` / `End`; a
-    /// physical one (sprmPJc80) is turned around for a right-to-left
-    /// paragraph.
+    /// under it give, in a document with these `lists`. A logical value
+    /// (sprmPJc) is relative to the reading order, like the engine's `Start`
+    /// / `End`; a physical one (sprmPJc80) is turned around for a
+    /// right-to-left paragraph. The two have the first four in common: behind
+    /// them the older one counts how far punctuation is compressed (issue
+    /// #1271).
     pub(crate) fn finish(
         mut self,
         under: &ParaProperties,
@@ -884,6 +866,10 @@ impl ParaProps {
                 0 if flip => Alignment::End,
                 2 if flip => Alignment::Start,
                 2 => Alignment::End,
+                4 if !physical => Alignment::Distribute,
+                5 if !physical => Alignment::MediumKashida,
+                7 if !physical => Alignment::HighKashida,
+                8 if !physical => Alignment::LowKashida,
                 3..=9 => Alignment::Justify,
                 _ => Alignment::Start,
             });

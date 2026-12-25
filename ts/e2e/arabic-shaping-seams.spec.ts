@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
+import { align } from './helpers/paragraph';
 
 /* Issues #700 / #701 — Arabic shaping across clusters and style seams,
  * driven through the real toolbar.
@@ -13,15 +14,15 @@ import { boot, settle } from './helpers/editor';
  * #700: Kashida sites were scored from the first character of a glyph's
  * cluster, so the lam + alef of a lam-alef took the elongation. Now a site
  * is a junction between clusters read off their characters, and a lam
- * never stretches into its alef: justified, `الأول` takes no Tatweel at all
- * and `كلام` stretches only after its kaf.
+ * never stretches into its alef: drawn out ("Justify Low", issue #1271),
+ * `الأول` takes no Tatweel at all and `كلام` stretches only after its kaf.
  *
  * Evidence is the caret overlay (`.caret`, a DOM element — valid under
  * headless Chrome, which never composites the interactive canvas): the
  * caret at a byte offset is drawn at that boundary of the shaped line.
  * `__dispatch` only opens the fixture text and parks the caret / selection
  * (setup); the colour and the alignment are applied by clicking the
- * toolbar. */
+ * toolbar and the Paragraph dialog. */
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
@@ -101,7 +102,7 @@ test('colouring one letter of an Arabic word keeps the word joined (#701)', asyn
     expect(Math.abs(coloured - plain), `${plain} -> ${coloured}`).toBeLessThan(0.5);
 });
 
-test('a justified Arabic line never stretches a lam into its alef (#700)', async ({ page }) => {
+test('a drawn-out Arabic line never stretches a lam into its alef (#700)', async ({ page }) => {
     await boot(page);
     /* Line 1 is the two short words; the long run after them cannot share
        their line, so line 1 is justified with a lot of slack to give. */
@@ -121,9 +122,7 @@ test('a justified Arabic line never stretches a lam into its alef (#700)', async
     const before = await measure();
 
     await select(page, 0, 0);
-    await page.getByRole('button', { name: 'Justify' }).click();
-    await settle(page);
-    await expect(page.getByRole('button', { name: 'Justify' })).toHaveAttribute('aria-pressed', 'true');
+    await align(page, 'Justify Low');
     const after = await measure();
 
     /* `الأول`: alef, lam + alef-hamza, waw, lam — every stroke leaves a

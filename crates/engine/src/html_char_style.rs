@@ -10,6 +10,7 @@
 //! formatting, without a name.
 
 use crate::html::{HtmlTarget, extract_attr, push_attr};
+use crate::html_letters::{self, OWN_WORDS};
 use crate::text_ground::NO_COLOR;
 use crate::{DocumentTheme, SpanStyle, UnderlineStyle, VertAlign};
 
@@ -32,7 +33,7 @@ pub(crate) fn push_attrs(own: &SpanStyle, theme: Option<&DocumentTheme>, out: &m
 /// What of the look of the text is `own`, in the words of [`OWN`]: every value
 /// the markup can say has one (issue #1284), `-cs` for the half that Arabic and
 /// Hebrew letters show. [`CharStyleSpan::formatting`] reads them.
-fn own_words(own: &SpanStyle, theme: Option<&DocumentTheme>) -> [Option<&'static str>; 20] {
+fn own_words(own: &SpanStyle, theme: Option<&DocumentTheme>) -> [Option<&'static str>; 28] {
     let SpanStyle {
         char_style: _,
         /* `says_color` and `shading` know how these go together. */
@@ -57,6 +58,7 @@ fn own_words(own: &SpanStyle, theme: Option<&DocumentTheme>) -> [Option<&'static
         vanish,
         vert_align,
         advanced,
+        letters,
         /* The markup has no word for the rest. */
         typography: _,
         rtl: _,
@@ -68,6 +70,17 @@ fn own_words(own: &SpanStyle, theme: Option<&DocumentTheme>) -> [Option<&'static
     let flag = |value: Option<bool>, on, off| value.map(|v| if v { on } else { off });
     let behind = own.shading(theme);
     let says_behind = (*highlight, *bg_color) != (None, None);
+    let drawn = OWN_WORDS.map(|(on, off, of)| flag(of(letters), on, off));
+    let [
+        line_color,
+        double,
+        boxed,
+        mark,
+        outline,
+        shadow,
+        emboss,
+        engrave,
+    ] = drawn;
     [
         own.says_color().then_some("color"),
         behind.map(|_| "background"),
@@ -97,6 +110,14 @@ fn own_words(own: &SpanStyle, theme: Option<&DocumentTheme>) -> [Option<&'static
         advanced.spacing_twips.map(|_| "spacing"),
         advanced.scale_pct.map(|_| "scale"),
         advanced.position_half_pt.map(|_| "position"),
+        line_color,
+        double,
+        boxed,
+        mark,
+        outline,
+        shadow,
+        emboss,
+        engrave,
     ]
 }
 
@@ -166,7 +187,9 @@ impl CharStyleSpan {
                 "no-small-caps" => s.small_caps = Some(false),
                 "shown" => s.vanish = Some(false),
                 "baseline" => s.vert_align = Some(VertAlign::Baseline),
-                _ => {}
+                word => {
+                    html_letters::own_word(word, &look.letters, &mut s.letters);
+                }
             }
         }
         s

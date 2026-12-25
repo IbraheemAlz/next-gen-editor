@@ -27,6 +27,9 @@ pub mod error;
 #[cfg(test)]
 mod external_picture_tests;
 mod gone_parts;
+/// Issue #1271 — `<w:jc>` `both`, `distribute` and the Kashida values.
+#[cfg(test)]
+mod justified_ways_tests;
 mod media_plan;
 mod moved_notes;
 pub mod new_shape;

@@ -112,7 +112,7 @@ fn a_line_the_tools_never_drew_is_shown_and_stays() {
         (only.clone(), edges),
         (
             BridgeCellBorders {
-                right: only.right.clone(),
+                right: only.right,
                 ..seen
             },
             None,
@@ -202,9 +202,9 @@ fn a_line_between_paragraphs_is_set_shown_and_saved() {
     apply(&mut e, borders(rule, edges));
     let side = line(BridgeBorderStyle::Single, 4);
     let around = BridgeCellBorders {
-        top: side.clone(),
-        left: side.clone(),
-        bottom: side.clone(),
+        top: side,
+        left: side,
+        bottom: side,
         right: side,
         ..BridgeCellBorders::default()
     };
@@ -308,7 +308,7 @@ fn border_changes_are_recorded_and_taken_back() {
             ..Default::default()
         },
         BridgeCellBorders {
-            top: far.clone(),
+            top: far,
             between: far,
             ..Default::default()
         },
@@ -423,7 +423,7 @@ fn a_cell_keeps_the_edges_it_was_shown_with() {
     else {
         panic!("{evt:?}")
     };
-    let top = cell.borders.top.clone().expect("a line");
+    let top = cell.borders.top.expect("a line");
     assert_eq!(top.style, BridgeBorderStyle::ThinThickLargeGap);
     done(apply(
         &mut e,

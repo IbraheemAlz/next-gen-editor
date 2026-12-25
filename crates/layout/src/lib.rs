@@ -39,8 +39,11 @@ mod glyph_fallback;
 pub mod guide;
 mod hidden;
 pub mod hyphen;
+mod justify;
 #[cfg(test)]
 mod justify_space_tests;
+mod kashida;
+pub mod letter_paint;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
@@ -112,11 +115,12 @@ pub use boxes::{
     PageBox, PageColumn, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph,
     ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
     TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
-    stacked_height,
+    for_each_paragraph_in_blocks, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK, NoteMark, line_opportunities};
 pub use cell_diagonal::CellDiagonal;
 pub use cell_turn::{CellTurn, fit_line};
+pub use char_fx::{script_size, small_caps_size};
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
@@ -127,6 +131,7 @@ pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
 pub use format_marks::{BreakKind, BreakNames, Mark, MarkSheet, ParagraphSource};
 pub use guide::{GuideBox, WordGuide};
+pub use letter_paint::{LetterFx, LetterInk, TextBorder, TextLine};
 pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;
@@ -145,9 +150,9 @@ pub use para_border::{
     paragraph_decor, text_inset,
 };
 pub use paragraph::{
-    FontLinePitch, InlineObjectInfo, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
-    WrappedParagraph, layout_fragment_wrapped, layout_paragraph, layout_paragraph_fragment,
-    layout_paragraph_wrapped, layout_paragraph_wrapped_with_cap, wrap_band_cap,
+    FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_fragment_wrapped,
+    layout_paragraph, layout_paragraph_fragment, layout_paragraph_wrapped,
+    layout_paragraph_wrapped_with_cap, wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};

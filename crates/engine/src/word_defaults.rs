@@ -26,7 +26,7 @@
 
 use crate::style_gallery::builtin_gallery;
 use crate::{
-    DocumentTree, FontBinding, FontFamily, GrabBag, Lang, LineHeight, ParaProperties,
+    DocumentTree, FontBinding, FontFamily, GrabBag, Lang, Ligatures, LineHeight, ParaProperties,
     ParagraphStyle, SpanStyle, Typography,
 };
 
@@ -52,12 +52,12 @@ const NEW_LANG: (&str, &str) = ("en-US", "ar-SA");
 /// neither ([`Typography`], issue #912).
 const NEW_TYPOGRAPHY: Typography = Typography {
     kern_from_half_pt: Some(2),
-    ligatures: Some(true),
+    ligatures: Some(Ligatures::USUAL),
+    lining_digits: None,
+    tabular_digits: None,
+    stylistic_sets: None,
+    contextual_shapes: None,
 };
-const NEW_TYPOGRAPHY_XML: [&str; 2] = [
-    r#"<w:kern w:val="2"/>"#,
-    r#"<w14:ligatures xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:val="standardContextual"/>"#,
-];
 
 fn fonts(latin: &str, complex_script: &str, size_pt: f32) -> SpanStyle {
     SpanStyle {
@@ -96,9 +96,6 @@ pub fn complete_run_defaults(run: &mut SpanStyle) {
 pub fn say_shown_typography(run: &mut SpanStyle) {
     if run.typography.is_unset() {
         run.typography = NEW_TYPOGRAPHY;
-        for xml in NEW_TYPOGRAPHY_XML {
-            GrabBag::push_into(&mut run.grab_bag, xml.into());
-        }
     }
 }
 

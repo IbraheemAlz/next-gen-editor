@@ -447,6 +447,21 @@ class Package:
         self.types.append((f'/word/{name}', kind + '+xml'))
         return f'<w:{kind}Reference w:type="{when}" r:id="{self._relate(kind, name)}"/>'
 
+    def embed(self, name, face):
+        """The font `name` travels in the document; `face`: the bytes of its file."""
+        guid = 'A1B2C3D4-0001-4000-8000-00000000ABCD'
+        key = bytes.fromhex(guid.replace('-', ''))[::-1]
+        self.parts['word/fonts/font1.odttf'] = bytes(b ^ key[i % 16] for i, b in enumerate(face[:32])) + face[32:]
+        self.types.append(('/word/fonts/font1.odttf', 'application/vnd.openxmlformats-officedocument.obfuscatedFont'))
+        self.parts['word/_rels/fontTable.xml.rels'] = (
+            f'{HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            f'<Relationship Id="rId1" Type="{REL}/font" Target="fonts/font1.odttf"/></Relationships>')
+        self.parts['word/fontTable.xml'] = (
+            f'{HEAD}<w:fonts {NS}><w:font w:name="{name}"><w:charset w:val="B2"/><w:family w:val="auto"/><w:pitch w:val="variable"/>'
+            f'<w:embedRegular r:id="rId1" w:fontKey="{{{guid}}}"/></w:font></w:fonts>')
+        self.types.append(('/word/fontTable.xml', 'fontTable+xml'))
+        self._relate('fontTable', 'fontTable.xml')
+
     def note(self, *runs):
         """A footnote; returns its reference mark."""
         self.notes.append(p('<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r>', r(' '), *runs, style='FootnoteText'))
@@ -472,7 +487,7 @@ class Package:
             '<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'
             f'<Override PartName="/word/document.xml" ContentType="{WML}document.main+xml"/>'
             '<Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
-            + ''.join(f'<Override PartName="{n}" ContentType="{WML}{t}"/>' for n, t in self.types)
+            + ''.join(f'<Override PartName="{n}" ContentType="{t if "/" in t else WML + t}"/>' for n, t in self.types)
         )
         rel = lambda i, kind, target: f'<Relationship Id="{i}" Type="{REL}/{kind}" Target="{target}"/>'
         wrap = lambda inner: f'{HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{inner}</Relationships>'

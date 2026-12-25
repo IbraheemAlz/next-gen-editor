@@ -127,8 +127,21 @@ test('the Picture tab opens with the picture, but not over Review', async ({ pag
         ahead: 8,
     });
     await openNow(page, 'Home');
+    /* At no moment is the new row empty: the page would jump under the pointer. */
+    const tops = await page.evaluateHandle(() => {
+        const top = () => document.querySelector('.editor-page')!.getBoundingClientRect().top;
+        const seen = [top()];
+        new MutationObserver(() => seen.push(top())).observe(
+            document.querySelector('.nge-ribbon__panel')!,
+            { subtree: true, attributeFilter: ['hidden'] },
+        );
+        return seen;
+    });
     expect(await after(page, 'Shift+ArrowRight')).toBe('OBJECT 8-11');
     await openNow(page, 'Picture');
+    const seen = await tops.jsonValue();
+    expect(seen.length).toBeGreaterThan(1);
+    expect(new Set(seen).size, `the page stays at ${seen}`).toBe(1);
     /* Another one is chosen: that one stays, until the picture is left. */
     await openTab(page, 'Layout');
     await settle(page);

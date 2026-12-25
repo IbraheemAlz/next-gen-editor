@@ -121,6 +121,7 @@ impl<'a> Look<'a> {
         s.advanced.spacing_twips.get_or_insert(0);
         s.advanced.scale_pct.get_or_insert(100);
         s.advanced.position_half_pt.get_or_insert(0);
+        s.letters.spell_out();
         s.underline.get_or_insert(UnderlineStyle::None);
         s.vert_align.get_or_insert(VertAlign::Baseline);
         s.highlight.get_or_insert(NO_COLOR);
@@ -128,6 +129,7 @@ impl<'a> Look<'a> {
         if !s.says_color() {
             s.color = Some(AUTOMATIC);
         }
+        s.forget_spelled_typography();
         s
     }
 }

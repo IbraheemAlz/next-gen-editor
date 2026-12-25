@@ -524,6 +524,7 @@ fn the_first_word_of_a_control_is_replaced_inside_it() {
     let (at, word) = ("Quiet: ".len(), "no ".len());
     let depth = e.undo.depth();
     select(&mut e, line::QUIET, at, at + word);
+    e.note_words();
     let c = control(&type_text(&mut e, "a"));
     assert_eq!(c.range.start.offset, at as u32);
     type_text(&mut e, "ny");

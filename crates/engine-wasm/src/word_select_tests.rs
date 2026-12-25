@@ -999,6 +999,52 @@ fn typing_over_a_double_clicked_word_keeps_its_trailing_space() {
     assert_eq!(text_of(&e), "word; next");
 }
 
+fn typed(e: &mut Engine, text: &str) {
+    for c in text.chars() {
+        let text = c.to_string();
+        apply(e, Command::InsertText { at: None, text });
+    }
+}
+
+/// Who marks the space behind the words with the keys types over it too:
+/// the space of the mouse's selection stayed there as well, and `two and `
+/// left two of them.
+#[test]
+fn words_selected_with_the_keys_are_typed_over_with_their_space() {
+    for (keys, new, expected) in [
+        (2, "me and you ", "me and you three"),
+        (1, "and ", "one and three"),
+        (1, "TWO", "one TWOthree"),
+    ] {
+        let mut e = engine_for("one two three");
+        let caret = bpos_top(0, 8);
+        let (start, end) = (caret.clone(), caret.clone());
+        let range = BridgeLogicalRange { start, end };
+        apply(&mut e, Command::SetSelection { range, caret });
+        for _ in 0..keys {
+            let direction = MoveDirection::WordLeft;
+            let extend = true;
+            apply(&mut e, Command::MoveCaret { direction, extend });
+        }
+        typed(&mut e, new);
+        assert_eq!(text_of(&e), expected);
+    }
+    /* A double click on the same word before: it is the mouse's space again. */
+    let mut e = engine_for("one two three");
+    let geom = lines(&e);
+    let on_two = on(&geom[0], (stop_x(&geom[0], 5) + stop_x(&geom[0], 6)) / 2.0);
+    assert_eq!(word_at(&mut e, on_two), "two ");
+    typed(&mut e, "TWO");
+    assert_eq!(text_of(&e), "one TWO three");
+    apply(&mut e, Command::Undo);
+    typed(&mut e, "2");
+    assert_eq!(
+        text_of(&e),
+        "one 2 three",
+        "the undone selection is that one"
+    );
+}
+
 /// The paragraphs of the body as texts.
 fn paragraphs_of(e: &Engine) -> Vec<String> {
     e.undo
@@ -1090,6 +1136,7 @@ fn a_multi_line_paste_over_a_header_word_keeps_its_trailing_space() {
             caret: hi,
         },
     );
+    e.note_words();
     apply(
         &mut e,
         Command::PastePlain {

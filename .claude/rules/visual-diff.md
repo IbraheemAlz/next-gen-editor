@@ -33,8 +33,10 @@ paths:
 
 ## Test-case routing
 - `?test=<case>` query param hides UI chrome (status div, page padding) so the canvas is the only content captured.
-- The worker switches on `testCase` to decide which fonts to load + what to render.
-- Adding a new case: (1) register viewport in `run.mjs` `VIEWPORTS` map; (2) add case in `engine.worker.ts` switch; (3) add case in `canvasSizeForCase()` if A4; (4) list the name in `tools/visual-diff/expected-cases.json` (issue #698 - the farm's contract: a listed case with no golden, a golden that is not listed and an empty run are all hard failures); (5) run `UPDATE=1` to seed golden (eyeball it).
+- The worker switches on `testCase` to decide what to render. Which faces a case is set in says
+  `ts/src/harness/case-faces.ts`, by their ids in the shell's own `fonts.json` (issue #490): Latin alone unless the case
+  is listed there. There is no `interactive` case: the editor never takes this path.
+- Adding a new case: (1) register viewport in `run.mjs` `VIEWPORTS` map; (2) add case in `engine.worker.ts` switch (and its faces, if it needs more than the Latin one); (3) add case in `canvasSizeForCase()` if A4; (4) list the name in `tools/visual-diff/expected-cases.json` (issue #698 - the farm's contract: a listed case with no golden, a golden that is not listed and an empty run are all hard failures); (5) run `UPDATE=1` to seed golden (eyeball it).
 
 ## Console error filtering
 - Filter `Failed to load resource` errors — these are browser auto-fetches (`/favicon.ico`) not page errors.
@@ -49,5 +51,10 @@ Phase 1 PoC ships with all 6 cases at **0.000 % diff**.
 
 ## Expected cases + failures that stay visible (issue #698)
 - `tools/visual-diff/expected-cases.json` lists the cases per renderer (`canvas2d`, `vello`). `node tools/visual-diff/run.mjs --check-manifest` (no browser, run first in CI) checks BOTH lists against `golden/` and `golden/vello/`: present, decodable PNG, the case's `VIEWPORTS` size, nothing unlisted. This is the only CI check the 4 Vello goldens get (no GPU runner).
+- **Vello pictures need a real GPU (issue #606).** Chrome's software adapter
+  (`--enable-unsafe-webgpu --use-webgpu-adapter=swiftshader`) starts Vello and takes its fourteen submits, but none was
+  done before the browser gave the device up (36 to 73 s, 2026-12-25; in a window, with ANGLE's software driver and
+  without the watchdog alike): the page stays blank. Without an adapter Canvas2D paints, whose picture is within any
+  tolerance of Vello's: `run.mjs` refuses a picture painted by the other renderer.
 - Under `CI` a missing golden is never created (only `UPDATE=1` writes goldens).
 - `qa-harness` is `continue-on-error`, so a red job leaves the workflow green. Each harness step therefore writes a job-summary section and a red `::error` annotation (`tools/lib/ci-report.mjs`; the farm also writes its per-case table), the harness steps are themselves `continue-on-error` (a visual-diff failure no longer skips pdf-validate), and the closing "QA verdict" step fails the job naming every failed harness. The job is still non-blocking.

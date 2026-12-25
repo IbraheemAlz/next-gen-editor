@@ -1922,7 +1922,10 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 - Layout picks the set per RUN, by its mark alone (issue #852, measured in
   Word): `<w:rtl/>` (`SpanStyle::rtl`) or a grab-bag `<w:cs/>` shows all its
   text in the twins, any other run in the Latin set, whatever script its
-  letters are in (`SpanStyle::forces_complex_script`; `text-model.md`).
+  letters are in (`SpanStyle::forces_complex_script`; `text-model.md`). One
+  exception, measured too (#1288): the numbers of an `<w:rtl/>` run (0 to 9,
+  with `,` `.` `:` between two digits, not behind Latin letters) are drawn in
+  the `ascii` FONT, at the twins' size and weight (`font_slots::numbers`).
 - **A run has four fonts, and Word picks one for every CHARACTER (issue
   #415, `engine/src/font_slots.rs`).** `font_family` is the name of `w:ascii`
   (of `w:hAnsi` where that has none); `font_bindings` says what each slot
@@ -2029,9 +2032,16 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   overrides a style). A width out of range, 0 or over 600 %, says nothing and
   stays in the file (`engine::said_char_scale`, measured, #1039). A
   mark's (`mark_style`) and a style's go the same way.
-- `<w:webHidden/>`, `<w:specVanish/>`, `<w:kern>` and `<w:em>` ride the
-  grab bag untouched. `<w:trPr><w:hidden/>` hides nothing (Word for the
-  web prints such a row, #915).
+- `<w:webHidden/>` and `<w:specVanish/>` ride the grab bag untouched.
+  `<w:trPr><w:hidden/>` hides nothing (Word for the web prints such a row,
+  #915).
+- `<w:dstrike>`, `<w:bdr>`, `<w:em>`, `<w:u w:color>` and the four effects are
+  typed (`SpanStyle::letters`, #1208 / #912), so are `<w:kern>` and the `w14`
+  elements of letters (`SpanStyle::typography`); an untouched run keeps its
+  own spelling of them (`writer_letter_look_tests`). `<w14:ligatures>` we write
+  brings its binding (`roots::OWN_LIGATURES`); `roots::share_ligatures` moves
+  it to the root of the part, with `mc:Ignorable`, or an older Word refuses
+  the file.
 - The saved file always holds the hidden text; only what leaves the
   document another way (clipboard, HTML, PDF, plain text) omits it.
 - Harness: `tools/roundtrip` steps 145 / 146 (`char_effects.rs`).

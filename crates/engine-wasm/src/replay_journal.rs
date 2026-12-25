@@ -48,6 +48,8 @@ pub(crate) struct SelectionSession {
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     /// Issue #1195 — [`MarkSelection::by_paragraphs`] of it.
     marked_paragraphs: bool,
+    /// [`Engine::word_selection`]. `None` in an older journal.
+    word_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     caret_affinity: CaretAffinity,
     caret_line_hint: LineHint,
     /// Issue #615 — [`Engine::placed_ends`] while they are live: the next
@@ -239,6 +241,7 @@ impl Engine {
                 .mark_selection
                 .as_ref()
                 .is_some_and(|m| m.by_paragraphs),
+            word_selection: self.word_selection.clone(),
             caret_affinity: self.caret_affinity,
             caret_line_hint: self.caret_line_hint,
             placed_ends: self.live_placed_ends().map(|p| JournalPlacedEnds {
@@ -442,6 +445,7 @@ impl Engine {
             ends,
             by_paragraphs: session.marked_paragraphs,
         });
+        self.word_selection = session.word_selection;
         self.caret_affinity = session.caret_affinity;
         self.caret_line_hint = session.caret_line_hint;
         self.revalidate_selection_session();

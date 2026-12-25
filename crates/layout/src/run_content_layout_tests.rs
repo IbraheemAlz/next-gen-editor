@@ -183,6 +183,7 @@ fn a_symbol_draws_its_unicode_equivalent() {
         height_px: 0.0,
         kind: InlineObjectInfoKind::Symbol {
             text: "\u{03B1}".into(),
+            font: "Symbol".into(),
         },
     }];
     let para = lay(&fonts, text, &objects, 1000.0, ShapingDirection::Ltr);

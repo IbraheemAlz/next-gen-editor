@@ -281,6 +281,9 @@ pub use format_painter::CopiedFormat;
 mod format_steps;
 #[cfg(test)]
 mod format_steps_tests;
+/// Issue #1271 — the ways to justify.
+#[cfg(test)]
+mod justified_ways_tests;
 pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
 mod change_steps;
 #[cfg(test)]
@@ -662,7 +665,7 @@ pub use table_style::{
 pub mod tab_stops;
 mod text_language;
 mod typography;
-pub use typography::Typography;
+pub use typography::{Ligatures, Typography};
 mod text_remap;
 pub use text_language::{LangSlot, is_language_tag};
 mod tracked;
@@ -713,6 +716,8 @@ pub mod base64;
 pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
 /// Issue #855 — character spacing, scale and position.
+mod letter_look;
+pub use letter_look::{EmphasisMark, LetterEffect, LetterLook, LinePattern, no_border};
 mod char_advanced;
 pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT, said_char_scale};
 /// Issue #857 — which text is hidden, and the text a reader sees.
@@ -758,6 +763,7 @@ mod html_inline;
 mod html_list;
 mod html_list_level;
 pub use html_list::definition as list_mark;
+mod html_letters;
 mod html_list_read;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
@@ -2717,11 +2723,8 @@ fn slugify_font_name(name: &str) -> String {
         .join("-")
 }
 
-/// Underline decoration style — OOXML `<w:u w:val="…"/>` variants the
-/// engine carries through layout + render. `Single` matches the legacy
-/// boolean-true behaviour; `None` matches boolean-false. The renderer
-/// approximates `Dotted` / `Dashed` / `Wavy` with patterned fill rects
-/// (Canvas2D backend has no native dash array on the underline path).
+/// The line under text, `<w:u w:val>`: every kind the file format has. What
+/// each is called and what it draws is in `letter_look`'s one table.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum UnderlineStyle {
     #[default]
@@ -2731,6 +2734,19 @@ pub enum UnderlineStyle {
     Dotted,
     Dashed,
     Wavy,
+    /// A single line under the words, none under the spaces between them.
+    Words,
+    Thick,
+    DottedHeavy,
+    DashedHeavy,
+    DashLong,
+    DashLongHeavy,
+    DotDash,
+    DotDashHeavy,
+    DotDotDash,
+    DotDotDashHeavy,
+    WavyHeavy,
+    WavyDouble,
 }
 
 impl UnderlineStyle {
@@ -3759,6 +3775,11 @@ pub struct SpanStyle {
     /// snapshots while unset.
     #[serde(skip_serializing_if = "CharAdvanced::is_unset")]
     pub advanced: CharAdvanced,
+    /// Issues #1208 / #912 — what is drawn at the letters: the colour of the
+    /// line under them, a double line through them, a box, emphasis marks, the
+    /// four old effects. Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "LetterLook::is_unset")]
+    pub letters: LetterLook,
     /// Issue #912 — kerning and ligatures, READ-ONLY like [`Self::lang`]
     /// (the elements ride the grab bag). Absent from snapshots while unset.
     #[serde(skip_serializing_if = "Typography::is_unset")]
@@ -4101,6 +4122,7 @@ impl SpanStyle {
             vert_align: patch.vert_align.or(self.vert_align),
             vanish: patch.vanish.or(self.vanish),
             advanced: self.advanced.merged_with(patch.advanced),
+            letters: self.letters.merged_with(patch.letters),
             typography: self.typography.merged_with(patch.typography),
             rtl: patch.rtl.or(self.rtl),
             raw_font_family: fonts.raw,
@@ -5081,7 +5103,7 @@ pub struct ImageBlob {
 
 /// Paragraph text alignment (Backlog #9). `Start` / `End` are
 /// writing-direction-relative — they resolve against the base direction at
-/// layout time; `Center` and `Justify` are absolute. Mirrors
+/// layout time; the others are absolute. Mirrors
 /// `text_pipeline::Alignment`; kept here so the pure document model carries no
 /// dependency on the text-shaping crate.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -5089,7 +5111,15 @@ pub enum Alignment {
     Start,
     End,
     Center,
+    /// `w:jc="both"`: from margin to margin, by the spaces.
     Justify,
+    /// Issue #1271 — `distribute`: the last line as well.
+    Distribute,
+    /// Issue #1271 — `lowKashida`, `mediumKashida`, `highKashida`: from margin
+    /// to margin, by drawing Arabic letters out.
+    LowKashida,
+    MediumKashida,
+    HighKashida,
 }
 
 /// Paragraph indentation. OOXML carries these as twips (1/1440 inch); the

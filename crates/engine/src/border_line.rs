@@ -104,6 +104,14 @@ impl BorderLine {
         LINE_TOKENS.iter().map(|&(token, _)| token)
     }
 
+    /// The `w:val` of this line style; artwork has none of its own.
+    pub fn token(self) -> &'static str {
+        let mut named = LINE_TOKENS.iter().rev();
+        named
+            .find(|(_, line)| *line == self)
+            .map_or("single", |&(token, _)| token)
+    }
+
     /// The line style a `w:val` token names, matched without regard to
     /// case (a pre-#487 `.docx` read stored the tokens lowercased), or
     /// `None` for a token that is not a line style (an artwork border).

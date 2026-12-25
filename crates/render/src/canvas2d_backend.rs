@@ -43,6 +43,7 @@ pub fn paint_glyphs(
         faux_italic: false,
         x_scale: 1.0,
         overlaps: false,
+        contour: None,
     };
     match merge_run(&run, [0; 3], font, atlas, page) {
         Ok(Some(img)) => Stamp::default().put(ctx, img, &mut Painted::default()),
@@ -153,6 +154,7 @@ pub fn render_canvas2d(
                 the parts of a formula (#858), which stand inside each other
                 at every size. */
                 if run.overlaps
+                    || run.contour.is_some()
                     || crate::outline::use_outline(run.px_size)
                     || run.x_scale != 1.0
                     || !transforms.is_empty()
@@ -312,7 +314,10 @@ fn fill_run(
             run.faux_italic,
             run.x_scale,
         ) {
-            Ok(path) => fill_outline(ctx, &path, &color, bold),
+            Ok(path) => match run.contour {
+                Some(width) => draw_contour(ctx, &path, &color, width),
+                None => fill_outline(ctx, &path, &color, bold),
+            },
             Err(_) => atlas.note_refused(),
         }
     }
@@ -390,6 +395,22 @@ fn fill_outline(
         ctx.set_line_join("round");
         ctx.stroke();
     }
+    ctx.restore();
+}
+
+/// Issue #1208 — draw the line around a glyph and leave its inside free.
+fn draw_contour(
+    ctx: &web_sys::OffscreenCanvasRenderingContext2d,
+    path: &kurbo::BezPath,
+    color: &str,
+    width: f64,
+) {
+    ctx.save();
+    trace(ctx, path);
+    ctx.set_stroke_style_str(color);
+    ctx.set_line_width(width);
+    ctx.set_line_join("round");
+    ctx.stroke();
     ctx.restore();
 }
 

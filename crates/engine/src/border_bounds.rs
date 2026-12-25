@@ -88,9 +88,7 @@ fn edges(b: &CellBorders) -> [(&'static str, &Option<BorderStroke>); 8] {
 }
 
 fn repair_stroke(s: &mut Option<BorderStroke>) -> u32 {
-    let Some(stroke) = s.as_mut() else { return 0 };
-    let c = clamp_border_eighth_pt(&stroke.style, stroke.size_eighth_pt);
-    u32::from(std::mem::replace(&mut stroke.size_eighth_pt, c) != c)
+    s.as_mut().map_or(0, repair_text_box_line)
 }
 
 /// Pull every edge of `b` into Word's width range; the number of strokes
@@ -98,6 +96,12 @@ fn repair_stroke(s: &mut Option<BorderStroke>) -> u32 {
 pub fn repair_cell_borders(b: &mut Option<CellBorders>) -> u32 {
     let Some(b) = b.as_mut() else { return 0 };
     edges_mut(b).into_iter().map(repair_stroke).sum()
+}
+
+/// [`repair_cell_borders`] for the box around text (`<w:bdr>`).
+pub(crate) fn repair_text_box_line(stroke: &mut BorderStroke) -> u32 {
+    let c = clamp_border_eighth_pt(&stroke.style, stroke.size_eighth_pt);
+    u32::from(std::mem::replace(&mut stroke.size_eighth_pt, c) != c)
 }
 
 /// [`repair_cell_borders`] for a section's `<w:pgBorders>`.

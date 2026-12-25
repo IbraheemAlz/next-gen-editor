@@ -374,12 +374,7 @@ impl RenderConfig {
             },
             px_size,
             line_height,
-            alignment: match align.to_ascii_uppercase().as_str() {
-                "JUSTIFY" => Alignment::Justify,
-                "END" => Alignment::End,
-                "CENTER" => Alignment::Center,
-                _ => Alignment::Start,
-            },
+            alignment: align_named(&align.to_ascii_uppercase()),
             scale: base_scale,
             base_scale,
             zoom: 1.0,
@@ -498,13 +493,7 @@ impl LayoutCfgSnapshot {
             rtl: matches!(cfg.base_direction, ShapingDirection::Rtl),
             px_size: cfg.px_size,
             line_height: cfg.line_height,
-            align: match cfg.alignment {
-                Alignment::Start => "START",
-                Alignment::End => "END",
-                Alignment::Center => "CENTER",
-                Alignment::Justify => "JUSTIFY",
-            }
-            .to_string(),
+            align: align_name(cfg.alignment).to_string(),
             base_scale: cfg.base_scale,
             zoom: cfg.zoom,
         }
@@ -532,12 +521,7 @@ impl LayoutCfgSnapshot {
             },
             px_size: self.px_size,
             line_height: self.line_height,
-            alignment: match self.align.as_str() {
-                "JUSTIFY" => Alignment::Justify,
-                "END" => Alignment::End,
-                "CENTER" => Alignment::Center,
-                _ => Alignment::Start,
-            },
+            alignment: align_named(&self.align),
             scale: compose_paint_scale(base_scale, zoom),
             base_scale,
             zoom,
@@ -645,6 +629,9 @@ struct EngineSnapshotV1 {
     /// Issue #1195 — [`MarkSelection::by_paragraphs`] of it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     marked_paragraphs: bool,
+    /// [`Engine::word_selection`]; absent when there was none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    word_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     /// Issue #774 — the selection around each `doc_history` entry's undo
     /// step (`Engine::undo_carets`, index-aligned; `None` where none was
     /// recorded), with the typing burst the CURRENT step still collects:
@@ -2158,6 +2145,12 @@ pub struct Engine {
     /// `caret_affinity`, so the many `SelectionState` literals stay
     /// untouched.
     mark_selection: Option<MarkSelection>,
+    /// The range a double click, or a drag by words, selected last. It takes
+    /// the space behind a word along, and what is typed over it leaves that
+    /// space ([`Engine::typing_replace_end`]); whoever selected the space with
+    /// the keys types over it too. Compared with a range, never cleared by a
+    /// move; persisted like [`Self::mark_selection`].
+    word_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     /// Issue #708 — counts the layout requests that could not be served
     /// (no layout config / font: a crash-recovery replay), split into a
     /// command's EFFECT and its display (paint, reply geometry), so
@@ -2277,6 +2270,7 @@ fn assemble_engine(
         paint_geometry_seq: 0,
         style_tables: Default::default(),
         mark_selection: None,
+        word_selection: None,
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
         in_result: Default::default(),
@@ -3616,26 +3610,25 @@ fn vert_align_of(script: bridge::VerticalScript) -> engine::VertAlign {
     }
 }
 
-fn bridge_to_engine_underline(b: UnderlineStyle) -> engine::UnderlineStyle {
-    match b {
-        UnderlineStyle::None => engine::UnderlineStyle::None,
-        UnderlineStyle::Single => engine::UnderlineStyle::Single,
-        UnderlineStyle::Double => engine::UnderlineStyle::Double,
-        UnderlineStyle::Dotted => engine::UnderlineStyle::Dotted,
-        UnderlineStyle::Dashed => engine::UnderlineStyle::Dashed,
-        UnderlineStyle::Wavy => engine::UnderlineStyle::Wavy,
-    }
-}
+/// The kinds of underline have one name on both sides of the wire.
+macro_rules! underline_maps {
+    ($($kind:ident)*) => {
+        fn bridge_to_engine_underline(b: UnderlineStyle) -> engine::UnderlineStyle {
+            match b {
+                $(UnderlineStyle::$kind => engine::UnderlineStyle::$kind,)*
+            }
+        }
 
-fn engine_to_bridge_underline(e: engine::UnderlineStyle) -> UnderlineStyle {
-    match e {
-        engine::UnderlineStyle::None => UnderlineStyle::None,
-        engine::UnderlineStyle::Single => UnderlineStyle::Single,
-        engine::UnderlineStyle::Double => UnderlineStyle::Double,
-        engine::UnderlineStyle::Dotted => UnderlineStyle::Dotted,
-        engine::UnderlineStyle::Dashed => UnderlineStyle::Dashed,
-        engine::UnderlineStyle::Wavy => UnderlineStyle::Wavy,
-    }
+        fn engine_to_bridge_underline(e: engine::UnderlineStyle) -> UnderlineStyle {
+            match e {
+                $(engine::UnderlineStyle::$kind => UnderlineStyle::$kind,)*
+            }
+        }
+    };
+}
+underline_maps! {
+    None Single Double Dotted Dashed Wavy Words Thick DottedHeavy DashedHeavy DashLong
+    DashLongHeavy DotDash DotDashHeavy DotDotDash DotDotDashHeavy WavyHeavy WavyDouble
 }
 
 /// Build a fully-resolved `TextAttrs` for the `FormattingChanged` reply,
@@ -3660,10 +3653,10 @@ fn resolved_attrs(patch: &TextAttrsPatch, default_size: f32) -> TextAttrs {
         language: patch.language.clone().unwrap_or_default(),
         caps: patch.caps.unwrap_or(false),
         small_caps: patch.small_caps.unwrap_or(false),
-        effects: text_effects::of(&text_effects::with_patch(
-            SpanStyle::default(),
-            patch.effects,
-        )),
+        effects: text_effects::of(
+            &text_effects::with_patch(SpanStyle::default(), patch.effects),
+            None,
+        ),
     }
 }
 
@@ -3678,6 +3671,38 @@ fn layout_align(a: EngineAlignment) -> Alignment {
         EngineAlignment::End => Alignment::End,
         EngineAlignment::Center => Alignment::Center,
         EngineAlignment::Justify => Alignment::Justify,
+        EngineAlignment::Distribute => Alignment::Distribute,
+        EngineAlignment::LowKashida => Alignment::LowKashida,
+        EngineAlignment::MediumKashida => Alignment::MediumKashida,
+        EngineAlignment::HighKashida => Alignment::HighKashida,
+    }
+}
+
+/// What a snapshot calls the alignment of a document that says none.
+fn align_name(a: Alignment) -> &'static str {
+    match a {
+        Alignment::Start => "START",
+        Alignment::End => "END",
+        Alignment::Center => "CENTER",
+        Alignment::Justify => "JUSTIFY",
+        Alignment::Distribute => "DISTRIBUTE",
+        Alignment::LowKashida => "LOW_KASHIDA",
+        Alignment::MediumKashida => "MEDIUM_KASHIDA",
+        Alignment::HighKashida => "HIGH_KASHIDA",
+    }
+}
+
+/// The alignment of that name ([`align_name`]), `Start` for any other word.
+fn align_named(name: &str) -> Alignment {
+    match name {
+        "END" => Alignment::End,
+        "CENTER" => Alignment::Center,
+        "JUSTIFY" => Alignment::Justify,
+        "DISTRIBUTE" => Alignment::Distribute,
+        "LOW_KASHIDA" => Alignment::LowKashida,
+        "MEDIUM_KASHIDA" => Alignment::MediumKashida,
+        "HIGH_KASHIDA" => Alignment::HighKashida,
+        _ => Alignment::Start,
     }
 }
 
@@ -3688,6 +3713,10 @@ fn bridge_align(a: Alignment) -> BridgeAlignment {
         Alignment::End => BridgeAlignment::End,
         Alignment::Center => BridgeAlignment::Center,
         Alignment::Justify => BridgeAlignment::Justify,
+        Alignment::Distribute => BridgeAlignment::Distribute,
+        Alignment::LowKashida => BridgeAlignment::LowKashida,
+        Alignment::MediumKashida => BridgeAlignment::MediumKashida,
+        Alignment::HighKashida => BridgeAlignment::HighKashida,
     }
 }
 
@@ -3705,6 +3734,10 @@ fn engine_side(a: BridgeAlignment) -> engine::AlignTo {
         BridgeAlignment::Justify => engine::AlignTo::Justify,
         BridgeAlignment::Left => engine::AlignTo::Left,
         BridgeAlignment::Right => engine::AlignTo::Right,
+        BridgeAlignment::Distribute => engine::AlignTo::Distribute,
+        BridgeAlignment::LowKashida => engine::AlignTo::LowKashida,
+        BridgeAlignment::MediumKashida => engine::AlignTo::MediumKashida,
+        BridgeAlignment::HighKashida => engine::AlignTo::HighKashida,
     }
 }
 
@@ -3825,6 +3858,7 @@ fn apply_revision_overlay(spans: Vec<StyleSpan>, revisions: &[engine::Revision])
                 match r.kind {
                     engine::RevisionKind::Insert => {
                         sub.underline = engine::UnderlineStyle::Single;
+                        sub.fx.letters.line_color = None;
                         tint(&mut sub, REVISION_INSERT_COLOR);
                     }
                     engine::RevisionKind::Delete => {
@@ -3841,6 +3875,7 @@ fn apply_revision_overlay(spans: Vec<StyleSpan>, revisions: &[engine::Revision])
                     }
                     engine::RevisionKind::MoveTo => {
                         sub.underline = engine::UnderlineStyle::Double;
+                        sub.fx.letters.line_color = None;
                         tint(&mut sub, REVISION_MOVE_COLOR);
                     }
                     /* Sprint 14 (#14) — FormatChange has no text-wrap
@@ -3899,7 +3934,10 @@ fn apply_hyperlink_overlay(
             };
             let linked = hyperlinks.iter().any(|h| h.start <= s && h.end >= e);
             if linked {
-                sub.underline = engine::UnderlineStyle::Single;
+                /* Issue #1208 — a line of its own stays. */
+                if !sub.underline.is_visible() {
+                    sub.underline = engine::UnderlineStyle::Single;
+                }
                 /* Only overlay the hyperlink blue when the underlying run
                 carries the plain default colour — explicit `<w:rPr>`
                 colour wins (matches Word's behaviour where a hand-tinted
@@ -4247,6 +4285,7 @@ fn build_inline_object_infos(
                 height_px: 0.0,
                 kind: layout::paragraph::InlineObjectInfoKind::Symbol {
                     text: engine::run_content::symbol_char(font, char).to_string(),
+                    font: font.clone(),
                 },
             },
             /* Issue #275 — a legacy form field: a drawn box, or the text of
@@ -4886,10 +4925,19 @@ impl<'a> StyleContext<'a> {
 
     /// This context for a layout that only asks how wide its text is (a
     /// table column): a soft break stretches a justified line to whatever
-    /// width it is offered (issue #603), which says nothing about the text.
+    /// width it is offered (issue #603), and `distribute` the last one
+    /// ([`Self::alignment`]), which says nothing about the text.
     fn measuring(mut self) -> Self {
         self.measuring = true;
         self
+    }
+
+    /// How the lines of `para` stand: as it says, else as the document does.
+    fn alignment(&self, para: &engine::Paragraph, cfg: &RenderConfig) -> Alignment {
+        match para.props.alignment.map_or(cfg.alignment, layout_align) {
+            Alignment::Distribute if self.measuring => Alignment::Justify,
+            align => align,
+        }
     }
 
     /// The run baseline of a `style_id` paragraph (`docDefaults → pStyle
@@ -5008,14 +5056,16 @@ fn materialize_span(
     let std::ops::Range { start, end } = range;
     let face = sctx.run_face(style, font);
     let size = face.size.unwrap_or(default_size);
-    let raw_base_px = size * scale;
-    let vert = style.vert_align.unwrap_or(engine::VertAlign::Baseline);
-    let (px_factor, shift_factor) = match vert {
-        engine::VertAlign::Baseline => (1.0_f32, 0.0_f32),
-        engine::VertAlign::Superscript => (layout::SUPERSCRIPT_SCALE, layout::SUPERSCRIPT_RAISE),
-        engine::VertAlign::Subscript => (layout::SUPERSCRIPT_SCALE, -0.15),
+    let script = || {
+        let scale = text_pipeline::script_scale(face.family.as_deref());
+        layout::script_size(size, scale)
     };
-    let base_px = (raw_base_px * px_factor).max(1.0);
+    let (base_pt, beside) = match style.vert_align.unwrap_or(engine::VertAlign::Baseline) {
+        engine::VertAlign::Baseline => (size, 0.0),
+        engine::VertAlign::Superscript => (script(), size),
+        engine::VertAlign::Subscript => (script(), -size),
+    };
+    let base_px = (base_pt * scale).max(1.0);
     /* Issue #355 — a theme colour supersedes the cached `w:val`. Issue #1019
     — text without a colour takes the one that shows on what it stands on. */
     let named = style.resolve_color(sctx.theme);
@@ -5032,7 +5082,7 @@ fn materialize_span(
         bg_color: style.shading(sctx.theme),
         font_family: face.family,
         caps_transform: false,
-        baseline_shift_px: raw_base_px * shift_factor,
+        baseline_shift_px: beside * scale,
         cs: None,
         fx: layout::SpanFx {
             hidden: sctx.hidden.hides(style),
@@ -5040,10 +5090,13 @@ fn materialize_span(
             spacing_px: style.advanced.spacing_pt() * scale,
             x_scale: style.advanced.scale(),
             raise_px: style.advanced.raise_pt() * scale,
+            line_px: beside.abs() * scale,
             order: Some(style.run_order()),
             automatic: named.is_none(),
             unkerned: !style.typography.kerns(size),
             unjoined: !style.typography.joins(),
+            typography: style.typography,
+            letters: text_effects::letters(style, sctx.theme, scale),
             ..Default::default()
         },
     };
@@ -5128,7 +5181,7 @@ fn push_run_spans(
             None => run.clone(),
         };
         let (template, base_px) = materialize_span(style, font, part, sctx, default_size, scale);
-        push_caps_spans(text, style, &template, base_px, out);
+        push_caps_spans(text, style, &template, base_px, scale, out);
     });
 }
 
@@ -5140,8 +5193,8 @@ fn push_run_spans(
 /// * `<w:smallCaps>` → walk the **original** source bytes and split at
 ///   case boundaries:
 ///     * originally-lowercase ASCII / Unicode letters → sub-span shrunk to
-///       ~80 % of the run's nominal px_size, `caps_transform` on (they
-///       upper-case at shape time);
+///       [`layout::small_caps_size`] of the run's, `caps_transform` on (they
+///       upper-case at shape time), its line as high as the large ones';
 ///     * everything else (originally-uppercase letters, digits, punctuation,
 ///       whitespace) → sub-span at full px_size, `caps_transform` on (a
 ///       no-op for non-letters and already-upper letters).
@@ -5157,6 +5210,7 @@ fn push_caps_spans(
     rstyle: &engine::SpanStyle,
     template: &StyleSpan,
     base_px: f32,
+    scale: f32,
     out: &mut Vec<StyleSpan>,
 ) {
     let caps = rstyle.caps == Some(true);
@@ -5184,13 +5238,21 @@ fn push_caps_spans(
         return;
     }
     let slice = &para_text[lo..hi];
-    let small_px = (base_px * 0.8).max(1.0);
-    let piece = |start: u32, end: u32, lower: bool| StyleSpan {
-        start,
-        end,
-        px_size: if lower { small_px } else { base_px },
-        caps_transform: true,
-        ..template.clone()
+    let small_px = (layout::small_caps_size(base_px / scale) * scale).max(1.0);
+    let piece = |start: u32, end: u32, lower: bool| {
+        let capital_px = if lower { base_px } else { 0.0 };
+        StyleSpan {
+            start,
+            end,
+            px_size: if lower { small_px } else { base_px },
+            caps_transform: true,
+            fx: layout::SpanFx {
+                line_px: template.fx.line_px.max(capital_px),
+                capital_px,
+                ..template.fx
+            },
+            ..template.clone()
+        }
     };
     let mut sub_start = lo as u32;
     let mut sub_is_lower: Option<bool> = None;
@@ -7835,19 +7897,22 @@ fn cell_natural_width(
             engine::Block::Paragraph(p) => {
                 let sctx = tl.sctx.in_cell(layer).measuring();
                 let p = sctx.cell_paragraph(p);
-                layout_paragraph_cached(
+                let probe_width = probe_width.max(1.0);
+                let line = layout_paragraph_cached(
                     &p,
                     tl.fonts,
                     tl.cfg,
                     tl.scale,
-                    probe_width.max(1.0),
+                    probe_width,
                     sctx,
                     tl.cache,
                 )
                 .lines
                 .iter()
                 .map(|l| table_widths::asked_line_width(&p, l))
-                .fold(0.0_f32, f32::max)
+                .fold(0.0_f32, f32::max);
+                let fill = sctx.alignment(&p, tl.cfg).fill();
+                line.max(table_widths::unwrapped_room(&p, line, fill).min(probe_width))
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
@@ -8260,7 +8325,7 @@ fn with_paragraph_config<R>(
         max_width,
         line_height: lh_px,
         line_height_exact: lh_exact,
-        alignment: para.props.alignment.map_or(cfg.alignment, layout_align),
+        alignment: sctx.alignment(para, cfg),
         indent_start_px: ind_s,
         indent_end_px: ind_e,
         first_line_indent_px: ind_fl,
@@ -8580,17 +8645,6 @@ fn layout_cell_blocks(
     out
 }
 
-/// Discriminant for an optional paragraph alignment (the enum has no `Hash`).
-fn engine_align_disc(a: Option<EngineAlignment>) -> u8 {
-    match a {
-        None => 0,
-        Some(EngineAlignment::Start) => 1,
-        Some(EngineAlignment::End) => 2,
-        Some(EngineAlignment::Center) => 3,
-        Some(EngineAlignment::Justify) => 4,
-    }
-}
-
 /// Discriminant for a layout-crate alignment (the enum has no `Hash`).
 fn tp_align_disc(a: Alignment) -> u8 {
     match a {
@@ -8598,6 +8652,10 @@ fn tp_align_disc(a: Alignment) -> u8 {
         Alignment::End => 1,
         Alignment::Center => 2,
         Alignment::Justify => 3,
+        Alignment::Distribute => 4,
+        Alignment::LowKashida => 5,
+        Alignment::MediumKashida => 6,
+        Alignment::HighKashida => 7,
     }
 }
 
@@ -8609,6 +8667,7 @@ fn tp_align_disc(a: Alignment) -> u8 {
 fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<RunGeom> {
     let mut runs: Vec<RunGeom> = Vec::new();
     let mut pen = 0.0_f32;
+    let line_end = line.runs.iter().map(|r| r.source_range.end).max();
     for run in &line.runs {
         let run_start_x = line_abs_x + pen;
         let run_advance: f32 = run.glyphs.iter().map(|g| g.x_advance).sum();
@@ -8620,9 +8679,10 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
         logical end (the trailing glyph of an LTR run, the leading one of an
         RTL run): the end-of-run caret stops BEFORE it, at the last
         character, not past ink that is not text. The glyphs of a note's
-        number or a list's entry are synthetic too, and are no hyphen. */
+        number or a list's entry are synthetic too, and are no hyphen; nor is
+        the stroke a letter is drawn out with where another run begins. */
         let hyphen_adv = |glyphs: &mut dyn Iterator<Item = &layout::PositionedGlyph>| -> f32 {
-            if line.hyphen.is_none() || spells_object {
+            if line.hyphen.is_none() || spells_object || line_end != Some(run.source_range.end) {
                 return 0.0;
             }
             glyphs
@@ -10815,14 +10875,15 @@ struct ReplacedStyle {
 
 impl Engine {
     /// Issues #598 / #605 — where text typed or pasted over the selection
-    /// `[start, end)` of `doc` stops replacing: a selection that ends in the
-    /// separators after a word, right before the next word (a double-clicked
-    /// word), keeps them, so the inserted text does not glue onto the next word
-    /// (`engine::words::typing_replace_end`). `typed` is the inserted text, or
-    /// the LAST paragraph of a multi-paragraph paste. Only inside one paragraph
-    /// of the page; any other range is replaced whole. Every replace of the
-    /// selection goes through it: typing, an IME commit, a single- or
-    /// multi-line plain paste and an HTML paste, body and stories.
+    /// `[start, end)` of `doc` stops replacing: one made by words with the
+    /// mouse ([`Self::word_selection`]) that ends in the separators after a
+    /// word, right before the next word, keeps them, so the inserted text does
+    /// not glue onto the next word (`engine::words::typing_replace_end`).
+    /// `typed` is the inserted text, or the LAST paragraph of a multi-paragraph
+    /// paste. Only inside one paragraph of the page; any other range is
+    /// replaced whole. Every replace of the selection goes through it: typing,
+    /// an IME commit, a single- or multi-line plain paste and an HTML paste,
+    /// body and stories.
     fn typing_replace_end(
         &self,
         doc: &DocumentTree,
@@ -10830,6 +10891,10 @@ impl Engine {
         end: BridgeLogicalPos,
         typed: &str,
     ) -> BridgeLogicalPos {
+        let by_words = self.word_selection.as_ref();
+        if by_words.is_none_or(|(first, last)| first != start || *last != end) {
+            return end;
+        }
         let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         if from == to || doc.placeholder_at(&from, &to).is_some() {
             return end;
@@ -12005,7 +12070,8 @@ fn patch_to_span_style(
 ) -> SpanStyle {
     let style = patch_to_latin_span_style(attrs, family);
     let style = text_effects::with_patch(style, attrs.effects)
-        .with_color_behind(attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
+        .with_color_behind(attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
+        .with_one_strike();
     picked_font::into_font_slot(style, slot)
 }
 
@@ -12035,6 +12101,7 @@ fn patch_to_latin_span_style(
         small_caps: attrs.small_caps,
         vanish: None,
         advanced: Default::default(),
+        letters: Default::default(),
         typography: Default::default(),
         /* Audit gap A.M1 — `<w:vertAlign>` toggles map from the
         existing `script: Option<VerticalScript>` patch field. The
@@ -14421,6 +14488,7 @@ impl Engine {
         snapshot sets it again). */
         self.caret_line_hint = LineHint::default();
         self.mark_selection = None;
+        self.word_selection = None;
         self.pending_announcements.clear();
         self.caret_reading = None;
         self.forget_reported_glyphs();
@@ -14759,6 +14827,7 @@ impl Engine {
             theme,
             mark_selection: self.live_mark_selection().cloned(),
             marked_paragraphs: self.live_mark().is_some_and(|m| m.by_paragraphs),
+            word_selection: self.word_selection.clone(),
             undo_carets,
             markup_view: self.markup_view(),
             shows_hidden_text: self.format_marks.shows_hidden_text(),
@@ -14972,6 +15041,7 @@ impl Engine {
             ends,
             by_paragraphs: s.marked_paragraphs,
         });
+        self.word_selection = s.word_selection;
         /* Issue #615 — never persisted: a restored session extends from
         its (snapped) selection ends. */
         self.placed_ends = None;
@@ -19015,6 +19085,13 @@ impl Engine {
         )
     }
 
+    /// What is selected was selected by words with the mouse
+    /// ([`Self::word_selection`]).
+    fn note_words(&mut self) {
+        let sel = self.selection.clone();
+        self.word_selection = sel.map(|s| ordered(s.anchor, s.caret));
+    }
+
     /// Select from `anchor` to `caret` for a gesture of `unit`s — the live
     /// selection the `SetSelection` way (clamped into the selection's
     /// document, widened over fields, sticky style and caret affinity
@@ -19031,9 +19108,11 @@ impl Engine {
     ) -> Event {
         let (start, end) = ordered(anchor, caret.clone());
         let evt = self.do_set_selection(BridgeLogicalRange { start, end }, caret);
-        if matches!(unit, SelectionUnit::Paragraph) && matches!(evt, Event::SelectionChanged { .. })
-        {
-            self.note_mark(true);
+        if matches!(evt, Event::SelectionChanged { .. }) {
+            match unit {
+                SelectionUnit::Paragraph => self.note_mark(true),
+                SelectionUnit::Word => self.note_words(),
+            }
         }
         evt
     }
@@ -20604,7 +20683,7 @@ impl Engine {
             language: caret.language.clone(),
             caps: style.caps.unwrap_or(false),
             small_caps: style.small_caps.unwrap_or(false),
-            effects: text_effects::of(&style),
+            effects: text_effects::of(&style, theme),
         }
     }
 
@@ -24346,6 +24425,10 @@ impl Engine {
             BridgeAlignment::Justify => "Justified",
             BridgeAlignment::Left => "Aligned left",
             BridgeAlignment::Right => "Aligned right",
+            BridgeAlignment::Distribute => "Distributed",
+            BridgeAlignment::LowKashida => "Justify Low",
+            BridgeAlignment::MediumKashida => "Justify Medium",
+            BridgeAlignment::HighKashida => "Justify High",
         };
         self.announce(AnnouncementPriority::Polite, label);
         self.selection_changed()
@@ -24860,7 +24943,7 @@ impl Engine {
         });
         let complex = props.complex_script.map(|r| bridge::BridgeSpanStylePatch {
             font_slot: Some(bridge::FontSlot::ComplexScript),
-            ..r
+            ..*r
         });
         let run_patch = [props.run_props, complex]
             .iter()
@@ -27002,6 +27085,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -27882,6 +27966,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -27971,6 +28056,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -28051,6 +28137,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -28190,6 +28277,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -28947,6 +29035,7 @@ mod tests {
                 paint_geometry_seq: 0,
                 style_tables: Default::default(),
                 mark_selection: None,
+                word_selection: None,
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
                 in_result: Default::default(),
@@ -30085,8 +30174,9 @@ mod tests {
     /// Recorded on this change via `--nocapture` (issue #130). Issue #702
     /// — a word that fits only without its trailing space no longer wraps;
     /// was `0xfb3118be9b2a6c44`. Issue #1069 — a new note is in Footnote
-    /// Text, 10 pt; was `0xa3d1b562f5270883`.
-    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0x6fc7f6cb1c2b6742;
+    /// Text, 10 pt; was `0xa3d1b562f5270883`. Issue #1288 — its number stands
+    /// where Word puts it; was `0x6fc7f6cb1c2b6742`.
+    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0xf3f7add9cbf53134;
 
     /* ================================================================
     Issue #129 — `<w:numRestart w:val="eachPage"/>` footnote numbering.
@@ -30184,8 +30274,9 @@ mod tests {
     }
 
     /// Recorded on this change via `--nocapture` (issue #129). Issue #1069
-    /// — a new note is in Footnote Text, 10 pt; was `0xa21954d2c06ba3bc`.
-    const PINNED_NOTE_EACH_PAGE: u64 = 0xb4635dba41a370a8;
+    /// — a new note is in Footnote Text, 10 pt; was `0xa21954d2c06ba3bc`. Issue
+    /// #1288 — its number stands where Word puts it; was `0xb4635dba41a370a8`.
+    const PINNED_NOTE_EACH_PAGE: u64 = 0x5f1f391fe71a7119;
 
     /// Continuous stays the default: the same document numbers 1–4, and
     /// no relabelling pass runs (the rule table is empty).
@@ -32799,6 +32890,7 @@ mod tests {
             paint_geometry_seq: 0,
             style_tables: Default::default(),
             mark_selection: None,
+            word_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             in_result: Default::default(),
@@ -40108,6 +40200,10 @@ mod float_wrap_cap_tests;
 #[cfg(test)]
 mod kashida_cap_tests;
 
+/// Issue #1271 — the ways to justify, in every place and through each command.
+#[cfg(test)]
+mod justified_ways_tests;
+
 /// Issue #457 — the paragraph layout cache is weighted in bytes.
 #[cfg(test)]
 mod paragraph_cache_tests;
@@ -40221,7 +40317,7 @@ mod undo_burst_tests;
 
 /// Issue #1230 — a letter from a dead key or an input method is typed like any
 /// other.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod composed_typing_tests;
 
 /// Issues #643 / #673 — the small faults two readings of the code had listed.
@@ -40444,6 +40540,10 @@ mod style_off_tests;
 /// ... and every property set and taken back by hand, in the file (#1199).
 #[cfg(test)]
 mod set_by_hand_tests;
+
+/// ... with what is drawn at letters, in every place a look goes (#1208).
+#[cfg(test)]
+mod letter_look_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod formula_edit_tests;

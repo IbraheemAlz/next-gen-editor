@@ -84,7 +84,6 @@ impl Para {
         }
         if let Some(last) = spans.last_mut() {
             last.fx.raise_px = self.raised;
-            last.baseline_shift_px = self.raised;
         }
         let objects: Vec<InlineObjectInfo> = text
             .match_indices(OBJECT)
@@ -228,8 +227,39 @@ fn white_space_makes_no_line_higher() {
     ] {
         para(runs).is(7.5, 1.75);
     }
-    /* Where there is nothing else it is what the line holds. */
-    para(&[("  ", 20.0)]).is(18.75, 4.25);
+    /* Where there is nothing else the paragraph mark makes the line. */
+    para(&[("  ", 20.0)]).is(11.25, 2.5);
+}
+
+/// A line between two breaks, or of blanks and a break, is as high as the
+/// break that ends it; behind the last one the paragraph mark counts.
+#[test]
+fn a_line_without_text_is_as_high_as_its_break() {
+    let lines = |runs| -> Vec<(f32, f32)> {
+        let laid = para(runs).lay_out();
+        let room = |l: &crate::LineBox| (l.baseline, l.height - l.baseline);
+        laid.lines.iter().map(room).collect()
+    };
+    let (word, sign, mark) = ((22.5, 5.0), (7.4, 1.75), (11.25, 2.5));
+    for (runs, wanted) in [
+        (
+            &[("Hxg", 24.0), ("\u{2028}\u{2028}", 8.0), ("Hxg", 24.0)][..],
+            &[word, sign, word][..],
+        ),
+        (
+            &[("   ", 24.0), ("\u{2028}", 8.0), ("Hxg", 24.0)],
+            &[sign, word],
+        ),
+        (&[("Hxg", 24.0), ("\u{2028}", 8.0)], &[word, mark]),
+    ] {
+        let got = lines(runs);
+        let near =
+            |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < GRID && (b - d).abs() < GRID;
+        assert!(
+            got.len() == wanted.len() && got.iter().zip(wanted).all(|(&g, &w)| near(g, w)),
+            "{runs:?}: {got:?}, Word {wanted:?}"
+        );
+    }
 }
 
 #[test]
@@ -244,6 +274,18 @@ fn the_largest_text_of_a_line_makes_it() {
         ..para(&[("raised Hxg", 12.0), ("up", 12.0)])
     }
     .is(17.24, 2.53);
+}
+
+/// Moved text leaves no room behind where nothing else stands.
+#[test]
+fn text_that_is_moved_takes_its_line_along() {
+    for (raised, above, below) in [(6.0, 28.5, 0.0), (-6.0, 16.5, 11.0)] {
+        Para {
+            raised,
+            ..para(&[("Hxg", 24.0)])
+        }
+        .is(above, below);
+    }
 }
 
 /// Forty points of picture above the baseline; the multiple counts on the

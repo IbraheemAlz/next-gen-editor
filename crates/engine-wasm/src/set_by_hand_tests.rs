@@ -16,16 +16,16 @@ use format_docx::test_fixtures::docx_with_styles;
 
 /// One property: how the file says that a paragraph (or text) has it and that
 /// it has not, and what a person does for each.
-struct Row {
-    on: &'static str,
-    off: &'static str,
-    set: Command,
-    take_back: Command,
+pub(super) struct Row {
+    pub(super) on: &'static str,
+    pub(super) off: &'static str,
+    pub(super) set: Command,
+    pub(super) take_back: Command,
 }
 
 /// Where the property stands.
 #[derive(Clone, Copy, PartialEq)]
-enum Of {
+pub(super) enum Of {
     Paragraph,
     Text,
 }
@@ -134,7 +134,7 @@ fn check(of: Of, row: &Row, review: bool) {
     assert_same_package(&parts(&styled), &parts(&left), &format!("{what}: on again"));
 }
 
-fn check_all(of: Of, rows: &[Row]) {
+pub(super) fn check_all(of: Of, rows: &[Row]) {
     let mut wrong = Vec::new();
     for row in rows {
         for review in [false, true] {
@@ -404,7 +404,7 @@ fn what_is_drawn_around_a_paragraph() {
     );
 }
 
-fn attrs(attrs: TextAttrsPatch) -> Command {
+pub(super) fn attrs(attrs: TextAttrsPatch) -> Command {
     Command::ApplyFormatting { range: None, attrs }
 }
 

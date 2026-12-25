@@ -216,7 +216,7 @@ fn made_lines() -> Vec<Para<'static>> {
         all.push(in_face(face, "می\u{200C}خواهم کتاب\u{200C}ها را"));
         all.push(in_face(face, "بيت\u{A0}كبير في بيت"));
         all.push(Para {
-            justify: true,
+            drawn_out: true,
             width: 300.0,
             ..in_face(face, filled)
         });

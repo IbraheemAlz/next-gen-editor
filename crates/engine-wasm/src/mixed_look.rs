@@ -73,11 +73,11 @@ struct Seen {
 }
 
 impl Seen {
-    fn read(&mut self, full: &SpanStyle, faces: &[Face; 2]) {
+    fn read(&mut self, full: &SpanStyle, faces: &[Face; 2], theme: Option<&engine::DocumentTheme>) {
         let shows = usize::from(full.forces_complex_script());
         let flags = RangeFlags::of(&full.clone().shown_set());
         let line = full.underline.unwrap_or(engine::UnderlineStyle::None);
-        let effects = text_effects::of(full);
+        let effects = text_effects::of(full, theme);
         let (first, first_line, first_effects) = *self.first.get_or_insert((flags, line, effects));
         let part = |on: fn(&RangeFlags) -> bool| on(&first) != on(&flags);
         let also = |to: &mut Option<bool>, on: fn(&RangeFlags) -> bool| {
@@ -103,6 +103,29 @@ impl Seen {
         differs(&mut mixed.scale, |e| e.scale_pct);
         differs(&mut mixed.spacing, |e| e.spacing_pt);
         differs(&mut mixed.position, |e| e.position_pt);
+        differs(&mut mixed.kerning, |e| e.kerning_from_pt);
+        for (to, differ) in [
+            (
+                &mut mixed.double_strike,
+                first_effects.double_strike != effects.double_strike,
+            ),
+            (
+                &mut mixed.underline_color,
+                first_effects.underline_color != effects.underline_color,
+            ),
+            (
+                &mut mixed.emphasis,
+                first_effects.emphasis != effects.emphasis,
+            ),
+            (
+                &mut mixed.ligatures,
+                first_effects.ligatures != effects.ligatures,
+            ),
+        ] {
+            if differ {
+                *to = Some(true);
+            }
+        }
         self.shown[shows].read(&faces[shows]);
         let slot = [engine::LangSlot::Latin, engine::LangSlot::ComplexScript][shows];
         let language = full.lang.as_deref().and_then(|l| l.of(slot));
@@ -189,7 +212,7 @@ impl Engine {
                     full.italic_cs,
                 ),
             ];
-            seen[usize::from(full.vanish == Some(true))].read(&full, &faces);
+            seen[usize::from(full.vanish == Some(true))].read(&full, &faces, theme);
             last = Some(full);
         };
         for t in self.format_targets_in(doc, start, end) {

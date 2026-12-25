@@ -48,6 +48,9 @@ fn gen_para_properties(u: &mut Unstructured) -> ParaProperties {
                 Some(Alignment::Center),
                 Some(Alignment::Justify),
                 Some(Alignment::End),
+                Some(Alignment::Distribute),
+                Some(Alignment::LowKashida),
+                Some(Alignment::HighKashida),
             ],
         ),
         indent: Indent {

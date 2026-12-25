@@ -1,7 +1,7 @@
-//! Issues #1241 / #912 — the lines of justified text end at the words Word ends
-//! them at: whole paragraphs, beside the line ends of Word's own PDF of them.
-//! Excerpts of the probes `justify`, `justify-14` and `justify-more` of
-//! `tools/layout-compare`, made by its `make_fixture.py`.
+//! Issues #1241 / #912 / #1271 — the lines of justified text end at the words
+//! Word ends them at: whole paragraphs, beside the line ends of Word's own PDF
+//! of them. Excerpts of the probes `justify`, `justify-14`, `justify-more` and
+//! `justify-strokes` of `tools/layout-compare`, made by its `make_fixture.py`.
 
 use super::*;
 
@@ -36,16 +36,18 @@ fn line_ends(docx: &[u8]) -> Vec<Vec<usize>> {
 /// Times New Roman, Arial and Calibri in columns of many widths, as a document
 /// of Word 2013 and of Word 2010; and the line beside a tab, in front of
 /// Shift+Enter, with hyphens in its words, two spaces, no-break spaces, two
-/// sizes, letters set apart, and in cells.
+/// sizes, letters set apart, and in cells. The last one: the three Kashida
+/// values, whose lines wrap when their words fill 100, 90 and 80 % of them.
 ///
-/// The probes as a whole, cut into documents of a few pages, had not one of
-/// their 3,334 line ends elsewhere than Word (24 December 2026).
+/// The first three probes as a whole, cut into documents of a few pages, had
+/// not one of their 3,334 line ends elsewhere than Word (24 December 2026).
 #[test]
 fn justified_lines_end_at_the_words_of_words_page() {
     for (name, lines) in [
         ("word_line_ends", 177),
         ("word_line_ends_mode_14", 94),
         ("word_line_ends_more", 130),
+        ("word_line_ends_kashida", 26),
     ] {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
         let file =

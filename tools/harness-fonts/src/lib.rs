@@ -361,6 +361,23 @@ mod tests {
         }
     }
 
+    /// Issue #490 — the copies the native tests and tools embed (`ts/fonts/`)
+    /// are the files the shell serves.
+    #[test]
+    fn the_copies_beside_the_shell_are_its_files() {
+        let copies = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ts/fonts");
+        let mut compared = 0;
+        for entry in std::fs::read_dir(copies).expect("ts/fonts") {
+            let path = entry.expect("an entry").path();
+            let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
+            let copy = std::fs::read(&path).expect("read");
+            let same = copy == shipped_file(&format!("fonts/{name}"));
+            assert!(same, "ts/fonts/{name} is not ts/public/fonts/{name}");
+            compared += 1;
+        }
+        assert!(compared >= 3, "{compared}");
+    }
+
     /// `ts/public/` + a manifest URL.
     fn shipped_file(url: &str) -> Vec<u8> {
         let path = format!("{}/../../ts/public/{url}", env!("CARGO_MANIFEST_DIR"));
