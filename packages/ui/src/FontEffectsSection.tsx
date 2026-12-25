@@ -181,7 +181,7 @@ export const CharacterSpacing: Component<{
             <OpenSelect
                 id={`${props.id}-ligatures`}
                 label={t('Ligatures')}
-                data-nge-command={props['data-nge-command']}
+                {...{ 'data-nge-command': props['data-nge-command'] }}
                 field="ligatures"
                 options={LIGATURES}
                 unset={props.unset}
