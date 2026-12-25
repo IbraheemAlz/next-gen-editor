@@ -75,6 +75,9 @@ pub struct LetterFx {
     /// Whether their advances hold the room of the box at its left and its
     /// right end ([`make_room`]).
     pub ends: (bool, bool),
+    /// How wide the blank at their left and at their right is that the line was
+    /// broken at ([`end_with_ink`]).
+    pub blank: (f32, f32),
 }
 
 /// `<w:bdr>`, resolved.
@@ -493,7 +496,12 @@ pub fn at_letters(
         .map(|run| {
             let from = pen;
             pen += run.glyphs.iter().map(|g| g.x_advance).sum::<f32>();
-            (run, x + f64::from(from), x + f64::from(pen))
+            let blank = run.attrs.fx.letters.blank;
+            (
+                run,
+                x + f64::from(from + blank.0),
+                x + f64::from(pen - blank.1),
+            )
         })
         .collect();
     let line_foot = units.row(baseline);
@@ -558,7 +566,8 @@ pub fn at_letters(
             }
             continue;
         }
-        marks(run, x0, foot, units, emit);
+        let blank = f64::from(run.attrs.fx.letters.blank.0);
+        marks(run, x0 - blank, foot, units, emit);
     }
 }
 
@@ -752,24 +761,11 @@ pub(crate) fn settle(
             run.attrs.fx.letters.reach =
                 crate::line_pitch::face_of(fonts, &run).unwrap_or_default();
         }
-        if !by_word(&run.attrs) || run.math.is_some() {
+        if by_word(&run.attrs) && run.math.is_none() {
+            apart_from_blanks(text, run, runs);
+        } else {
             runs.push(run);
-            continue;
         }
-        let blank = |at: u32| {
-            let at = (at as usize).checked_sub(text.1);
-            let c = at
-                .and_then(|at| text.0.get(at..))
-                .and_then(|t| t.chars().next());
-            c.is_some_and(char::is_whitespace)
-        };
-        let bare = |a: &mut TextAttrs| {
-            a.fx.letters.mark = EmphasisMark::None;
-            if a.underline == UnderlineStyle::Words {
-                a.underline = UnderlineStyle::None;
-            }
-        };
-        apart(run, blank, bare, runs);
     }
 }
 
@@ -782,40 +778,36 @@ pub(crate) fn end_with_ink(line: &mut LineBox, ink: usize) {
     if ink <= line.source_start || !line.runs.iter().any(hangs) {
         return;
     }
-    let mut runs = Vec::with_capacity(line.runs.len() + 1);
-    for run in &line.runs {
-        let mut run = run.clone();
-        if !hangs(&run) {
-            runs.push(run);
-            continue;
-        }
-        /* Its closing side is the blank's now. */
+    for run in line.runs.iter_mut().filter(|r| hangs(r)) {
+        let from = ink.saturating_sub(run.source_range.start);
+        let blank = run.glyphs.iter().filter(|g| g.cluster >= from);
+        let blank = blank.map(|g| g.x_advance).sum();
+        /* The room of a box that ends here is the blank's. */
+        let letters = &mut run.attrs.fx.letters;
         match run.direction {
-            text_pipeline::ShapingDirection::Rtl => run.attrs.fx.letters.ends.0 = false,
-            _ => run.attrs.fx.letters.ends.1 = false,
+            text_pipeline::ShapingDirection::Rtl => {
+                letters.blank.0 = blank;
+                letters.ends.0 = false;
+            }
+            _ => {
+                letters.blank.1 = blank;
+                letters.ends.1 = false;
+            }
         }
-        let bare = |a: &mut TextAttrs| {
-            a.underline = UnderlineStyle::None;
-            a.strike = false;
-            a.fx.letters.double_strike = false;
-            a.fx.letters.border = None;
-            a.fx.letters.mark = EmphasisMark::None;
-        };
-        apart(run, |at| at >= ink, bare, &mut runs);
     }
-    line.runs = runs.into();
 }
 
-/// `run` cut where what stands on a `blank` byte begins and ends; those pieces
-/// are made `bare`. No glyph moves.
-fn apart(
-    run: VisualRun,
-    blank: impl Fn(u32) -> bool,
-    bare: impl Fn(&mut TextAttrs),
-    out: &mut Vec<VisualRun>,
-) {
+/// `run` cut where white space begins and ends, the pieces of white space
+/// without what only letters have. No glyph moves.
+fn apart_from_blanks((text, before): (&str, usize), run: VisualRun, out: &mut Vec<VisualRun>) {
     let start = run.source_range.start;
-    let blank = |g: &PositionedGlyph| blank(start + g.cluster);
+    let blank = |g: &PositionedGlyph| {
+        let at = ((start + g.cluster) as usize).checked_sub(before);
+        let c = at
+            .and_then(|at| text.get(at..))
+            .and_then(|t| t.chars().next());
+        c.is_some_and(char::is_whitespace)
+    };
     let pieces: Vec<&[PositionedGlyph]> =
         run.glyphs.chunk_by(|a, b| blank(a) == blank(b)).collect();
     let first = |p: &[PositionedGlyph]| p.iter().map(|g| g.cluster).min().unwrap_or(0);
@@ -840,7 +832,10 @@ fn apart(
             g.cluster = g.cluster.saturating_sub(lo);
         }
         if piece.first().is_some_and(blank) {
-            bare(&mut own.attrs);
+            own.attrs.fx.letters.mark = EmphasisMark::None;
+            if own.attrs.underline == UnderlineStyle::Words {
+                own.attrs.underline = UnderlineStyle::None;
+            }
         }
         out.push(own);
     }

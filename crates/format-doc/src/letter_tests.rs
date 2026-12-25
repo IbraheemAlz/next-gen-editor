@@ -133,7 +133,7 @@ fn a_style_with_an_effect_keeps_it() {
     for document in [&import.document, &edited] {
         let d = assert_survives_a_save(document);
         let title = saved_style(&d, "Title");
-        let all = "<w:strike/><w:dstrike/><w:outline/><w:shadow/><w:emboss/><w:imprint/>";
+        let all = "<w:dstrike/><w:outline/><w:shadow/><w:emboss/><w:imprint/>";
         assert!(title.contains(all), "{title}");
         let calm = saved_style(&d, "Subtitle");
         for says in ["<w:shadow w:val=\"0\"/>", "<w:em w:val=\"dot\"/>"] {

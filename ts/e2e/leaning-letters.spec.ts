@@ -155,10 +155,10 @@ function grounds(line: (rpr: string) => string, rtl: boolean): string {
         `<w:pPr>${own}<w:spacing w:before="0" w:after="120"/>${rtl ? '<w:bidi/>' : ''}</w:pPr>`;
     const p = (own = '', rpr = ''): string => `<w:p>${ppr(own)}${line(rpr)}</w:p>`;
     const cell = (fill: string): string =>
-        `<w:tr><w:tc><w:tcPr><w:tcW w:w="5016" w:type="dxa"/>${fill}</w:tcPr>${p()}</w:tc></w:tr>`;
+        `<w:tr><w:tc><w:tcPr><w:tcW w:w="5010" w:type="dxa"/>${fill}</w:tcPr>${p()}</w:tc></w:tr>`;
     const table =
-        '<w:tbl><w:tblPr><w:tblW w:w="5016" w:type="dxa"/></w:tblPr><w:tblGrid>' +
-        `<w:gridCol w:w="5016"/></w:tblGrid>${cell('')}${cell(YELLOW)}</w:tbl>`;
+        '<w:tbl><w:tblPr><w:tblW w:w="5010" w:type="dxa"/></w:tblPr><w:tblGrid>' +
+        `<w:gridCol w:w="5010"/></w:tblGrid>${cell('')}${cell(YELLOW)}</w:tbl>`;
     const size = 'cx="3200400" cy="628650"';
     const inside = 'lIns="95250" tIns="47625" rIns="95250" bIns="47625"';
     const box = (id: number, fill: string): string =>
@@ -171,7 +171,10 @@ function grounds(line: (rpr: string) => string, rtl: boolean): string {
         '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
     const yellow = '<a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill>';
     const lines = [p(), p(YELLOW), p('', '<w:highlight w:val="yellow"/>')];
-    return `${lines.join('')}${table}${box(1, '<a:noFill/>')}${box(2, yellow)}<w:p/>`;
+    const paper =
+        '<w:sectPr><w:pgSz w:w="11910" w:h="16845"/><w:pgMar w:top="1440" w:right="1440" ' +
+        'w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
+    return `${lines.join('')}${table}${box(1, '<a:noFill/>')}${box(2, yellow)}<w:p/>${paper}`;
 }
 
 const run = (text: string, rpr: string): string =>

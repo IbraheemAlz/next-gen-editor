@@ -59,6 +59,12 @@ fn hide(e: &mut Engine, hidden: bool) -> Event {
     )
 }
 
+/// What text shows that nobody has set anything of: kerned from 1 pt on, with
+/// the usual ligatures (issue #912).
+fn plain() -> TextEffects {
+    crate::text_effects::of(&engine::SpanStyle::default(), None)
+}
+
 /// The effects at the caret, and whether the selection is partly hidden.
 fn read(e: &mut Engine) -> (TextEffects, bool) {
     match e.selection_changed() {
@@ -96,7 +102,7 @@ fn a_hidden_selection_comes_back_by_clearing_the_box_over_it() {
         (
             TextEffects {
                 hidden: true,
-                ..Default::default()
+                ..plain()
             },
             false
         )
@@ -110,7 +116,7 @@ fn a_hidden_selection_comes_back_by_clearing_the_box_over_it() {
     assert!(read(&mut e).1);
     hide(&mut e, false);
     assert_eq!(seen(&e), "one two three");
-    assert_eq!(read(&mut e), (TextEffects::default(), false));
+    assert_eq!(read(&mut e), (plain(), false));
 }
 
 #[test]
@@ -133,7 +139,7 @@ fn hidden_armed_at_a_caret_hides_what_is_typed_next() {
 #[test]
 fn spacing_scale_and_position_are_set_and_read_back() {
     let mut e = engine_of(&["wide"]);
-    let plain = width(&e);
+    let bare = width(&e);
     select(&mut e, 0, 4);
     set(
         &mut e,
@@ -142,7 +148,7 @@ fn spacing_scale_and_position_are_set_and_read_back() {
             ..Default::default()
         },
     );
-    assert!((width(&e) - (plain + 4.0 * 3.0)).abs() < 0.05);
+    assert!((width(&e) - (bare + 4.0 * 3.0)).abs() < 0.05);
     set(
         &mut e,
         TextEffectsPatch {
@@ -151,13 +157,13 @@ fn spacing_scale_and_position_are_set_and_read_back() {
             ..Default::default()
         },
     );
-    assert!((width(&e) - (plain * 1.5 + 4.0 * 3.0)).abs() < 0.05);
+    assert!((width(&e) - (bare * 1.5 + 4.0 * 3.0)).abs() < 0.05);
     let want = TextEffects {
         hidden: false,
         spacing_pt: 3.0,
         scale_pct: 150.0,
         position_pt: -2.5,
-        ..TextEffects::default()
+        ..plain()
     };
     assert_eq!(read(&mut e).0, want);
     // Setting what is there is no edit.
@@ -207,14 +213,14 @@ fn what_the_selected_text_does_not_agree_on_is_said_for_each() {
         assert_eq!(differ(&mut e), [false; 3], "the word alone");
         select(&mut e, 0, 12);
         assert_eq!(differ(&mut e), only_this, "with the word in front");
-        assert_eq!(read(&mut e).0, TextEffects::default(), "it begins plain");
+        assert_eq!(read(&mut e).0, plain(), "it begins plain");
         select(&mut e, 0, 0);
         assert_eq!(differ(&mut e), [false; 3], "a caret is in one place");
         select(&mut e, 0, 12);
         set(&mut e, normal);
         assert_eq!(differ(&mut e), [false; 3], "normal, all of it");
         select(&mut e, 6, 12);
-        assert_eq!(read(&mut e).0, TextEffects::default());
+        assert_eq!(read(&mut e).0, plain());
         assert_eq!(e.undo.depth(), steps + 2, "one step each");
     }
 }

@@ -97,6 +97,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   - A box takes room: its line and the space inside it, in the advances where
     it begins and ends (`make_room`, in `shape_stretch`, so the filler, the
     caret and the paint agree), above and below in `line_pitch`.
+  - Nothing is drawn at the blank a line was broken at, and a box closes before
+    it (`end_with_ink`); the blanks a paragraph ends with have their line.
   - Marks and boxes make a line higher only by what the line spacing does not
     already leave (`LineRoom::spare`). Letters with marks form no ligature.
 - **Pairs are kerned and letters joined where the document asks (#912,
@@ -457,7 +459,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   export waits for far pages too), and the registry loads what the family
   ships, all of one report with ONE repaint. What ships no such file (Amiri,
   Carlito, Caladea, Gelasio, Selawik, Cairo, Scheherazade New) stays
-  thickened or slanted.
+  thickened or slanted (`synth::slant` leans a row by parts of a pixel: by
+  whole ones a stem was a staircase, #900).
   - A style file never draws a character its regular face lacks
     (`FontStack::walk_families`): two Liberation italics have private-use
     signs, and a page must not depend on which file came first.

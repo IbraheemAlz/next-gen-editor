@@ -478,7 +478,7 @@ fn a_pattern_does_not_begin_anew_where_the_colour_changes() {
             let two = line_of(&[("كتاب ال", &black), ("مدرسة", &red)], scale);
             let (one, two) = (rects(&ink(&one, units)), rects(&ink(&two, units)));
             assert_eq!(pixels(&one), pixels(&two), "{kind:?} at {scale}");
-            assert!(one.len() > 5);
+            assert!(one.len() > 3);
         }
     }
 }

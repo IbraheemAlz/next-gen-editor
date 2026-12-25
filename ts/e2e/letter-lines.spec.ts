@@ -239,6 +239,11 @@ test('a mark stands on every letter, over Arabic too, and the line makes room', 
     await blank(page);
     await type(page, lines.join('\n'));
     await sizeDocument(page, 26);
+    /* Of a wider line spacing the marks take their room first. */
+    await keys(page, 'Control+a');
+    await (await ribbonTool(page, 'Home', 'Line spacing')).click();
+    await page.getByRole('menuitemradio', { name: /^1\.0/ }).click();
+    await settle(page);
     const top = async (i: number) => (await place(page, i, lines[i]!, lines[i]!)).top;
     const before = [await top(0), await top(1), await top(2)];
     for (const [i, text] of lines.slice(0, 2).entries()) {

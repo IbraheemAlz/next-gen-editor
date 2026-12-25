@@ -91,7 +91,7 @@ fn what_is_drawn_at_letters_reaches_the_model_and_stays_in_the_file() {
     assert_eq!(look, everything());
     assert_eq!(saved(&archive, &archive.document), xml);
     let typed = archive.document.insert_text(at(4), "s");
-    assert_eq!(saved(&archive, &typed), xml.replace("word", "words"));
+    assert_eq!(saved(&archive, &typed), xml.replace(">word<", ">words<"));
 }
 
 #[test]
@@ -251,7 +251,7 @@ fn what_no_word_would_write_says_nothing_and_stays() {
         let typed = archive.document.insert_text(at(4), "s");
         assert_eq!(
             saved(&archive, &typed),
-            xml.replace("word", "words"),
+            xml.replace(">word<", ">words<"),
             "{rpr}"
         );
     }
