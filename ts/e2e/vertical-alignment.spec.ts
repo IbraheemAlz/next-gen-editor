@@ -21,6 +21,9 @@ const sect = (inner = ''): string =>
     '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" ' +
     `w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720"/>${inner}</w:sectPr>`;
 
+/** The space below the last paragraph of a page counts (issue #1452, measured). */
+const below = (pt: number): string => `<w:spacing w:after="${20 * pt}"/>`;
+
 async function open(page: Page, xml: string): Promise<void> {
     await boot(page);
     await openDocx(page, 'cover.docx', storedDocx(xml));
@@ -67,7 +70,7 @@ const near = (at: number, want: number, what: string) =>
 test('a cover page goes to the middle of its page, is edited there and saved so', async ({
     page,
 }) => {
-    const source = documentXml(p('A title in the middle') + sect());
+    const source = documentXml(p('A title in the middle', below(0)) + sect());
     await open(page, source);
     const opened = await caret(page);
     near(opened.top, PX_PER_IN, 'as opened');
@@ -110,10 +113,14 @@ test('a file says where its text stands; sections that differ are "Mixed"', asyn
     const last = '<w:vAlign w:val="bottom"/>';
     await open(
         page,
-        documentXml(p('Cover', sect('<w:vAlign w:val="center"/>')) + p('At the foot') + sect(last)),
+        documentXml(
+            p('Cover', below(24) + sect('<w:vAlign w:val="center"/>')) +
+                p('At the foot', below(0)) +
+                sect(last),
+        ),
     );
     const cover = await caret(page);
-    near((cover.top + cover.bottom) / 2, MIDDLE, 'the cover');
+    near((cover.top + cover.bottom) / 2, MIDDLE - 16, 'the cover, 24 pt above what ends it');
     await press(page, 'ControlOrMeta+End');
     const foot = await caret(page);
     expect(foot.page).toBe(1);

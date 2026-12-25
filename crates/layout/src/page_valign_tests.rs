@@ -52,13 +52,13 @@ use PageVAlign::{Both, Bottom, Center, Top};
 
 #[test]
 fn the_text_of_a_page_stands_where_its_section_says() {
-    for (v_align, first) in [(Top, 0.0), (Center, 90.0), (Bottom, 180.0), (Both, 0.0)] {
+    for (v_align, first) in [(Top, 0.0), (Center, 65.0), (Bottom, 130.0), (Both, 0.0)] {
         let mut pag = flow(v_align);
         pag.push_block(text(1), 0.0, 0.0);
         pag.push_block(text(2), 0.0, 50.0);
         assert_eq!(pag.text_can_move(), v_align != Top);
         let pages = pag.finish();
-        /* 60 of 240; the space below the last line counts for nothing. */
+        /* 60 of 240, and the 50 below the last line count (measured). */
         assert_eq!(tops(&pages), [[first, first + 20.0]], "{v_align:?}");
     }
 }
@@ -91,6 +91,20 @@ fn a_full_page_is_spread_over_its_height() {
         tops(&pag.finish()),
         [vec![0.0, 90.0, 180.0], vec![0.0, 80.0], vec![0.0, 20.0]]
     );
+}
+
+/// Measured: 80 are free and 30 stand below the last paragraph, so 50 are
+/// shared out.
+#[test]
+fn the_space_below_the_last_paragraph_stays_free() {
+    let mut pag = flow(Both);
+    for below in [0.0, 0.0, 30.0] {
+        pag.push_block(text(3), 0.0, below);
+    }
+    let mut kept = fake_paragraph(4, 20.0);
+    kept.flow.keep_lines = true;
+    pag.push_block(LayoutBlock::Paragraph(kept), 0.0, 0.0);
+    assert_eq!(tops(&pag.finish()), [vec![0.0, 75.0, 150.0], vec![0.0]]);
 }
 
 /// What belongs together moves together: a hidden paragraph with the one above

@@ -113,7 +113,8 @@ impl Paginator<'_> {
         v_align: PageVAlign,
     ) -> f32 {
         let foot = self.text_foot();
-        let mut bottom = blocks_height(blocks);
+        let shown = blocks.iter().filter(|b| !b.is_collapsed());
+        let mut bottom = shown.map(foot_with_space).fold(0.0, f32::max);
         if !self.cur_endnotes.is_empty() {
             bottom = bottom.max(self.cur_y);
         }
@@ -139,15 +140,22 @@ impl Paginator<'_> {
     }
 }
 
+/// Where `block` ends with the space below it: that of the last paragraph
+/// counts (measured, issue #1452), so a text with 6 pt behind it stands 3 pt
+/// above the middle.
+fn foot_with_space(block: &LayoutBlock) -> f32 {
+    block.origin().y + block.depth() + block.flow_spacing().1
+}
+
 fn lower(block: &mut LayoutBlock, down: f32) {
     let Point { x, y } = block.origin();
     block.set_origin(Point { x, y: y + down });
 }
 
-/// Spread the blocks of every column until its last one ends at `foot`, the
-/// same room between any two. What belongs together stays together: a hidden
-/// paragraph and the one above it, the paragraphs of one border box, blocks
-/// beside each other (a drop cap and its text).
+/// Spread the blocks of every column until its last one ends at `foot`, with
+/// the space below it, the same room between any two. What belongs together
+/// stays together: a hidden paragraph and the one above it, the paragraphs of
+/// one border box, blocks beside each other (a drop cap and its text).
 fn spread(blocks: &mut [LayoutBlock], columns: Option<&ColumnLayout>, foot: f32) {
     for column in 0..columns.map_or(1, ColumnLayout::count) {
         let mut in_column: Vec<&mut LayoutBlock> = blocks
@@ -169,7 +177,8 @@ fn spread(blocks: &mut [LayoutBlock], columns: Option<&ColumnLayout>, foot: f32)
             }
             rooms.push(count);
         }
-        let room = (foot - bottom) / count.max(1) as f32;
+        let below = above.map_or(0.0, foot_with_space).max(bottom);
+        let room = (foot - below) / count.max(1) as f32;
         if room > 0.0 {
             for (b, rooms) in in_column.iter_mut().zip(rooms) {
                 lower(b, room * rooms as f32);
