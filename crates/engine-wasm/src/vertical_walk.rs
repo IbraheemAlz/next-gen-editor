@@ -3,15 +3,15 @@
 //! They follow the text of a story: the next line is the nearest one on the way
 //! in the caret's own column; at its end the first (last) line of the column
 //! the text goes on in, so all columns of a page come before any other page
-//! ([`LineColumn::order`](line_columns::LineColumn)). The sticky column keeps
-//! its distance from the leading edge, so a table that goes on in the next
-//! column, or on a page with mirrored margins, is left in the column of cells
-//! it was entered in.
+//! ([`LineColumn::order`](line_columns::LineColumn)). Which place in that line
+//! says [`Standing`](line_columns::Standing): a table that goes on in the next
+//! column, or on a page with mirrored margins, is left in the column of cells it
+//! was entered in.
 //!
-//! Word does so with its option "Use reading order for arrow key navigation";
-//! without it Down passes the columns beside
+//! Word for the web goes the same way (measured on 25 December 2026; Google
+//! Docs goes by the page alone, past the columns beside), Word with its option
+//! "Use reading order for arrow key navigation"
 //! (<https://techcommunity.microsoft.com/t5/microsoft-365-insider-blog/more-logical-navigation-through-word-documents-for-screen/ba-p/4471937>).
-//! Word for the web is not measured.
 //!
 //! The copies of a table's heading rows are no lines here
 //! ([`layout::TableBox::own_rows`]), and no key goes to a line that is cut away
@@ -19,7 +19,7 @@
 
 use super::*;
 use core::cmp::Ordering;
-use line_columns::TablesBeside;
+use line_columns::{Standing, TablesBeside};
 
 /// The steps down to a table.
 type TableKey = Vec<(u32, u32, u32)>;
@@ -149,21 +149,21 @@ fn on_the_way(line: &LineGeom, of: &LineGeom, going_up: bool) -> Ordering {
 }
 
 /// Epic #555 (cursor memo §4) — the line an Up (`going_up`) / Down press lands
-/// on from `cur` at the sticky x `ideal`: the next one on the way (NOT by
-/// `geom` order — a table interleaves its cells in document order, so
+/// on from `cur`, where the caret stands at `from`: the next one on the way
+/// (NOT by `geom` order — a table interleaves its cells in document order, so
 /// cell(0,1) follows cell(0,0) although it sits beside it) among the ones the
-/// step can reach ([`reachable_at_x`]), in another column as far from its
-/// leading edge ([`LineColumn::carry`](line_columns::LineColumn::carry)); of
-/// lines side by side (a band cut by a float) the nearest to that x. Falls back
-/// to the unrestricted scan when the caret's own line is not reachable (the
-/// reachability model does not describe this layout).
+/// step can reach ([`reachable_at_x`]) at the caret's place in the line's
+/// column ([`Standing::x_in`]); of lines side by side (a band cut by a float)
+/// the nearest to that place. Falls back to the unrestricted scan when the
+/// caret's own line is not reachable (the reachability model does not describe
+/// this layout).
 pub(super) fn next_line<'a>(
     geom: &'a [LineGeom],
     cur: &LineGeom,
-    ideal: f32,
+    from: &Standing,
     going_up: bool,
 ) -> Option<&'a LineGeom> {
-    let x = |l: &LineGeom| l.column.carry(ideal, &cur.column);
+    let x = |l: &LineGeom| from.x_in(&l.column);
     let reachable = reachable_at_x(geom, x);
     let is_cur = |l: &LineGeom| std::ptr::eq(l, cur);
     let cur_reachable = geom.iter().zip(&reachable).any(|(l, r)| *r && is_cur(l));
@@ -206,18 +206,18 @@ pub(super) fn next_line<'a>(
 
 /// [`next_line`], and the way out of a table when nothing is found from
 /// inside one of its cells ([`table_exit_line`]). Issue #1061 — from a line of
-/// turned text the step, and `ideal`, are of its own space
+/// turned text the step, and the place, are of its own space
 /// ([`turned_lines::line_beside`]).
 pub(super) fn vertical_target<'a>(
     geom: &'a [LineGeom],
     cur: &LineGeom,
-    ideal: f32,
+    from: &Standing,
     going_up: bool,
 ) -> Option<&'a LineGeom> {
     if cur.turn.is_some() {
-        return turned_lines::line_beside(geom, cur, ideal, going_up);
+        return turned_lines::line_beside(geom, cur, from.x_in(&cur.column), going_up);
     }
-    next_line(geom, cur, ideal, going_up).or_else(|| table_exit_line(geom, cur, going_up))
+    next_line(geom, cur, from, going_up).or_else(|| table_exit_line(geom, cur, going_up))
 }
 
 /// Boundary escape — when the vertical scan finds nothing AND the caret
