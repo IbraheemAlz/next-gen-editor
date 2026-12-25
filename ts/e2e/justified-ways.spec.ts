@@ -82,16 +82,18 @@ test('the Paragraph dialog has the ways to justify; three of them draw letters o
     const plain = await width(page);
 
     const list = await alignments(page);
-    expect(await list.locator('option').allTextContents()).toEqual([
-        'Left',
-        'Centered',
-        'Right',
-        'Justified',
-        'Distributed',
-        'Justify Low',
-        'Justify Medium',
-        'Justify High',
-    ]);
+    await expect
+        .poll(() => list.locator('option').allTextContents())
+        .toEqual([
+            'Left',
+            'Centered',
+            'Right',
+            'Justified',
+            'Distributed',
+            'Justify Low',
+            'Justify Medium',
+            'Justify High',
+        ]);
     await keys(page, 'Escape');
 
     for (const [name, jc, drawsOut] of WAYS) {
@@ -258,13 +260,16 @@ test('the list in Arabic (#1271)', async ({ page }) => {
     await (await ribbonTool(page, words[0] as RibbonTab, words[1])).click();
     const dialog = page.getByRole('dialog', { name: ar('Paragraph'), exact: true });
     const list = dialog.getByLabel(ar('Alignment'), { exact: true });
-    expect((await list.locator('option').allTextContents()).slice(3)).toEqual([
-        'ضبط',
-        'توزيع',
-        'ضبط بكشيدة قصيرة',
-        'ضبط بكشيدة متوسطة',
-        'ضبط بكشيدة طويلة',
-    ]);
+    const kinds = async () => (await list.locator('option').allTextContents()).slice(3);
+    await expect
+        .poll(kinds)
+        .toEqual([
+            'ضبط',
+            'توزيع',
+            'ضبط بكشيدة قصيرة',
+            'ضبط بكشيدة متوسطة',
+            'ضبط بكشيدة طويلة',
+        ]);
     await list.selectOption('ضبط بكشيدة طويلة');
     await dialog.getByRole('button', { name: ar('OK'), exact: true }).click();
     await expect(dialog).toHaveCount(0);
